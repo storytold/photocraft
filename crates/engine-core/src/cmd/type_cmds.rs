@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation, ParagraphRun,
-    ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Kinsoku, ListMarker, ListStyle, Mojikumi, Numbering, Orientation,
+    ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -122,34 +122,35 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % or an unknown `kinsoku` or `mojikumi` is refused before a floating selection drops, so a
 /// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run one is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_auto_leading(para).and_then(|()| check_kinsoku_mojikumi(para)).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_auto_leading(p).and_then(|()| check_kinsoku_mojikumi(p)).map_err(|m| bad(id, m))
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
-/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// Also the paragraph `autoLeading`, `kinsoku` and `mojikumi`: for the places that take character and paragraph keys together
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
 /// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     check_auto_leading(p)?;
+    check_kinsoku_mojikumi(p)?;
     check_char_metrics(p)
 }
 
-/// [`check_size_tracking`] without `autoLeading`, for character-only parameters.
+/// [`check_size_tracking`] without the paragraph keys, for character-only parameters.
 fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
@@ -677,18 +678,62 @@ fn digits_of(v: &str) -> Option<Digits> {
     })
 }
 
+/// Keys of `type.setStyle` that pick targets or steer History, not a style.
+const STYLE_META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
+
 /// The History name of a `type.setStyle` call, as in the reference (#12048): only character keys
 /// are Set Character Style, only paragraph keys Set Paragraph Style; a mix was not measured.
 fn style_label(p: &Value) -> &'static str {
-    // Keys that pick targets or steer History, not a style.
-    const META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
     let keys: Vec<&str> =
-        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
+        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !STYLE_META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
     let para = keys.iter().filter(|k| apply_para_props(&mut ParagraphStyle::default(), &json!({ **k: p[**k].clone() }))).count();
     match (para, keys.len() - para) {
         (0, 1..) => "Set Character Style",
         (1.., 0) => "Set Paragraph Style",
         _ => "Set Type Style",
+    }
+}
+
+/// The `kinsoku` names of the type commands.
+const KINSOKU_NAMES: [(&str, Kinsoku); 3] = [("none", Kinsoku::None), ("jisWeak", Kinsoku::JisWeak), ("jisMaximum", Kinsoku::JisMaximum)];
+/// The `mojikumi` names of the type commands.
+const MOJIKUMI_NAMES: [(&str, Mojikumi); 5] =
+    [("none", Mojikumi::None), ("set1", Mojikumi::Set1), ("set2", Mojikumi::Set2), ("set3", Mojikumi::Set3), ("set4", Mojikumi::Set4)];
+
+/// The setting that the paragraph key `key` of `p` names in `names`, in any letter case, as `type.info` reports it in another;
+/// `None` without the key or for null, an error for another value.
+fn named_setting<T: Clone>(p: &Value, key: &str, names: &[(&str, T)]) -> std::result::Result<Option<T>, String> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    match names.iter().find(|(name, _)| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name))) {
+        Some((_, setting)) => Ok(Some(setting.clone())),
+        None => Err(format!("{key} must be one of {}", names.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// Validates the `kinsoku` and `mojikumi` keys, so a typo is an error rather than no change.
+fn check_kinsoku_mojikumi(p: &Value) -> std::result::Result<(), String> {
+    named_setting(p, "kinsoku", &KINSOKU_NAMES)?;
+    named_setting(p, "mojikumi", &MOJIKUMI_NAMES).map(|_| ())
+}
+
+/// Whether the paragraph keys of the `type.setStyle` call `p` are only ones the layout does not follow, and it has no
+/// character key, so that the layer's pixels stay as they are.
+fn keeps_pixels(p: &Value) -> bool {
+    let keys = p.as_object().map(|o| o.keys().map(String::as_str)).into_iter().flatten().filter(|k| !STYLE_META.contains(k) && !k.starts_with("__"));
+    let mut keys = keys.peekable();
+    keys.peek().is_some() && keys.all(|k| matches!(k, "kinsoku" | "mojikumi"))
+}
+
+/// Adds to the result `out` that a kinsoku or mojikumi set chosen by `p` is stored but not laid out yet.
+fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
+    let chosen = |key: &str| p.get(key).and_then(Value::as_str).is_some_and(|name| !name.eq_ignore_ascii_case("none"));
+    if !chosen("kinsoku") && !chosen("mojikumi") {
+        return;
+    }
+    let note = json!("kinsoku and mojikumi are kept with the text and saved, but do not change its line breaks or spacing yet");
+    match out.get_mut("warnings").and_then(Value::as_array_mut) {
+        Some(warnings) => warnings.push(note),
+        None => out["warnings"] = json!([note]),
     }
 }
 
@@ -734,6 +779,14 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
         s.list = list;
+        any = true;
+    }
+    if let Ok(Some(kinsoku)) = named_setting(p, "kinsoku", &KINSOKU_NAMES) {
+        s.kinsoku = kinsoku;
+        any = true;
+    }
+    if let Ok(Some(mojikumi)) = named_setting(p, "mojikumi", &MOJIKUMI_NAMES) {
+        s.mojikumi = mojikumi;
         any = true;
     }
     any
@@ -1243,7 +1296,12 @@ pub(crate) fn with_text_targets(
             let before = t.cache.as_ref().map(|c| c.tile_bounds());
             let range = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
             f(t, range)?;
+            // Pixels the edit cannot change stay, also the file's own for a missing font.
+            let shown = (keeps_pixels(p) && t.cache.is_some()).then(|| (t.cache.clone(), t.cache_from_file));
             refresh_at(dpi, format, t);
+            if let Some(shown) = shown {
+                (t.cache, t.cache_from_file) = shown;
+            }
             // An unknown old/new cache retains Session.edit's full-refresh fallback.
             damage = damage.zip(before).zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|((all, a), b)| all.union(&a).union(&b));
         }
@@ -1570,7 +1628,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1615,6 +1673,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(d) = s.active() {
                     cut_text::report(&d.doc, id, None, &mut out);
                 }
+                warn_kinsoku_mojikumi(p, &mut out);
                 Ok(out)
             },
         },
@@ -1689,6 +1748,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                     check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_kinsoku_mojikumi(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1835,7 +1895,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     *rename = name.clone();
                     Ok(())
                 })?;
-                info(s, &json!({ "layer": id.0 }))
+                let mut out = info(s, &json!({ "layer": id.0 }))?;
+                // `paragraph` styles the paragraph of a replacement; without one nothing was set.
+                if let Some(para) = p.get("paragraph").filter(|_| p.get("replace").is_some()) {
+                    warn_kinsoku_mojikumi(para, &mut out);
+                }
+                Ok(out)
             },
         },
         CommandSpec {
@@ -1844,7 +1909,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"kinsoku":"none|jisWeak|jisMaximum","mojikumi":"none|set1|set2|set3|set4" (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1889,6 +1954,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         cut_text::warn(&d.doc, *other, &mut out);
                     }
                 }
+                warn_kinsoku_mojikumi(p, &mut out);
                 Ok(out)
             },
         },

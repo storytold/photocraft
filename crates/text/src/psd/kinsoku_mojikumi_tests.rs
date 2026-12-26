@@ -1,0 +1,154 @@
+//! #31542: a paragraph's kinsoku and mojikumi through the PSD type data, with the keys and lists measured in the
+//! reference application's files.
+
+use photocraft_doc::TextLayer;
+use photocraft_doc::text::{Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape};
+
+use super::E;
+use crate::psd::{apply_txt2, build_txt2, build_tysh, engine_data, needs_txt2, parse_txt2, parse_tysh, text_layer_from_tysh, write_tysh};
+
+fn layer(sets: [(Kinsoku, Mojikumi); 3]) -> TextLayer {
+    let paragraphs = sets
+        .into_iter()
+        .zip([4, 4, 3])
+        .map(|((kinsoku, mojikumi), len)| ParagraphRun { len, style: ParagraphStyle { kinsoku, mojikumi, ..Default::default() } });
+    TextLayer { text: "One\nTwo\nSix".into(), paragraphs: paragraphs.collect(), ..Default::default() }
+}
+
+fn sets(layer: &TextLayer) -> Vec<(Kinsoku, Mojikumi)> {
+    layer.paragraph_runs().into_iter().map(|p| (p.style.kinsoku, p.style.mojikumi)).collect()
+}
+
+fn reopened(layer: &TextLayer) -> TextLayer {
+    text_layer_from_tysh(&build_tysh(layer, 72.0, None).unwrap(), 72.0).unwrap()
+}
+
+#[test]
+fn engine_data_keeps_the_sets_of_each_paragraph_and_a_files_own_set() {
+    let want = [
+        (Kinsoku::JisMaximum, Mojikumi::Set4),
+        (Kinsoku::None, Mojikumi::None),
+        (Kinsoku::Other("House rules".into()), Mojikumi::Other("YakumonoHankaku".into())),
+    ];
+    let mut open = reopened(&layer(want.clone()));
+    assert_eq!(sets(&open), want);
+    // An edit of one paragraph leaves the others' sets.
+    open.paragraphs[0].style = ParagraphStyle::default();
+    assert_eq!(sets(&reopened(&open)), [(Kinsoku::None, Mojikumi::None), want[1].clone(), want[2].clone()]);
+}
+
+#[test]
+fn none_wins_over_the_set_of_the_files_normal_sheet() {
+    let mut t = parse_tysh(&build_tysh(&layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1))), 72.0, None).unwrap()).unwrap();
+    let mut e = engine_data(&t.text).unwrap();
+    let Some(E::Array(sheets)) = e.get_mut("ResourceDict").and_then(|r| r.get_mut("ParagraphSheetSet")) else { panic!("sheets") };
+    let props = sheets[0].get_mut("Properties").unwrap();
+    props.set("Kinsoku", E::Int(0));
+    props.set("MojiKumi", E::Int(1));
+    t.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
+    let mut open = text_layer_from_tysh(&write_tysh(&t).unwrap(), 72.0).unwrap();
+    open.paragraphs[1].style = ParagraphStyle::default();
+    let weak = (Kinsoku::JisWeak, Mojikumi::Set1);
+    assert_eq!(sets(&reopened(&open)), [weak.clone(), (Kinsoku::None, Mojikumi::None), weak]);
+}
+
+/// The document's block is where the reference reads both sets, and the only place it reads the kinsoku from.
+#[test]
+fn the_text_block_carries_the_sets_and_wins_over_engine_data() {
+    let want = [(Kinsoku::JisWeak, Mojikumi::None), (Kinsoku::None, Mojikumi::Set3), (Kinsoku::JisMaximum, Mojikumi::Set1)];
+    let set = layer(want.clone());
+    let plain = layer([(); 3].map(|()| (Kinsoku::None, Mojikumi::None)));
+    assert!(needs_txt2(&[(0, &set)]) && !needs_txt2(&[(0, &plain)]));
+    let block = build_txt2(&[(0, &set)], None);
+    // What the reference refuses a file without: a named paragraph sheet, document settings before the objects, and
+    // properties in every paragraph run, also one without a set.
+    let e = parse_txt2(&block).unwrap();
+    assert!(e.path(&["0", "6", "0"]).and_then(E::as_array).is_some_and(|s| s[0].path(&["0", "0"]).is_some()));
+    assert!(matches!(e.get("1"), Some(E::Dict(items)) if items[0].0 == "0" && items[1].0 == "1"));
+    let runs = e.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.len() == 3 && runs.iter().all(|r| matches!(r.path(&["0", "0", "5"]), Some(E::Dict(p)) if !p.is_empty())));
+    // The block's sets reach a layer whose own data has none.
+    let tysh = crate::psd::set_text_index(&build_tysh(&plain, 72.0, None).unwrap(), 0).unwrap();
+    let read = |block: &[u8]| {
+        let mut open = text_layer_from_tysh(&tysh, 72.0).unwrap();
+        apply_txt2(&mut open, &tysh, &parse_txt2(block).unwrap());
+        sets(&open)
+    };
+    assert_eq!(read(&block), want);
+    // Saved again unedited, not a byte changes; a changed set replaces the old one there.
+    assert_eq!(build_txt2(&[(0, &set)], Some(&block)), block);
+    let changed = [(Kinsoku::None, Mojikumi::Set2), (Kinsoku::JisMaximum, Mojikumi::None), want[2].clone()];
+    assert_eq!(read(&build_txt2(&[(0, &layer(changed.clone()))], Some(&block))), changed);
+}
+
+/// The reference takes the paragraph's other properties, the box and the direction from the block as well.
+#[test]
+fn a_new_text_block_says_the_paragraphs_box_and_direction() {
+    let mut set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::None)));
+    let style = &mut set.paragraphs[1].style;
+    (style.align, style.hyphenate, style.auto_leading) = (TextAlign::JustifyRight, true, 1.5);
+    (style.first_line_indent_pt, style.start_indent_pt, style.end_indent_pt) = (1.0, 2.0, 3.0);
+    (style.space_before_pt, style.space_after_pt) = (4.0, 5.0);
+    let vertical = TextLayer { orientation: Orientation::Vertical, ..set.clone() };
+    let boxed = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 70.0, height: 40.0 }, ..set.clone() };
+    let e = parse_txt2(&build_txt2(&[(0, &set), (1, &vertical), (2, &boxed)], None)).unwrap();
+    let run = e.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[1].clone();
+    let props = run.path(&["0", "0", "5"]).unwrap();
+    let number = |key: &str| props.get(key).and_then(E::as_f64).unwrap();
+    assert_eq!(["0", "1", "2", "3", "4", "5", "7"].map(number), [4.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.5]);
+    assert_eq!(props.get("9"), Some(&E::Bool(true)));
+    let frames = e.path(&["0", "8", "0"]).and_then(E::as_array).unwrap();
+    let direction = |i: usize| frames[i].path(&["0", "2", "1"]).and_then(E::as_i64);
+    assert_eq!([0, 1, 2].map(direction), [None, Some(2), None]);
+    assert_eq!([0, 1, 2].map(|i: usize| crate::psd_path::frame_kind(frames[i].get("0").unwrap())), [0, 0, crate::psd_path::BOX_FRAME]);
+}
+
+/// A block an earlier version wrote, which the reference refuses, is written anew by the next save.
+#[test]
+fn an_incomplete_block_of_our_own_is_repaired() {
+    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let whole = build_txt2(&[(0, &set)], None);
+    let mut e = parse_txt2(&whole).unwrap();
+    let drop = |e: &mut E, key: &str| {
+        if let E::Dict(items) = e {
+            items.retain(|(k, _)| k != key)
+        }
+    };
+    for key in ["3", "4", "6"] {
+        drop(e.get_mut("0").unwrap(), key);
+    }
+    drop(e.get_mut("1").unwrap(), "0");
+    let E::Dict(items) = e else { panic!("block") };
+    assert_eq!(build_txt2(&[(0, &set)], Some(&crate::engine_data::write_bare(&items))), whole);
+}
+
+/// One run of a file over several paragraphs is split where a pick makes their sets differ, and an index that named no
+/// set does not come to name one that the pick adds.
+#[test]
+fn a_pick_reaches_its_own_paragraph_only() {
+    let none = (Kinsoku::None, Mojikumi::None);
+    let block = |index: E| {
+        let mut e = parse_txt2(&build_txt2(&[(0, &layer([none.clone(), none.clone(), (Kinsoku::JisWeak, Mojikumi::None)]))], None)).unwrap();
+        if let Some(resources @ E::Dict(_)) = e.get_mut("0") {
+            resources.set("4", E::dict());
+        }
+        let Some(E::Array(objects)) = e.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("objects") };
+        let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("runs") };
+        runs.truncate(1);
+        runs[0].set("1", E::Int(12));
+        runs[0].get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")).unwrap().set("27", index);
+        let E::Dict(items) = e else { panic!("block") };
+        crate::engine_data::write_bare(&items)
+    };
+    let plain = layer([none.clone(), none.clone(), none.clone()]);
+    let tysh = crate::psd::set_text_index(&build_tysh(&plain, 72.0, None).unwrap(), 0).unwrap();
+    for index in [E::Name("nil".into()), E::Int(1)] {
+        let file = block(index);
+        assert_eq!(build_txt2(&[(0, &plain)], Some(&file)), file, "unedited");
+        let want = [none.clone(), (Kinsoku::JisMaximum, Mojikumi::Set2), none.clone()];
+        let saved = parse_txt2(&build_txt2(&[(0, &layer(want.clone()))], Some(&file))).unwrap();
+        let mut open = text_layer_from_tysh(&tysh, 72.0).unwrap();
+        apply_txt2(&mut open, &tysh, &saved);
+        assert_eq!(sets(&open), want);
+    }
+}

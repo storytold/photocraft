@@ -371,6 +371,25 @@ fn layer_block_follows_a_kept_merged_transparency_marker() {
     assert!(matches!(saved.layer_info_placement, LayerInfoPlacement::GlobalBlock { index: 0, .. }));
 }
 
+/// #31542: a paragraph's kinsoku set is read from the text block alone, so the export adds one, and the set comes back.
+#[test]
+fn a_kinsoku_set_brings_a_text_block_and_survives_a_save() {
+    use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
+    let mut doc = Document::new("t", photocraft_geom::Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let style = ParagraphStyle { kinsoku: Kinsoku::JisMaximum, mojikumi: Mojikumi::Set2, ..Default::default() };
+    let paragraphs = vec![ParagraphRun { len: 4, style: ParagraphStyle::default() }, ParagraphRun { len: 3, style: style.clone() }];
+    let mut text = photocraft_doc::TextLayer { text: "One\nTwo".into(), paragraphs, ..Default::default() };
+    text.sync_summary();
+    text.psd_raw = photocraft_text::psd::build_tysh(&text, 72.0, None).map(std::sync::Arc::new);
+    doc.layers.push(Layer::new("T", LayerContent::Text(text)));
+    let file = document_to_psd(&doc).unwrap();
+    assert!(file.global_blocks.iter().any(|b| b.key == *b"Txt2"));
+    let (back, _) = crate::psd_import::psd_to_document(&PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap());
+    let LayerContent::Text(t) = &back.layers.last().unwrap().content else { panic!("not type") };
+    let sets: Vec<_> = t.paragraph_runs().into_iter().map(|p| (p.style.kinsoku, p.style.mojikumi)).collect();
+    assert_eq!(sets, [(Kinsoku::None, Mojikumi::None), (style.kinsoku, style.mojikumi)]);
+}
+
 /// #9563: a `Txt2` kept from the opened file is dropped once no type layer is left (Photoshop
 /// drops it too); with a type layer the block is still written.
 #[test]

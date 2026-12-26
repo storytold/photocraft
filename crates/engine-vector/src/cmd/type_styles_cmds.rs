@@ -140,6 +140,8 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
+        kinsoku: photocraft_doc::text::Kinsoku::Other("\u{1}".into()),
+        mojikumi: photocraft_doc::text::Mojikumi::Other("\u{1}".into()),
     }
 }
 

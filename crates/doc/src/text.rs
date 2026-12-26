@@ -215,6 +215,32 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// The set of characters a paragraph keeps off the start and end of a line (kinsoku). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Kinsoku {
+    #[default]
+    None,
+    JisWeak,
+    JisMaximum,
+    /// A set of a file that is none of the above, by its name there.
+    Other(String),
+}
+
+/// The table a paragraph takes the spacing of its Japanese text from (mojikumi). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Mojikumi {
+    #[default]
+    None,
+    Set1,
+    Set2,
+    Set3,
+    Set4,
+    /// A table of a file that is none of the above, by its name there.
+    Other(String),
+}
+
 /// Paragraph style (Photoshop's Paragraph panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -235,6 +261,8 @@ pub struct ParagraphStyle {
     /// Bulleted or numbered list item (#6725); `None` = not a list item. Always serialized, so
     /// `list` is a paragraph attribute that styles can set and clear.
     pub list: Option<ListStyle>,
+    pub kinsoku: Kinsoku,
+    pub mojikumi: Mojikumi,
 }
 
 impl Default for ParagraphStyle {
@@ -251,6 +279,8 @@ impl Default for ParagraphStyle {
             hyphenate: false,
             style_sheet: None,
             list: None,
+            kinsoku: Kinsoku::None,
+            mojikumi: Mojikumi::None,
         }
     }
 }

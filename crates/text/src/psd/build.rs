@@ -6,6 +6,7 @@ use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
     pair_runs, parse_txt2, postscript_for, real,
 };
+use super::line_sets::{self, LineSets, Txt2Sets};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
@@ -663,12 +664,14 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 /// (`Optical`) is exclusive to `Txt2` — EngineData's `AutoKerning` cannot distinguish Metrics from
 /// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308). A fresh
 /// document of ordinary Metrics text with no such OpenType settings has nothing to put in the
-/// block. Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
+/// block. A paragraph's kinsoku is read from there alone too (#31542). Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
 /// fail (#3514); the export omits the block for such a document. Type on a path needs it too: its
 /// path and range live only in the block's frame (see `psd_path`).
 pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     objects.iter().any(|(_, l)| {
-        matches!(l.shape, TextShape::Path { .. }) || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
+        matches!(l.shape, TextShape::Path { .. })
+            || line_sets::needs_txt2(l)
+            || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
     })
 }
 
@@ -759,18 +762,62 @@ fn minimal_txt2_style_run() -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), data)])), ("1".into(), E::Int(1))])
 }
 
-/// A point-text object with a view naming frame `frame` and empty style runs, for a layer the
+/// The paragraph sheet of a PhotoCraft-native block's resources (`/0 /6 /0`), with the values of the
+/// reference's own default one. The reference refuses a file whose block has no named sheet there
+/// (#31542, measured).
+fn native_paragraph_sheet() -> E {
+    let int = |keys: &[&str], n: i64| keys.iter().map(|k| (k.to_string(), E::Int(n))).collect::<Vec<_>>();
+    let mut props = int(&["0", "8", "13", "22", "24", "25", "33", "37", "39", "41"], 0);
+    props.extend(["1", "2", "3", "4", "5"].map(|k| (k.to_string(), real(0.0))));
+    props.extend(int(&["6", "35"], 1));
+    props.extend(int(&["11", "12", "40"], 2));
+    props.extend(int(&["10", "20"], 6));
+    props.extend(int(&["34"], 7));
+    props.extend([("7", 1.2), ("14", 36.0), ("16", 0.5), ("31", 36.0)].map(|(k, v)| (k.to_string(), real(v))));
+    // Word spacing, letter spacing and glyph scaling: least, desired, most.
+    for (key, spacing) in [("17", [0.8, 1.0, 1.33]), ("18", [0.0; 3]), ("19", [1.0; 3])] {
+        props.push((key.into(), E::Array(spacing.map(real).to_vec())));
+    }
+    props.extend(["15", "23"].map(|k| (k.to_string(), E::Bool(true))));
+    props.extend(["9", "21", "26", "29", "38", "47"].map(|k| (k.to_string(), E::Bool(false))));
+    props.extend(["27", "28", "36", "48"].map(|k| (k.to_string(), E::Name("nil".into()))));
+    props.extend(["30", "32"].map(|k| (k.to_string(), E::dict())));
+    props.push(("50".into(), E::Dict(vec![("99".into(), E::Name("SimpleCustomFeature".into()))])));
+    E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("Paragraph".into())), ("5".into(), E::Dict(props))]))])
+}
+
+/// Whether `block` is one an earlier PhotoCraft wrote from nothing: without a paragraph sheet and document settings, so
+/// that the reference refuses the file (#31542). It holds nothing but what the layers say, and is written anew.
+fn is_incomplete_native(block: &E) -> bool {
+    let only = |v: Option<&E>, keys: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
+    block.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
+        && only(Some(block), &["98", "0", "1"])
+        && only(block.get("0"), &["1", "8"])
+        && only(block.get("1"), &["1"])
+}
+
+/// A text object with `layer`'s paragraph properties, a view naming frame `frame` and empty style runs, for a layer the
 /// file's block has no object for and no template to copy (#10308, #7698). Style runs are filled
 /// by [`txt2_style_runs`] next.
-fn fresh_point_text_object(frame: usize, text: &str) -> E {
+fn fresh_text_object(frame: usize, text: &str, layer: &TextLayer, dpi: f32) -> E {
     let frame = i64::try_from(frame).unwrap_or(0);
     let view = E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(frame))])]))]);
     // One paragraph run per `\r`-terminated paragraph (lengths in UTF-16 code units), as
-    // `edited_object` refits them.
-    let paragraphs = text
-        .split_inclusive('\r')
-        .map(|p| E::Dict(vec![("0".into(), E::dict()), ("1".into(), E::Int(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX)))]))
-        .collect();
+    // `edited_object` refits them. The reference refuses a run without properties (#31542).
+    let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
+    let styles = layer.paragraph_runs();
+    let (mut at, mut next, mut end) = (0usize, 0usize, 0usize);
+    let paragraphs = text.split_inclusive('\r').map(|p| {
+        // The run the paragraph starts in; the last one also has the empty text after it.
+        while end <= at && next < styles.len() {
+            end = end.saturating_add(styles.get(next).map_or(0, |s| s.len));
+            next += 1;
+        }
+        at = at.saturating_add(p.len());
+        let style = next.checked_sub(1).and_then(|i| styles.get(i)).map(|s| s.style.clone()).unwrap_or_default();
+        line_sets::paragraph_run(utf16_len(p), &paragraph_properties(&style, k))
+    });
+    let paragraphs = paragraphs.collect();
     let model = E::Dict(vec![
         ("0".into(), E::String(text.to_string())),
         ("5".into(), E::Dict(vec![("0".into(), E::Array(paragraphs))])),
@@ -807,7 +854,7 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 /// in the document's points, as EngineData does). An error when a restyle would lose a style's
 /// fill colour ([`Txt2Error`]); nothing is written then.
 pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
-    let prev = previous.and_then(parse_txt2);
+    let prev = previous.and_then(parse_txt2).filter(|p| !is_incomplete_native(p));
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
     // The older Photoshop's objects (#6971): named keys at `/DocumentObjects /TextObjects`
@@ -824,6 +871,8 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let td_fonts_before = td_fonts.len();
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
+    let mut line_sets = Txt2Sets::read(prev.as_ref());
+    line_sets.plan(objects.iter().map(|(_, layer)| *layer));
     // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
     // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
     // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
@@ -836,7 +885,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
-    let mut frame_shapes: Vec<(usize, usize, &TextShape)> = Vec::new();
+    let mut frame_shapes: Vec<(usize, usize, &TextLayer)> = Vec::new();
     // A new or rebuilt object must not be drawn in a frame another object is drawn in: the two
     // layers would share one shape. The frames the file's objects name are taken; a free one is
     // found past the frame list and the slots (`pad_frames` adds it).
@@ -906,11 +955,11 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                     }
                     None => at,
                 };
-                // Prefer a file object as template (#7698); otherwise a point-text object with a
+                // Prefer a file object as template (#7698); otherwise an object of the layer's own with a
                 // view naming its own frame so a PhotoCraft-native Txt2 still opens (#10308).
                 let object = match template {
                     Some(template) => new_object(template, frame, &text)?,
-                    None => fresh_point_text_object(frame, &text),
+                    None => fresh_text_object(frame, &text, layer, dpi),
                 };
                 taken.insert(frame);
                 frames_needed = frames_needed.max(frame.saturating_add(1));
@@ -967,9 +1016,10 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
+        line_sets.set(&mut model, layer);
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
-            frame_shapes.push((at, frame, &layer.shape));
+            frame_shapes.push((at, frame, layer));
         }
         if slots.len() <= at {
             slots.resize(at + 1, E::dict());
@@ -996,11 +1046,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         *claims.entry(frame).or_default() += 1;
     }
     if let Some(E::Array(frames)) = outer.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) {
-        for (slot, frame, shape) in frame_shapes {
+        for (slot, frame, layer) in frame_shapes {
+            let shape = &layer.shape;
             if claims.get(&frame) != Some(&1) {
                 continue;
             }
             if let Some(entry) = frames.get_mut(frame) {
+                if native {
+                    *entry = crate::psd_path::native_frame(shape, layer.orientation == Orientation::Vertical);
+                    continue;
+                }
                 let box_to_point =
                     matches!(shape, TextShape::Point) && entry.get("0").is_some_and(|frame| crate::psd_path::frame_kind(frame) == crate::psd_path::BOX_FRAME);
                 crate::psd_path::update_frame(entry, shape);
@@ -1024,6 +1079,10 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => {}
         }
     }
+    line_sets.store(&mut outer);
+    if native && let Some(resources @ E::Dict(_)) = outer.get_mut("0") {
+        resources.set("6", E::Dict(vec![("0".into(), E::Array(vec![native_paragraph_sheet()]))]));
+    }
     // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
     // numbered list while those objects still say everything about every layer (text, style and
     // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
@@ -1032,6 +1091,8 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     if !older_only {
         match outer.get_mut("1") {
             Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
+            // The reference refuses a block without document settings (`/0`) before its objects.
+            _ if native => outer.set("1", E::Dict(vec![("0".into(), E::Dict(vec![("2".into(), E::Int(0))])), ("1".into(), E::Array(slots))])),
             _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
         }
     }
@@ -1157,10 +1218,15 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     }
     let old_props: Vec<_> = old_para.iter().map(|(_, r)| r.path(&["ParagraphSheet", "Properties"])).collect();
     let old_props = affordable(&old_props, para_at.iter().map(|p| p.0));
+    let resources = e.get("ResourceDict").or_else(|| e.get("DocumentResources"));
+    let mut sets = LineSets::read(resources);
+    let normal = resources.and_then(|r| r.get("TheNormalParagraphSheet")).and_then(E::as_i64).and_then(|i| usize::try_from(i).ok());
+    let sheets = resources.and_then(|r| r.get("ParagraphSheetSet")).and_then(E::as_array).unwrap_or_default();
+    let normal_props = normal.and_then(|i| sheets.get(i)).or(sheets.first()).and_then(|s| s.get("Properties"));
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // Spacing, hyphenation zones, composer and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
@@ -1168,7 +1234,8 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
             items.retain(|(key, _)| key != "LeadingType");
         }
-        let props = over(old, props, &[]);
+        let mut props = over(old, props, &[]);
+        sets.set(&mut props, &p.style, &[normal_props]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }
@@ -1263,6 +1330,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let Some(rd) = e.get_mut(key) else { continue };
         let fontset = font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
+        sets.store(rd);
         if rd.get("StyleSheetSet").is_none() {
             let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
             rd.set(

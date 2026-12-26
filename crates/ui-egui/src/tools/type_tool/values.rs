@@ -15,7 +15,7 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
-use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, Kinsoku, ListMarker, Mojikumi, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
@@ -448,6 +448,16 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
         }
     }
     values
+}
+
+/// The kinsoku and mojikumi sets of the targeted paragraphs, mixed where they differ (#31542).
+pub(super) fn kinsoku_mojikumi(app: &PhotocraftApp) -> (Mixed<Kinsoku>, Mixed<Mojikumi>) {
+    let (_, paras) = target_styles(app);
+    let Some(first) = paras.first() else { return (Mixed::Mixed, Mixed::Mixed) };
+    (
+        shown(paras.iter().all(|p| p.kinsoku == first.kinsoku).then(|| first.kinsoku.clone())),
+        shown(paras.iter().all(|p| p.mojikumi == first.mojikumi).then(|| first.mojikumi.clone())),
+    )
 }
 
 /// The kind of list a Paragraph panel list button stands for (#26175).

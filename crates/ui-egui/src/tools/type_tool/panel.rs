@@ -1,10 +1,10 @@
 use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::text::ui::DocUnit;
-use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
+use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphChange, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::buttons::ToggleButton;
-use craft::ui::choice::Segmented;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
@@ -13,6 +13,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
+use photocraft_doc::text::{Kinsoku, Mojikumi};
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
@@ -188,11 +189,77 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
-    values::apply_paragraph_events(app, &out.edits);
+    // The East Asian lists stand between the spacing fields and Hyphenate, which is then drawn here.
+    let east_asian = standalone_panel && app.ui.view.language_features == "eastAsianFeatures";
+    let controls = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical);
+    let mut edits = controls.hyphenate(!east_asian).show(ui).edits;
+    if east_asian {
+        kinsoku_mojikumi_lists(app, ui);
+        let hyphenate = Checkbox::new(Bind::given(values::shown(shown.hyphenate))).label(tl!("Hyphenate")).show(ui);
+        edits.extend(hyphenate.events.map(ParagraphChange::Hyphenate));
+    }
+    values::apply_paragraph_events(app, &edits);
     if standalone_panel {
         list_buttons(app, ui);
     }
+}
+
+/// The Paragraph panel's Kinsoku and Mojikumi lists for East Asian text (#31542): what every targeted paragraph has,
+/// "Mixed" where they differ, a file's own set by its name. The layout does not follow them yet, and a line says so
+/// while a set is chosen.
+fn kinsoku_mojikumi_lists(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let (kinsoku, mojikumi) = values::kinsoku_mojikumi(app);
+    let has_set = kinsoku != Mixed::Same(Kinsoku::None) || mojikumi != Mixed::Same(Mojikumi::None);
+    let kinsoku_entries =
+        [("none", Kinsoku::None, tl!("None")), ("jisWeak", Kinsoku::JisWeak, tl!("JIS Weak")), ("jisMaximum", Kinsoku::JisMaximum, tl!("JIS Maximum"))];
+    let mojikumi_entries = [
+        ("none", Mojikumi::None, tl!("None")),
+        ("set1", Mojikumi::Set1, tl!("Mojikumi Set 1")),
+        ("set2", Mojikumi::Set2, tl!("Mojikumi Set 2")),
+        ("set3", Mojikumi::Set3, tl!("Mojikumi Set 3")),
+        ("set4", Mojikumi::Set4, tl!("Mojikumi Set 4")),
+    ];
+    let other = match &kinsoku {
+        Mixed::Same(Kinsoku::Other(name)) => name.clone(),
+        _ => String::new(),
+    };
+    if let Some(name) = set_list(ui, tl!("Kinsoku"), kinsoku, &kinsoku_entries, other) {
+        apply_to_paragraphs(app, json!({ "kinsoku": name }));
+    }
+    let other = match &mojikumi {
+        Mixed::Same(Mojikumi::Other(name)) => name.clone(),
+        _ => String::new(),
+    };
+    if let Some(name) = set_list(ui, tl!("Mojikumi"), mojikumi, &mojikumi_entries, other) {
+        apply_to_paragraphs(app, json!({ "mojikumi": name }));
+    }
+    if has_set {
+        Text::new(tl!("Kept with the text; line breaks and spacing do not follow it yet.")).role(TypeRole::Caption).show(ui);
+    }
+}
+
+/// One list of [`kinsoku_mojikumi_lists`]: the command's name of the entry picked, if one was. `other` is shown for a
+/// value that is none of the entries.
+fn set_list<T: Clone + PartialEq + std::fmt::Debug + 'static>(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    value: Mixed<T>,
+    entries: &[(&'static str, T, &'static str)],
+    other: String,
+) -> Option<&'static str> {
+    // The select picks among the command's names; a set of the file is no entry.
+    let current = match value {
+        Mixed::Same(value) => Some(entries.iter().find(|(_, entry, _)| *entry == value).map_or("", |(name, ..)| *name)),
+        Mixed::Mixed => None,
+    };
+    let shown = current.map_or(Mixed::Mixed, Mixed::Same);
+    let rows: Vec<Entry<&'static str>> = entries.iter().map(|(name, _, label)| Entry::new(*name, *label)).collect();
+    let side = SideLabel::new().kind(LabelKind::Short(label.into()));
+    let picked = Field::new(label)
+        .side(side)
+        .show(ui, |ui, _| Select::new(label, Bind::given(shown), &rows).unlisted_label(other.clone()).sizing(Sizing::FillWidth).show(ui).events);
+    // Picking the entry in force changes nothing, so it is no step.
+    picked.inner.and_then(|events| events.committed().copied()).filter(|name| current != Some(*name))
 }
 
 /// The Paragraph panel's list buttons under a heading at the panel's foot (#26175): Bulleted list and Numbered list,
@@ -214,22 +281,31 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     });
-    let Some(list) = picked else { return };
+    if let Some(list) = picked {
+        apply_to_paragraphs(app, json!({ "list": list }));
+    }
+}
+
+/// Sets the paragraph `props` on every targeted paragraph, in one step; without a type target, for new type.
+fn apply_to_paragraphs(app: &mut PhotocraftApp, props: serde_json::Value) {
     // An edit of another document (switched to this frame, not yet committed) is not this document's target.
     if app.ui.text_edit.as_ref().is_some_and(|ed| edit_home(app, ed) != app.session.active_index()) {
         return;
     }
-    // A bare caret lists only its own paragraph, the one the buttons show; with no range the command would take the
+    // A bare caret changes only its own paragraph, the one the panel shows; with no range the command would take the
     // whole text.
     match app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
         Some(ed) => {
-            let p = json!({"layer": ed.layer, "range": [ed.caret, ed.caret], "list": list, "coalesce": ed.session});
+            let mut p = json!({"layer": ed.layer, "range": [ed.caret, ed.caret], "coalesce": ed.session});
+            for (key, value) in props.as_object().into_iter().flatten() {
+                p[key] = value.clone();
+            }
             if let Err(e) = app.run("type.setStyle", p) {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
         }
-        None => apply(app, json!({ "list": list }), None),
+        None => apply(app, props, None),
     }
 }
 
@@ -288,6 +364,10 @@ mod character_panel_leading_auto_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_east_asian_tests.rs"]
+mod paragraph_panel_east_asian_tests;
 
 #[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]
