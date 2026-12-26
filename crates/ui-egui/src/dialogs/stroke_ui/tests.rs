@@ -85,6 +85,8 @@ fn implicit_filter_mask_dialog_retains_its_target_when_ui_set_changes_it() {
     app.run("edit.fill", json!({"contents": "white"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+    // The first filter brings a white mask; the implicit one is a smart object whose mask was deleted.
+    app.run("layer.smartFilter.deleteFilterMask", json!({"ifPresent": true})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
     assert!(matches!(&app.session.active().unwrap().doc.layer(layer).unwrap().content, LayerContent::Smart(sm) if sm.filter_mask.is_none()));
     app.ui.filter_mask_target = Some(layer.0);

@@ -20,8 +20,6 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 enum Source {
     Background,
     MaskDeleted,
-    /// A filter mask is stored only once painted: this source has the filter, its mask was never painted.
-    NeverPainted,
     MaskHeld,
 }
 
@@ -53,7 +51,6 @@ fn app(filter: bool, source: Source, stored: bool) -> Box<PhotocraftApp> {
     }
     match source {
         Source::Background => {}
-        Source::NeverPainted => set_source(&mut app),
         Source::MaskHeld => {
             fill(&mut app, "#ffffff");
             set_source(&mut app);
@@ -168,7 +165,7 @@ fn a_source_without_the_mask_greys_the_box_erases_on_a_click_and_alerts_with_alt
 }
 
 #[test]
-fn a_source_with_the_mask_restores_it_and_one_never_painted_stays_refused() {
+fn a_source_with_the_mask_restores_it() {
     for filter in [false, true] {
         let mut h = harness(app(filter, Source::MaskHeld, true));
         assert_eq!(checkbox(&h), (true, true), "filter={filter}");
@@ -176,11 +173,5 @@ fn a_source_with_the_mask_restores_it_and_one_never_painted_stays_refused() {
         click(app, Modifiers::NONE);
         assert_eq!((level(app, filter), steps(app).1.as_str()), (255, "History Eraser"), "filter={filter}");
     }
-    // Not measured, so as before: the box stays and the command refuses.
-    let mut h = harness(app(true, Source::NeverPainted, true));
-    assert_eq!(checkbox(&h), (true, true));
-    let app = h.state_mut();
-    let before = steps(app);
-    click(app, Modifiers::NONE);
-    assert_eq!((level(app, true), steps(app)), (64, before));
+    // A source that has the filter but whose mask was never painted no longer exists: the first filter brings a white mask.
 }
