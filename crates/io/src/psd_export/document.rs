@@ -2,7 +2,7 @@ use craft_psd::resources::encode_resource_name;
 
 use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
-use super::merged::{cmyk_of, merged_planes, placeholder_planes};
+use super::merged::{cmyk_of, merged_planes, placeholder_planes, staged_merged_planes};
 use super::resources::{
     global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, pascal_names_resource,
     path_resources, unicode_names_resource,
@@ -399,6 +399,10 @@ fn prepare_merged_planes<'a>(
         ctl.progress(1.0);
         return kept;
     }
+    if real_merged && let Some(staged) = staged_merged_image(doc, ex, opts, ctl, fmt, duotone, layers_share) {
+        ctl.progress(1.0);
+        return staged;
+    }
     let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
     if !has_alpha {
         planes.truncate(cc * doc.size.area() as usize * sample.bytes());
@@ -419,6 +423,42 @@ fn prepare_merged_planes<'a>(
     };
     ctl.progress(1.0);
     MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
+}
+
+/// The rendered merged image encoded band by band on the save's stage; `None` without a stage or
+/// when the image has to be encoded whole (see [`staged_merged_planes`]).
+fn staged_merged_image<'a>(
+    doc: &'a Document,
+    ex: &mut Ex<'_>,
+    opts: &PsdExportOptions,
+    ctl: &Interrupt,
+    fmt: PixelFormat,
+    duotone: bool,
+    layers_share: f32,
+) -> Option<MergedExport<'a>> {
+    let stage = ex.stage.clone()?;
+    let sample = fmt.sample;
+    let compression = if sample == SampleType::F32 { Compression::Raw } else { opts.merged_compression };
+    let merged_end = layers_share + (1.0 - layers_share) * MERGED_RENDERED;
+    let mut planes =
+        crate::with_span(ctl, layers_share, merged_end, |ctl| staged_merged_planes(doc, &fmt, ex.version, compression, opts.merged_matte, &stage, ctl))?;
+    // As in `merged_image`: translucent pixels that all round to opaque are written unmatted.
+    if !planes.has_alpha && planes.translucent && opts.merged_matte {
+        planes = staged_merged_planes(doc, &fmt, ex.version, compression, false, &stage, &Interrupt::cancel_only(&|| ctl.cancelled()))?;
+    }
+    let has_alpha = planes.has_alpha;
+    let warnings = ex.warnings.len();
+    let mut extra_planes = Vec::new();
+    let (extra, quick_mask_id) = append_extra_channels(doc, ex, &mut extra_planes, has_alpha, sample);
+    let channels = (ex.cc + usize::from(has_alpha) + extra.len()) as u16;
+    let mode = if duotone { PsdMode::Duotone } else { psd_mode(fmt.mode) };
+    let header = Header::new(ex.version, doc.size.width, doc.size.height, channels, psd_depth(sample), mode);
+    let layout = craft_psd::compression::PlaneLayout { planes: extra.len(), ..ImageData::layout(&header) };
+    let Ok(image_data) = planes.finish(&extra_planes, &layout, &stage) else {
+        ex.warnings.truncate(warnings);
+        return None;
+    };
+    Some(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged: true })
 }
 
 /// The merged image of the file the document was opened from, written back as it was stored

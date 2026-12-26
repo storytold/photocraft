@@ -1032,6 +1032,136 @@ fn staged_channels_write_the_same_file_as_in_memory_ones() {
     let _ = std::fs::remove_dir(&dir);
 }
 
+/// A save that stages its channels renders and encodes the merged image a band at a time, never
+/// holding all of it, and writes the bytes of the image encoded whole: with and without alpha,
+/// with alpha that only rounds to opaque (written unmatted), and with extra channels after it.
+#[test]
+fn a_staged_save_writes_the_merged_image_band_by_band() {
+    let dir = std::env::temp_dir().join(format!("pc-psd-stage-merged-{}", std::process::id()));
+    stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = Some(dir.clone()));
+    // One row of tiles a band.
+    merged::BAND_PIXELS_FOR_TESTS.set(Some(1));
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Lab] {
+        for depth in SampleType::ALL {
+            // The background's alpha: none, opaque, and below 1 by less than 8 or 16 bits hold.
+            for back in [None, Some(1.0), Some(1.0 - 1e-6)] {
+                let mut doc = banding_document(mode, depth, 61, 300);
+                if let Some(alpha) = back {
+                    // A 32-bit layer keeps the alpha that the document's depth would round.
+                    let fmt = photocraft_color::PixelFormat::new(mode, SampleType::F32, true);
+                    let mut layer = Layer::raster("Background", fmt);
+                    let mut pixel = vec![0.25; fmt.channels()];
+                    *pixel.last_mut().unwrap() = alpha;
+                    let bounds = doc.bounds();
+                    layer.surface_mut().unwrap().fill_rect(bounds, &pixel);
+                    doc.layers.insert(0, layer);
+                }
+                for extra in [0, 2] {
+                    let gray = photocraft_color::PixelFormat::new(ColorMode::Grayscale, depth, false);
+                    doc.channels = (0..extra)
+                        .map(|i| {
+                            photocraft_doc::AlphaChannel::new(format!("Alpha {i}"), photocraft_raster::Surface::with_default(gray, &[0.25 + 0.5 * i as f32]))
+                        })
+                        .collect();
+                    for (force_psb, merged_compression) in [(false, Compression::Rle), (true, Compression::Rle), (true, Compression::Raw)] {
+                        let what = format!("{mode:?} {depth:?}, background {back:?}, {extra} channels, psb {force_psb}, {merged_compression:?}");
+                        let plain = PsdExportOptions { force_psb, merged_compression, ..Default::default() };
+                        let staged = PsdExportOptions { stage_on_scratch_from: Some(0), ..plain.clone() };
+                        let (want, want_warnings) = document_to_psd_with(&doc, &plain).unwrap();
+                        merged::DENSE_IMAGES.set(0);
+                        let (file, warnings) = document_to_psd_with(&doc, &staged).unwrap();
+                        assert_eq!(merged::DENSE_IMAGES.get(), 0, "{what}: the whole merged image was held in memory");
+                        assert_eq!(warnings, want_warnings, "{what}");
+                        assert_eq!(file.header, want.header, "{what}");
+                        assert!(file.image_data.stored.is_some() && file.image_data.data.is_empty(), "{what}: the merged image is staged");
+                        assert!(file.image_data.encoded().unwrap() == want.image_data.encoded().unwrap(), "{what}: the merged image differs");
+                        let mut w = std::io::Cursor::new(Vec::new());
+                        file.write_to(&mut w).unwrap();
+                        assert!(w.into_inner() == want.to_bytes().unwrap(), "{what}: streamed bytes differ");
+                    }
+                }
+            }
+        }
+    }
+    merged::BAND_PIXELS_FOR_TESTS.set(None);
+    stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save over an existing PSD, made as the app makes it (encoded, then written beside the file
+/// and renamed over it), that stops while its merged image is staged band by band or read back:
+/// cancelled between two bands, the target's disk full, or the scratch disk unreadable. The old
+/// file keeps its bytes and nothing is left beside it or on the scratch disk. A scratch disk that
+/// fills up between bands only keeps the rest in memory: the file is still complete.
+#[test]
+fn a_staged_save_that_stops_leaves_the_old_file_and_no_scratch_files() {
+    /// Takes `left` bytes, then fails like a full disk.
+    struct Full<'a>(&'a mut dyn photocraft_format::atomic::WriteSeek, usize);
+    impl std::io::Write for Full<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.1 = self.1.checked_sub(b.len()).ok_or(std::io::ErrorKind::StorageFull)?;
+            self.0.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+    impl std::io::Seek for Full<'_> {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    let root = std::env::temp_dir().join(format!("pc-psd-stage-stop-{}", std::process::id()));
+    let (folder, scratch) = (root.join("saved"), root.join("scratch"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("panorama.psd");
+    // 61 x 1100 px in bands of one row of tiles: five bands.
+    let doc = banding_document(ColorMode::Rgb, SampleType::U16, 61, 1100);
+    let save = |ctl: &Interrupt, room: usize| -> Result<(), String> {
+        let encoded = crate::encode_with(&doc, "panorama.psd", &crate::ExportOptions::default(), ctl).map_err(|e| e.to_string())?.encoded;
+        photocraft_format::atomic_write_stream(&path, &mut |w| encoded.write_to(&mut Full(w, room))).map_err(|e| e.to_string())
+    };
+    let names = |dir: &std::path::Path| -> Vec<_> { std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect() };
+    save(&Interrupt::NONE, usize::MAX).unwrap();
+    let whole = std::fs::read(&path).unwrap();
+
+    stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = Some(scratch.clone()));
+    merged::BAND_PIXELS_FOR_TESTS.set(Some(1));
+    let old = b"the PSD saved before".to_vec();
+    let this = std::thread::current().id();
+    let after_two = || std::thread::current().id() == this && merged::BANDS_STAGED.get() >= 2;
+    let cancel = Interrupt::cancel_only(&after_two);
+    let never = Interrupt::NONE;
+    // What stops the save, the bands staged by then, and how it is stopped.
+    for (what, bands, ctl, room, reads) in [
+        ("cancelled", 2, &cancel, usize::MAX, usize::MAX),
+        ("target disk full", 5, &never, whole.len() - 100, usize::MAX),
+        ("scratch disk unreadable", 5, &never, usize::MAX, 6),
+    ] {
+        std::fs::write(&path, &old).unwrap();
+        merged::BANDS_STAGED.set(0);
+        stage::READS_LEFT.set(reads);
+        let error = save(ctl, room).expect_err(what);
+        stage::READS_LEFT.set(usize::MAX);
+        assert_eq!(merged::BANDS_STAGED.get(), bands, "{what}: {error}");
+        assert!(std::fs::read(&path).unwrap() == old, "{what}: the old file changed");
+        assert_eq!(names(&folder), ["panorama.psd"], "{what}: files left beside the target");
+        assert!(names(&scratch).is_empty(), "{what}: scratch files left: {:?}", names(&scratch));
+    }
+    // Nothing stops it, or the scratch disk takes only three more parts: the same complete file.
+    for appends in [usize::MAX, 3] {
+        std::fs::write(&path, &old).unwrap();
+        stage::APPENDS_LEFT.set(appends);
+        save(&never, usize::MAX).unwrap();
+        stage::APPENDS_LEFT.set(usize::MAX);
+        assert!(std::fs::read(&path).unwrap() == whole, "{appends} parts staged: the file differs");
+        assert!(names(&scratch).is_empty(), "scratch files left: {:?}", names(&scratch));
+    }
+    merged::BAND_PIXELS_FOR_TESTS.set(None);
+    stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Short channels stay in memory, and a stage that cannot be written keeps the data in memory.
 #[test]
 fn staging_keeps_short_or_unwritable_data_in_memory() {
