@@ -201,26 +201,26 @@ pub(super) fn system_theme(_app: &PhotocraftApp, ctx: &egui::Context) -> Option<
 
 /// Resolve an absolute pixels-per-point preference without multiplying the OS DPI twice.
 /// Monitor dimensions are physical pixels, independent of window size and UI zoom.
-pub(super) fn display_scale(pref: prefs::UiScale, native: Option<f32>) -> f32 {
+pub(super) fn display_scale(interface: &prefs::Interface, native: Option<f32>) -> f32 {
     let native = native.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
-    match pref {
+    match interface.ui_scale_percent() {
         // The system's scale, fractional ones included (125%, 150%, 175%: #1072), and 100% on a
         // large 4K display run unscaled (#1278); 200% there is a fixed choice.
-        prefs::UiScale::Auto => native,
-        fixed => fixed.name().parse::<f32>().map_or(1.0, |pct| pct / 100.0),
+        None => native,
+        Some(pct) => f32::from(pct) / 100.0,
     }
 }
 
 pub(super) fn sync_display_scale(app: &PhotocraftApp, ctx: &egui::Context) {
-    ctx.set_zoom_factor(interface_zoom(app.session.prefs().interface.ui_scale, ctx));
+    ctx.set_zoom_factor(interface_zoom(&app.session.prefs().interface, ctx));
 }
 
-/// The zoom factor over the native pixels per point that gives `pref`'s scale. The craft runtime
-/// sets the same one before each frame (`app/framework.rs`).
-pub(crate) fn interface_zoom(pref: prefs::UiScale, ctx: &egui::Context) -> f32 {
+/// The zoom factor over the native pixels per point that gives `interface`'s scale. The craft
+/// runtime sets the same one before each frame (`app/framework.rs`).
+pub(crate) fn interface_zoom(interface: &prefs::Interface, ctx: &egui::Context) -> f32 {
     let native = ctx.native_pixels_per_point();
     let native_scale = native.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
-    display_scale(pref, native) / native_scale
+    display_scale(interface, native) / native_scale
 }
 
 /// The one Tooltips switch on the Notifications page (#17388): egui never shows a tooltip whose

@@ -856,15 +856,15 @@ fn normal_exit_flushes_tablet_preference_and_document_preset_to_disk() {
 
 #[test]
 fn auto_scale_preserves_system_scale() {
-    use prefs::UiScale::Auto;
+    let auto = prefs::Interface { ui_scale: prefs::UiScale::Auto, ..Default::default() };
     // Whatever the monitor, 4K included: an unscaled desktop stays at 100% (#1278), and a
     // fractional or below-100% system scale is the user's choice (#1072).
     for dpi in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
-        assert_eq!(display_scale(Auto, Some(dpi)), dpi);
+        assert_eq!(display_scale(&auto, Some(dpi)), dpi);
     }
-    assert_eq!(display_scale(Auto, None), 1.0);
-    assert_eq!(display_scale(Auto, Some(f32::NAN)), 1.0);
-    assert_eq!(display_scale(Auto, Some(-2.0)), 1.0);
+    assert_eq!(display_scale(&auto, None), 1.0);
+    assert_eq!(display_scale(&auto, Some(f32::NAN)), 1.0);
+    assert_eq!(display_scale(&auto, Some(-2.0)), 1.0);
 }
 
 #[test]
@@ -932,6 +932,27 @@ fn intermediate_ui_scale_choices_can_be_applied_from_preferences() {
         assert_eq!(app.session.prefs().interface.ui_scale.name(), value);
         assert_eq!(stored(&store)["interface"]["uiScale"], value);
         assert!(window_open(&app), "Apply keeps the window open");
+    }
+}
+
+#[test]
+fn custom_ui_scale_one_percent_increments_apply_live_and_persist() {
+    let (mut app, store) = app_with_store();
+    let ctx = egui::Context::default();
+    open_prefs(&mut app, "interface");
+    edit(&mut app, "interface.uiScale", PrefValue::Choice("custom".into()));
+    for pct in [101i64, 113, 137, 165] {
+        edit(&mut app, "interface.uiScaleCustom", PrefValue::Int(pct));
+        apply_window(&mut app).unwrap();
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(1.5);
+        ctx.run_ui(input.clone(), |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
+        ctx.run_ui(input, |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
+        assert_eq!(app.session.prefs().interface.ui_scale, prefs::UiScale::Custom);
+        assert_eq!(app.session.prefs().interface.ui_scale_custom, pct as u16);
+        assert_eq!(stored(&store)["interface"]["uiScale"], "custom");
+        assert_eq!(stored(&store)["interface"]["uiScaleCustom"], pct);
+        assert!((ctx.pixels_per_point() - (pct as f32 / 100.0)).abs() < 1e-4, "pct {pct}: got {}", ctx.pixels_per_point());
     }
 }
 

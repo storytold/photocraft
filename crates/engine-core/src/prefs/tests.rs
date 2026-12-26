@@ -138,6 +138,30 @@ fn intermediate_ui_scale_presets_survive_restart() {
     assert_eq!(s.execute("prefs.get", json!({"path": "interface.uiScale"})).unwrap(), json!("125"));
 }
 
+/// #23833: custom UI scale accepts any 1 % increment within 75..=300 and survives restart.
+#[test]
+fn custom_ui_scale_one_percent_increments_persist_and_validate() {
+    let mut s = crate::session();
+    assert_eq!(s.execute("prefs.get", json!({"path": "interface.uiScaleCustom"})).unwrap(), json!(100));
+    for pct in [75u16, 101, 113, 137, 165, 299, 300] {
+        s.execute("prefs.set", json!({"values": {"interface.uiScale": "custom", "interface.uiScaleCustom": pct}})).unwrap();
+        let mut restored = crate::session();
+        restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+        assert_eq!(restored.execute("prefs.get", json!({"path": "interface.uiScale"})).unwrap(), json!("custom"));
+        assert_eq!(restored.execute("prefs.get", json!({"path": "interface.uiScaleCustom"})).unwrap(), json!(pct));
+    }
+    for bad in [0, 74, 301, 500] {
+        assert!(s.execute("prefs.set", json!({"path": "interface.uiScaleCustom", "value": bad})).is_err(), "{bad} must be rejected");
+    }
+    // Hand-edited out-of-range saved values clamp on load so stored and applied scales agree.
+    for (raw, clamped) in [(0u16, 75u16), (74, 75), (301, 300), (500, 300)] {
+        let mut restored = crate::session();
+        let saved = json!({"interface": {"uiScale": "custom", "uiScaleCustom": raw}}).to_string();
+        restored.load_prefs_json(&saved).unwrap();
+        assert_eq!(restored.execute("prefs.get", json!({"path": "interface.uiScaleCustom"})).unwrap(), json!(clamped));
+    }
+}
+
 /// #2264: the Studio workspace dot pattern can be hidden without changing themes.
 #[test]
 fn canvas_dot_grid_can_be_disabled_persisted_and_reset() {
