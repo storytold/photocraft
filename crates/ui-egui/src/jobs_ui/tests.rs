@@ -716,8 +716,7 @@ fn close_waits_for_a_save_of_a_dirty_document() {
 
 #[test]
 fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
-    // The clean tab whose save fails is in `close_all_keeps_a_tab_whose_save_failed`.
-    for (clean, fail) in [(true, None), (false, Some("disk full")), (false, None)] {
+    for (clean, fail) in [(true, Some("disk full")), (true, None), (false, Some("disk full")), (false, None)] {
         let mut app = windowless();
         let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
         let path = "/tmp/photocraft-test/save-before-failed-close.psd";
@@ -818,20 +817,33 @@ fn two_clean_tabs_the_second_saving(app: &mut PhotocraftApp, gates: &Gates, fail
 
 #[test]
 fn close_others_waits_for_a_save_of_a_clean_document() {
+    close_many_waits_for_a_save_of_a_clean_document(false);
+}
+
+#[test]
+fn close_all_waits_for_a_save_of_a_clean_document() {
+    close_many_waits_for_a_save_of_a_clean_document(true);
+}
+
+fn close_many_waits_for_a_save_of_a_clean_document(all: bool) {
     let mut app = windowless();
     let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
     let saving = two_clean_tabs_the_second_saving(&mut app, &gates, None);
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
     let first = app.session.documents()[0].doc.id;
-    crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 0})).unwrap();
+    if all {
+        crate::menus::invoke(&mut app, &ctx, "file.closeAll", json!({})).unwrap();
+    } else {
+        crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 0})).unwrap();
+    }
     let ids = |app: &PhotocraftApp| app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>();
-    assert_eq!(ids(&app), [first, saving], "only the tab that isn't saving closes at once");
+    assert_eq!(ids(&app), if all { vec![saving] } else { vec![first, saving] }, "only the tab that isn't saving closes at once");
     assert!(app.saving(), "the save keeps running: {}", app.ui.status);
     gates.encode.store(true, Ordering::Relaxed);
     tick_until(&mut app, |app| !app.saving());
     assert_eq!(gates.written(), ["/tmp/photocraft-test/save-before-close-many.psd"]);
-    assert_eq!(ids(&app), [first], "the saved tab closes once written");
+    assert_eq!(ids(&app), if all { vec![] } else { vec![first] }, "the saved tab closes once written");
 }
 
 #[test]
