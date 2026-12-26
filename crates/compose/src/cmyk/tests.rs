@@ -1756,13 +1756,23 @@ proptest! {
     }
 
     /// Effects don't depend on the tiling or banding (beyond the RGB compositor's own float
-    /// rounding, which can differ by an ulp between tilings).
+    /// rounding, which can differ by an ulp between tilings). One stand-in, carrying K, C and K,
+    /// takes both places: making it is most of a case's time.
     #[test]
     fn split_tiling_is_invisible(s in spec(), fx in prop::collection::vec((0usize..8, fx_spec()), 1..3), tile in 1i32..9) {
         let d = with_effects(&s, &fx, None);
         prop_assume!(split::supports(&d));
-        let whole = render_cmyk_tiled(&d, d.bounds(), 1024).unwrap_or_else(|| panic!("supported"));
-        let tiled = render_cmyk_tiled(&d, d.bounds(), tile).unwrap_or_else(|| panic!("supported"));
+        let inks = split::stand_in(&d, [3, 0, 3]);
+        let render = |tile: i32| {
+            let mut out = CmykBuffer::transparent(d.bounds());
+            let done = split::render_stand_ins(&inks, &inks, d.bounds(), 0, tile, |b| {
+                super::place(&mut out, &b);
+                Ok::<(), ()>(())
+            });
+            assert!(done.is_ok());
+            out
+        };
+        let (whole, tiled) = (render(1024), render(tile));
         for (p, q) in tiled.px.iter().zip(&whole.px) {
             prop_assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() <= 1e-6), "{p:?} vs {q:?}");
         }
