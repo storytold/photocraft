@@ -84,6 +84,21 @@ fn transparency_is_composited_on_white_as_for_radiance() {
     assert!(saved.warnings.iter().any(|w| w.contains("over white")), "{:?}", saved.warnings);
 }
 
+/// A float map holds no profile, so the one a document has is lost, unless it is the profile the file is read with.
+#[test]
+fn a_profile_that_is_lost_is_reported() {
+    let warned = |doc: &Document| export(doc, "map.pfm", &ExportOptions::default()).unwrap().warnings.iter().any(|w| w.contains("colour profile"));
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+        let mut doc = document(mode, &[]);
+        assert!(!warned(&doc), "{mode:?} without a profile");
+        doc.icc_profile = crate::linear_light_profile(mode);
+        assert!(doc.icc_profile.is_some() && !warned(&doc), "{mode:?} from a float map");
+        let own = if mode == ColorMode::Rgb { craft_cms::Builtin::AdobeRgbCompat } else { craft_cms::Builtin::DotGain20Compat };
+        doc.icc_profile = Some(std::sync::Arc::new(own.profile().to_bytes().to_vec()));
+        assert!(warned(&doc), "{mode:?} with a profile of its own");
+    }
+}
+
 /// Not measured, so as before: a gray map leaves the transparency out and keeps the gray of the pixels.
 #[test]
 fn a_gray_float_map_drops_the_transparency() {

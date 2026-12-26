@@ -2354,6 +2354,16 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
     }
     if holds_linear_light(format, float) {
         // Read back as linear sRGB or linear gray, see [`import_flat`].
+        if format == Format::Pnm {
+            // The colours stay, but a profile of the document's own is lost.
+            let gray = img.layout().is_gray();
+            let plain =
+                if gray { [craft_cms::builtin::linear_gray(), Builtin::SGray.profile()] } else { [Builtin::LinearSrgb, Builtin::Srgb].map(Builtin::profile) };
+            let own = img.icc.as_ref().and_then(|bytes| craft_cms::Profile::parse(bytes).ok());
+            if own.is_some_and(|own| !plain.iter().any(|plain| own.same_colors(plain))) {
+                warnings.push(format!("colours converted to linear light; {format:?} can't embed the document's colour profile"));
+            }
+        }
         if let Some(linear) = convert_rgb(&img, Builtin::LinearSrgb.profile(), Intent::RelativeColorimetric, false, CSample::F32)? {
             img = linear;
         } else if let Some(linear) = convert_gray(&img, craft_cms::builtin::linear_gray(), CSample::F32)? {
