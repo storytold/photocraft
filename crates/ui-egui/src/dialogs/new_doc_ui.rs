@@ -14,6 +14,7 @@ use craft::ui::runtime::env::UnitKind;
 use photocraft_color::ColorMode;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::document_preset_cmds::DocumentSettings;
+use photocraft_engine::prefs::PresetResolutionUnit;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -26,7 +27,7 @@ pub(crate) const LAST_CREATED: SaveKey = SaveKey::new("photocraft.file.new");
 const WINDOW: SaveKey = SaveKey::new("photocraft.file.new.window");
 
 /// The Color Profile entry Don't Color Manage (#14032): the `profile` that makes `file.new` create an untagged document.
-const UNMANAGED: &str = "none";
+pub(crate) const UNMANAGED: &str = "none";
 
 /// The colour modes the dialog offers, with the engine's mode of each.
 const MODES: [(ColorMode, DialogMode); 5] = [
@@ -47,7 +48,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let units = app.session.prefs().units_and_rulers.clone();
     // A resolution that is not a positive finite number leaves the dialog's own default.
     let usable = |ppi: f64| Some(ppi).filter(|ppi| ppi.is_finite() && *ppi > 0.0);
-    let (print, screen) = (usable(units.print_resolution), usable(units.screen_resolution));
+    let print = usable(units.print_resolution_unit.to_ppi(units.print_resolution));
+    let screen = usable(units.screen_resolution_unit.to_ppi(units.screen_resolution));
+    let (print_unit, screen_unit) = (shown_unit(units.print_resolution_unit), shown_unit(units.screen_resolution_unit));
     let profiles = profiles(app);
     let custom = custom_pixel_aspects(app);
     let dialog = HostedNewDocument::new(app.ctx(), options, move |options| {
@@ -57,6 +60,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
             .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
+            .print_resolution_unit(print_unit)
+            .screen_resolution_unit(screen_unit)
             // Saved is the second tab, and Create (Enter too) is greyed while it holds no presets (#14037).
             .saved_after_recent(true)
             .grey_create_on_empty_saved(true)
@@ -75,6 +80,14 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     .saved(saved_library(app))
     .recent(app.session.presets().recent_documents.iter().map(to_options).collect());
     app.framework.dialogs.open(dialog)
+}
+
+/// The dialog's unit for a preset resolution's unit in Preferences › Units & Rulers.
+fn shown_unit(unit: PresetResolutionUnit) -> UnitKind {
+    match unit {
+        PresetResolutionUnit::PixelsPerInch => UnitKind::PixelsPerInch,
+        PresetResolutionUnit::PixelsPerCentimeter => UnitKind::PixelsPerCentimetre,
+    }
 }
 
 /// The dialog's pump (a `TAKERS` row). Each call carries only what the dialog queued since the last one: a colour
@@ -128,7 +141,7 @@ fn store_preset_events(app: &mut PhotocraftApp) {
 
 /// Creates the document from what Create answered. Only a created document updates the last created settings, the
 /// recent list and the pixel aspect ratio, so a failed Create changes none of them.
-fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
+pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     if let Err(error) = app.run("file.new", create_params(options)) {
         app.ui.status = error;
         return;
@@ -148,7 +161,7 @@ fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
 /// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's.
-fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
+pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
     app.ui.shell.custom_pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), c.name.clone())).collect()
 }
 
