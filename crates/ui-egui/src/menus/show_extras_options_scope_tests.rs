@@ -21,8 +21,7 @@ fn menu(app: &mut PhotocraftApp, id: &str) -> Value {
 fn leave_out_selection_edges(app: &mut PhotocraftApp) -> Value {
     menu(app, OPTIONS);
     let ctx = app.ctx().clone();
-    let dialog = app.framework.dialogs.open_dialogs().last().expect("the dialog is open");
-    let (id, opened) = (dialog.id, serde_json::to_value(&dialog.fields).unwrap());
+    let (id, opened) = app.framework.dialogs.open_dialogs().last().map(|d| (d.id, json!(d.fields))).expect("the dialog is open");
     app.framework.dialogs.set_json_field(&ctx, id, "selection_edges", json!(false)).unwrap();
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     opened
