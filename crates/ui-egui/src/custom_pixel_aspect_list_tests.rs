@@ -256,6 +256,59 @@ fn an_entry_behind_another_of_its_name_survives_an_older_build() {
     assert_eq!(list(&restart(&app)), want);
 }
 
+/// Writes `section` as an older build does, and starts again.
+fn after_older_build(app: &mut PhotocraftApp, section: Value) -> Box<PhotocraftApp> {
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    restart(app)
+}
+
+/// Replace, then a save, leaves a list with none of the earlier names: nothing of the earlier list comes back.
+#[test]
+fn an_older_builds_replace_followed_by_a_save_is_not_undone() {
+    let mut app = app();
+    let factory = list(&app);
+    save(&mut app, "Untitled", 2.0);
+    save(&mut app, "Wide", 3.0);
+    save(&mut app, "Wide", 4.0);
+    let app = after_older_build(&mut app, json!({"deleted": [], "saved": [{"name": "New", "ratio": 6.0}]}));
+    let mut want = factory;
+    want.push((format!("{PAR}saved.New"), "New (6)".into()));
+    assert_eq!(list(&app), want);
+}
+
+/// A name the older build removed takes the entries behind it too. The factory names stay: it kept another of the names.
+#[test]
+fn a_name_removed_by_an_older_build_takes_every_entry_of_it() {
+    let mut app = app();
+    save(&mut app, "Untitled", 2.0);
+    save(&mut app, "Cinema", 1.25);
+    let want = list(&app);
+    save(&mut app, "Wide", 3.0);
+    save(&mut app, "Wide", 4.0);
+    let app = after_older_build(&mut app, json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.25}]}));
+    assert_eq!(list(&app), want);
+}
+
+/// Only a Reset lists a deleted factory entry again: the factory names are back, and Append keeps the other ratios.
+#[test]
+fn an_older_builds_append_is_not_undone() {
+    let mut app = app();
+    let factory = list(&app);
+    save(&mut app, "Untitled", 2.0);
+    invoke(&mut app, "delete", json!({"preset": "dvcproHd1080"}));
+    save(&mut app, "Wide", 1.5);
+    save(&mut app, "Wide", 4.0);
+    save(&mut app, "Cinema", 1.25);
+    // Its Append drops the `Wide` it reads, which a factory entry gives.
+    let app = after_older_build(&mut app, json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.25}]}));
+    let mut want = factory;
+    want.push((format!("{PAR}saved.Wide:4"), "Wide (4)".into()));
+    want.push((format!("{PAR}saved.Cinema"), "Cinema (1.25)".into()));
+    assert_eq!(list(&app), want);
+}
+
 /// The older build changes the factor of the entry it reads to that of one behind it, which leaves one entry.
 #[test]
 fn an_older_build_that_makes_two_entries_equal_leaves_one() {

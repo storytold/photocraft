@@ -1066,29 +1066,51 @@ fn store_pars(app: &mut PhotocraftApp) {
 /// The list after an older build wrote `older` over the one `copy` still holds. That build reads only the first saved
 /// ratio of a name, and writes no ids and no names of factory entries. What it read follows what it did (a new factor, a
 /// deletion, a new entry); what it could not read comes back from `copy`, unless that build gave another entry its name
-/// and factor: the two would share a view id, so they are one.
+/// and factor (the two would share a view id, so they are one) or removed the name, which takes every entry of it.
+///
+/// Its Reset leaves no mark of its own. A factory entry listed again shows one: then the factory names are back, and no
+/// hidden ratio a factory entry gives returns. A list that holds none of the names in `copy`, with no factory entry still
+/// deleted, is taken as it is: Replace leaves that, and so does deleting each of them there, which looks the same.
 fn merge_older_pars(older: &Value, copy: &Value) -> Value {
     let saved = |section: &Value| section.get("saved").and_then(Value::as_array).cloned().unwrap_or_default();
-    let theirs: Vec<CustomPar> = saved(older).iter().filter_map(|c| parse_custom_par(c).ok()).collect();
-    // The names the older build read an entry of.
-    let mut read: Vec<String> = Vec::new();
+    let parsed = |section: &Value| saved(section).iter().filter_map(|c| parse_custom_par(c).ok()).collect::<Vec<_>>();
+    let theirs = parsed(older);
+    let had_name = |name: &str| theirs.iter().any(|t| t.name == name);
+    let deleted = copy.get("deleted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let deleted: Vec<&str> = deleted.filter(|id| *id != SQUARE && crate::view_cmds::is_factory_pixel_aspect(id)).collect();
+    // Only a Reset lists a deleted factory entry again.
+    let reset = older.get("deleted").and_then(Value::as_array).is_some_and(|now| deleted.iter().any(|id| !now.iter().any(|n| n == id)));
+    let ours = parsed(copy);
+    if !ours.is_empty() && !ours.iter().any(|c| had_name(&c.name)) && (deleted.is_empty() || reset) {
+        return older.clone();
+    }
+    // The names met so far, with the factor of the entry the older build read.
+    let mut read: Vec<(String, f32)> = Vec::new();
     let mut merged: Vec<Value> = Vec::new();
     for mut entry in saved(copy) {
         let Ok(c) = parse_custom_par(&entry) else { continue };
-        if read.contains(&c.name) {
-            if !theirs.iter().any(|t| t.name == c.name && t.ratio.to_bits() == c.ratio.to_bits()) {
+        let now = theirs.iter().find(|t| t.name == c.name);
+        let Some(&(_, first)) = read.iter().find(|(name, _)| *name == c.name) else {
+            if let (Some(now), Some(fields)) = (now, entry.as_object_mut()) {
+                fields.insert("ratio".into(), json!(now.ratio));
                 merged.push(entry);
             }
+            read.push((c.name, c.ratio));
             continue;
-        }
-        if let (Some(now), Some(fields)) = (theirs.iter().find(|t| t.name == c.name), entry.as_object_mut()) {
-            fields.insert("ratio".into(), json!(now.ratio));
+        };
+        let given = reset && factory_gives(c.ratio);
+        let keep = match now {
+            Some(now) => !given && now.ratio.to_bits() != c.ratio.to_bits(),
+            // A Reset's Append takes a ratio a factory entry gives, not the others of its name.
+            None => !given && reset && factory_gives(first),
+        };
+        if keep {
             merged.push(entry);
         }
-        read.push(c.name);
     }
-    merged.extend(theirs.iter().filter(|t| !read.contains(&t.name)).map(|t| json!(t)));
-    json!({"deleted": older.get("deleted"), "renamed": copy.get("renamed"), "saved": merged})
+    merged.extend(theirs.iter().filter(|t| !read.iter().any(|(name, _)| *name == t.name)).map(|t| json!(t)));
+    let renamed = copy.get("renamed").filter(|_| !reset);
+    json!({"deleted": older.get("deleted"), "renamed": renamed, "saved": merged})
 }
 
 /// Reads the list back at launch. A hand-edited section can't break it: ids that are not deletable factory entries
@@ -1252,6 +1274,11 @@ fn reset_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     Ok(reset_pars(app, append))
 }
 
+/// Whether a factory entry has the factor `ratio`.
+fn factory_gives(ratio: f32) -> bool {
+    crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().any(|&(_, f)| (f - ratio).abs() < SAME_RATIO)
+}
+
 /// Replace empties the saved ratios; Append keeps them in order but drops each one a factory entry already gives. Both
 /// bring back the factory entries Delete Pixel Aspect Ratio removed and the names of the renamed ones.
 /// Neither touches the active ratio, a document or its history.
@@ -1260,7 +1287,7 @@ fn reset_pars(app: &mut PhotocraftApp, append: bool) -> Value {
     shell.deleted_pars.clear();
     shell.renamed_pars.clear();
     if append {
-        shell.custom_pars.retain(|c| !crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().any(|&(_, f)| (f - c.ratio).abs() < SAME_RATIO));
+        shell.custom_pars.retain(|c| !factory_gives(c.ratio));
     } else {
         shell.custom_pars.clear();
     }
