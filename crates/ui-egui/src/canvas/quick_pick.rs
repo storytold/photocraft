@@ -37,10 +37,13 @@ pub fn press(app: &mut PhotocraftApp, pointer: &ToolPointer, doc: Point) -> bool
     if !takes(app, pointer.mods) {
         return false;
     }
+    // The pick runs the command directly, so it files the Layers panel's reveal itself.
+    let revealed = crate::layer_reveal::mark(app);
     if let Err(e) = app.run("layer.pickAt", json!({"x": doc.x, "y": doc.y, "target": "layer", "mode": "replace"})) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+    crate::layer_reveal::file(app, revealed);
     true
 }
 
@@ -89,6 +92,7 @@ mod tests {
         assert_eq!(st.active_layer, Some(a));
         assert!(picked && !testing::in_gesture(&app) && !app.brush_resize.active(), "neither painted nor resized the brush");
         assert_eq!(st.history.past_len(), before, "no paint stroke was recorded");
+        assert_eq!(crate::layer_reveal::take(&mut app).map(|(layer, _)| layer), Some(a), "the Layers panel scrolls to the pick");
     }
 
     /// #13054: with the Perspective Crop, the gesture picks the layer before the tool sees the
