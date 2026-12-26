@@ -140,6 +140,7 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu_in_the_measured_order() {
     assert_eq!(menu_rows(&h, INTERFACE_OPTIONS), rows, "the empty tab row opens the front tab's menu");
     pick(&mut h, "Close");
     assert!(!panel_docking::is_shown(h.state(), "layers"), "its Close row closes the front panel");
+    assert!(panel_docking::is_shown(h.state(), "channels"), "its Close row acts on the front tab only, not on the group");
 }
 
 /// #28301: a panel row below the documents is in no dock column, so its tab menu has no Collapse to Icons.
