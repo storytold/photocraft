@@ -146,6 +146,12 @@ fn layered_files_hold_the_values_of_each_paragraph() {
         runs.iter().map(|r| (r.get("1").and_then(E::as_i64), ["17", "18", "19"].map(|key| r.path(&["0", "0", "5", key]).cloned()))).collect()
     };
     assert_eq!(runs_of(&block), [(Some(first), set.clone().map(Some)), (Some(units - first), [Some(default.clone()), None, None])]);
+    // A block that could not be rewritten is kept, but not with the values from before the edit.
+    assert_eq!(runs_of(&crate::psd::keep_txt2(&[(0, &layer)], Some(&previous))), runs_of(&block));
+    // A new block has paragraph runs only for capitalized words kept whole: they hold the spacing too.
+    let mut whole = layer.clone();
+    whole.paragraphs[0].style.hyphenate_capitalized = false;
+    assert_eq!(runs_of(&crate::psd::build_txt2(&[(0, &whole)], None))[0], (Some(first), set.clone().map(Some)));
     // Back to the defaults: the file must not keep the old values.
     let reset = crate::psd::build_txt2(&[(0, &plain)], Some(&block));
     let defaults = [default.clone(), numbers([0.0; 3]), numbers([1.0; 3])];
