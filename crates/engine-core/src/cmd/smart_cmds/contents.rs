@@ -55,30 +55,33 @@ impl Fit {
 
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
 /// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
-/// re-point at the *same* artwork pass `None`.
+/// re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
+/// contents of its own, so the copies it shared contents with keep theirs, and so does an open
+/// contents editor for them (#26917).
 pub(super) fn set_source(
     s: &mut Session,
     p: &Value,
     label: &str,
     keep_psd: bool,
+    alone: bool,
     make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
 ) -> Result<Value> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, None)
+    set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>) -> Result<Value> {
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
+    let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
-        let changed = instances(doc, contents_id);
+        let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
             if !keep_psd {
@@ -92,6 +95,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            if alone {
+                sm.contents_id = SmartContentsId::fresh();
+            }
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
@@ -108,11 +114,22 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
         }
-        Ok((doc.id, contents_id, changed, warnings))
+        // Copies that still use the old contents id: only when `alone` left some behind.
+        let remaining = if alone { instances(doc, contents_id) } else { Vec::new() };
+        Ok((doc.id, contents_id, changed, remaining, warnings))
     })?;
-    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-    // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    if let Some(&keeper) = remaining.first() {
+        // The copies that kept the contents keep their open editor, so it can still save into
+        // them; it never reaches the layer that now has contents of its own. An editor opened
+        // from that layer is re-pointed at a copy that stayed.
+        for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && l.layer == id) {
+            l.layer = keeper;
+        }
+    } else {
+        // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
+        // document open, but the next Edit Contents opens the replacement source.
+        s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    }
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
@@ -326,7 +343,10 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_on
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
         WarpStyle::Custom => match w.mesh.as_ref() {
-            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased)),
+            // The corner points are positions over the source box, not always knots of the mesh
+            // (a placed warp stores them where they lie): the rebase is axis-aligned with positive
+            // scales and keeps the knots, so they stay valid over `rebased` as they are.
+            Some(m) => Some(Warp { corners: w.corners.clone(), ..Warp::custom(m.map_points(|p| by(rebase, p)), rebased) }),
             None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
         WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
@@ -615,7 +635,7 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit))
+    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
@@ -740,14 +760,18 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
 /// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518, or a kept filter that is not
+/// applied, #28028).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
+    // Drawn anew from the new contents, so with the preference of now (#28338).
+    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
     let prev = s.active;
+    let used = s.use_order();
     s.active = Some(parent);
     s.note_active_change();
     let r = s.edit("Update Smart Objects", |doc, _| {
@@ -759,6 +783,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
+                if !warnings.contains(&told) {
+                    warnings.push(told);
+                }
+            }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
@@ -778,6 +807,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
@@ -786,6 +816,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     });
     s.active = prev;
     s.note_active_change();
+    s.restore_use_order(used);
     let warnings = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;

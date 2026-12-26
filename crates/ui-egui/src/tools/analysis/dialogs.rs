@@ -277,6 +277,12 @@ pub(crate) fn scale_readout(f: &DialogFields, decimal: char, last_units: &str) -
         let units = f.text("units").filter(|units| !units.trim().is_empty()).unwrap_or(last_units);
         (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), units)
     };
+    scale_text(pixels, length, units, decimal)
+}
+
+/// `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark. The dialog readout and the status
+/// bar share it.
+pub(crate) fn scale_text(pixels: f64, length: f64, units: &str, decimal: char) -> String {
     let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
     format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
 }

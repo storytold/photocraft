@@ -5,7 +5,10 @@ use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable},
+};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -220,4 +223,45 @@ fn absent_empty_or_invalid_destination_is_an_actionable_error() {
         assert!(error.contains("destination folder"), "{error}");
     }
     assert!(app.run(COMMAND, json!({"path": "", "dir": ".", "prefix": "unused"})).is_err(), "an explicit empty legacy path still refuses");
+}
+
+/// #13653: the normal menu opens checked, and only a successful export remembers the choice.
+#[test]
+fn include_icc_profile_defaults_on_and_remembers_only_successful_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = harness(None);
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["includeIcc"], true);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Include ICC Profile").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    set(&mut h, id, "dir", json!(temp.path().to_string_lossy()));
+    set(&mut h, id, "prefix", json!("icc-off"));
+    h.get_by_role_and_label(Role::CheckBox, "Include ICC Profile").click();
+    h.run_steps(2);
+    assert_eq!(params(&h, id)["includeIcc"], false);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.run_steps(6);
+    let pdf = std::fs::read(temp.path().join("icc-off.pdf")).unwrap();
+    assert!(!String::from_utf8_lossy(&pdf).contains("/ICCBased"));
+    assert!(h.state().framework.dialogs.get_dyn(id).is_none());
+
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["includeIcc"], false, "successful off choice is remembered");
+    set(&mut h, id, "includeIcc", json!(true));
+    let blocked = temp.path().join("not-a-folder");
+    std::fs::write(&blocked, b"blocked").unwrap();
+    set(&mut h, id, "dir", json!(blocked.to_string_lossy()));
+    let ctx = h.ctx.clone();
+    let result = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(4);
+    assert!(result.is_err() || h.state().ui.status_error, "blocked destination must fail");
+    if h.state().framework.dialogs.get_dyn(id).is_some() {
+        cancel(&mut h, id);
+    }
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["includeIcc"], false, "a failed run cannot replace the remembered choice");
+    set(&mut h, id, "includeIcc", json!(true));
+    cancel(&mut h, id);
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["includeIcc"], false, "cancel does not remember");
+    cancel(&mut h, id);
 }
