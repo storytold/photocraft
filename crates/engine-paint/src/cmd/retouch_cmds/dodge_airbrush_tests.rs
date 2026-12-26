@@ -299,6 +299,9 @@ fn a_held_highlights_dodge_darkens_no_further_than_one_full_dab() {
     assert_eq!(held(dodge(&held_points(20), 50.0), 30), floor);
     let edge = held(dodge_soft(&held_points(20), 50.0), 45);
     assert!((1..3).all(|i| edge[i] >= floor[i] && edge[i] < from[i]), "from {from:?}, floor {floor:?}, edge {edge:?}");
+    // Red is the largest channel and only rises under Highlights: it stays between its original value
+    // and white.
+    assert!((from[0]..=255).contains(&edge[0]), "red at the soft edge: from {from:?}, edge {edge:?}");
 }
 
 #[test]
