@@ -2676,6 +2676,10 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
 /// rename.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
+    // A pattern New placed after the selection (#31578) stands in that pattern's folder, which may be closed.
+    if panel.id == PATTERNS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) && app.ui.presets_ui.selected.contains_key(panel.id) {
+        open_pattern_folder(app, reply, rows);
+    }
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
     let ui = &mut app.ui.presets_ui;
@@ -2794,6 +2798,24 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             }
         }
         _ => {}
+    }
+}
+
+/// Opens the Patterns panel's folder holding the pattern `reply` names. `rows` are the browser's rows, whose first
+/// folder is the one open by default.
+fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey]) {
+    let Some(id) = reply["pattern"].as_str() else { return };
+    let Some(group) = app.session.presets().pattern_groups.iter().find(|group| group.items.iter().any(|item| item == id)) else { return };
+    let folder = PresetKey::Group(group.name.clone());
+    let mut folders: Vec<PresetRow<PresetKey>> =
+        rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
+    // A folder the New made is not among the rows yet; it comes after them.
+    let at = folders.iter().position(|row| row.key == folder).unwrap_or_else(|| {
+        folders.push(PresetRow::group(folder, String::new(), 0));
+        folders.len() - 1
+    });
+    if let Some(state) = app.ui.presets_ui.browsers.get_mut(PATTERNS.id) {
+        state.set_open(&folders, at, DefaultOpen::First, true);
     }
 }
 

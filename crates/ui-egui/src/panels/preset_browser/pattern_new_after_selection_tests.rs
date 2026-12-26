@@ -46,6 +46,26 @@ fn new_with_weave_selected_lands_after_weave_and_is_selected() {
     assert_eq!(folder(&app, "Patterns").map(|g| g.len()).unwrap_or(0), 0, "nothing lands in the trailing folder");
 }
 
+/// Textures is closed until the user opens it: New opens it, so the new, selected pattern shows. With nothing
+/// selected the folders stay as they are.
+#[test]
+fn new_opens_the_folder_of_the_placed_pattern() {
+    let rows = [PresetKey::Group("Geometric".into()), PresetKey::Group("Textures".into())];
+    for selected in [true, false] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.ui.presets_ui.browsers.insert(PATTERNS.id.into(), PresetState::new());
+        if selected {
+            let weave = id_of(&app, "Weave");
+            app.ui.presets_ui.selected.insert(PATTERNS.id.into(), weave);
+        }
+        apply(&mut app, &ctx, PATTERNS, &[], &rows, vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+        let toggled = &app.ui.presets_ui.browsers[PATTERNS.id].toggled;
+        assert_eq!(toggled.contains(&rows[1]), selected, "Textures open: {selected}");
+        assert_eq!(toggled.len(), usize::from(selected), "no other folder changes");
+    }
+}
+
 /// Not measured, kept as before: with nothing selected the new pattern ends the trailing Patterns folder.
 #[test]
 fn new_with_nothing_selected_still_ends_the_trailing_folder() {

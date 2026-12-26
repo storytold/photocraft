@@ -110,10 +110,10 @@ fn with_a_group_named_a_new_pattern_still_ends_that_group() {
     assert_eq!(layout(&mut s).last(), Some(&("Custom".to_string(), names(&["Other"]))));
 }
 
-/// An `after` that names no pattern in a group (deleted, never there, a group's name, not text) places the new pattern
+/// An `after` that names no library pattern (deleted, never there, a group's name, not text) places the new pattern
 /// as if it were left out; with a `group` too, that group is the fallback.
 #[test]
-fn an_after_that_names_no_grouped_pattern_keeps_the_old_place() {
+fn an_after_that_names_no_library_pattern_keeps_the_old_place() {
     let stale = {
         let mut s = session();
         let gone = new_pattern(&mut s, json!({"name": "Gone"}));
@@ -140,6 +140,70 @@ fn after_wins_over_group() {
     new_pattern(&mut s, json!({"after": weave, "group": "Geometric"}));
     assert_eq!(group(&mut s, "Textures"), Some(names(&["Bricks", "Weave", "Mine", "Paper Noise"])));
     assert_eq!(group(&mut s, "Geometric").map(|g| g.len()), Some(4));
+}
+
+/// A capture the library already holds under that name is that pattern, not a new one: it stays in its folder, when
+/// `after` is another pattern and when it is that pattern itself, whatever `group` says.
+#[test]
+fn a_repeated_definition_keeps_the_existing_pattern_in_its_place() {
+    let mut s = session();
+    let mine = new_pattern(&mut s, json!({"group": "Textures"}));
+    let grid = id_of(&s, "Grid");
+    let before = layout(&mut s);
+    for after in [&grid, &mine] {
+        for extra in [json!({"after": after}), json!({"after": after, "group": "Geometric"})] {
+            assert_eq!(new_pattern(&mut s, extra.clone()), mine, "{extra}");
+            assert_eq!(layout(&mut s), before, "{extra}");
+        }
+    }
+}
+
+/// `after` is a library row, as the Patterns panel shows it: a document's own pattern of the same name, or one named
+/// like the row's id, does not stand in for it.
+#[test]
+fn after_names_the_library_pattern_not_one_of_the_documents() {
+    for by_id in [false, true] {
+        let mut s = session();
+        let weave = id_of(&s, "Weave");
+        let mut embedded = crate::pattern_cmds::resolve(&s, "Bricks").unwrap();
+        embedded.id = "embedded".to_string();
+        embedded.name = if by_id { weave.clone() } else { "Weave".to_string() };
+        s.edit("Embed", |doc, _| {
+            doc.patterns.push(embedded);
+            Ok(())
+        })
+        .unwrap();
+        new_pattern(&mut s, json!({"after": if by_id { weave.as_str() } else { "Weave" }}));
+        assert_eq!(group(&mut s, "Textures"), Some(names(&["Bricks", "Weave", "Mine", "Paper Noise"])), "by id: {by_id}");
+    }
+}
+
+/// A deleted library pattern that the document still holds, and that its folder still lists, is no place.
+#[test]
+fn a_deleted_pattern_the_document_still_holds_is_no_place() {
+    let mut s = session();
+    let weave = crate::pattern_cmds::resolve(&s, "Weave").unwrap();
+    let id = weave.id.clone();
+    s.edit("Embed", |doc, _| {
+        crate::pattern_cmds::ensure_in_doc(doc, &weave);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("pattern.delete", json!({"pattern": id})).unwrap();
+    new_pattern(&mut s, json!({"after": id}));
+    assert_eq!(group(&mut s, "Textures"), Some(names(&["Bricks", "Paper Noise"])));
+    assert_eq!(group(&mut s, "Patterns"), Some(names(&["Mine"])));
+}
+
+/// A library pattern no group lists yet shows in the trailing group, and the new one follows it there.
+#[test]
+fn after_a_pattern_not_yet_in_a_group_follows_it_in_the_trailing_group() {
+    let mut s = session();
+    for (name, size) in [("Loose", 4), ("Other", 5)] {
+        s.execute("edit.definePattern", json!({"name": name, "rect": [0, 0, size, size]})).unwrap();
+    }
+    new_pattern(&mut s, json!({"after": "Loose"}));
+    assert_eq!(group(&mut s, "Patterns"), Some(names(&["Loose", "Mine", "Other"])));
 }
 
 /// The place is in the saved presets, so it is still there after a restart (the library's patterns are saved by the
