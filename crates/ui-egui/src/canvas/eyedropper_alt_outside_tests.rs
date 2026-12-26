@@ -1,7 +1,7 @@
 //! #28261: an Alt drag of the Eyedropper out of the image area puts the colour the window shows under the pointer into
-//! the background, as a plain drag does for the foreground (#11755). Alt over the pasteboard inside the image area and
-//! a painting tool's Alt eyedropper outside the image keep picking nothing there. The drags go through the canvas tool
-//! host, as the mouse does.
+//! the background, as a plain drag does for the foreground (#11755). Over the pasteboard inside the image area it takes
+//! the pasteboard's colour (#32951). A painting tool's Alt eyedropper outside the image area keeps picking nothing
+//! there. The drags go through the canvas tool host, as the mouse does.
 
 use egui::{Color32, Modifiers, Pos2, vec2};
 
@@ -75,7 +75,7 @@ fn an_alt_drag_outside_the_image_area_sets_the_background_live_and_at_the_releas
 }
 
 #[test]
-fn an_alt_drag_onto_the_pasteboard_keeps_the_last_colour_of_the_image() {
+fn an_alt_drag_onto_the_pasteboard_takes_its_colour_not_the_windows() {
     let mut app = app(Tool::Eyedropper);
     // Zoomed out, so the pasteboard surrounds the page inside the image area.
     testing::shown(&mut app);
@@ -86,7 +86,7 @@ fn an_alt_drag_onto_the_pasteboard_keeps_the_last_colour_of_the_image() {
     window_shows(&mut app, PANEL);
     testing::move_to(&mut app, [-40.0, 150.0], ALT);
     testing::release(&mut app, [-40.0, 150.0], ALT);
-    assert_eq!((foreground(&app), background(&app)), (BLUE, RED));
+    assert_eq!((foreground(&app), background(&app)), (BLUE, app.ui.theme.tokens().canvas));
 }
 
 #[test]

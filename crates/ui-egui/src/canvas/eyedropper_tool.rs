@@ -383,16 +383,16 @@ impl<'a> PcEyedropper<'a> {
         self.samplers.as_ref().is_some_and(|s| s.hit(cx, pos).is_some())
     }
 
-    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself (#11755): inside the image area
-    /// the pasteboard's colour as drawn under the pointer, a dot of its pattern, the page's shadow or its border line
-    /// included (#27102; armed here for the sample function), outside it (the scroll bars, the rulers, another panel)
-    /// the window as drawn, which the caller samples: returns whether it may. With Alt the window's colour goes to the
-    /// background (#28261). Alt over the pasteboard and the painting tools' Alt stand-in outside the image are not
-    /// measured, so they keep picking nothing there.
+    /// Where a sample at `pointer` off the image reads (#11755): inside the image area the pasteboard's colour as drawn
+    /// under the pointer, a dot of its pattern, the page's shadow or its border line included (#27102; armed here for
+    /// the sample function), also for the painting tools' Alt stand-in (#32951); outside it (the scroll bars, the
+    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may, for the
+    /// Eyedropper tool itself only. With Alt the Eyedropper's colour goes to the background (#28261, #32951). A shape
+    /// tool's stand-in off the image and a painting tool's outside the image area are not measured, so they keep
+    /// picking nothing there.
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        let pasteboard = !self.stand_in && inside && !pointer.mods.alt;
-        self.on_pasteboard.set(cx.space().filter(|_| pasteboard).map(|space| (space, pointer.pos)));
+        self.on_pasteboard.set(cx.space().filter(|_| inside && !self.shape_fill).map(|space| (space, pointer.pos)));
         !self.stand_in && !inside
     }
 
