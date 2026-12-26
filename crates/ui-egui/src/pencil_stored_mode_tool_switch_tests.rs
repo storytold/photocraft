@@ -209,3 +209,106 @@ fn closing_an_indexed_document_while_the_pencil_letter_is_held_keeps_the_mode() 
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(back_on_the_pencil(&mut app), Some(Item::Behind));
 }
+
+/// A letter held over the Pencil on a refusing target whose tool then becomes lasting another way settles the mode: the
+/// toolbar, a menu or automation picking a tool, the pen's eraser end coming in and out, or a type edit. Picking the
+/// Pencil again keeps the stored mode.
+#[test]
+fn a_held_letters_tool_made_lasting_another_way_commits_normal() {
+    // The pen's eraser end stands in for the Pencil: picking Hand explicitly gives up the Pencil, not the Eraser.
+    let mut app = app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    turn_to_eraser_end(&mut app);
+    press_letter(&mut app, HostKey::V);
+    crate::tool_memory::select(&mut app, Tool::Hand);
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)), "explicit pick over the eraser end");
+
+    // A tool set outside the toolbar while the letter is down.
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::V);
+    app.ui.tool = Tool::Hand;
+    deliver(&mut app);
+    assert!(app.ui.spring.is_none());
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)), "tool set outside the toolbar");
+
+    // The pen flips to its eraser end while the letter is down and a tick runs before the tip comes back.
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::V);
+    app.stylus.feed.set(Some(crate::stylus::PenSample { eraser: true, ..Default::default() }));
+    testing::shown(&mut app);
+    assert_eq!((app.ui.tool, app.stylus.tool_before_eraser), (Tool::Eraser, Some(Tool::Move)));
+    deliver(&mut app);
+    assert!(app.ui.spring.is_none());
+    app.stylus.feed.set(Some(crate::stylus::PenSample { eraser: false, ..Default::default() }));
+    testing::shown(&mut app);
+    assert_eq!(app.ui.tool, Tool::Move, "the tip gives back the letter's tool");
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)), "eraser end flipped during the hold");
+
+    // The Pencil in hand again keeps the mode.
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::V);
+    app.ui.tool = Tool::Pencil;
+    deliver(&mut app);
+    assert!(app.ui.spring.is_none());
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Behind), "Pencil in hand again");
+
+    // A type edit begun with the held Type tool keeps the tool.
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::T);
+    assert_eq!(app.ui.tool, Tool::Type);
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: 0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "pencil".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    crate::spring_tools::tick(&mut app, &egui::Context::default());
+    assert!(app.ui.spring.is_none());
+    app.ui.text_edit = None;
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)), "type edit");
+}
+
+/// A Close waiting for a running save judges the tab and the tool it was made with.
+#[test]
+fn a_close_that_waited_keeps_the_tab_and_tool_of_its_request() {
+    use crate::discard_ui::CloseOrigin;
+    // (tab active at the request, tab active at the resume, tool at the resume, commits)
+    for (at_request, at_resume, tool_at_resume, commits) in
+        [(1, 1, Tool::Pencil, true), (1, 0, Tool::Pencil, true), (1, 1, Tool::Move, true), (0, 1, Tool::Pencil, false)]
+    {
+        let mut app = app(Item::Behind);
+        open(&mut app, "image.mode.indexedColor");
+        app.run("document.activate", json!({"document": at_request})).unwrap();
+        crate::tool_memory::select(&mut app, Tool::Pencil);
+        let origin = CloseOrigin::capture(&app);
+        // Meanwhile another tab or tool is chosen.
+        app.run("document.activate", json!({"document": at_resume})).unwrap();
+        crate::tool_memory::select(&mut app, tool_at_resume);
+        app.close_request_active = Some(origin);
+        app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
+        assert!(app.close_request_active.is_none());
+        assert_eq!(app.session.documents().len(), 1);
+        let wanted = if commits { Item::Blend(BlendMode::Normal) } else { Item::Behind };
+        assert_eq!(back_on_the_pencil(&mut app), Some(wanted), "active {at_request} at the request, {at_resume} at the resume, {tool_at_resume:?}");
+    }
+
+    // A Move at the request is not made a Pencil by selecting it while the save runs.
+    let mut app = app(Item::Behind);
+    crate::tool_memory::select(&mut app, Tool::Move);
+    open(&mut app, "image.mode.indexedColor");
+    let origin = CloseOrigin::capture(&app);
+    crate::tool_memory::select(&mut app, Tool::Pencil);
+    app.close_request_active = Some(origin);
+    app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
+    assert!(app.close_request_active.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(stored(&app, Tool::Pencil), Some(Item::Behind));
+}

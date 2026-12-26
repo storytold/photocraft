@@ -371,24 +371,22 @@ impl PhotocraftApp {
     /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
     /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
     /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
-    /// inactive document keeps the stored mode.
+    /// inactive document keeps the stored mode. A close that waited (for an answer or a running save) judges the active
+    /// document and the tool by what its request found, not by the tab or tool at the moment it resumes.
     fn normal_on_close(&mut self, id: &str) -> Option<(DocId, state::Tool)> {
         if !matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
             return None;
         }
         // Consume only this close's origin, so a nested action/close qualifies at its own execution.
-        let origin = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id))?;
-        let st = self.session.documents().iter().find(|st| st.doc.id == origin)?;
-        let tool = match (self.ui.tool, self.stylus.tool_before_eraser) {
-            (state::Tool::Eraser, Some(state::Tool::Pencil)) => state::Tool::Pencil,
-            (tool, _) => tool,
-        };
-        let commits = match tool {
+        let origin = self.close_request_active.take().unwrap_or_else(|| crate::discard_ui::CloseOrigin::capture(self));
+        let active = origin.active?;
+        let st = self.session.documents().iter().find(|st| st.doc.id == active)?;
+        let commits = match origin.tool {
             state::Tool::PaintBucket => st.doc.layers.len() == 1 && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st),
-            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !crate::spring_tools::holds(self, self.ui.tool),
+            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !origin.held,
             _ => false,
         };
-        commits.then_some((origin, tool))
+        commits.then_some((active, origin.tool))
     }
 
     /// Commits what [`Self::normal_on_close`] found, once the document really left the session.

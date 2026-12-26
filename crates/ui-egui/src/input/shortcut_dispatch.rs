@@ -1215,7 +1215,7 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let before = app.ui.tool;
-    let leaving = crate::tool_memory::selected(app);
+    let leaving = crate::tool_memory::given_up(app);
     let hidden = crate::tool_shortcuts::keys_off(app);
     let from_hidden = group.contains(&before) && hidden.contains(&before);
     let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));

@@ -899,10 +899,12 @@ fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
     let mut app = dirty_bucket_background(false, None);
     let origin = app.session.active().unwrap().doc.id;
     let ctx = app.ctx().clone();
-    app.close_request_active = Some(None);
-    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), Some(origin));
+    let request = CloseOrigin::capture(&app);
+    let enclosing = CloseOrigin { active: None, ..request };
+    app.close_request_active = Some(enclosing);
+    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), request);
     assert!(result.is_err());
-    assert_eq!(app.close_request_active, Some(None));
+    assert_eq!(app.close_request_active, Some(enclosing));
     assert_eq!(app.session.active().map(|state| state.doc.id), Some(origin));
     assert!(app.ui.tool_options.bucket_clear);
 }
@@ -938,7 +940,7 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
             assert!(asks_about(&h, prompted));
             assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(prompted), "the prompt activates B rather than its origin A");
-            assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
+            assert_eq!(h.state().discard.as_ref().unwrap().origin.active, Some(origin));
             // Removing active B selects its following tab C before the final Close All runs.
             answer(&mut h, "dontSave", false);
             assert!(!h.state().ui.status_error, "the resumed Close All is valid: {}", h.state().ui.status);

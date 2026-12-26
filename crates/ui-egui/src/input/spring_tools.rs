@@ -51,7 +51,8 @@ pub struct Spring {
     /// Every letter is up and the switch is temporary, but a drag is still in progress.
     pub released: bool,
     /// The first press gave up the Pencil on a target that refuses Behind and Clear: a tap commits Normal (#28572),
-    /// whatever the target is by the time the letter comes up.
+    /// whatever the target is by the time the letter comes up. So does any other end of the hold that keeps the new tool
+    /// (a type edit, a tool picked another way, the pen's eraser end) unless the Pencil is the tool in hand again.
     #[serde(default)]
     pub commits_pencil_normal: bool,
 }
@@ -93,7 +94,7 @@ pub fn command_released(app: &mut PhotocraftApp, command: &str, letter: char, at
 
 /// A tool letter switched the tool from `before` (the switch is already made). `plain` is false
 /// when ⇧ or ⌥ was held: those switches are permanent. `at` is the press's input time (`Fired::time`).
-/// `leaving` is the tool really given up (`tool_memory::selected` before the switch): not `before` while the pen's
+/// `leaving` is the tool really given up (`tool_memory::given_up` before the switch): not `before` while the pen's
 /// eraser end stands in for it.
 pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, leaving: Tool, plain: bool, at: f64) {
     let active = app.ui.spring.as_ref().is_some_and(|s| !s.released);
@@ -149,6 +150,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // does a tool picked another way while the letter is down.
     let prefs = &app.session.prefs().tools;
     if !prefs.spring_loaded_tool_shortcuts || app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+        // The Pencil is given up for good unless it is the tool in hand again: settle it as a tapped letter does. The
+        // pen's eraser end stands in for the tool it will give back, so that tool decides.
+        let in_hand = if app.ui.tool == Tool::Eraser { app.stylus.tool_before_eraser.unwrap_or(app.ui.tool) } else { app.ui.tool };
+        if s.commits_pencil_normal && in_hand != Tool::Pencil {
+            crate::brush_mode_menu::set_pencil_normal(app);
+        }
         crate::preset_panels::tool_presets::clear_other_tool_selection(app);
         return;
     }

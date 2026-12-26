@@ -42,7 +42,7 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     // The tool a held letter or the pen's eraser end stands in for is the one given up.
-    let leaving = selected(app);
+    let leaving = given_up(app);
     if leaving != tool {
         crate::brush_mode_menu::commit_pencil_mode(app, leaving);
     }
@@ -103,6 +103,15 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
         return s.previous;
     }
     tool
+}
+
+/// The tool a switch away gives up: [`selected`], except that a held letter pressed while the pen's eraser end was down
+/// returns to the Eraser only as long as that end is, so the tool the eraser end stands in for is the one given up.
+pub(crate) fn given_up(app: &PhotocraftApp) -> Tool {
+    match selected(app) {
+        Tool::Eraser if app.ui.tool != Tool::Eraser => app.stylus.tool_before_eraser.unwrap_or(Tool::Eraser),
+        tool => tool,
+    }
 }
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).
