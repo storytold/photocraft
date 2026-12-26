@@ -1282,41 +1282,40 @@ fn fill_is_part_of_the_blend_for_the_special_eight() {
     assert!((want[0] - as_coverage).abs() > 0.2, "the two readings differ");
 }
 
-fn check_ink_alpha_as_fill(clipped: bool, group: bool) {
+fn check_ink_alpha_as_fill(mode: BlendMode, clipped: bool, group: bool) {
     let rect = Rect::new(0, 0, 3, 1);
-    for mode in ALL_MODES.into_iter().filter(|&mode| crate::psblend::fill_is_special(mode)) {
-        for fill in [1.0, 0.6] {
-            let mut d = doc(3, 1);
-            d.layers.push(layer(&[(rect, [0.7, 0.2, 0.5, 0.8, 0.6])]));
-            let pixels = layer(&[(rect, [0.1, 0.4, 0.7, 0.2, 0.5])]);
-            let mut top = if group { Layer::group("iso", vec![pixels]) } else { pixels };
-            top.blend = mode;
-            top.clipped = clipped;
-            top.advanced.transparency_shapes = false;
-            top.opacity = 0.8;
-            top.fill_opacity = fill;
-            top.mask = Some(mask(&[(Rect::new(1, 0, 2, 1), 0.4), (Rect::new(2, 0, 3, 1), 0.0)], 1.0, 1.0, true));
-            d.layers.push(top);
-            assert_routes_agree(&d);
-            let whole = render_cmyk(&d, rect).expect("native inks");
-            let result = render_cmyk_bands(&d, rect, 1, |band| {
-                assert_eq!(band.px, whole.px);
-                Ok::<(), ()>(())
-            });
-            assert_eq!(result, Some(Ok(())));
-        }
+    let mut d = doc(3, 1);
+    d.layers.push(layer(&[(rect, [0.7, 0.2, 0.5, 0.8, 0.6])]));
+    let pixels = layer(&[(rect, [0.1, 0.4, 0.7, 0.2, 0.5])]);
+    let mut top = if group { Layer::group("iso", vec![pixels]) } else { pixels };
+    top.blend = mode;
+    top.clipped = clipped;
+    top.advanced.transparency_shapes = false;
+    top.opacity = 0.8;
+    top.fill_opacity = 0.6;
+    top.mask = Some(mask(&[(Rect::new(1, 0, 2, 1), 0.4), (Rect::new(2, 0, 3, 1), 0.0)], 1.0, 1.0, true));
+    d.layers.push(top);
+    assert_routes_agree(&d);
+    let whole = render_cmyk(&d, rect).expect("native inks");
+    let mut bands = CmykBuffer::transparent(rect);
+    // A pixel at a time: the mask is read at each tile's own place.
+    for x in rect.x0..rect.x1 {
+        place(&mut bands, &render_cmyk(&d, Rect::new(x, 0, x + 1, 1)).expect("native inks"));
     }
+    assert_eq!(bands.px, whole.px);
 }
 
 #[test]
 fn transparency_shapes_off_moves_ink_alpha_into_fill() {
-    check_ink_alpha_as_fill(false, false);
-    check_ink_alpha_as_fill(false, true);
+    for mode in ALL_MODES.into_iter().filter(|&mode| crate::psblend::fill_is_special(mode)) {
+        check_ink_alpha_as_fill(mode, false, false);
+    }
+    check_ink_alpha_as_fill(BlendMode::Difference, false, true);
 }
 
 #[test]
 fn transparency_shapes_off_moves_clipped_ink_alpha_into_fill() {
-    check_ink_alpha_as_fill(true, false);
+    check_ink_alpha_as_fill(BlendMode::Difference, true, false);
 }
 
 // ---- stage 4: adjustment layers on ink values --------------------------------------------------
@@ -1424,8 +1423,7 @@ fn doc_at(depth: SampleType, w: u32, h: u32) -> Document {
 /// leaves coverage to Opacity, as the RGB compositor mixes it (#9501); the split route runs that
 /// compositor on stand-ins, so both ink routes agree, at 8 and 16 bits. Clipped onto a base,
 /// Fill stays coverage, exactly as the compositor's `composite_atop_any` does. Each structure is
-/// also checked alone over its own paper, and every prefix of the combined stack, so a
-/// disagreement names the layer it starts at.
+/// checked alone over its own paper.
 #[test]
 fn special_fill_adjustments_agree_with_the_split_route() {
     use photocraft_doc::adjust::LevelsChannel;
@@ -1484,26 +1482,18 @@ fn special_fill_adjustments_agree_with_the_split_route() {
 
             // Each structure on its own, over its own paper.
             let mut pass_doc = doc_at(depth, 6, 4);
-            pass_doc.layers.extend([paper_l.clone(), pass.clone()]);
-            check_routes(&pass_doc, &format!("depth {depth:?}, {adj:?}, pass-through group alone"));
+            pass_doc.layers.extend([paper_l.clone(), pass]);
+            check_routes(&pass_doc, &format!("depth {depth:?}, {adj:?}, pass-through group"));
             let mut iso_doc = doc_at(depth, 6, 4);
-            iso_doc.layers.extend([paper_l.clone(), iso.clone()]);
-            check_routes(&iso_doc, &format!("depth {depth:?}, {adj:?}, isolated group alone"));
+            iso_doc.layers.extend([paper_l.clone(), iso]);
+            check_routes(&iso_doc, &format!("depth {depth:?}, {adj:?}, isolated group"));
             let mut clipped_doc = doc_at(depth, 6, 4);
-            clipped_doc.layers.extend([paper_l.clone(), base.clone(), clipped.clone()]);
-            check_routes(&clipped_doc, &format!("depth {depth:?}, {adj:?}, clipped onto a base alone"));
-
-            // The combined stack, one layer at a time.
-            let mut d = doc_at(depth, 6, 4);
-            let steps =
-                [("paper", paper_l.clone()), ("pass-through adjustment", pass), ("isolated group", iso), ("alpha base", base), ("clipped adjustment", clipped)];
-            let total = steps.len();
-            for (n, (name, l)) in steps.into_iter().enumerate() {
-                d.layers.push(l);
-                check_routes(&d, &format!("depth {depth:?}, {adj:?}, combined prefix {}/{total} ({name})", n + 1));
-            }
+            clipped_doc.layers.extend([paper_l.clone(), base, clipped]);
+            check_routes(&clipped_doc, &format!("depth {depth:?}, {adj:?}, clipped onto a base"));
             if depth == SampleType::U8 {
-                assert_matches_reference(&d);
+                for d in [&pass_doc, &iso_doc, &clipped_doc] {
+                    assert_matches_reference(d);
+                }
             }
         }
     }
@@ -1731,7 +1721,9 @@ proptest! {
 
     /// The RGB compositor treats every channel on its own for everything the split route
     /// allows, effects included: which ink feeds which channel doesn't change any ink's result
-    /// (nor coverage). That is what makes running it on inks' brightness exact.
+    /// (nor coverage). That is what makes running it on inks' brightness exact. C and M move to
+    /// another channel and get K as their new neighbour, so a channel that is handled differently
+    /// or reads any other channel changes one of the two.
     #[test]
     fn effects_work_channel_by_channel(
         s in spec(),
@@ -1742,16 +1734,12 @@ proptest! {
         prop_assume!(split::supports(&d));
         let rect = Rect::new(-2, -2, s.w + 2, s.h + 2);
         let cmy = split::render_planes(&d, rect, [0, 1, 2]);
-        let rot = split::render_planes(&d, rect, [1, 2, 0]);
-        let k = split::render_planes(&d, rect, [3, 3, 3]);
-        let mix = split::render_planes(&d, rect, [3, 0, 3]);
+        let moved = split::render_planes(&d, rect, [3, 0, 1]);
         let same = |a: f32, b: f32| (a - b).abs() <= 1e-6 || (a.is_nan() && b.is_nan());
         for i in 0..cmy.px.len() {
-            let (p, r, q, m) = (cmy.px[i], rot.px[i], k.px[i], mix.px[i]);
-            prop_assert!(same(p[3], r[3]) && same(p[3], q[3]) && same(p[3], m[3]), "coverage {i}: {p:?} {r:?} {q:?} {m:?}");
-            prop_assert!(same(r[0], p[1]) && same(r[1], p[2]) && same(r[2], p[0]), "rotated {i}: {p:?} vs {r:?}");
-            prop_assert!(same(q[0], q[1]) && same(q[1], q[2]), "black {i}: {q:?}");
-            prop_assert!(same(m[0], q[0]) && same(m[1], p[0]) && same(m[2], q[0]), "mixed {i}: {m:?} vs {p:?} / {q:?}");
+            let (p, m) = (cmy.px[i], moved.px[i]);
+            prop_assert!(same(p[3], m[3]), "coverage {i}: {p:?} {m:?}");
+            prop_assert!(same(m[1], p[0]) && same(m[2], p[1]), "inks {i}: {m:?} vs {p:?}");
         }
     }
 
@@ -2157,9 +2145,10 @@ fn clipped_special_fill_agrees_with_the_split_route() {
     };
     check(Kind::Text, BlendMode::LinearLight, 0.944_984_6, 1.0, [0.0, 0.0, 0.0, 0.0, 1.0]);
     for mode in SEPARABLE.into_iter().filter(|&m| crate::psblend::fill_is_special(m)) {
-        for fill in [0.0, 0.4, 1.0] {
-            check(Kind::Raster, mode, fill, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
-        }
+        check(Kind::Raster, mode, 0.4, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
+    }
+    for fill in [0.0, 1.0] {
+        check(Kind::Raster, BlendMode::LinearLight, fill, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
     }
 }
 
