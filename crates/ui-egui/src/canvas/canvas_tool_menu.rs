@@ -1182,7 +1182,7 @@ fn path_mode_without_path(tool: Tool) -> bool {
 
 /// The subpaths Fill Subpath… and Stroke Subpath… act on in the Ellipse's and Line's Path mode menu:
 /// the shape a shape tool just added to a Work Path that already held another (#33967). `None` once
-/// the path changed otherwise, or with one shape: the rows then act on the whole path.
+/// the path changed otherwise, by Undo too, or with one shape: the rows then act on the whole path.
 fn drawn_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
     if !path_mode_without_path(menu.tool)
         || app.ui.tool_options.shape_mode != craft::draw::ui::VectorMode::Path
@@ -1193,13 +1193,8 @@ fn drawn_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usiz
     }
     let st = app.session.active()?;
     let path = st.doc.work_path.as_ref()?;
-    let (doc, drawn) = app.ui.drawn_work_path.as_ref()?;
-    if *doc != st.doc.id || *drawn != crate::path_components::selection_signature(path) {
-        return None;
-    }
-    let mut components = path.components();
-    let last = components.pop()?;
-    (!components.is_empty()).then(|| last.collect())
+    let (drawn, first) = app.ui.drawn_work_paths.get(&st.doc.id)?;
+    (*first > 0 && drawn == path).then(|| (*first..path.subpaths.len()).collect())
 }
 
 /// The Polygon's Path mode menu (#13323), measured over a Work Path of two polygons: the fill and
@@ -1212,10 +1207,10 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown, for [`path_mode_without_path`]'s also
-/// with no path at all. Pixels mode, Path mode elsewhere and
+/// with no path active, but not while a Pen path is being drawn. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
-/// [`rectangle_keeps_right_click`] says so, and the Ellipse's on a pixel layer with a path active or
-/// being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
+/// [`rectangle_keeps_right_click`] says so, and in Shape mode the Ellipse's on a pixel layer with a
+/// path active or being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
@@ -1226,9 +1221,10 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64
         VectorMode::Shape => (pixel && !ellipse_path) || matches!(layer.content, LayerContent::Shape(_)),
         VectorMode::Path => {
             pixel
+                && !(path_mode_without_path(tool) && pen_pending(app))
                 && match crate::vector_ui::active_path_name(app).as_deref() {
                     Some(name) => name == "work" && shape_menu_in_path_mode(tool),
-                    None => path_mode_without_path(tool) && !pen_pending(app),
+                    None => path_mode_without_path(tool),
                 }
         }
         _ => false,
@@ -1406,7 +1402,7 @@ pub(crate) fn subpaths_selected_on(app: &PhotocraftApp, name: &str, saved: bool)
 
 /// The components Path Selection has selected on the path the menu was opened for, as the subpath ranges of each;
 /// `None` for another tool, with nothing selected, or with the selection on another path (the menu's rows then act on
-/// the whole path).
+/// the whole path, or on the shape drawn last: [`drawn_subpaths`]).
 fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<std::ops::Range<usize>>> {
     if menu.tool != Tool::PathSelection || pen_pending(app) {
         return None;
@@ -1431,7 +1427,8 @@ fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Optio
 
 /// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected
 /// components. With Direct Selection, the selected anchors' subpath; Make Selection… takes the shape (component) that
-/// holds it, so a joined inner subpath that cuts a hole stays with its outer one.
+/// holds it, so a joined inner subpath that cuts a hole stays with its outer one. With the Ellipse or the Line in Path
+/// mode, fill and stroke take the shape drawn last ([`drawn_subpaths`]).
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
         if command != "path.toSelection" {
@@ -3149,8 +3146,8 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if command == "path.clippingPath.set" && !targets_saved_path(menu) {
         return Err(NO_PATH.to_string());
     }
-    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267). Make
-    // Selection… takes a path that is selected whole as the path itself, inversion included.
+    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267), the
+    // first two also on the shape the Ellipse or the Line drew last (#33967). Make Selection… takes a path that is selected whole as the path itself, inversion included.
     if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu, command)
