@@ -439,7 +439,7 @@ fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
     let path = dir.path().join("older.pcraft");
     std::fs::write(&path, photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap();
     let mut s = Session::new();
-    s.execute("file.open", json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("file.openAs", json!({"path": path.to_str().unwrap()})).unwrap();
     for opened in ["opened", "reverted"] {
         let t = text_layer(&s, id);
         assert!(t.paragraphs[0].style.every_line_composer, "{opened}: the kept data's composer was not taken");
