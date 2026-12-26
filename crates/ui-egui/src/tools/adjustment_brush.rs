@@ -50,8 +50,12 @@ fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
-/// pick in the dropdown sticks.
+/// pick in the dropdown sticks. Without an active layer "Choose an object" ends: its greyed buttons
+/// could not turn it off, and a stroke then paints a new layer (#28456).
 pub fn follow_active_layer(app: &mut PhotocraftApp) {
+    if !can_choose_object(app) {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
     let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
     if app.ui.tool_options.adjustment_brush_followed == active {
         return;
@@ -119,14 +123,21 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
 /// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
 /// Brush with its button on.
 pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
-    tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
+    tool == Tool::AdjustmentBrush && choose_on(app)
 }
 
-/// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
-/// press paints nothing, so it costs no history state and the button stays on. False for another
-/// tool, another key or the button off, which leave the press to today's stroke.
+/// Whether "Choose an object" is on and usable. Without an active layer a stroke paints a new layer
+/// (#28456), so the mode counts as off for the cursor, the object finder and a drag's rectangle even
+/// while no bar is drawn to end it ([`follow_active_layer`]).
+pub fn choose_on(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.adjustment_brush_choose_object && can_choose_object(app)
+}
+
+/// The ⌥-click (#20043, #31615): the pick goes to the foreground colour and the press paints
+/// nothing, so it costs no history state and "Choose an object" stays as it is. False for another
+/// tool or another key, which leave the press to the stroke.
 pub fn alt_click(app: &mut PhotocraftApp, mods: craft::keymap::Mods, at: [f64; 2]) -> bool {
-    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app, mods) {
+    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app.ui.tool, mods) {
         return false;
     }
     // Off the image or over transparency the Eyedropper leaves both swatches alone and says nothing.
@@ -342,12 +353,20 @@ pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) ->
     true
 }
 
+/// Whether "Choose an object" and "Apply to object" can be used: the document has an active layer
+/// (#28456). A stroke needs none.
+fn can_choose_object(app: &PhotocraftApp) -> bool {
+    app.session.active().is_none_or(|st| st.active_layer.is_some())
+}
+
 fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     follow_active_layer(app);
     let selected = kind(app);
     kind_select(ui, app, tl!("Adjustment"), selected);
     // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
+    let can_choose = can_choose_object(app);
     ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .tooltip(tl!("Choose an object and have the adjustment applied to it").to_owned())
         .show(ui);
@@ -400,7 +419,9 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
     // tints the object the finder shows on the composite, and the click applies the adjustment to
     // it. It is a one-shot: applying an object turns it off again.
     let choose = tl!("Choose an object and have the adjustment applied to it");
+    let can_choose = can_choose_object(app);
     ToggleButton::new(choose.to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .icon_only()
         .tooltip(choose.to_owned())
@@ -463,6 +484,10 @@ fn out_unchanged(before: &photocraft_engine::BrushSettings, after: &photocraft_e
 #[cfg(test)]
 #[path = "../adjustment_brush_task_bar_tests.rs"]
 mod adjustment_brush_task_bar_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_choose_object_enabled_tests.rs"]
+mod adjustment_brush_choose_object_enabled_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_choose_object_tests.rs"]

@@ -23,8 +23,8 @@ fn click_field(h: &mut H, name: &str, times: usize) {
 
 #[test]
 fn a_single_click_places_a_caret() {
+    let mut h = opacity_fill_harness();
     for name in ["Opacity", "Fill"] {
-        let mut h = opacity_fill_harness();
         click_field(&mut h, name, 1);
         let selected = selected_text(&h, name).expect("the focused field reports its caret");
         assert_eq!(selected, "", "a single click in {name} selects nothing");
@@ -33,8 +33,8 @@ fn a_single_click_places_a_caret() {
 
 #[test]
 fn a_double_click_selects_the_whole_value() {
+    let mut h = opacity_fill_harness();
     for name in ["Opacity", "Fill"] {
-        let mut h = opacity_fill_harness();
         click_field(&mut h, name, 2);
         let selected = selected_text(&h, name).expect("the focused field reports its selection");
         assert!(selected.starts_with("70"), "a double-click in {name} selects the value: {selected:?}");
