@@ -1816,7 +1816,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             id: "type.rasterize",
             label: "Rasterize Type",
-            menu: &["Layer", "Rasterize"],
+            menu: &[], // Layer › Rasterize has its own Type entry, `layer.rasterize.type` (#30594)
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_doc,
