@@ -92,6 +92,11 @@ pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result:
         _ => None,
     }
 }
+/// A Merge Channels call that names its `documents` is judged by them, in the command (#32099): the
+/// active document need not be one of them, as before. Without them the precondition is [`can_merge`].
+pub(crate) fn merge_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "channel.merge" && params.get("documents").is_some()).then(|| has_doc(s))
+}
 /// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
 /// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
 /// call's `channel` is read as the command reads it: one that names no channel of the document keeps its own error.

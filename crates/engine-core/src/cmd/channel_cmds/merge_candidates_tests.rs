@@ -92,3 +92,15 @@ fn explicit_documents_refuse_layered_and_other_depth_documents() {
         assert_eq!(s.documents().len(), 3, "{odd}: nothing closed");
     }
 }
+
+/// Explicit `documents` are judged by themselves, as before: the active document need not be one.
+#[test]
+fn explicit_documents_merge_whatever_the_active_document() {
+    let mut s = crate::session();
+    for name in ["a", "b", "c"] {
+        open(&mut s, name, json!({}));
+    }
+    open(&mut s, "rgb", json!({"mode": "rgb"}));
+    s.execute("channel.merge", json!({"mode": "rgb", "documents": [0, 1, 2]})).unwrap();
+    assert_eq!(s.documents().len(), 2, "the three sources closed; the RGB document stays");
+}
