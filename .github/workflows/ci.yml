@@ -152,10 +152,11 @@ jobs:
   gate:
     # `platforms` is skipped on the nightly run, which tests everything. When it fails, its outputs
     # are empty (`linux_skip` included), so the gate still runs and tests everything.
-    needs: platforms
+    # On main it waits for the run's one `turn`, like the web and without-heif jobs.
+    needs: [turn, platforms]
     # Drafts skip the whole gate until the PR is ready (`ready_for_review` re-runs it) or a
     # maintainer asks for `full-ci` on the draft.
-    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -186,6 +187,9 @@ jobs:
         PHOTOCRAFT_CORPUS_TESTS=1
         RAYON_NUM_THREADS=4
       timeout-minutes: 100
+      # The `turn` job already waited. A second turn here has a queue of its own, so a run could win
+      # one and lose the other, and no main run finished with every job green.
+      main-ci-interval-minutes: 0
       # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
       # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
       add-swap: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
@@ -295,9 +299,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-clear-rolling-cache.py
 
-  # The gate's main CI turn for this workflow's own cluster jobs (test-without-heif, web): on a
-  # push to main they wait for the turn and skip when a newer commit supersedes the run. Other
-  # events skip the turn, so those jobs run as before.
+  # The run's one main CI turn, for the gate and this workflow's own cluster jobs (test-without-heif,
+  # web): on a push to main they wait for it and skip when a newer commit supersedes the run. Other
+  # events skip the turn, so those jobs run at once.
   turn:
     uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
 

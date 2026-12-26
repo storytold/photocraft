@@ -41,7 +41,7 @@ fn app_with_guide(style: GuideLineStyle) -> Box<PhotocraftApp> {
 }
 
 /// Every shape of one canvas pass at one pixel per point.
-fn draw(app: &mut PhotocraftApp) -> Vec<Shape> {
+pub(super) fn draw(app: &mut PhotocraftApp) -> Vec<Shape> {
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
@@ -82,7 +82,7 @@ fn dash_pixels(shapes: &[Shape]) -> BTreeMap<i32, Color32> {
 }
 
 /// Whether any shape paints in `color`.
-fn paints(shapes: &[Shape], color: Color32) -> bool {
+pub(super) fn paints(shapes: &[Shape], color: Color32) -> bool {
     shapes.iter().any(|shape| match shape {
         Shape::LineSegment { stroke, .. } => stroke.color == color,
         Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(color) || path.fill == color,
