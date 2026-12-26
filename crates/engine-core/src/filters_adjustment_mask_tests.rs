@@ -12,9 +12,12 @@ fn adjustment_mask() -> Session {
     s.execute("file.new", json!({"width": 32, "height": 16, "background": "white"})).unwrap();
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     s.execute("channel.target.layerMask", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
-    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("Half black", |doc, layer| {
+        let (surface, _) = crate::channel_cmds::target_surface(doc, *layer, &json!({"target": "mask"}))?;
+        surface.write_region(photocraft_geom::Rect::from_xywh(0, 0, 16, 16), &[0.0; 16 * 16]);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
