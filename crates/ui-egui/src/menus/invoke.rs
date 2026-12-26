@@ -1351,7 +1351,8 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             for (key, value) in params.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
                 target[key] = value.clone();
             }
-            Some(app.run(id, target))
+            // It changes no character setting, so a font or size chosen at a bare caret and not yet typed stays.
+            Some(crate::type_tool::run_keeping_caret_style(app, id, target))
         }
         "type.editText" => Some((|| {
             crate::type_tool::edit_active(app, ctx)?;

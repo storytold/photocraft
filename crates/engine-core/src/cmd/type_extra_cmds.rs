@@ -1975,6 +1975,14 @@ fn reset_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
 }
 
+/// The precondition of Reset Paragraph for a call that lists its `"layers"`: judged on those layers, which are the
+/// ones the command writes, not on the selection. A call naming one `"layer"` is judged with that layer active
+/// (`explicit_layer_enabled`). `None` for other commands and calls.
+pub(crate) fn reset_paragraph_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "type.resetParagraph" && p.get("layers").is_some_and(|l| !l.is_null()) && p.get("layer").is_none())
+        .then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()))
+}
+
 // ---------- registry ----------
 
 /// Registers extra type commands including path attachment, detachment, rasterization, and path placement.

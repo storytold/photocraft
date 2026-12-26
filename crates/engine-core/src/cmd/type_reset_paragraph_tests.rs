@@ -63,3 +63,21 @@ fn resets_the_carets_paragraph_or_every_paragraph_of_the_selected_layers_in_one_
     assert_eq!(done.past_len(), history + 1, "one state for both layers");
     assert_eq!(done.entries().last().map(|e| e.as_str()), Some("Clear Paragraph Overrides"));
 }
+
+#[test]
+fn a_listed_type_layer_is_reset_while_a_pixel_layer_is_selected() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 160, "background": "white"})).unwrap();
+    let a = styled(&mut s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert_ne!(s.active().unwrap().selected_layers(), [a]);
+    // Without `layers` the pixel layer is the selection, so there is nothing to reset.
+    assert!(s.precheck(CMD, &json!({})).is_err());
+    s.precheck(CMD, &json!({"layers": [a.0]})).unwrap();
+    s.execute(CMD, json!({"layers": [a.0]})).unwrap();
+    let reset = ParagraphStyle { auto_leading: 1.5, style_sheet: Some(3), ..Default::default() };
+    assert_eq!(styles(&s, a).1, vec![reset; 3]);
+    // A list holding no type layer is still refused.
+    let pixel = s.active().unwrap().active_layer.unwrap();
+    assert!(s.precheck(CMD, &json!({"layers": [pixel.0]})).is_err());
+}
