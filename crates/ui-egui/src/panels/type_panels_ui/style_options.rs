@@ -317,12 +317,7 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
             }
             Some(Edit::Set(if *on {
                 let resolved = resolved(style, paragraph, *attribute);
-                let mut attrs = json!({ key: resolved[key] });
-                // A shown number is `kerning: Off` and its `kern`.
-                if *attribute == StyleAttribute::Kerning {
-                    attrs["kern"] = resolved["kern"].clone();
-                }
-                json!({ "attrs": attrs })
+                json!({ "attrs": { key: resolved[key] } })
             } else {
                 let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
