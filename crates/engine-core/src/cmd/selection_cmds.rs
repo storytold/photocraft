@@ -696,13 +696,18 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "feather" => (0.1, 1000.0),
         _ => (1.0, 500.0),
     };
-    let r = f(p, "radius", 1.0);
     // Below the dialog's minimum (a negative or zero radius, #993) or above its maximum is
     // refused: a clamp to 0 left the selection alone (Expand, Contract) or cleared it (Border)
-    // while reporting success.
-    if !(min..=max).contains(&r) {
-        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: format!("radius must be a number in {min}..{max}") });
-    }
+    // while reporting success. A non-number radius is refused too, rather than silently
+    // falling back to the default of 1; absent (or null) keeps that default.
+    let r = match p.get("radius") {
+        None | Some(Value::Null) => 1.0,
+        Some(v) => v
+            .as_f64()
+            .map(|v| v as f32)
+            .filter(|r| (min..=max).contains(r))
+            .ok_or_else(|| EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: format!("radius must be a number in {min}..{max}") })?,
+    };
     // Photoshop's "Apply effect at canvas bounds": when on, the canvas edge is a selection edge
     // (Select All then Contract shrinks from the edges); when off, the selection is taken to
     // continue past the canvas. Border has no such option: its band always follows the canvas edge,
