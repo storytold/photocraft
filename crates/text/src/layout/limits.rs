@@ -172,6 +172,17 @@ impl Para<'_> {
         least_widths(&self.gives(line)).last().map_or(0.0, |(least, _)| least)
     }
 
+    /// The room (px, horizontal scale included) `line` needs at the minimum spacing up to and with each of its characters.
+    pub(super) fn least_ends(&self, line: &parley::Line<'_, RunBrush>) -> Vec<f32> {
+        let mut end = 0.0f32;
+        least_widths(&self.gives(line))
+            .map(|(_, least)| {
+                end = end.max(least);
+                end
+            })
+            .collect()
+    }
+
     /// Breaks `layout`, broken only at its forced line breaks, into lines `max` wide (each line in `tight` that much
     /// narrower), each with the words that fit at the minimum spacing.
     pub(super) fn break_squeezed(&self, layout: &mut Layout<RunBrush>, max: f32, tight: &[(usize, f32)]) {

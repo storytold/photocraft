@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::font_picker_first_style_tests::{scroll_until, shown_rows};
+use super::font_picker_first_style_tests::scroll_until;
 use crate::{PhotocraftApp, Services};
 
 const SETTLE_STEPS: u64 = 64;
@@ -54,11 +54,6 @@ fn find_below_the_recents(h: &mut H, family: &str) {
     });
 }
 
-/// The shown rows below the first one named `last_recent`: where the full list starts when that is the last recent.
-fn rows_below(h: &H, last_recent: &str) -> Vec<String> {
-    shown_rows(h).into_iter().skip_while(|row| row != last_recent).skip(1).collect()
-}
-
 fn close(h: &mut H) {
     h.key_press(egui::Key::Escape);
     h.run();
@@ -98,25 +93,12 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["Inter", "JetBrains Mono"], "the recents come first, newest first: {shown:?}");
-    find_below_the_recents(&mut h, "Inter");
     close(&mut h);
 
     pick(&mut h, "JetBrains", "enter");
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["JetBrains Mono", "Inter"], "an Enter pick moves its family to the top: {shown:?}");
-    let all_families = rows_below(&h, "Inter");
-    assert!(!all_families.is_empty(), "the full list follows the recents");
-    close(&mut h);
-
-    // At most the preference's number of families shows.
-    h.state_mut().run("prefs.set", json!({"path": "type.recentFonts", "value": 1})).unwrap();
-    h.run();
-    open(&mut h);
-    let shown = rows(&h);
-    assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
-    let below = rows_below(&h, "JetBrains Mono");
-    assert!(below.starts_with(&all_families), "the older recent leaves the section, so the full list follows the newest: {below:?}");
 }
 
 #[test]

@@ -9,7 +9,7 @@ use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, P
 use photocraft_doc::text::{CharStyle, DesiredSpacing, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
-use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
+use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
 use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
@@ -442,11 +442,10 @@ impl<'a> Para<'a> {
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        // Box and area text hyphenate; point text has no width to break at, and vertical type
-        // isn't hyphenated.
-        let hyphens = if ps.hyphenate && env.wraps && !env.vertical {
+        // Box and area text hyphenate; point text has no width to break at.
+        let hyphens = if ps.hyphenate && env.wraps {
             let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
-            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, language), ends: Vec::new() }
+            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, &ps, language), ends: Vec::new() }
         } else {
             Hyphens::default()
         };
@@ -503,6 +502,8 @@ impl<'a> Para<'a> {
         para
     }
 
+    /// The upright roman characters of vertical type, which are set one per em: the range in the
+    /// paragraph text, tracking (px), em (px) and run of each.
     fn roman_ranges(&self) -> Vec<(Range<usize>, f32, f32, usize)> {
         let env = self.env;
         let mut roman = Vec::new();
@@ -528,8 +529,10 @@ impl<'a> Para<'a> {
                 let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
-                    if upright_roman(ch) && !ch.is_whitespace() {
-                        roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px + self.added_spacing(ri).0, px, ri));
+                    let at = base + i..base + i + ch.len_utf8();
+                    // An inserted soft hyphen is no character of its own: it takes no em.
+                    if upright_roman(ch) && !ch.is_whitespace() && !self.is_soft_hyphen(&at) {
+                        roman.push((at, st.tracking / 1000.0 * px + self.added_spacing(ri).0, px, ri));
                     }
                 }
             }
@@ -557,6 +560,8 @@ impl<'a> Para<'a> {
         let ParaText { ptext, synthetic_small_caps, tabs, remap } =
             paragraph_text(self.env, &lead, &(self.start..self.content_end), self.content_end, &hyphens.points);
         (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
+        // They are offsets in the paragraph text, which the soft hyphens move.
+        self.roman = self.roman_ranges();
         // Each shaping of the paragraph gets the area passes of a first break: hyphenation can't
         // hide text that lays out without it.
         self.area_budget.set(MAX_AREA_PASSES);
@@ -607,8 +612,7 @@ impl<'a> Para<'a> {
         // text and the hyphen are no wider than the line may be.
         let fits = self.hyphens.end_width(point).is_some() || {
             let m = line.metrics();
-            let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
-            let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
+            let room = self.line_room(line, slot);
             let hyphen = width.unwrap_or(0.0);
             let (text, hyphen) = if squeezes {
                 (self.least_width(line) / self.break_scale, hyphen * (1.0 + self.least.glyph))
@@ -620,17 +624,110 @@ impl<'a> Para<'a> {
         Some(LineEnd { at: point, width, fits })
     }
 
-    /// The first line of `layout` that ends at a hyphenation point with no room for its hyphen:
-    /// its index and the point with its hyphen's advance. A line already in `tight` with that
-    /// much taken off its width is as narrow as it gets.
-    fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
+    /// The width `line` (area type: in `slot`) may be, shaped px.
+    fn line_room(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> f32 {
+        let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
+        slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale)
+    }
+
+    /// The first line of `layout` that ends at a hyphenation point it may not end at, because its
+    /// hyphen has no room or because of the paragraph's limits, and how much narrower to break it.
+    /// A line already in `tight` with that much taken off is as narrow as it gets, and one in
+    /// `refused` has been moved for the limits before. `no_room` is whether to look for the first
+    /// kind.
+    fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)], refused: &[usize], no_room: bool) -> Option<TightLine> {
         let squeezes = self.squeezes(layout);
-        layout.lines().enumerate().find_map(|(li, line)| {
-            let end = self.hyphen_end(&line, slots.get(li), squeezes).filter(|e| !e.fits)?;
+        let mut in_row = 0u32;
+        for (li, line) in layout.lines().enumerate() {
+            let slot = slots.get(li);
+            let Some(end) = self.hyphen_end(&line, slot, squeezes) else {
+                in_row = 0;
+                continue;
+            };
+            if refused.len() < MAX_REFUSED_LINES
+                && !refused.contains(&li)
+                && let Some(before) = self.before_word(&line, end.at, squeezes)
+                && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot) - before.text))
+            {
+                // Wide enough for the text before the word, and no more.
+                let narrower = self.line_room(&line, slot) - before.with_spaces - HYPHEN_ROOM_SLACK;
+                return Some(TightLine { line: li, narrower, no_room: None });
+            }
             // A squeezed line needs less room for its hyphen.
-            let width = end.width? * if squeezes { 1.0 + self.least.glyph } else { 1.0 };
-            (tight_room(tight, li) < width).then_some((li, (end.at, width)))
-        })
+            let width = end.width.map(|w| w * if squeezes { 1.0 + self.least.glyph } else { 1.0 });
+            if let Some(width) = width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
+                return Some(TightLine { line: li, narrower: width, no_room: Some(end.at) });
+            }
+            in_row = in_row.saturating_add(1);
+        }
+        None
+    }
+
+    /// Whether a line after `in_row` hyphenated ones may not end in a hyphen.
+    fn over_limit(&self, in_row: u32) -> bool {
+        self.ps.hyphenate_limit > 0 && in_row >= self.ps.hyphenate_limit
+    }
+
+    /// Whether `space` (shaped px), left on a line whose last word isn't hyphenated, is too little
+    /// for the word to hyphenate. The reference compares it in document pixels, whatever the
+    /// resolution, and not in justified text.
+    fn inside_zone(&self, space: f32) -> bool {
+        !self.ps.align.is_justified() && space * self.break_scale <= self.ps.hyphenation_zone
+    }
+
+    /// The text of `line` before the word it hyphenates at layer offset `at`: up to the last place
+    /// the line could break without hyphenating. `None` when there is none, so the word fills the line.
+    /// `squeezes`: measured at the minimum spacing, as such lines are broken.
+    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize, squeezes: bool) -> Option<BeforeWord> {
+        // In text order; a line's runs are in visual order.
+        let mut clusters: Vec<(Range<usize>, f32, bool)> =
+            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp())).collect::<Vec<_>>()).collect();
+        clusters.sort_by_key(|c| c.0.start);
+        let least = if squeezes { self.least_ends(line) } else { Vec::new() };
+        let (mut width, mut text) = (0.0f32, 0.0f32);
+        let mut before = None;
+        let mut previous: Option<char> = None;
+        for (i, (range, advance, space)) in clusters.into_iter().enumerate() {
+            if self.map_offset(range.start) >= at {
+                break;
+            }
+            // Not at the line's start, nor between the list marker and the text.
+            let drawn = self.text_of(range.clone());
+            if let (Some(a), Some(b)) = (previous, drawn.chars().next())
+                && range.start > self.lead()
+                && super::block::line_may_break(a, b)
+            {
+                before = Some(BeforeWord { text, with_spaces: width });
+            }
+            // A hyphenation point is no other place to break.
+            previous = drawn.chars().next_back().filter(|_| !self.is_soft_hyphen(&range));
+            width = least.get(i).map_or(width + advance, |end| end / self.break_scale);
+            if !space {
+                text = width;
+            }
+        }
+        before.filter(|b| b.text > 0.0)
+    }
+
+    /// The first word that fills its line and hyphenates there past the limit of hyphens in a row:
+    /// the layer text from the line's start to just past the point it ends at.
+    pub(super) fn refused_word(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Option<Range<usize>> {
+        if self.ps.hyphenate_limit == 0 {
+            return None;
+        }
+        let squeezes = self.squeezes(layout);
+        let mut in_row = 0u32;
+        for (li, line) in layout.lines().enumerate() {
+            let Some(end) = self.hyphen_end(&line, slots.get(li), squeezes) else {
+                in_row = 0;
+                continue;
+            };
+            if self.over_limit(in_row) && self.before_word(&line, end.at, squeezes).is_none() {
+                return Some(self.map_offset(line.text_range().start)..end.at + 1);
+            }
+            in_row = in_row.saturating_add(1);
+        }
+        None
     }
 
     /// Whether a soft hyphen inserted at a hyphenation point sits inside a ligature of `layout`.
@@ -831,24 +928,31 @@ impl<'a> Para<'a> {
     /// there, which the shaped text has only at the points an earlier pass found ending a line.
     /// Parley doesn't show a line while breaking, so a line found without that room is broken
     /// again narrower by its hyphen's advance, which ends it at an earlier point or between
-    /// words. The lines before it don't move, so each such line costs one more break.
+    /// words. The lines before it don't move, so each such line costs one more break. A line whose
+    /// word the paragraph's limits keep whole is broken again before that word in the same way.
     fn break_lines(&self, layout: &mut Layout<RunBrush>, flow: &Flow) -> (Vec<Slot>, bool) {
         let mut tight: Vec<(usize, f32)> = Vec::new();
+        let mut refused: Vec<usize> = Vec::new();
         // Each break gets the area passes the first one had: these breaks can't hide text.
         let area_budget = self.area_budget.get();
         loop {
             let (slots, full) = self.break_lines_once(layout, flow, &tight);
             let left = self.hyphen_rebreaks.get();
-            if self.hyphens.points.is_empty() || left == 0 {
+            if self.hyphens.points.is_empty() {
                 return (slots, full);
             }
-            let Some((line, (point, width))) = self.tight_line(layout, &slots, &tight) else {
+            let Some(TightLine { line, narrower, no_room }) = self.tight_line(layout, &slots, &tight, &refused, left > 0) else {
                 return (slots, full);
             };
-            self.hyphen_rebreaks.set(left - 1);
             tight.retain(|t| t.0 != line);
-            tight.push((line, width));
-            self.no_room.borrow_mut().push(point);
+            tight.push((line, narrower));
+            match no_room {
+                Some(point) => {
+                    self.hyphen_rebreaks.set(left - 1);
+                    self.no_room.borrow_mut().push(point);
+                }
+                None => refused.push(line),
+            }
             self.area_budget.set(area_budget);
         }
     }
@@ -981,6 +1085,22 @@ impl<'a> Para<'a> {
     pub(super) fn align_options(&self) -> AlignmentOptions {
         AlignmentOptions { align_when_overflowing: !self.env.wraps }
     }
+}
+
+/// A line to break again narrower (see `Para::tight_line`).
+struct TightLine {
+    /// Its index in the paragraph.
+    line: usize,
+    /// The advance to take off its width (shaped px).
+    narrower: f32,
+    /// The point it ends at, when that is for want of room for the hyphen.
+    no_room: Option<usize>,
+}
+
+/// The width (shaped px) of a line's text before a word, without and with the spaces after it.
+struct BeforeWord {
+    text: f32,
+    with_spaces: f32,
 }
 
 /// Breaks `layout` into lines `max` wide, each line in `tight` (its index and an advance) that

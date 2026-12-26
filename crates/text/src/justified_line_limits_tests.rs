@@ -306,3 +306,26 @@ fn a_squeezed_line_can_end_at_a_hyphen() {
         assert!(found, "{name}: no squeezed line ends at a hyphen");
     }
 }
+
+/// The limit of hyphens in a row holds for squeezed lines: the refused part of a word is not squeezed back onto its line.
+#[test]
+fn squeezed_lines_keep_to_the_hyphen_limit() {
+    if craft::proof::hyphen::hyphen_points_in("hyphenation", &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let text = ["international communication hyphenation information"; 4].join(" ");
+    let mut limited = 0;
+    for width in (260..420).step_by(4).map(|w| w as f32) {
+        let in_a_row = |hyphenate_limit: u32| {
+            let l = lay(&text, width, ParagraphStyle { hyphenate: true, hyphenate_limit, ..style([0.2, 1.0, 1.0], [0.0; 3], [1.0; 3]) });
+            let (_, wrapped) = l.lines.split_last().unwrap();
+            assert!(wrapped.iter().all(|line| (line.x1 - width).abs() < 0.1), "limit {hyphenate_limit} at {width}: {wrapped:?}");
+            let hyphened = |line: &crate::LineInfo| text[line.range.end..].starts_with(char::is_alphabetic) && !text[..line.range.end].ends_with(' ');
+            wrapped.windows(2).any(|pair| hyphened(&pair[0]) && hyphened(&pair[1]))
+        };
+        limited += usize::from(in_a_row(0));
+        assert!(!in_a_row(1), "two hyphens in a row at {width}");
+    }
+    assert!(limited > 0, "no width has two hyphens in a row without the limit");
+}

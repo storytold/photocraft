@@ -114,12 +114,17 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
-/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box.
-fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
-    match p.get("autoLeading").filter(|v| !v.is_null()) {
-        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => Err("autoLeading must be between 0 and 500 %".into()),
-        _ => Ok(()),
-    }
+/// The hyphenation limits of a paragraph that are whole numbers (#29151), each with its smallest and largest value.
+/// `hyphenateWordSize` is the stored word length, one more than the reference shows (2 to 25).
+const HYPHENATION_COUNTS: [(&str, u32, u32); 4] =
+    [("hyphenateWordSize", 3, 26), ("hyphenateAfterFirst", 1, 15), ("hyphenateBeforeLast", 1, 15), ("hyphenateLimit", 0, 25)];
+
+/// The widest hyphenation zone (720 pica).
+const HYPHENATION_ZONE_MAX: f64 = 8640.0;
+
+/// `v` as a whole number from `min` to `max`.
+fn count_in(v: &Value, min: u32, max: u32) -> Option<u32> {
+    v.as_f64().filter(|n| n.fract() == 0.0 && (f64::from(min)..=f64::from(max)).contains(n)).map(|n| n as u32)
 }
 
 /// The paragraph spacing keys (#29156), each with its limits.
@@ -150,14 +155,36 @@ pub fn check_spacing(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Refuses an `autoLeading` below 0 % or above 500 % (negative values run lines upwards, huge ones push them out of the
+/// box) and hyphenation limits outside their ranges.
+fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
+    match p.get("autoLeading").filter(|v| !v.is_null()) {
+        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => return Err("autoLeading must be between 0 and 500 %".into()),
+        _ => {}
+    }
+    for (key, min, max) in HYPHENATION_COUNTS {
+        if p.get(key).is_some_and(|v| count_in(v, min, max).is_none()) {
+            return Err(format!("{key} must be a whole number between {min} and {max}"));
+        }
+    }
+    if p.get("hyphenationZone").is_some_and(|v| !v.as_f64().is_some_and(|z| (0.0..=HYPHENATION_ZONE_MAX).contains(&z))) {
+        return Err(format!("hyphenationZone must be between 0 and {HYPHENATION_ZONE_MAX}"));
+    }
+    if p.get("hyphenateCapitalized").is_some_and(|v| !v.is_boolean()) {
+        return Err("hyphenateCapitalized must be true or false".into());
+    }
+    Ok(())
+}
+
 /// Refuses paragraph values outside their ranges.
 fn check_paragraph_values(p: &Value) -> std::result::Result<(), String> {
-    check_auto_leading(p)?;
+    check_paragraph_ranges(p)?;
     check_spacing(p)
 }
 
-/// The `check_params` hook: an `autoLeading` or a spacing outside its range is refused before a floating selection drops, so a
-/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range is refused before a
+/// floating selection drops, so a refused call changes nothing and adds no History step. The commands check it again when
+/// they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
@@ -772,6 +799,21 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
             any = true;
         }
     }
+    let counts = [&mut s.hyphenate_word_size, &mut s.hyphenate_after_first, &mut s.hyphenate_before_last, &mut s.hyphenate_limit];
+    for ((key, min, max), field) in HYPHENATION_COUNTS.into_iter().zip(counts) {
+        if let Some(n) = p.get(key).and_then(|v| count_in(v, min, max)) {
+            *field = n;
+            any = true;
+        }
+    }
+    if let Some(zone) = p.get("hyphenationZone").and_then(Value::as_f64).filter(|z| (0.0..=HYPHENATION_ZONE_MAX).contains(z)) {
+        s.hyphenation_zone = zone as f32;
+        any = true;
+    }
+    if let Some(v) = p.get("hyphenateCapitalized").and_then(Value::as_bool) {
+        s.hyphenate_capitalized = v;
+        any = true;
+    }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
         s.list = list;
         any = true;
@@ -1326,11 +1368,11 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
-    let previous = previous_layer_name(&t.text);
+    let previous = previous_layer_names(&t.text);
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
-    // name the previous rule gave counts too (#12047).
+    // name an earlier rule gave counts too (#12047, #32910).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    typed != Some(l.name.as_str()) && (l.name == auto || l.name == previous || is_copy_of(&auto) || is_copy_of(&previous))
+    typed != Some(l.name.as_str()) && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)))
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
@@ -1397,24 +1439,30 @@ fn copy_root(name: &str) -> Option<&str> {
 /// *characters*, not bytes (#12047).
 const LAYER_NAME_MAX_CHARS: usize = 63;
 
-/// The name a type layer gets from its text: every line run together without a separator, so
-/// "Hello\nB CA" is "HelloB CA" (#12047), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
+/// The name a type layer gets from its text: every line, with a space where a line breaks, so
+/// "Hello\nB CA" is "Hello B CA" (#32910), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
 /// document's next "Layer N" name instead until its first commit (#12047), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
-    let joined: String = text.lines().map(str::trim).collect();
-    let name: String = joined.chars().take(LAYER_NAME_MAX_CHARS).collect();
+    let name = joined_lines(text, " ");
     if name.is_empty() { "Type Layer".into() } else { name }
 }
 
-/// The name the rule before #12047 gave a type layer: its first non-empty line, at most 40
-/// characters. Documents saved with it keep following their text, so `is_auto_named` still
-/// recognises it.
-fn previous_layer_name(text: &str) -> String {
+/// The trimmed, non-blank lines of `text` with `separator` between them, cut at
+/// [`LAYER_NAME_MAX_CHARS`] characters.
+fn joined_lines(text: &str, separator: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.join(separator).chars().take(LAYER_NAME_MAX_CHARS).collect()
+}
+
+/// The names earlier rules gave a type layer: before #12047 its first non-empty line, at most 40
+/// characters; before #32910 its lines without a separator. Documents saved with them keep
+/// following their text, so `is_auto_named` still recognises them.
+fn previous_layer_names(text: &str) -> [String; 2] {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    first.chars().take(40).collect()
+    [first.chars().take(40).collect(), joined_lines(text, "")]
 }
 
 fn info(s: &Session, p: &Value) -> Result<Value> {
@@ -1712,7 +1760,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1860,6 +1908,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             "sharp" => AntiAlias::Sharp,
                             "crisp" => AntiAlias::Crisp,
                             "strong" => AntiAlias::Strong,
+                            "windows" => AntiAlias::Windows,
+                            "windowsLcd" => AntiAlias::WindowsLcd,
                             _ => AntiAlias::Smooth,
                         };
                     }
@@ -1876,7 +1926,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2208,6 +2258,9 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[cfg(test)]
+#[path = "type_hyphenation_limits_tests.rs"]
+mod hyphenation_limits_tests;
 #[cfg(test)]
 #[path = "type_justification_spacing_tests.rs"]
 mod justification_spacing_tests;

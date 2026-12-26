@@ -586,8 +586,14 @@ fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
 }
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    const MAX_NAME_CHARS: usize = 240;
     let cmd = "pattern.rename";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|n| n.chars().take(MAX_NAME_CHARS).collect::<String>())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| bad(cmd, "missing `name`"))?;
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
@@ -1121,3 +1127,7 @@ mod pattern_fill_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
 mod define_empty_area_tests;
+
+#[cfg(test)]
+#[path = "pattern_name_length_tests.rs"]
+mod pattern_name_length_tests;
