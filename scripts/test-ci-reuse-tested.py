@@ -60,5 +60,40 @@ class ReuseTested(unittest.TestCase):
         self.assertFalse(self.reused(before='0' * 40), 'a new branch')
 
 
+class Train:
+    """Cars `h1` to `h3`, each built on the one before it, landed on `m0` as the merges `m1` to `m3`."""
+
+    def __init__(self):
+        self.trees = {'m0': 'T0', 'h1': 'T1', 'm1': 'T1', 'h2': 'T2', 'm2': 'T2', 'h3': 'T3', 'm3': 'T3'}
+        self.parents = {'m0': [], 'h1': ['m0'], 'm1': ['m0', 'h1'], 'h2': ['h1'], 'm2': ['m1', 'h2'],
+                        'h3': ['h2'], 'm3': ['m2', 'h3']}
+
+    def ancestors(self, sha):
+        return {sha}.union(*(self.ancestors(parent) for parent in self.parents[sha]))
+
+    def __call__(self, path):
+        path = path.split('?per_page')[0]
+        if path.startswith('compare/'):
+            main, head = path[8:].split('...')
+            return {'status': 'ahead' if main in self.ancestors(head) else 'diverged'}
+        sha = path.removeprefix('git/commits/')
+        return {'tree': {'sha': self.trees[sha]}, 'parents': [{'sha': p} for p in self.parents[sha]]}
+
+
+class StackedCars(unittest.TestCase):
+    def test_a_car_contains_the_merges_of_the_cars_below_it(self):
+        self.assertTrue(reuse.contains(Train(), 'h2', 'm1'), 'the second car')
+        self.assertTrue(reuse.contains(Train(), 'h3', 'm2'), 'the third car')
+
+    def test_a_car_does_not_contain_files_that_landed_beside_it(self):
+        train = Train()
+        train.trees['m1'] = 'T1 and more'
+        self.assertFalse(reuse.contains(train, 'h2', 'm1'), 'the merge below added files')
+        self.assertFalse(reuse.contains(train, 'h3', 'm2'), 'a merge further down added files')
+        train = Train()
+        train.parents['h2'] = ['m0']
+        self.assertFalse(reuse.contains(train, 'h2', 'm1'), 'not built on the car below')
+
+
 if __name__ == '__main__':
     unittest.main()
