@@ -227,6 +227,24 @@ fn half_and_double_sizes() {
 }
 
 #[test]
+fn image_size_does_not_repeat_pixels_past_the_new_canvas() {
+    let canvas = Rect::new(0, 0, 100, 8);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(canvas, &[1.0; 4]);
+    let out = resize_surface_in_canvas(&s, 110.0 / 100.0, 1.0, Resample::Nearest, canvas);
+    assert_eq!(out.covered_bounds(), Rect::new(0, 0, 110, 8));
+}
+
+#[test]
+fn scaled_rect_rounds_only_fractional_edges_outward() {
+    let r = Rect::new(-100, 100, 100, 101);
+    let (sx, sy) = (110.0 / 100.0, 29.0 / 100.0);
+    assert_eq!(scaled_rect(r, sx, sy), Rect::new(-110, 29, 110, 30));
+    // Even the next representable scales put these edges genuinely outside the whole pixels.
+    assert_eq!(scaled_rect(r, sx.next_up(), sy.next_down()), Rect::new(-111, 28, 111, 30));
+}
+
+#[test]
 fn downscale_averages_checkerboard() {
     let mut s = Surface::new(PixelFormat::RGBA8);
     for y in 0..64 {
