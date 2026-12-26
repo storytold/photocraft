@@ -275,3 +275,7 @@ mod levels_auto_entry_tests;
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]
 mod canvas_size_default_anchor_tests;
+
+#[cfg(test)]
+#[path = "atn_cmds/layer_mask_apply_step_tests.rs"]
+mod layer_mask_apply_step_tests;

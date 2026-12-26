@@ -175,11 +175,20 @@ pub(super) fn delete_from(d: &Descriptor) -> Mapped {
             None => Mapped::Unsupported { harmless: false },
         },
         // The targeted channel of a layer is its mask (what Photoshop records after making an
-        // adjustment layer over a selection and discarding the mask).
-        Some(r) if ref_class(r).as_deref() == Some("Chnl") && matches!(target(r), Target::Ordinal(o) if o == "Trgt") => none("layer.layerMask.delete"),
+        // adjustment layer over a selection and discarding the mask). `Trgt` with `Aply: true`
+        // is unmeasured, so keep it as a Photoshop step rather than silently deleting the mask.
+        Some(r) if ref_class(r).as_deref() == Some("Chnl") && matches!(target(r), Target::Ordinal(o) if o == "Trgt") => match d.get("Aply") {
+            None | Some(D::Boolean(false)) => none("layer.layerMask.delete"),
+            Some(_) => Mapped::Unsupported { harmless: false },
+        },
         // The mask Photoshop adds to a new fill or adjustment layer, or to a smart object's filters.
+        // `Dlt ` on the mask channel with `Aply: true` is Layer Mask › Apply (#34243).
         Some(r) if ref_class(r).as_deref() == Some("Chnl") => match target(r) {
-            Target::Ordinal(o) if o == "Msk" => none("layer.layerMask.delete"),
+            Target::Ordinal(o) if o == "Msk" => match d.get("Aply") {
+                Some(D::Boolean(true)) => none("layer.layerMask.apply"),
+                None | Some(D::Boolean(false)) => none("layer.layerMask.delete"),
+                Some(_) => Mapped::Unsupported { harmless: false },
+            },
             // Photoshop adds an empty filter mask with the first smart filter; PhotoCraft doesn't.
             Target::Ordinal(o) if o == "filterMask" => step("layer.smartFilter.deleteFilterMask", json!({"ifPresent": true})),
             _ => Mapped::Unsupported { harmless: false },
@@ -226,6 +235,9 @@ pub(super) fn delete_to(id: &str, p: &Value) -> Option<Descriptor> {
         "edit.clear" => desc("null"),
         "layer.delete" => desc("null").with("null", layer_ref(p)?),
         "layer.layerMask.delete" => desc("null").with("null", target_ref("Chnl")),
+        "layer.layerMask.apply" if p.as_object().is_none_or(|m| m.values().all(Value::is_null)) => desc("null")
+            .with("null", D::Reference(vec![ReferenceItem::Enumerated { class: class("Chnl"), type_id: code("Chnl"), value: code("Msk ") }]))
+            .with("Aply", D::Boolean(true)),
         "layer.smartFilter.deleteFilterMask" => desc("null")
             .with("null", D::Reference(vec![ReferenceItem::Enumerated { class: class("Chnl"), type_id: code("Chnl"), value: Id::new("filterMask") }])),
         _ => return None,

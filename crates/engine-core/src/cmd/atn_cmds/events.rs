@@ -1000,7 +1000,7 @@ pub(super) const EVENTS: &[Event] = &[
         code: "Dlt ",
         name: "delete",
         label: "Delete",
-        ids: &["layer.delete", "edit.clear", "layer.layerMask.delete", "layer.smartFilter.deleteFilterMask"],
+        ids: &["layer.delete", "edit.clear", "layer.layerMask.delete", "layer.layerMask.apply", "layer.smartFilter.deleteFilterMask"],
         from: delete_from,
         to: delete_to,
     },
