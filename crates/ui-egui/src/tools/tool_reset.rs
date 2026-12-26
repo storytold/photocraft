@@ -486,7 +486,30 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             triangle_corner_radius,
             line_weight
         ),
-        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        // The Ellipse's gear settings are its own (#13233).
+        Tool::EllipseShape => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
+            stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
+            shape_stroke_color,
+            shape_stroke_cmyk,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            line_weight,
+            ellipse_gear,
+        ),
+        Tool::Polygon | Tool::Star | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,

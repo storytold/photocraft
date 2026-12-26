@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
+use craft::draw::ui::shape_drag::BoxConstraints;
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::runtime::env::UnitKind;
@@ -684,6 +685,9 @@ pub struct ToolOptions {
     pub rect_ratio_height: f32,
     /// Rectangle tool › gear › From Center: every drag draws from its centre. Off to start.
     pub rect_from_center: bool,
+    /// Ellipse tool › gear (#13233), its own settings apart from the Rectangle's: how a drag sizes the ellipse and
+    /// From Center, which OK in Create Ellipse with From Center on turns on too.
+    pub ellipse_gear: BoxConstraints,
     /// Freeform Pen › Curve Fit: how far (px) the fitted path may stray from the pointer trace.
     #[serde(default = "default_curve_fit")]
     pub curve_fit: f32,
@@ -1244,6 +1248,7 @@ impl Default for ToolOptions {
             rect_ratio_width: 1.0,
             rect_ratio_height: 1.0,
             rect_from_center: false,
+            ellipse_gear: BoxConstraints::default(),
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),

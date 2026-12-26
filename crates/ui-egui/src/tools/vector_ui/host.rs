@@ -112,10 +112,11 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
             .star_ratio(ratio)
             .line_weight(f64::from(o.line_weight))
             .mode(o.shape_mode);
-        // The gear belongs to the Rectangle tool alone.
-        if tool == Tool::Rectangle {
-            options = options.constraints(super::shapes::constraints_of(o));
+        if let Some(constraints) = super::shapes::constraints_of(o, tool) {
+            options = options.constraints(constraints);
         }
+        // The Ellipse's gear offers the Path Options, so its live outline follows them.
+        state.shapes.path_options((tool == Tool::EllipseShape).then_some(o.path_options));
         state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }
