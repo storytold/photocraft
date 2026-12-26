@@ -615,7 +615,7 @@ struct ToolSet {
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
     marquee_size: Option<[f32; 2]>,
-    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    /// Path Selection's and Direct Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
 

@@ -245,7 +245,7 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if keys.is_empty() {
         return;
     }
-    // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
+    // A tool whose every option Reset Tool keeps rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
         reset_sample_all(o, tool);

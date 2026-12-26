@@ -737,7 +737,8 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
-    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    /// Path Selection's and Direct Selection's Select: All Layers (true) or Active Layers (#13272, #33164). Reset Tool
+    /// keeps it.
     #[serde(default = "yes")]
     pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the

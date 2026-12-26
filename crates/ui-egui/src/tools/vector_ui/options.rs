@@ -73,9 +73,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
-    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
-    // does not read it, so its bar leaves it out.
-    if tool == Tool::PathSelection {
+    let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
+    // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
+    if path_tool {
         let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
         let picked = Field::new(tl!("Select:"))
             .show(ui, |ui, _| {
@@ -93,18 +93,8 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
     }
     // Direct Selection shares the Path Selection bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
-        path_operations_menu(app, ui);
-        Divider::vertical().show(ui);
-    }
-    if tool == Tool::PathSelection {
-        path_selection_cells(app, ui, target, open);
-        Divider::vertical().show(ui);
-    }
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
-        if tool == Tool::PathSelection {
-            hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
-        }
+    if path_tool {
+        path_selection_bar(app, ui, tool, target, open);
         return;
     }
     if tool == Tool::AddAnchorPoint {
@@ -126,11 +116,6 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
             Divider::vertical().show(ui);
             make_buttons(app, ui);
         }
-    } else {
-        // Path Selection and Direct Selection edit the selected shape layer: the Shape tools'
-        // Path mode isn't theirs to show or change.
-        let mut mode = VectorMode::Shape;
-        VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
     }
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
@@ -190,27 +175,112 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
+/// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
+/// width, stroke type, W, link and H), then the Path operations button, then Align Edges, the gear and Constrain Path
+/// Dragging. With no shape layer selected, or with a saved or work path targeted, stroke width, stroke type, W and H show
+/// greyed and empty in place of the shape's cells.
+///
+/// Direct Selection draws the same bar (#13219) with the cells measured for it (#33507): no mode list, Path alignment and
+/// Path arrangement after Path operations, and every cell there with no shape too, greyed. It has no hint, and Constrain
+/// Path Dragging is an item of its own (#13214).
+fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    // A saved or work path targeted over a shape layer: Path Selection edits that path, not the shape.
+    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_) | crate::direct_select::PathRef::Work, _)));
+    let shape = target.filter(|_| !saved_path);
+    let direct = tool == Tool::DirectSelection;
+    if shape.is_some() {
+        if !direct {
+            // Path Selection edits the selected shape layer: the Shape tools' Path mode isn't its to show or change.
+            let mut mode = VectorMode::Shape;
+            VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
+            Divider::vertical().show(ui);
+        }
+        crate::shape_options::options_bar(app, ui, tool, true);
+        // W, link and H after the shape's cells, before the Path operations button (#22745).
+        if !crate::shape_options::path_selection_size_fields(app, ui, tool) && direct {
+            // A shape layer whose path is empty has no size.
+            greyed_size_cells(ui, direct);
+        }
+    } else {
+        if direct {
+            Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui, false));
+        }
+        greyed_stroke_cells(ui);
+        greyed_size_cells(ui, direct);
+    }
+    // Direct Selection's anchors may be on a layer that is not active: the menu acts on those too.
+    let has_path = !crate::direct_select::active_paths(app).is_empty() || (direct && crate::path_components::operated(app).is_some());
+    if has_path || direct {
+        Divider::vertical().show(ui);
+        Row::new().enabled(has_path).show(ui, |ui, _| path_operations_menu(app, ui));
+    }
+    if direct {
+        Row::new().enabled(has_path).show(ui, |ui, _| {
+            path_alignment_menu(app, ui);
+            path_arrangement_menu(app, ui);
+        });
+    }
+    Divider::vertical().show(ui);
+    path_selection_cells(app, ui, tool, target, open);
+    if target.is_none() && !direct {
+        Divider::vertical().show(ui);
+        hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
+    }
+}
+
+/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke (#13808).
+fn greyed_stroke_cells(ui: &mut egui::Ui) {
+    let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
+    Row::new().enabled(false).show(ui, |ui, _| {
+        let side = SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
+        let _ = Field::new(words.stroke_width.clone()).id_salt("stroke-width-greyed").side(side).show(ui, |ui, _| {
+            let _ = NumberField::new(words.stroke_width.clone(), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+        });
+        let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
+            .stroked(false)
+            .show(ui);
+    });
+}
+
+/// W and H with no shape to show: greyed and empty (#22745). `link` draws the link between them: measured for Direct
+/// Selection (#33507), not for Path Selection.
+fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
+    Divider::vertical().show(ui);
+    Row::new().enabled(false).show(ui, |ui, _| {
+        for (key, caption) in [("path-selection-w-greyed", tl!("W:")), ("path-selection-h-greyed", tl!("H:"))] {
+            let _ = Field::new(label(caption)).id_salt(key).side(SideLabel::new().scrub(false)).show(ui, |ui, _| {
+                let _ = NumberField::new(label(caption), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+            });
+            if link && key == "path-selection-w-greyed" {
+                let _ = craft::ui::text::link_toggle(label(tl!("Maintain aspect ratio")), Bind::given(false)).show(ui);
+            }
+        }
+    });
+}
+
 /// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
 /// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
 /// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
 /// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
-/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
-fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+/// and colour. Constrain Path Dragging, on Path Selection's bar only, stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
     let live = target.filter(|id| {
         matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
             && super::path_ops::targeted_vector_mask(app).is_none()
     });
     super::alignment::option(app, ui, live, false, live.is_some());
     let _ = path_options_gear(app, ui, &mut open.path_options);
-    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+    if tool == Tool::PathSelection {
+        Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+    }
 }
 
-/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// The Path Options gear and its popover (the Pen's, Path Selection's and Direct Selection's), bound to the
 /// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
-/// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
-/// picker; OK stores the colour in the options the path overlay reads (#25246).
+/// applied twice. The popover shows on the next pass. Its Color swatch opens the Color Picker,
+/// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
     let was = *open;
     let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
@@ -219,11 +289,11 @@ fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool
         // The popover was drawn this frame with the old flag: draw it again with the new one.
         ui.ctx().request_repaint();
     }
-    if out.pick_color.is_some() {
-        let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-        if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-            crate::notices::error(app, message);
-        }
+    if let Some(request) = &out.pick_color {
+        // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
+        let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
+        // Main's title for this picker (#25246).
+        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
     }
     out
 }
@@ -254,7 +324,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if app.ui.tool_options.vector_mode == VectorMode::Shape {
         // #12907: the row leads with the Fill and Stroke swatches, the shape tools' chips with
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
-        crate::shape_options::pen_paint_swatches(app, ui);
+        crate::shape_options::pen_paint_swatches(app, ui, true);
         let ppi = document_ppi(app);
         crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What

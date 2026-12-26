@@ -142,7 +142,7 @@ pub(crate) enum PickTarget {
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
-    /// The Pen's Path Options popover colour (#25230).
+    /// The Path Options gear's colour (the Pen's, Path Selection's and Direct Selection's): the line the path overlay draws.
     PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window {
@@ -867,9 +867,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
-        // The Pen's Path Options popover: the colour of the path's lines and anchors (#25230).
+        // The Path Options gear's Color swatch: the colour the path overlay draws its line in.
         PickTarget::PathOptionsColor => {
-            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v * 255.0).round() as u8));
+            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
             Ok(json!({ "color": color }))
         }
         PickTarget::Inapplicable => Ok(json!({})),

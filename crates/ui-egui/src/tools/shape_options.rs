@@ -307,13 +307,16 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     }
 }
 
-/// A Line tool field that shows its length in a unit typed into it (#28400). The unit lasts until the app closes:
+/// A field of the Line tool's bar, or of the Path Selection and Direct Selection bars, that shows its length in a unit
+/// typed into it (#28400). The unit lasts until the app closes:
 /// whether it outlives a restart was not measured, so it is not saved with the tool options.
 #[derive(Clone, Copy)]
 enum LineField {
     Weight,
     W,
     H,
+    PathW,
+    PathH,
 }
 
 impl LineField {
@@ -322,6 +325,8 @@ impl LineField {
             LineField::Weight => "line-weight-unit",
             LineField::W => "line-w-unit",
             LineField::H => "line-h-unit",
+            LineField::PathW => "path-selection-w-unit",
+            LineField::PathH => "path-selection-h-unit",
         })
     }
 
@@ -358,50 +363,20 @@ struct LineSizeAlerts {
 /// invalid entry (#28395). A length typed in another unit converts at `ppi`, and a live line's field shows that unit
 /// from then on when it is one of the bar's units and the line took the size (#28400).
 fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>, ppi: f64) -> LineSizeAlerts {
-    use craft::ui::contract::{ShowContainer as _, SideLabel};
-    use craft::ui::form::Field;
-    use craft::ui::text::NumberField;
-
     if tool != Tool::Line {
         return LineSizeAlerts::default();
     }
     let live = target.and_then(|s| s.live.as_ref().map(|l| (s.doc, s.layer, l.clone())));
     let size = live.as_ref().and_then(|(_, _, l)| photocraft_engine::vector_cmds::line_frame_size(l));
     let (w, h) = size.unwrap_or((0.0, 0.0));
-    let field = |ui: &mut egui::Ui, key: &str, caption: &str, value: f64, which: LineField| {
-        let caption = Label::from(caption.to_owned());
-        Field::new(caption.clone())
-            .id_salt(key)
-            .side(SideLabel::new().scrub(true))
-            .show(ui, |ui, _| {
-                let unit = if size.is_some() { which.unit(ui.ctx()) } else { UnitKind::Pixels };
-                let lengths = LengthUnits::new(UnitKind::Pixels, unit, ppi);
-                // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
-                let decimals = if unit == UnitKind::Pixels { 2 } else { *unit.decimals().end() };
-                // A length in another unit converts to pixels, so `1 in` is not text that begins with a 1.
-                let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().length_reader(lengths), decimals).keeps_leading_number();
-                let shown = NumberField::length(caption.clone(), Bind::given(Some(value)), lengths)
-                    .range(LINE_SIZE_RANGE)
-                    .codec(codec)
-                    // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
-                    .step_keeps_decimals()
-                    // Only the caption scrubs; a drag on the field selects its text (#16814).
-                    .label_scrub_only()
-                    // Typing and Up/Down change only the text; the line changes when it commits (#19757).
-                    .applies_on_commit()
-                    // Only the region's decimal mark reads, and unreadable text is an invalid entry (#28395).
-                    .strict_decimal()
-                    .invalid_entries()
-                    .show(ui);
-                (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
-            })
-            .inner
-            .unwrap_or_default()
-    };
+    let shown_in = |ui: &egui::Ui, which: LineField| if size.is_some() { which.unit(ui.ctx()) } else { UnitKind::Pixels };
     Divider::vertical().show(ui);
-    let (w_events, w_range, w_invalid, w_unit) = field(ui, "line-w", tl!("W:"), w, LineField::W);
+    let unit = shown_in(ui, LineField::W);
+    let edited = live.as_ref().map(|(doc, layer, _)| (*doc, *layer));
+    let (w_events, w_range, w_invalid, w_unit) = size_field(ui, "line-w", edited, tl!("W:"), w, unit, ppi);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_range, h_invalid, h_unit) = field(ui, "line-h", tl!("H:"), h, LineField::H);
+    let unit = shown_in(ui, LineField::H);
+    let (h_events, h_range, h_invalid, h_unit) = size_field(ui, "line-h", edited, tl!("H:"), h, unit, ppi);
     let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
     for (axis, events, which, typed_unit) in [("w", w_events, LineField::W, w_unit), ("h", h_events, LineField::H, h_unit)] {
@@ -441,6 +416,226 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
         }
     }
     alerts
+}
+
+/// A W or H field of the options bar: `caption` with a scrubbing label, `value` in pixels, shown in `unit`, 1 to
+/// 300000 px. A value being typed is dropped when `edited`, the layer it is for, changes. Returns this pass's
+/// edits, the range alert of a value typed past the range, the alert of text it cannot read (#28395) and the bar unit typed into it (#28400).
+fn size_field(
+    ui: &mut egui::Ui,
+    key: &str,
+    edited: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
+    caption: &str,
+    value: f64,
+    unit: UnitKind,
+    ppi: f64,
+) -> (craft::behavior::EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>, Option<UnitKind>) {
+    use craft::ui::contract::SideLabel;
+    use craft::ui::text::NumberField;
+
+    let caption = Label::from(caption.to_owned());
+    Field::new(caption.clone())
+        .id_salt(key)
+        .side(SideLabel::new().scrub(true))
+        .show(ui, |ui, _| {
+            let lengths = LengthUnits::new(UnitKind::Pixels, unit, ppi);
+            // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
+            let decimals = if unit == UnitKind::Pixels { 2 } else { *unit.decimals().end() };
+            // A length in another unit converts to pixels, so `1 in` is not text that begins with a 1.
+            let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().length_reader(lengths), decimals).keeps_leading_number();
+            let shown = NumberField::length(caption.clone(), Bind::given(Some(value)), lengths)
+                .range(LINE_SIZE_RANGE)
+                .codec(codec)
+                // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
+                .step_keeps_decimals()
+                // Only the caption scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
+                // Typing and Up/Down change only the text; the size changes when it commits (#19757).
+                .applies_on_commit()
+                // Only the region's decimal mark reads, and unreadable text is an invalid entry (#28395).
+                .strict_decimal()
+                .invalid_entries()
+                .edit_target(edited)
+                .show(ui);
+            (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
+        })
+        .inner
+        .unwrap_or_default()
+}
+
+/// The box of a shape layer's outline, `[x0, y0, x1, y1]`: a curve counts, a handle that reaches past it does not.
+fn shape_box(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<[f64; 4]> {
+    crate::dialogs::shape_dialog::outline_box(shape_path(app, layer)?).map(|b| [b.x0, b.y0, b.x1, b.y1])
+}
+
+/// The path of the shape layer `layer`.
+fn shape_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Path> {
+    match &app.session.active()?.doc.layer(layer)?.content {
+        LayerContent::Shape(sh) => Some(&sh.path),
+        _ => None,
+    }
+}
+
+/// Whether the layer's path is the one `live` draws. Their coordinates may differ by rounding: a move shifts each by
+/// itself, and a PSD stores the path's points as fractions of the canvas. The first component always combines, so its
+/// operation does not count.
+fn draws_its_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId, live: &photocraft_doc::LiveShape) -> bool {
+    let Some(path) = shape_path(app, layer) else { return false };
+    let mut drawn = photocraft_vector::shapes::live_path(live);
+    if let (Some(a), Some(b)) = (drawn.subpaths.first_mut(), path.subpaths.first()) {
+        a.op = b.op;
+    }
+    for (a, b) in drawn.subpaths.iter_mut().flat_map(|s| &mut s.knots).zip(path.subpaths.iter().flat_map(|s| &s.knots)) {
+        for (a, b) in [(&mut a.anchor, b.anchor), (&mut a.in_ctrl, b.in_ctrl), (&mut a.out_ctrl, b.out_ctrl)] {
+            if (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01 {
+                *a = b;
+            }
+        }
+    }
+    drawn == *path
+}
+
+/// How many anchors each subpath of the layer's path has.
+fn knot_counts(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Vec<usize> {
+    shape_path(app, layer).map(|path| path.subpaths.iter().map(|s| s.knots.len()).collect()).unwrap_or_default()
+}
+
+/// Whether `layer` is locked against shape edits: Lock All or Lock Image Pixels, its own or a group's.
+fn shape_locked(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> bool {
+    app.session.active().is_some_and(|st| {
+        let locks = st.doc.effective_locks(layer);
+        locks.all || locks.pixels
+    })
+}
+
+/// The transform that gives box `bb` the width `w` (`axis` "w") or the height (`axis` "h") `value`, the other side
+/// kept, scaled from the box's top-left corner (the reference point Properties' Transform scales W and H from).
+/// `None` for a value that is not a size (not finite, zero or negative), a box with no extent on that axis, or no
+/// change.
+pub(crate) fn box_axis_scale(bb: [f64; 4], axis: &str, value: f64) -> Option<[f64; 6]> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let extent = if axis == "w" { bb[2] - bb[0] } else { bb[3] - bb[1] };
+    if !extent.is_finite() || extent <= 1e-9 {
+        return None;
+    }
+    let k = value / extent;
+    let (sx, sy) = if axis == "w" { (k, 1.0) } else { (1.0, k) };
+    let m = [sx, 0.0, 0.0, sy, bb[0] - sx * bb[0], bb[1] - sy * bb[1]];
+    (m.iter().all(|v| v.is_finite()) && m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).then_some(m)
+}
+
+/// Whether `shape.edit {transform: m}` keeps `live` a live shape: a diagonal arrow scaled unevenly does not.
+fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
+    let mut probe = photocraft_doc::ShapeLayer { live: Some(live.clone()), ..Default::default() };
+    photocraft_engine::vector_cmds::transform_shape(&mut probe, &photocraft_geom::Affine { m });
+    probe.live.is_some()
+}
+
+/// Runs `edit`, a `shape.edit` that resizes `layer`, and keeps what is picked for `tool`, Path Selection's components or
+/// Direct Selection's anchors, unless corners that met or parted renumber the anchors.
+fn resize_keeping_picked(app: &mut PhotocraftApp, tool: Tool, layer: photocraft_doc::LayerId, edit: Value) -> Result<(), String> {
+    use crate::direct_select::PathRef;
+
+    let resized = PathRef::Layer(layer.0);
+    if !crate::direct_select::still_valid(app, &app.ui.direct_selection) {
+        return app.run("shape.edit", edit).map(|_| ());
+    }
+    // Anchors picked with Convert Point hold for Direct Selection too: from here on they are this tool's.
+    app.ui.direct_selection.owner = crate::direct_select::Owner::current(app);
+    let picked_here = app.ui.direct_selection.target == Some(resized);
+    let knots = knot_counts(app, layer);
+    let run = |app: &mut PhotocraftApp| app.run("shape.edit", edit);
+    let applied = if tool == Tool::PathSelection && picked_here {
+        crate::path_components::run_move(app, resized, run)
+    } else {
+        crate::path_components::run_keeping_selection(app, run)
+    };
+    if picked_here && knot_counts(app, layer) != knots {
+        crate::path_components::deselect_components(app);
+    }
+    applied
+}
+
+/// The Path Selection and Direct Selection bars' W, link and H for the selected live shape (#22745): the size of the
+/// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit`, one step per
+/// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
+/// nothing, as the Line tool's. Each takes 1 to 300000 px; a value past that becomes the closest end and the range
+/// alert shows. A field keeps showing a unit of the bar's menus typed into it, as the Line tool's (#28400). On Path
+/// Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W and H, as before). Direct Selection keeps the cells there: moving one anchor turns a live shape into a plain path
+/// (#33507).
+/// Returns whether the cells were drawn.
+pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bool {
+    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some() || tool == Tool::DirectSelection) else { return false };
+    let Some(bb) = shape_box(app, target.layer) else { return false };
+    let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+    Divider::vertical().show(ui);
+    // A locked shape can't be scaled (`shape.edit` refuses it): greyed, as the appearance controls before them. Nor can a
+    // diagonal arrow without losing its arrow settings: W or H alone scales it unevenly, which skews its head, so
+    // `shape.edit` would leave a plain path. Greyed too, still showing its size.
+    // So is an inverted path: the box is that of its hole.
+    let fixed = shape_locked(app, target.layer) || shape_path(app, target.layer).is_some_and(|path| path.inverted);
+    // Each side by itself: a flat path has a width to scale and no height.
+    let sizable = |axis: &str, extent: f64| {
+        !fixed && box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m)))
+    };
+    let (w_on, h_on) = (sizable("w", w), sizable("h", h));
+    let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
+    let edited = Some((target.doc, target.layer));
+    let unit = LineField::PathW.unit(ui.ctx());
+    let (w_events, w_range, w_invalid, w_unit) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", edited, tl!("W:"), w, unit, ppi)).inner;
+    ui.add_enabled_ui(w_on || h_on, |ui| {
+        let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
+    });
+    let unit = LineField::PathH.unit(ui.ctx());
+    let (h_events, h_range, h_invalid, h_unit) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", edited, tl!("H:"), h, unit, ppi)).inner;
+    if let Some(entry) = w_invalid.or(h_invalid) {
+        crate::option_cells::invalid_entry_alert(app, ui, &entry);
+    }
+    if let Some(alert) = w_range.or(h_range) {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    for (axis, events, which, typed_unit) in [("w", w_events, LineField::PathW, w_unit), ("h", h_events, LineField::PathH, h_unit)] {
+        // A refused size leaves the field in the unit it had.
+        let (mut refused, mut applied) = (false, false);
+        for event in &events {
+            let Some(value) = number_proposal(event) else { continue };
+            let Some(m) = box_axis_scale(bb, axis, value) else { continue };
+            // The fields are live for an arrow line that takes a scale; this size may still be too small for its head.
+            if target.live.as_ref().is_some_and(|live| !scale_keeps_live(live, m)) {
+                app.ui.status = tl!("This size is too small for the line's arrowheads.").into();
+                app.ui.status_error = true;
+                refused = true;
+                continue;
+            }
+            let key = crate::history_keys::coalesce(&format!("path-selection-size-{:?}-{}-{axis}", target.doc, target.layer.0), event);
+            // A rounded rectangle takes its new box, as from Properties: a transform would stretch its corners. One whose
+            // path no longer is what its live settings draw (flipped, stretched before) is scaled as it is.
+            let edit = match &target.live {
+                Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) if radii.iter().any(|r| *r > 0.0) && draws_its_path(app, target.layer, live) => {
+                    let (rw, rh) = if axis == "w" { (value, rect[3]) } else { (rect[2], value) };
+                    json!({"layer": target.layer.0, "rect": [rect[0], rect[1], rw, rh], "coalesce": key})
+                }
+                _ => json!({"layer": target.layer.0, "transform": m, "coalesce": key}),
+            };
+            if let Err(e) = resize_keeping_picked(app, tool, target.layer, edit) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+                refused = true;
+            }
+            applied = true;
+            break;
+        }
+        if let Some(unit) = typed_unit.filter(|_| !refused) {
+            which.keep(ui.ctx(), unit);
+        }
+        // The first value applied changes the shape: later events of this pass would scale from a stale box.
+        if applied {
+            break;
+        }
+    }
+    true
 }
 
 /// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).
@@ -488,12 +683,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         && matches!(target.as_ref().and_then(|s| s.live.as_ref()), Some(photocraft_doc::LiveShape::Rect { .. }));
     let settings = tool_settings(o, kind, target.as_ref().and_then(|s| s.live.as_ref()), rect_target);
     let style = stroke.as_ref().map_or_else(|| o.shape_stroke.clone(), StrokeOptions::from);
-    let locked = target.as_ref().is_some_and(|s| {
-        app.session.active().is_some_and(|st| {
-            let locks = st.doc.effective_locks(s.layer);
-            locks.all || locks.pixels
-        })
-    });
+    let locked = target.as_ref().is_some_and(|s| shape_locked(app, s.layer));
     let appearance = craft::draw::ui::shape::ShapeAppearance::new(paint_of(fill.as_ref()), paint_of(stroke.as_ref().map(|s| &s.paint)), f64::from(width))
         .stroke_style(StrokeStyle::from(&style))
         .locked(locked);
@@ -755,8 +945,10 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
 /// stroke defaults — the paints `vector_ui::shapes` gives the next Pen shape. With a shape layer
 /// selected the swatches show its paints and a pick edits it too, as the Shape tools' bar does
 /// (#26846, measured).
-pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let target = selected_shape(&app.session);
+///
+/// With `edits_shape` off they show the tool's own paints, for a bar whose target is not the selected shape.
+pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui, edits_shape: bool) {
+    let target = selected_shape(&app.session).filter(|_| edits_shape);
     let o = &app.ui.tool_options;
     let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     let (fill, stroke) = shown_paints(o, target.as_ref());
