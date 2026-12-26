@@ -473,14 +473,26 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// The filter-specific alert Trace Contour shows for an empty layer.
+pub const TRACE_CONTOUR_EMPTY: &str = "Could not complete the Trace Contour command because the selected area is empty.";
+
+fn empty_layer_message(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.pixelate.crystallize" | "filter.noise.reduceNoise" => Some(SELECTED_AREA_EMPTY),
+        "filter.stylize.traceContour" => Some(TRACE_CONTOUR_EMPTY),
+        _ => None,
+    }
+}
+
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    empty_layer_message(id).is_some()
 }
 
 /// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
-pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
+pub(crate) fn empty_layer_refusal(s: &Session, command: &str, p: &Value) -> Result<()> {
+    let Some(message) = empty_layer_message(command) else { return Ok(()) };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -493,7 +505,7 @@ pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
         && !paint_beside_canvas(surface, d.doc.bounds())?
     {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -571,9 +583,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
-    if requires_pixels(id) {
-        empty_layer_refusal(s, p)?;
-    }
+    empty_layer_refusal(s, id, p)?;
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
@@ -949,8 +959,12 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "trace_contour_empty_layer_tests.rs"]
+mod trace_contour_empty_layer_tests;
 
 #[cfg(test)]
 #[path = "filters_last_raw_develop_tests.rs"]
