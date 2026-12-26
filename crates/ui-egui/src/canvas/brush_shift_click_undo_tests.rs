@@ -1,5 +1,5 @@
 //! #31941: After an Undo the Brush's ⇧-click line starts at the end of the last stroke still in effect, and with no
-//! stroke left the ⇧-click paints one dab.
+//! stroke left the ⇧-click paints one dab. #33985: the same for the History Brush.
 
 use craft::automation::actions::ActionStep;
 use egui::{Key, Modifiers};
@@ -15,14 +15,12 @@ const SECOND: [f64; 2] = [300.5, 100.5];
 const THIRD: [f64; 2] = [500.5, 100.5];
 const END: [f64; 2] = [100.5, 300.5];
 
-fn document() -> Box<PhotocraftApp> {
+fn document(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
-    app.run("tools.setBrush", json!({"brush": {"size": 21, "hardness": 1.0}})).unwrap();
-    app.session.tools.brush.smoothing.amount = 0.0;
-    crate::tool_memory::select(&mut app, Tool::Brush);
+    pick(&mut app, tool);
     app.sync_views();
     testing::shown(&mut app);
     let scale = app.canvas_ppp();
@@ -31,6 +29,13 @@ fn document() -> Box<PhotocraftApp> {
     view.clear_pending();
     testing::shown(&mut app);
     app
+}
+
+/// Picks `tool`, with a hard 21 px tip.
+fn pick(app: &mut PhotocraftApp, tool: Tool) {
+    crate::tool_memory::select(app, tool);
+    app.run("tools.setBrush", json!({"brush": {"size": 21, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
 }
 
 /// Whether the topmost layer is painted halfway between `from` and `END`.
@@ -45,9 +50,13 @@ fn undo(app: &mut PhotocraftApp) {
     assert_ne!(app.session.active().unwrap().history.current_id(), before, "the key undid a step");
 }
 
-/// Clicks at each of `clicks`, does `between`, ⇧-clicks at `END`: the clicks a line joins to it.
+/// Clicks with the Brush at each of `clicks`, does `between`, ⇧-clicks at `END`: the clicks a line joins to it.
 fn joined(clicks: &[[f64; 2]], between: impl FnOnce(&mut PhotocraftApp)) -> Vec<[f64; 2]> {
-    let mut app = document();
+    joined_with(Tool::Brush, clicks, between)
+}
+
+fn joined_with(tool: Tool, clicks: &[[f64; 2]], between: impl FnOnce(&mut PhotocraftApp)) -> Vec<[f64; 2]> {
+    let mut app = document(tool);
     for at in clicks {
         testing::click(&mut app, *at, Modifiers::NONE);
     }
@@ -85,7 +94,7 @@ fn with_no_stroke_left_the_shift_click_paints_one_dab() {
 
 #[test]
 fn the_next_line_goes_on_from_the_shift_click_after_the_undo() {
-    let mut app = document();
+    let mut app = document(Tool::Brush);
     testing::click(&mut app, FIRST, Modifiers::NONE);
     undo(&mut app);
     testing::click(&mut app, SECOND, Modifiers::SHIFT);
@@ -122,6 +131,43 @@ fn without_an_undone_stroke_the_line_starts_at_the_last_stroke() {
 }
 
 #[test]
+fn the_history_brush_goes_on_from_its_own_last_stroke_left() {
+    let history_brush = |clicks: &[[f64; 2]], between: fn(&mut PhotocraftApp)| joined_with(Tool::HistoryBrush, clicks, between);
+    assert_eq!(history_brush(&[FIRST, SECOND], |_| {}), [SECOND], "no Undo");
+    assert_eq!(history_brush(&[FIRST, SECOND], undo), [FIRST], "one of two undone");
+    assert!(history_brush(&[SECOND], undo).is_empty(), "none left");
+    let after_the_brush = |app: &mut PhotocraftApp| {
+        pick(app, Tool::HistoryBrush);
+        testing::click(app, SECOND, Modifiers::NONE);
+        undo(app);
+        testing::click(app, END, Modifiers::SHIFT);
+        assert!(!line_from(app, SECOND), "no line from the undone click");
+        undo(app);
+    };
+    assert!(joined(&[FIRST], after_the_brush).is_empty(), "the stroke left is the Brush's");
+}
+
+#[test]
+fn a_stroke_moves_only_the_end_of_its_own_tool() {
+    let ends = |app: &PhotocraftApp| app.session.active().unwrap().history.stroke_ends();
+    let mut app = document(Tool::Brush);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    let brush = ends(&app).brush;
+    assert!(brush.is_some());
+    pick(&mut app, Tool::HistoryBrush);
+    testing::click(&mut app, SECOND, Modifiers::NONE);
+    let both = ends(&app);
+    assert_eq!(both.brush, brush, "the History Brush leaves the Brush's");
+    assert!(both.history_brush.is_some_and(|end| Some(end) != brush));
+    pick(&mut app, Tool::Eraser);
+    app.ui.tool_options.erase_to_history = true;
+    let before = app.session.active().unwrap().revision;
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    assert_ne!(app.session.active().unwrap().revision, before, "the Eraser erases to history");
+    assert_eq!(ends(&app), both, "an Eraser stroke to history is no History Brush stroke");
+}
+
+#[test]
 fn an_undo_inside_an_action_with_a_single_state_counts() {
     let play = |app: &mut PhotocraftApp| {
         app.run("actions.setHistory", json!({"singleState": true})).unwrap();
@@ -135,7 +181,7 @@ fn an_undo_inside_an_action_with_a_single_state_counts() {
 
 #[test]
 fn a_stroke_in_the_step_of_its_new_layer_counts() {
-    let mut app = document();
+    let mut app = document(Tool::Brush);
     app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();

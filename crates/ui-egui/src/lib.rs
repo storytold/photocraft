@@ -492,7 +492,8 @@ pub struct PhotocraftApp {
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
-    /// Its pen tilt is `Stylus::stroke_end_tilt`.
+    /// Its pen tilt is `Stylus::stroke_end_tilt`. After an Undo the Brush and the History Brush start from
+    /// `History::stroke_ends` instead.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
@@ -504,8 +505,9 @@ pub struct PhotocraftApp {
     /// The keyboard's Alt as the window that has the keyboard last had it, every injected change included.
     block_eraser_keyboard_alt: bool,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
-    /// `History::stroke_end` as the last Brush stroke left it: another one now means that Undo or Redo moved it (#31941).
-    brush_history_end: Option<[f64; 3]>,
+    /// `History::stroke_ends` as the last stroke of each tool left its own: another one now means that Undo or Redo
+    /// moved it (#31941, #33985).
+    history_stroke_ends: photocraft_engine::StrokeEnds,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another

@@ -71,6 +71,7 @@ pub use video_cmds::render_video_with;
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
+pub use photocraft_ops::StrokeEnds;
 use photocraft_ops::{History, LayerTarget};
 use serde_json::Value;
 

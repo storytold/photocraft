@@ -943,12 +943,14 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
-    // After an Undo the Brush goes on from the last stroke still in effect, if there is one (#31941).
-    let in_effect = app.session.active()?.history.stroke_end();
-    if tool == Tool::Brush && in_effect != app.brush_history_end {
-        return in_effect;
+    // After an Undo the Brush (#31941) and the History Brush (#33985) go on from their last stroke still in effect,
+    // if there is one.
+    let (in_effect, left) = (st.history.stroke_ends(), app.history_stroke_ends);
+    match tool {
+        Tool::Brush if in_effect.brush != left.brush => in_effect.brush,
+        Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
+        _ => Some(point),
     }
-    Some(point)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1002,6 +1004,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     if (live_retouch_command(d.tool).is_some() && !healing) || crate::retouch_ui::dab_params(app, d.tool).is_some() || d.tool == Tool::ColorReplacement {
         app.live_stroke = None;
     }
+    // An Eraser stroke that erases to history runs as the History Brush, but is none of its strokes.
+    let erases_to_history = d.tool == Tool::HistoryBrush
+        && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true);
+    let revision_before = app.session.active().map(|st| st.revision);
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
         || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen))
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
@@ -1010,11 +1016,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         app.live_stroke = None;
     }
     if finished {
-        if d.tool == Tool::HistoryBrush
-            && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
-            && app.ui.status_error
-            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
-        {
+        if d.tool == Tool::HistoryBrush && !erases_to_history {
+            note_stroke_end(app, d.tool, revision_before);
+        }
+        if erases_to_history && app.ui.status_error && app.ui.status == "Cannot erase to history because the source history state has no matching layer." {
             // Only the missing-layer mask refusal is an alert. A source without the mask itself,
             // channels, and the History Brush keep their existing status-bar handling.
             app.ui.status.clear();
@@ -1024,7 +1029,6 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let revision_before = app.session.active().map(|st| st.revision);
         let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
         let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
@@ -1042,7 +1046,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
             app.pencil_auto_erase_chain = Some(chain);
         }
         if d.tool == Tool::Brush {
-            note_brush_end(app, revision_before);
+            note_stroke_end(app, d.tool, revision_before);
         }
     }
     if let Some(before) = auto_erase_start {
@@ -1065,18 +1069,25 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     }
 }
 
-/// Keeps the Brush stroke's end with the History state it made, so Undo brings back the end of the stroke before it
-/// (#31941). A stroke that painted nothing (the document is still at `revision_before`) leaves the state's end alone.
-fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
+/// Keeps the end of a stroke of `tool`, the Brush or the History Brush, with the History state it made, so Undo
+/// brings back the end of that tool's stroke before it (#31941, #33985). A stroke that painted nothing (the document
+/// is still at `revision_before`) leaves the state's end alone.
+fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>) {
     let end = app.last_stroke_end;
     let Some(st) = app.session.active_mut() else { return };
+    let mut ends = st.history.stroke_ends();
     if Some(st.revision) != revision_before
         && let Some((doc, point)) = end
         && doc == st.doc.id
     {
-        st.history.set_stroke_end(Some(point));
+        *(if tool == Tool::Brush { &mut ends.brush } else { &mut ends.history_brush }) = Some(point);
+        st.history.set_stroke_ends(ends);
     }
-    app.brush_history_end = st.history.stroke_end();
+    if tool == Tool::Brush {
+        app.history_stroke_ends.brush = ends.brush;
+    } else {
+        app.history_stroke_ends.history_brush = ends.history_brush;
+    }
 }
 
 /// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
