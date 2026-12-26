@@ -69,17 +69,22 @@ fn left(h: &AppHarness, label: &str) -> f32 {
 }
 
 #[test]
-fn bar_shows_under_the_shape_left_aligned_with_its_bounds() {
+fn bar_shows_centred_under_the_shape_at_every_zoom() {
     let (mut h, _) = harness(Tool::Move);
     let rect = bar(&h).expect("a selected rectangle shape layer shows the bar");
     let inspected = inspect_task_bar(&mut h);
     assert_eq!((inspected["visible"].as_bool(), inspected["rect"].clone()), (Some(true), json!(rect)), "ui.inspect reports the bar");
-    let view = crate::canvas::testing::view(h.state()).unwrap();
-    let (top_left, bottom_left) =
-        (view.to_screen(craft::behavior::kurbo::Point::new(100.0, 100.0)), view.to_screen(craft::behavior::kurbo::Point::new(100.0, 180.0)));
-    assert!(rect[1] > bottom_left.y, "below the shape: bar top {} vs shape bottom {}", rect[1], bottom_left.y);
-    assert!(rect[1] - bottom_left.y < 40.0, "close under the shape: {}", rect[1] - bottom_left.y);
-    assert!((rect[0] - top_left.x).abs() < 1.0, "left-aligned with the shape: bar left {} vs shape left {}", rect[0], top_left.x);
+    // #17451: the gap is a screen distance, so it stays the same at every zoom.
+    let gaps = [0.5, 1.0, 2.0].map(|zoom| {
+        h.state_mut().ui.views[0].zoom = zoom;
+        h.run_steps(4);
+        let rect = bar(&h).expect("the bar shows");
+        let bottom = crate::canvas::testing::view(h.state()).unwrap().to_screen(craft::behavior::kurbo::Point::new(160.0, 180.0));
+        let centre = (rect[0] + rect[2]) / 2.0;
+        assert!((centre - bottom.x).abs() < 1.0, "zoom {zoom}: centred under the shape: bar {centre} vs shape {}", bottom.x);
+        rect[1] - bottom.y
+    });
+    assert!(gaps.iter().all(|gap| *gap > 0.0 && *gap < 40.0 && (gap - gaps[0]).abs() < 1.0), "close under the shape at every zoom: {gaps:?}");
 }
 
 #[test]
@@ -260,6 +265,140 @@ fn stroke_width_cell_edits_the_layer() {
     super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Cells(width)]);
     assert_eq!(stroke(&h).map(|s| s.width), Some(5.0), "the width cell gives the shape a 5 px stroke");
     assert_eq!(history(&h), before + 1, "one step");
+}
+
+#[test]
+fn a_stroke_type_picked_in_the_bar_dashes_the_layers_stroke_in_one_step() {
+    let (mut h, id) = harness(Tool::Move);
+    h.state_mut().run("shape.edit", json!({"layer": id.0, "stroke": {"color": "#000000", "width": 4}})).unwrap();
+    h.run_steps(4);
+    let stroke = |h: &AppHarness| match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Shape(sh) => sh.stroke.clone().expect("a stroke"),
+        _ => panic!("not a shape layer"),
+    };
+    assert!(stroke(&h).dashes.is_empty(), "solid at first");
+    let before = history(&h);
+    h.get_by_label("Stroke style").click();
+    h.run_steps(4);
+    h.get_by_label("Dashed").click();
+    h.run_steps(4);
+    assert!(!stroke(&h).dashes.is_empty(), "dashed");
+    assert_eq!(stroke(&h).width, 4.0, "the width stays");
+    assert_eq!(history(&h), before + 1, "one step");
+}
+
+const MORE_PROPERTIES_CALLOUT: &str = "Properties of the layer are shown";
+
+/// A rectangle shape with another tab (Adjustments) in front of Properties, before More properties is clicked. The clock
+/// steps 1/60 s, so a test's steps stay far below the callout's six seconds and its timeout closes nothing.
+fn more_properties_harness() -> AppHarness {
+    let mut h: AppHarness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+    });
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
+    h.run_steps(6);
+    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
+    h.run_steps(6);
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none());
+    h
+}
+
+/// #17451: More properties points at the Properties panel, also when another tab was in front of it, and a press
+/// elsewhere that runs no command takes the callout away. The whole app, as the docked panels replay while nothing
+/// they show changes.
+#[test]
+fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.state().properties_callout_announced, "the callout is announced once it draws");
+    let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel shows");
+    let callout = h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().expect("the callout shows").rect();
+    assert!(callout.max.x <= panel.min.x && panel.y_range().contains(callout.center().y), "beside the panel: {callout:?} vs {panel:?}");
+    // The pasteboard, clear of the callout and of its anchor (the panel), where a press closes nothing. The button stays
+    // down, so no command runs and only the press can close the callout.
+    let elsewhere = egui::pos2(250.0, 750.0);
+    assert!(!callout.contains(elsewhere) && !panel.expand(24.0).contains(elsewhere), "{callout:?}, {panel:?}");
+    let before = history(&h);
+    h.hover_at(elsewhere);
+    h.run_steps(30);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the pointer alone leaves it up");
+    h.event(egui::Event::PointerButton { pos: elsewhere, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(30);
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none(), "a press elsewhere closes it");
+    assert_eq!(history(&h), before, "and it ran no command");
+}
+
+/// #17451: a command takes the callout away too.
+#[test]
+fn more_properties_callout_closes_on_a_command() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
+    let layers = |h: &AppHarness| h.state().session.active().unwrap().doc.layers.len();
+    let before = layers(&h);
+    // By its shortcut: a click would close the callout as a press elsewhere.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::J);
+    h.run_steps(30);
+    assert_eq!(layers(&h), before + 1, "the layer is duplicated");
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none(), "a command closes it");
+}
+
+/// #17451: the callout does not wait for the Properties panel to come back: a tab in front of it takes the callout
+/// away, and it does not show again when the panel returns.
+#[test]
+fn more_properties_callout_does_not_return_when_the_panel_comes_back() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
+    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
+    h.run_steps(20);
+    assert!(!crate::panel_docking::is_front(h.state(), "properties"), "another tab is in front");
+    assert!(!h.state().properties_callout, "the flag ends with the panel's showing");
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+    h.run_steps(20);
+    assert!(crate::panel_docking::is_front(h.state(), "properties"), "the panel is back");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_none(), "the callout does not come back with no click");
+}
+
+/// #17451: Tab hides the panels without a change of the layout, so Properties stays in front in it. The callout ends
+/// all the same and does not show when the panels come back.
+#[test]
+fn more_properties_callout_does_not_return_when_the_panels_are_hidden_and_shown() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_none(), "Tab hides the panels");
+    assert!(!h.state().properties_callout, "the flag ends with the panels' hiding");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_some(), "the panels are back");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_none(), "the callout does not come back with no click");
+}
+
+/// #17451: Full Screen Mode hides the docks and keeps the bar. More properties there leaves no callout waiting for the
+/// panels, which come back with Standard Screen Mode.
+#[test]
+fn more_properties_callout_does_not_wait_for_full_screen_to_end() {
+    let mut h = more_properties_harness();
+    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_none(), "Full Screen hides the panels");
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(crate::panel_docking::is_front(h.state(), "properties"), "the click brought Properties to the front");
+    assert!(!h.state().properties_callout_announced, "nothing is announced where the callout does not draw");
+    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_some(), "the panels are back");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_none(), "no callout without a click");
 }
 
 #[test]

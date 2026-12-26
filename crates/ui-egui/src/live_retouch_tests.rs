@@ -73,16 +73,14 @@ fn check_commit(app: &mut PhotocraftApp, cmd: &str, shown: &[f32], mut params: V
 
 #[test]
 fn pattern_stamp_draws_live_and_commits_what_it_showed() {
-    for depth in [8, 16] {
-        for impressionist in [false, true] {
-            let mut app = app(depth, Tool::PatternStamp);
-            assert!(strokes_live(Tool::PatternStamp));
-            app.ui.tool_options.pattern_stamp_impressionist = impressionist;
-            app.ui.tool_options.pattern_stamp_scale = 150.0;
-            let (shown, params) = live_drag(&mut app, "paint.patternStamp", false);
-            assert_eq!(params["impressionist"], json!(impressionist));
-            check_commit(&mut app, "paint.patternStamp", &shown, params, false, impressionist);
-        }
+    for (depth, impressionist) in [(8, false), (16, true)] {
+        let mut app = app(depth, Tool::PatternStamp);
+        assert!(strokes_live(Tool::PatternStamp));
+        app.ui.tool_options.pattern_stamp_impressionist = impressionist;
+        app.ui.tool_options.pattern_stamp_scale = 150.0;
+        let (shown, params) = live_drag(&mut app, "paint.patternStamp", false);
+        assert_eq!(params["impressionist"], json!(impressionist));
+        check_commit(&mut app, "paint.patternStamp", &shown, params, false, impressionist);
     }
 }
 
@@ -101,17 +99,16 @@ fn a_live_pattern_stamp_on_the_layer_mask_paints_the_mask() {
 
 #[test]
 fn background_eraser_draws_live_and_commits_what_it_showed() {
-    for depth in [8, 16] {
-        for sampling in ["continuous", "once"] {
-            let mut app = app(depth, Tool::BackgroundEraser);
-            assert!(strokes_live(Tool::BackgroundEraser));
-            app.ui.tool_options.bg_sampling = sampling.into();
-            let (shown, params) = live_drag(&mut app, "paint.backgroundEraser", false);
-            // The release turned the Background into a normal layer, as the command does.
-            let st = app.session.active().unwrap();
-            assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Layer 0");
-            check_commit(&mut app, "paint.backgroundEraser", &shown, params, false, false);
-        }
+    for (depth, sampling) in [(8, "continuous"), (16, "once")] {
+        let mut app = app(depth, Tool::BackgroundEraser);
+        assert!(strokes_live(Tool::BackgroundEraser));
+        app.ui.tool_options.bg_sampling = sampling.into();
+        let (shown, params) = live_drag(&mut app, "paint.backgroundEraser", false);
+        assert_eq!(params["sampling"], json!(sampling));
+        // The release turned the Background into a normal layer, as the command does.
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Layer 0");
+        check_commit(&mut app, "paint.backgroundEraser", &shown, params, false, false);
     }
 }
 

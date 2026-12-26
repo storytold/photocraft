@@ -55,6 +55,14 @@ fn mask_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
     active(app).mask.as_ref().expect("a mask").surface.sample_channel(x, y, 0)
 }
 
+const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
+const ADD: &str = "Add to mask areas to apply adjustment to more of the image";
+
+/// Whether the options bar picks the control named `label`.
+fn lit(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
 /// The messages of the open framework alerts.
 fn alerts(app: &PhotocraftApp) -> Vec<String> {
     app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
@@ -121,7 +129,9 @@ fn the_options_bar_shows_its_controls_in_order() {
 
 #[test]
 fn subtract_and_add_swap_the_colours_and_the_paint() {
-    let mut h = bar(app());
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    let mut h = bar(app);
     h.get_by_label("Subtract from mask areas to remove adjustment from areas of the image").click();
     h.run_steps(2);
     let app = h.state();
@@ -134,6 +144,38 @@ fn subtract_and_add_swap_the_colours_and_the_paint() {
     assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
 }
 
+/// Subtract acts on an existing adjustment layer only: with a pixel layer active the click leaves Add on, and the
+/// first stroke shows the adjustment. Subtract left on from another layer's mask doesn't carry over either.
+#[test]
+fn a_stroke_that_makes_a_layer_adds_whatever_the_mask_mode_was() {
+    let app = app();
+    let pixels = active(&app).id.0;
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let mut h = bar(app);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    assert!(!app.ui.tool_options.adjustment_brush_subtract, "Add stays on");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches);
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) > 0.98 && mask_at(app, 100, 10) == 0.0);
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
+
+    h.run_steps(2);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) < 0.02, "Subtract paints the existing mask black");
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    app.sync_views();
+    let n = layers(app);
+    stroke(app, 100.0);
+    assert_eq!(layers(app), n + 1, "{}", app.ui.status);
+    assert!(mask_at(app, 100, 100) > 0.98, "the next new layer is painted white");
+    assert!(!app.ui.tool_options.adjustment_brush_subtract);
+}
+
 #[test]
 fn the_first_stroke_makes_the_layer_in_one_history_state() {
     let mut app = app();
@@ -141,8 +183,8 @@ fn the_first_stroke_makes_the_layer_in_one_history_state() {
     stroke(&mut app, 100.0);
     assert_eq!((layers(&app), steps(&app)), (n + 1, past + 1), "{}", app.ui.status);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("New Adjustment Layer"));
-    assert_eq!(active(&app).name, "Levels 1");
-    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Levels { .. })));
+    assert_eq!(active(&app).name, "Light 1", "the tool starts on Light");
+    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Light { .. })));
     assert!(mask_at(&app, 100, 100) > 0.98 && mask_at(&app, 100, 10) == 0.0);
     assert!(app.ui.mask_target, "the new mask is targeted");
     // A second stroke paints the same mask.
@@ -190,13 +232,14 @@ fn selecting_an_adjustment_layer_sets_the_dropdown() {
 }
 
 /// A Brightness/Contrast layer counts as Light (#25441): the click paints its mask, in 8 bit RGB too, where
-/// Light can't make a new layer yet. Off that layer the dropdown offers an entry the document can take.
+/// a new layer is a Light layer. Off that layer the dropdown keeps Light.
 #[test]
 fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
     let mut app = app();
     let pixels = active(&app).id.0;
     app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20, "contrast": 10})).unwrap();
-    app.ui.tool_options.adjustment_brush_subtract = true;
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    crate::adjustment_brush::set_subtract(&mut app, true);
     let (n, id, before) = (layers(&app), active(&app).id, active(&app).content.clone());
     stroke(&mut app, 100.0);
     assert_eq!(crate::adjustment_brush::kind(&app), "light");
@@ -206,20 +249,56 @@ fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
 
     app.run("layer.select", json!({"layer": pixels})).unwrap();
     crate::adjustment_brush::follow_active_layer(&mut app);
-    assert_ne!(crate::adjustment_brush::kind(&app), "light");
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
+    stroke(&mut app, 100.0);
+    assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Light { .. })), "{}", app.ui.status);
 }
 
-/// A Brightness/Contrast layer without a mask can't be painted in 8 bit RGB, and Light can't make a layer
-/// there, so selecting it leaves the chosen adjustment alone.
+/// A Brightness/Contrast layer counts as Light, so without a mask the dropdown follows to it and the stroke changes
+/// nothing and says why (#31669).
 #[test]
-fn selecting_a_maskless_brightness_contrast_layer_keeps_the_chosen_adjustment() {
+fn a_maskless_brightness_contrast_layer_sets_light_and_refuses_the_stroke() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
     app.run("layer.layerMask.delete", json!({})).unwrap();
     assert!(active(&app).mask.is_none());
+    let before = (layers(&app), steps(&app), active(&app).id);
+    stroke(&mut app, 100.0);
+    assert_eq!(crate::adjustment_brush::kind(&app), "light");
+    assert_eq!((layers(&app), steps(&app), active(&app).id), before);
+    assert!(app.ui.status_error && app.ui.status.contains("no layer mask"), "{}", app.ui.status);
+}
+
+/// Multichannel has no Light entry: there such a layer leaves the chosen adjustment alone.
+#[test]
+fn a_maskless_brightness_contrast_layer_keeps_the_choice_in_multichannel() {
+    let mut app = app();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.ui.tool_options.adjustment_brush_kind = "curves".into();
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
     crate::adjustment_brush::follow_active_layer(&mut app);
     assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+}
+
+/// A stroke on an adjustment layer without a mask changes nothing and says why (#31669); with another kind
+/// picked it makes that layer above.
+#[test]
+fn a_stroke_on_a_maskless_adjustment_layer_changes_nothing_and_says_why() {
+    let mut app = app();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.sync_views();
+    let before = (layers(&app), steps(&app), active(&app).id);
+    stroke(&mut app, 100.0);
+    assert_eq!(crate::adjustment_brush::kind(&app), "invert");
+    assert_eq!((layers(&app), steps(&app), active(&app).id), before);
+    assert!(app.ui.status_error && app.ui.status.contains("no layer mask"), "{}", app.ui.status);
+
+    app.ui.tool_options.adjustment_brush_kind = "levels".into();
+    stroke(&mut app, 100.0);
+    assert_eq!((layers(&app), active(&app).name.as_str()), (before.0 + 1, "Levels 1"));
 }
 
 /// The brush paints Grain (#25442), so selecting a Grain layer picks it.
@@ -252,4 +331,100 @@ fn indexed_color_alerts_at_the_press_and_changes_nothing() {
     stroke(&mut app, 100.0);
     assert_eq!(alerts(&app), [photocraft_engine::adjustment_brush_cmds::INDEXED_ALERT]);
     assert_eq!((layers(&app), steps(&app)), (n, past));
+}
+
+/// On an existing adjustment layer's mask the stroke paints the foreground colour, and Subtract is a black foreground,
+/// so X switches between the two (#31172).
+#[test]
+fn x_switches_an_existing_layers_strokes_between_add_and_subtract() {
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    assert!(mask_at(&app, 100, 100) > 0.98);
+    let (n, past) = (layers(&app), steps(&app));
+    app.run("tools.swapColors", json!({})).unwrap();
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let mut h = bar(app);
+    assert!(lit(&h, SUBTRACT) && !lit(&h, ADD), "a black foreground is Subtract");
+
+    stroke(h.state_mut(), 100.0);
+    let app = h.state();
+    assert!(mask_at(app, 100, 100) < 0.02, "the stroke painted black");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches, "the swatches stay");
+    assert_eq!((layers(app), steps(app)), (n, past + 1), "one history state, no new layer");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Adjustment Brush"));
+
+    h.state_mut().run("tools.swapColors", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(lit(&h, ADD) && !lit(&h, SUBTRACT), "and back");
+    stroke(h.state_mut(), 100.0);
+    assert!(mask_at(h.state(), 100, 100) > 0.98, "X again adds");
+}
+
+/// A grey foreground paints a partial adjustment and stays the foreground (#31172).
+#[test]
+fn a_grey_foreground_paints_that_grey_into_an_existing_layers_mask() {
+    let mut app = app();
+    stroke(&mut app, 30.0);
+    app.run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+    let grey = app.session.tools.foreground;
+    stroke(&mut app, 150.0);
+    let painted = mask_at(&app, 100, 150);
+    assert!((painted - grey[0]).abs() < 0.02, "{painted}");
+    assert_eq!(app.session.tools.foreground, grey);
+}
+
+/// With a grey foreground on a mask neither Subtract nor Add is picked, and a click on either sets its colours, which
+/// the next stroke paints (#31172).
+#[test]
+fn a_click_on_either_mask_mode_replaces_a_grey_foreground() {
+    let mut app = app();
+    stroke(&mut app, 30.0);
+    let mut h = bar(app);
+    // Add where the mask is still black, Subtract where the first stroke left it white.
+    for (label, value, y) in [(ADD, 1.0, 150.0), (SUBTRACT, 0.0, 30.0)] {
+        h.state_mut().run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+        h.run_steps(2);
+        assert!(!lit(&h, ADD) && !lit(&h, SUBTRACT), "a grey is neither");
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert!(lit(&h, label), "{label}");
+        assert_eq!(h.state().session.tools.foreground, [value, value, value, 1.0], "{label}");
+        stroke(h.state_mut(), y);
+        let painted = mask_at(h.state(), 100, y as i32);
+        assert!((painted - value).abs() < 0.02, "{label}: {painted}");
+    }
+}
+
+/// On a mask the colours hold the mode, so Reset Tool and tool presets go by them; with a pixel layer active the tool
+/// reports Add before any options bar has followed the selection.
+#[test]
+fn reset_tool_and_tool_presets_go_by_the_mode_the_stroke_takes() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let pixels = active(&app).id.0;
+    stroke(&mut app, 100.0);
+    let adjustment = active(&app).id.0;
+
+    // Black by X, not the button: the preset still saves Subtract.
+    app.run("tools.swapColors", json!({})).unwrap();
+    let params = crate::panels::preset_panels::tool_presets::new_params(&app, Tool::AdjustmentBrush);
+    let name = app.run("tool.presets.new", params).unwrap()["name"].as_str().unwrap().to_string();
+
+    for reset in [crate::tool_reset::RESET, crate::tool_reset::RESET_ALL] {
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, reset, json!({"confirmed": true})).unwrap();
+        assert!(!crate::adjustment_brush::subtracts(&app), "{reset}");
+        assert_eq!(app.session.tools.foreground, [1.0, 1.0, 1.0, 1.0], "{reset}");
+    }
+
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, &name));
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the preset subtracts");
+    stroke(&mut app, 100.0);
+    assert!(mask_at(&app, 100, 100) < 0.02);
+
+    crate::adjustment_brush::set_subtract(&mut app, true);
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    assert!(!crate::adjustment_brush::subtracts(&app), "the next stroke makes a layer, so it adds");
+    app.run("layer.select", json!({"layer": adjustment})).unwrap();
+    assert!(crate::adjustment_brush::subtracts(&app));
 }

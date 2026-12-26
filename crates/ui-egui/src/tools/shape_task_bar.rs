@@ -1,4 +1,4 @@
-//! The shape layer's contextual task bar (#16755), in the framework's shared `TaskBar`, left-aligned under the
+//! The shape layer's contextual task bar (#16755), in the framework's shared `TaskBar`, centred under the
 //! shape's bounds as in the reference application. Left to right:
 //!
 //! 1. the grip (the bar's);
@@ -7,7 +7,8 @@
 //! 3. the stroke width and the stroke type button (the framework's `StrokeCells`, which the options bar shows too);
 //! 4. Corner radius, for a shape that has one ([`Corners`]): a popover with the radius of all corners, then for a
 //!    rectangle Top Left, Top Right, Bottom Left and Bottom Right;
-//! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
+//! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown, with
+//!    a callout that points at the panel);
 //! 6. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer, Window › Contextual Task Bar is ticked, and no
@@ -123,8 +124,11 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
-    // Hidden by itself or by a group around it: the shape is not on the canvas.
-    if !st.doc.shown_at(&st.doc.path_of(*id)?) {
+    // As in the reference, a hidden shape layer keeps its bar and one that Lock All or Lock Position holds, by itself or
+    // by a group around it, has none (#29097). A shape in a hidden group was not measured: it has none.
+    let path = st.doc.path_of(*id)?;
+    let locks = st.doc.locks_at(&path);
+    if locks.all || locks.position || !path.split_last().is_some_and(|(_, groups)| st.doc.shown_at(groups)) {
         return None;
     }
     let LayerContent::Shape(shape) = &layer.content else { return None };
@@ -145,8 +149,7 @@ fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !bounds.iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
         return None;
     }
-    let locks = st.doc.effective_locks(*id);
-    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.all || locks.pixels })
+    Some(Target { doc: st.doc.id.0, layer: *id, shape: shape.clone(), bounds, locked: locks.pixels })
 }
 
 /// Whether the one selected layer is a shape, whose bar a selection on the canvas hides.
@@ -234,7 +237,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let mut place = app.ui.panels.task_bar;
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &anchor, Bind::bound(&mut place))
-        .side(Side::Below, Align::Start)
+        .side(Side::Below, Align::Center)
         .hang_gap(TaskBarHang::ClearOfHandles)
         .show(ui, area, |ui, cx| {
             let mut run = Run::default();
@@ -356,6 +359,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
             }
             Change::Properties => {
                 let result = crate::menus::invoke(app, ctx, "window.panel.properties", json!({"show": true})).map(|_| ());
+                if result.is_ok() {
+                    crate::panels::properties_callout::open(app);
+                }
                 report(app, result);
                 continue;
             }
@@ -450,6 +456,10 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_hidden_locked_tests.rs"]
+mod task_bar_shape_layer_hidden_locked_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]

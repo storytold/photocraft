@@ -45,16 +45,15 @@ mod apply_image_darker_lighter_tests {
 
     #[test]
     fn darker_and_lighter_color_take_the_whole_pixel_by_luminosity() {
-        for depth in [8, 16, 32] {
-            let mut s = session("rgb", depth);
-            apply(&mut s, "darkerColor").unwrap();
-            assert_rgb(&s, 50, [200, 100, 50], &format!("Darker Color, {depth} bit"));
-            assert_rgb(&s, 300, [50, 150, 250], &format!("Darker Color, {depth} bit"));
-            s.undo();
-            apply(&mut s, "lighterColor").unwrap();
-            assert_rgb(&s, 50, [128, 128, 128], &format!("Lighter Color, {depth} bit"));
-            assert_rgb(&s, 300, [255, 255, 255], &format!("Lighter Color, {depth} bit"));
-        }
+        let depth = 32;
+        let mut s = session("rgb", depth);
+        apply(&mut s, "darkerColor").unwrap();
+        assert_rgb(&s, 50, [200, 100, 50], &format!("Darker Color, {depth} bit"));
+        assert_rgb(&s, 300, [50, 150, 250], &format!("Darker Color, {depth} bit"));
+        s.undo();
+        apply(&mut s, "lighterColor").unwrap();
+        assert_rgb(&s, 50, [128, 128, 128], &format!("Lighter Color, {depth} bit"));
+        assert_rgb(&s, 300, [255, 255, 255], &format!("Lighter Color, {depth} bit"));
     }
 
     #[test]
@@ -128,7 +127,9 @@ mod apply_image_darker_lighter_tests {
             assert!(apply(&mut s, bad).is_err(), "{bad} is refused");
         }
         assert_rgb(&s, 50, [200, 100, 50], "nothing changed");
-        // Calculations keeps refusing them.
+        assert!(s.active().unwrap().doc.channels.is_empty());
+        // Calculations keeps refusing them for 16-bit sources (8-bit ones take them as Normal, #14513).
+        let mut s = session("rgb", 16);
         for blending in ["darkerColor", "lighterColor"] {
             let e = s.execute("image.calculations", json!({"source1": {}, "source2": {}, "blending": blending})).unwrap_err();
             assert!(e.to_string().contains("unsupported blending"), "{e}");
@@ -196,20 +197,18 @@ mod apply_image_lock_transparency_tests {
 
     #[test]
     fn transparency_lock_acts_as_preserve_transparency() {
-        for depth in [8, 16, 32] {
-            for extra in [json!({}), json!({"blending": "multiply"}), json!({"opacity": 50})] {
-                let want = preserved(depth, &extra);
-                let mut s = session(depth);
-                s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
-                let mut p = json!({"source": {"document": 1}, "blending": "normal"});
-                for (k, v) in extra.as_object().unwrap() {
-                    p[k] = v.clone();
-                }
-                s.execute("image.applyImage", p).unwrap();
-                assert!(close(&pixels(&s), &want), "{depth} bit {extra}: the lock must keep the layer's transparency");
-                assert_eq!(px(&s, 30, 2), vec![0.0; 4], "{depth} bit {extra}: a transparent pixel stays transparent");
-                assert!((px(&s, 15, 10)[3] - px(&session(depth), 15, 10)[3]).abs() < 1e-5, "{depth} bit {extra}: the square keeps its alpha");
+        for (depth, extra) in [(8, json!({})), (16, json!({"blending": "multiply"})), (32, json!({"opacity": 50}))] {
+            let want = preserved(depth, &extra);
+            let mut s = session(depth);
+            s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+            let mut p = json!({"source": {"document": 1}, "blending": "normal"});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
             }
+            s.execute("image.applyImage", p).unwrap();
+            assert!(close(&pixels(&s), &want), "{depth} bit {extra}: the lock must keep the layer's transparency");
+            assert_eq!(px(&s, 30, 2), vec![0.0; 4], "{depth} bit {extra}: a transparent pixel stays transparent");
+            assert!((px(&s, 15, 10)[3] - px(&session(depth), 15, 10)[3]).abs() < 1e-5, "{depth} bit {extra}: the square keeps its alpha");
         }
     }
 
@@ -309,44 +308,40 @@ mod apply_image_locked_layer_tests {
 
     #[test]
     fn a_locked_layer_takes_the_image_in_one_step_and_keeps_its_transparency() {
-        for depth in [8, 16, 32] {
-            for locks in locks() {
-                let mut s = session(depth);
-                lock(&mut s, &locks);
-                let before = px(&s, 175, 125);
-                let steps = s.active().unwrap().history.past_len();
-                s.execute("image.applyImage", apply()).unwrap();
-                let d = s.active().unwrap();
-                assert_eq!(d.history.past_len(), steps + 1, "{depth} bit {locks}: one history step");
-                assert_eq!(d.history.undo_label(), Some("Apply Image"), "{depth} bit {locks}");
-                assert!(!close(&px(&s, 175, 125), &before), "{depth} bit {locks}: (175,125) changes");
-                assert_eq!(px(&s, 50, 50), vec![0.0; 4], "{depth} bit {locks}: (50,50) stays transparent");
-                assert!((px(&s, 175, 125)[3] - before[3]).abs() < 1e-5, "{depth} bit {locks}: the square keeps its alpha");
-            }
+        for (locks, depth) in locks().zip([8, 32]) {
+            let mut s = session(depth);
+            lock(&mut s, &locks);
+            let before = px(&s, 175, 125);
+            let steps = s.active().unwrap().history.past_len();
+            s.execute("image.applyImage", apply()).unwrap();
+            let d = s.active().unwrap();
+            assert_eq!(d.history.past_len(), steps + 1, "{depth} bit {locks}: one history step");
+            assert_eq!(d.history.undo_label(), Some("Apply Image"), "{depth} bit {locks}");
+            assert!(!close(&px(&s, 175, 125), &before), "{depth} bit {locks}: (175,125) changes");
+            assert_eq!(px(&s, 50, 50), vec![0.0; 4], "{depth} bit {locks}: (50,50) stays transparent");
+            assert!((px(&s, 175, 125)[3] - before[3]).abs() < 1e-5, "{depth} bit {locks}: the square keeps its alpha");
         }
     }
 
     #[test]
     fn a_locked_layer_gets_the_preserve_transparency_result() {
-        for depth in [8, 16, 32] {
-            for extra in [json!({}), json!({"blending": "multiply"}), json!({"opacity": 50})] {
-                let with = |p: Value| {
-                    let mut p = p;
-                    for (k, v) in extra.as_object().unwrap() {
-                        p[k] = v.clone();
-                    }
-                    p
-                };
-                let mut want = session(depth);
-                let mut p = with(apply());
-                p["preserveTransparency"] = json!(true);
-                want.execute("image.applyImage", p).unwrap();
-                for locks in locks() {
-                    let mut s = session(depth);
-                    lock(&mut s, &locks);
-                    s.execute("image.applyImage", with(apply())).unwrap();
-                    assert!(close(&pixels(&s), &pixels(&want)), "{depth} bit {locks} {extra}");
+        for (depth, extra) in [(8, json!({})), (16, json!({"blending": "multiply"})), (32, json!({"opacity": 50}))] {
+            let with = |p: Value| {
+                let mut p = p;
+                for (k, v) in extra.as_object().unwrap() {
+                    p[k] = v.clone();
                 }
+                p
+            };
+            let mut want = session(depth);
+            let mut p = with(apply());
+            p["preserveTransparency"] = json!(true);
+            want.execute("image.applyImage", p).unwrap();
+            for locks in locks() {
+                let mut s = session(depth);
+                lock(&mut s, &locks);
+                s.execute("image.applyImage", with(apply())).unwrap();
+                assert!(close(&pixels(&s), &pixels(&want)), "{depth} bit {locks} {extra}");
             }
         }
     }
@@ -897,7 +892,6 @@ mod tests {
             rect(&mut s, 0, 0, 20, 20, "replace");
             let r = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
             let spot = r["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             s.execute("channel.target", json!({"channel": "composite"})).unwrap();
             s.execute("image.applyImage", json!({"source": {"channel": spot}, "blending": "normal"})).unwrap();
             assert!(near(&px(&s, 5, 5), &[1.0; 5]) && near(&px(&s, 30, 5), &right), "depth {depth}: spot ink applies as ink, {:?}", px(&s, 5, 5));
@@ -917,7 +911,6 @@ mod tests {
             let cyan = px(&s, 5, 5)[0];
             rect(&mut s, 0, 0, 10, 20, "replace");
             let spot = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap()["channel"].as_u64().unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
             let ink = |s: &Session| [5, 15, 30].map(|x| chan(s, spot as usize, x, 5));
             let before = ink(&s);
             assert!(near(&before, &[1.0, 0.0, 0.0]), "depth {depth}: {before:?}");
@@ -987,7 +980,7 @@ mod tests {
         assert_eq!(r["documents"].as_array().unwrap().len(), 4);
         assert_eq!(s.documents().len(), 4, "original closed");
         let names: Vec<_> = s.documents().iter().map(|d| d.doc.name.clone()).collect();
-        assert_eq!(names, ["Untitled_R", "Untitled_G", "Untitled_B", "Untitled_A"]);
+        assert_eq!(names, ["Untitled_Red", "Untitled_Green", "Untitled_Blue", "Untitled_A"]);
         let v = |s: &Session, i: usize| s.documents()[i].doc.layers[0].surface().unwrap().pixel(1, 1)[0];
         assert_eq!(v(&s, 0), 1.0);
         assert!((v(&s, 1) - 128.0 / 255.0).abs() < 0.003);

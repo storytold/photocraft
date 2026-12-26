@@ -156,6 +156,24 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
 
+/// The filter whose default key, ⌥⌘V, is Paste Text Attributes while type is being edited (#28244).
+pub(crate) const TEXT_ATTRIBUTES_KEY_OWNER: &str = "filter.vanishingPoint";
+
+/// Whether ⌥⌘V is Paste Text Attributes now: type is being edited and ⌥⌘V is the filter's only key, as by
+/// default. Keys the user set for the filter, a type mask and type on a path keep the filter's command: they are not
+/// measured.
+pub(crate) fn text_attributes_key(app: &PhotocraftApp) -> bool {
+    let own_key = default_shortcut(TEXT_ATTRIBUTES_KEY_OWNER).and_then(|key| Chord::parse(&key).ok());
+    if own_key.is_none() || chord(app, TEXT_ATTRIBUTES_KEY_OWNER) != own_key || !effective_alternates(app, TEXT_ATTRIBUTES_KEY_OWNER).is_empty() {
+        return false;
+    }
+    let Some(ed) = crate::type_tool::active_edit(app).filter(|ed| !ed.mask) else { return false };
+    let layer = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(ed.layer)));
+    layer.is_some_and(
+        |layer| matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. })),
+    )
+}
+
 /// View commands that stay live while a dialog is open, so the image can be judged at any zoom and
 /// through the proof: Zoom In / Out, Fit on Screen, 100%, Proof Colors and Gamut Warning. They only
 /// change how the image is shown, never the document (#14022).
@@ -472,9 +490,21 @@ pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
     escape_keys_on(app, ctx, view);
 }
 
+/// Whether the performance report runs: Esc stops it (`perf_report::tick`) and does nothing else,
+/// and the tools and brushes it takes up are not remembered as the user's.
+pub(crate) fn measuring(app: &PhotocraftApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::perf_report::busy(app);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        false
+    }
+}
+
 /// [`escape_keys`] of a window that shows the view `view`, the one an idle Esc straightens.
 fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
-    if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() {
+    if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() || measuring(app) {
         return;
     }
     handle_escape_and_view_keys(app, ctx, view);
@@ -489,7 +519,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         crate::layer_picker::cancel(app);
         return;
     }
-    // Esc with no active operation leaves a full screen mode, else deselects (#2674), like ⌘D.
+    // Esc with no active operation leaves Full Screen Mode, else deselects (#2674), like ⌘D.
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
     // #13072), inline type, the Search panel's field (drawn in the main window, so its focus holds Esc there only,
@@ -514,16 +544,17 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         view.rotation = 0.0;
         return;
     }
-    // Both full screen modes (with and without the menu bar) return to Standard, as in Photoshop
-    // (#4116). The shell brings the window to the mode it binds, and the Screen Mode check follows it.
-    if !esc_taken && app.ui.view.screen_mode != craft::ui::shell::ScreenMode::Standard && crate::window_keys::take_escape(ctx) {
+    // Only Full Screen Mode returns to Standard (#4116). Full Screen Mode With Menu Bar keeps the mode, as in the
+    // reference application (#31531), and Esc goes on as in Standard. The shell brings the window to the mode it
+    // binds, and the Screen Mode check follows it.
+    if !esc_taken && app.ui.view.screen_mode == craft::ui::shell::ScreenMode::FullScreen && crate::window_keys::take_escape(ctx) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush and the Selection Brush leave the selection alone on an idle Esc, as the reference
-    // application does (#17609, #20341).
+    // The Brush, the Selection Brush, the Move and the Content-Aware Move tool leave the selection alone on an
+    // idle Esc, as the reference application does (#17609, #20341, #28387, #33338).
     if !esc_taken
-        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush)
+        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move | Tool::ContentAwareMove)
         && app.session.active().is_some_and(|st| st.doc.selection.is_some())
         && crate::window_keys::take_escape(ctx)
     {
@@ -597,6 +628,10 @@ mod shared_tool_letter_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
+
+#[cfg(test)]
+#[path = "move_escape_keeps_selection_tests.rs"]
+mod move_escape_keeps_selection_tests;
 
 #[cfg(test)]
 #[path = "repeat_clipboard_keys_tests.rs"]

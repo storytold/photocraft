@@ -2,16 +2,18 @@
 //! window's end edge (#26535).
 
 use craft::behavior::IconId;
+use craft::behavior::overlay::Side;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Switch;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Pad, PaneEdge, Props as _, RowAlign, ShellPane, Show as _, ShowContainer as _};
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Shade, TargetNote, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState as SearchState, PaletteView, SeeAll};
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::commands::{self, CommandRef};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::shell::ShellRegion;
@@ -48,6 +50,36 @@ pub struct PaletteState {
     /// The panel shows its Preferences page (#26540).
     #[serde(skip)]
     preferences: bool,
+    /// The result the pointer was last held over, whose place in the window a callout shows (#26896).
+    #[serde(skip)]
+    pointed: Option<Pointed>,
+    /// Where the pointer rested at the last click or key. Rows that come and go under it there point at nothing.
+    #[serde(skip)]
+    rested: Option<egui::Pos2>,
+}
+
+/// A result of the search and what its callout says.
+#[derive(Clone, Debug, PartialEq)]
+struct Pointed {
+    command: CommandRef,
+    /// The command as its menu has it, where the search lists another in its place (`shell_command`).
+    row: Option<String>,
+    /// The tool's name, or the command's whole menu path.
+    text: String,
+    /// The callout showed and was read out.
+    announced: bool,
+}
+
+impl Pointed {
+    fn of(entry: &HelpEntry) -> Pointed {
+        let id = &entry.command().id;
+        let names = entry.path().iter().chain([entry.label()]).map(|name| name.as_str());
+        let text = match crate::tool_shortcuts::tool(id) {
+            Some(tool) => tl!(tool.label()).to_owned(),
+            None => names.collect::<Vec<_>>().join(" > "),
+        };
+        Pointed { command: entry.command().clone(), row: entry.ids().first().cloned(), text, announced: false }
+    }
 }
 
 /// The most commands and tools a query lists (#26536).
@@ -58,7 +90,7 @@ const SUGGESTIONS: usize = 4;
 pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx)
         .into_iter()
-        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(tl!("Open")))
+        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(action("Open")))
         .collect();
     entries.extend(Tool::ALL.iter().map(|&tool| {
         HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label()))
@@ -66,9 +98,15 @@ pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpE
             .with_path([tl!("Tool")])
             .with_home("")
             .with_icon(IconSpec::svg(crate::icons::tool_icon(tool)))
-            .with_action(tl!("Select"))
+            .with_action(action("Select"))
     }));
     entries
+}
+
+/// The word a highlighted row ends in, translated under its own context so that a menu title's
+/// translation ("Select" the menu) is not borrowed for the verb.
+fn action(word: &str) -> &str {
+    crate::i18n::tr_action(crate::i18n::current(), word)
 }
 
 /// A View › Screen Mode entry fires the window shell's own command, as the F key does. The palette fires its pick from
@@ -119,7 +157,18 @@ pub(crate) fn dock(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Rect {
     let state = &mut app.ui.palette;
     let was_open = std::mem::replace(&mut state.was_open, state.open);
     state.focused = false;
+    // The next action takes the callout away, wherever it goes.
+    let acted = |input: &egui::InputState| {
+        let act = |event: &egui::Event| {
+            matches!(event, egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { pressed: true, .. } | egui::Event::Text(_))
+        };
+        input.raw.events.iter().any(act).then(|| input.pointer.latest_pos())
+    };
+    if let Some(at) = ui.input(acted) {
+        (state.pointed, state.rested) = (None, at);
+    }
     if !state.open {
+        state.pointed = None;
         return room;
     }
     let generation = app.session.active_generation();
@@ -144,7 +193,34 @@ pub(crate) fn dock(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Rect {
         });
     });
     app.ui.palette.focused = focus.is_some();
+    if app.session.prefs().search.location_coach_marks {
+        show_location(&mut app.ui.palette, ui, at);
+    }
     room
+}
+
+/// Points at where the pointed result lives: a tool at its toolbar slot, a command at its menu's title. A place the
+/// window does not show (a hidden toolbar, a menu bar of the system) has no callout. `panel` is the search panel.
+fn show_location(state: &mut PaletteState, ui: &mut egui::Ui, panel: Rect) {
+    let Some(pointed) = &mut state.pointed else { return };
+    let ctx = ui.ctx().clone();
+    let tool = crate::tool_shortcuts::tool(&pointed.command.id);
+    // A slot's button runs the toolbar's own command for its tool.
+    let command = tool.map_or_else(|| pointed.command.clone(), |tool| crate::panels::tool_commands::command_of(tool).into());
+    let tool = tool.is_some();
+    let places = |command: &CommandRef| commands::shown_all(&ctx, command);
+    let mut shown = places(&command);
+    if let Some(row) = &pointed.row {
+        shown.extend(places(&CommandRef::new(row.clone())));
+    }
+    // A panel's button can run a menu command too; its menu's title holds it.
+    let Some(place) = shown.into_iter().find(|place| tool || place.holder) else { return };
+    let text = if tool && place.holder { crate::i18n::fmt(tl!("{tool} (click and hold to reveal)"), &[("tool", &pointed.text)]) } else { pointed.text.clone() };
+    if !std::mem::replace(&mut pointed.announced, true) {
+        announce(&ctx, text.clone(), Politeness::Polite);
+    }
+    let side = if tool { Side::End } else { Side::Below };
+    TargetNote::new(text, place.rect).side(side).clear_of(panel).show_note(ui);
 }
 
 /// The panel's content: the app it reads, which its version stands for.
@@ -200,9 +276,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let env = Env::of(ui);
             let view = env.view();
             let index = SearchIndex::new(&view, &listed, &Synonyms::of(&view.words::<SearchWords>()));
-            let PaletteState { open, recents, search, .. } = &mut app.ui.palette;
+            let PaletteState { open, recents, search, pointed, rested, .. } = &mut app.ui.palette;
             let before = search.query.clone();
-            CommandPalette::new(tl!("Search"), &listed, &index, Bind::bound(open))
+            let out = CommandPalette::new(tl!("Search"), &listed, &index, Bind::bound(open))
                 .face(PaletteFace::Docked)
                 .compact_rows(SUGGESTIONS)
                 .see_all(see_all)
@@ -210,6 +286,13 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .state(Bind::bound(search))
                 .recents(Bind::bound(recents))
                 .show(ui);
+            // The callout stays when the pointer leaves the rows.
+            if let Some(entry) = out.hovered.and_then(|command| listed.iter().find(|entry| *entry.command() == command))
+                && pointed.as_ref().is_none_or(|pointed| pointed.command != *entry.command())
+                && ui.input(|i| i.pointer.latest_pos()) != *rested
+            {
+                *pointed = Some(Pointed::of(entry));
+            }
             // The first letters list their matches in the next frame, which reads the menus.
             if before.trim().is_empty() && !search.query.trim().is_empty() {
                 ctx.request_repaint();
@@ -251,10 +334,6 @@ fn preferences_page(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut on = before;
         Switch::new(Bind::bound(&mut on)).label(label).description(help).id_salt(path).show(ui);
         Text::new(help).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        if path == "search.locationCoachMarks" {
-            // The callouts are an item of their own (#26896).
-            Text::new(tl!("PhotoCraft does not show locations yet.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        }
         if on != before
             && let Err(e) = app.run("prefs.set", json!({"path": path, "value": on}))
         {
@@ -299,7 +378,12 @@ mod tests {
         assert!(!listed.is_empty());
         assert_eq!(listed.iter().map(|e| e.command()).collect::<Vec<_>>(), english.iter().map(|e| e.command()).collect::<Vec<_>>());
         for (shown, en) in listed.iter().zip(&english) {
-            assert_eq!(shown.english().unwrap_or(shown.label()).as_str(), en.label().as_str(), "{:?} keeps its English name", shown.command());
+            assert_eq!(
+                shown.english().unwrap_or(shown.label()).as_str(),
+                en.english().unwrap_or(en.label()).as_str(),
+                "{:?} keeps its English name",
+                shown.command()
+            );
         }
         assert!(listed.iter().any(|e| e.english().is_some_and(|english| english.as_str() != e.label().as_str())), "some label is translated");
     }
@@ -322,6 +406,10 @@ mod tests {
 #[cfg(test)]
 #[path = "palette_screen_mode_tests.rs"]
 mod palette_screen_mode_tests;
+
+#[cfg(test)]
+#[path = "search_coach_marks_tests.rs"]
+mod search_coach_marks_tests;
 
 #[cfg(test)]
 #[path = "search_escape_tests.rs"]

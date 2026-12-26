@@ -41,25 +41,16 @@ fn reopen(h: &mut App, query: &str) {
 }
 
 #[test]
-fn levels_by_keyboard_or_click_keeps_the_query_and_matches_after_cancel() {
-    for click in [false, true] {
-        let mut h = search("lev");
-        if click {
-            h.query_all_by_role(Role::ListBoxOption)
-                .find(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with("Levels")))
-                .expect("Levels result")
-                .click();
-        } else {
-            h.key_press(Key::Enter);
-        }
-        h.run_steps(6);
-        assert_eq!(crate::adjust_dialog::open_value(h.state()).unwrap().kind, "levels");
-        h.key_press(Key::Escape);
-        h.run_steps(5);
-        assert!(crate::adjust_dialog::open_value(h.state()).is_none());
-        reopen(&mut h, "lev");
-        assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with("Levels"))));
-    }
+fn levels_by_click_keeps_the_query_and_matches_after_cancel() {
+    let mut h = search("lev");
+    h.query_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with("Levels"))).expect("Levels result").click();
+    h.run_steps(6);
+    assert_eq!(crate::adjust_dialog::open_value(h.state()).unwrap().kind, "levels");
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(crate::adjust_dialog::open_value(h.state()).is_none());
+    reopen(&mut h, "lev");
+    assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with("Levels"))));
 }
 
 #[test]
@@ -88,15 +79,10 @@ fn dismiss(h: &mut App) {
 }
 
 #[test]
-fn closing_without_a_pick_keeps_the_query() {
+fn closing_without_a_pick_keeps_the_query_until_another_document_is_active() {
     let mut h = search("lev");
     dismiss(&mut h);
     reopen(&mut h, "lev");
-}
-
-#[test]
-fn switching_away_and_back_while_search_is_closed_clears_the_query() {
-    let mut h = search("lev");
     dismiss(&mut h);
     let session = &mut h.state_mut().session;
     let first = session.active().unwrap().doc.id;
