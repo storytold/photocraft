@@ -1128,8 +1128,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     match e.outcome {
         JobOutcome::Done(_) if matches!(e.command.as_str(), "edit.copy" | "edit.copyMerged") => {
             // As for an inline copy: the clip is ours now, and goes to the OS clipboard.
-            app.clip_external = false;
-            app.export_os_clipboard();
+            app.copied_to_clipboard();
             app.ui.status = e.label;
             app.ui.status_error = false;
         }

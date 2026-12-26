@@ -57,6 +57,181 @@ fn os_clipboard_honours_export_clipboard_preference() {
     assert!(os.lock().unwrap().is_none(), "copy does not mirror to OS clipboard when export_clipboard is off");
 }
 
+/// The web build can't put a copy on the system clipboard, so it hears of every copy instead
+/// (#7842): Copy, Cut and Copy Merged, with Export Clipboard on or off. A copy of an empty area
+/// fails and isn't one, and a paste isn't one either.
+#[test]
+fn every_copy_is_announced_even_when_it_is_not_exported() {
+    for export in [true, false] {
+        for id in ["edit.copy", "edit.copyMerged", "edit.cut"] {
+            let copies = Arc::new(Mutex::new(0));
+            let heard = copies.clone();
+            let services = Services { clipboard_copied: Some(Box::new(move || *heard.lock().unwrap() += 1)), ..Default::default() };
+            let mut app = PhotocraftApp::new(Session::new(), services);
+            app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": export}})).unwrap();
+            app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+            app.sync_views();
+            app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+            app.run(id, json!({})).unwrap();
+            assert_eq!(*copies.lock().unwrap(), 1, "{id}, export {export}");
+            app.run("edit.paste", json!({})).unwrap();
+            assert_eq!(*copies.lock().unwrap(), 1, "a paste after {id}");
+            if id != "edit.copyMerged" {
+                // An empty layer: nothing to copy.
+                app.run("layer.new.layer", json!({})).unwrap();
+                app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+                assert!(app.run(id, json!({})).is_err(), "{id} of an empty area");
+                assert_eq!(*copies.lock().unwrap(), 1, "a failed {id}");
+            }
+        }
+    }
+}
+
+/// A Copy step in an action is a copy like Edit › Copy (#7842): announced, and PhotoCraft's own,
+/// so text copied in another app since doesn't drop it as it drops an image imported from there.
+#[test]
+fn an_actions_copy_step_is_a_copy_too() {
+    let os: OsClip = Arc::default();
+    let copies = Arc::new(Mutex::new(0));
+    let (get, heard) = (os.clone(), copies.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(get.lock().unwrap().clone()))),
+        clipboard_copied: Some(Box::new(move || *heard.lock().unwrap() += 1)),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": false}})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    // A 3×2 image from another app, pasted.
+    *os.lock().unwrap() = Some((3, 2, [255u8, 0, 0, 255].repeat(6)));
+    app.run("edit.paste", json!({})).unwrap();
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert_eq!(*copies.lock().unwrap(), 1);
+    *os.lock().unwrap() = None;
+    app.run("edit.paste", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().width(), 8);
+}
+
+/// Recorded action playback kept its copy in the app before this change; announcing it to the
+/// web clipboard must not start writing it to the OS clipboard.
+#[test]
+fn an_actions_copy_is_not_exported_to_the_os_clipboard() {
+    let copies = Arc::new(Mutex::new(0));
+    let exports = Arc::new(Mutex::new(0));
+    let (heard, exported) = (copies.clone(), exports.clone());
+    let services = Services {
+        clipboard_copied: Some(Box::new(move || *heard.lock().unwrap() += 1)),
+        clipboard_set_image: Some(Box::new(move |_w: u32, _h: u32, _px: &[u8]| {
+            *exported.lock().unwrap() += 1;
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": true}})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert_eq!(*copies.lock().unwrap(), 1);
+    assert_eq!(*exports.lock().unwrap(), 0, "recorded action playback never wrote the OS clipboard");
+}
+
+/// A recorded copy stays in the app without canceling an OS export already converting an
+/// earlier copy. When that older export lands, the action copy is still unexported.
+#[test]
+fn an_action_copy_keeps_an_older_export_running_and_stays_unmirrored() {
+    let os: OsClip = Arc::default();
+    let exports = Arc::new(Mutex::new(0));
+    let (get, set, exported) = (os.clone(), os.clone(), exports.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(get.lock().unwrap().clone()))),
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *set.lock().unwrap() = Some((w, h, px.to_vec()));
+            *exported.lock().unwrap() += 1;
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": false}})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": true}})).unwrap();
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some(), "the earlier copy's OS export is converting");
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert!(app.os_clip_export.is_some(), "the earlier export keeps converting");
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.os_clip_export.is_some() && start.elapsed() < std::time::Duration::from_secs(10) {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*exports.lock().unwrap(), 1, "the earlier copy reached the OS clipboard");
+    assert!(!app.os_clip_export_again, "no queued export picked up the action copy");
+    assert!(app.clip_unmirrored && !app.clip_external, "the action copy is still unexported");
+    // A later empty OS read keeps the action copy rather than treating it as mirrored.
+    *os.lock().unwrap() = None;
+    let _ = app.import_os_clipboard().unwrap();
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds.width()), Some(8));
+}
+
+/// An empty OS read while an earlier copy's export still converts drops that export, but the
+/// action copy made since was never going to the OS clipboard: it stays the copy to paste.
+#[test]
+fn an_empty_read_during_an_older_export_keeps_the_action_copy() {
+    let os: OsClip = Arc::default();
+    let (get, set) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(get.lock().unwrap().clone()))),
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *set.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.os_clip_sig.is_some() && !app.clip_unmirrored, "a first copy reached the OS clipboard");
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert!(app.os_clip_export.is_some(), "the earlier export has not landed yet");
+    *os.lock().unwrap() = None;
+    assert!(!app.import_os_clipboard().unwrap());
+    assert!(app.os_clip_export.is_none(), "the superseded export must not overwrite what was copied since");
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds.width()), Some(8), "the action copy is kept");
+    assert!(app.clip_unmirrored && !app.clip_external);
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;
@@ -236,6 +411,25 @@ fn failed_clipboard_reads_preserve_editable_contents_until_retry() {
         assert!(matches!(state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Shape(_)));
         assert!(!app.ui.status_error);
     }
+}
+
+#[test]
+fn a_pending_browser_image_read_is_reported_over_an_older_copy() {
+    let services = Services {
+        clipboard_get_image: Some(Box::new(|| Err("The pasted image is still being read".into()))),
+        clipboard_image_pending: Some(Box::new(|| true)),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("shape.create", json!({"kind": "rect", "rect": [0, 0, 8, 4], "fill": "#ff0000"})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.clip_unmirrored && !app.clip_external && app.session.clipboard.is_some());
+    let error = app.import_os_clipboard().unwrap_err();
+    assert_eq!(error, "The pasted image is still being read");
+    assert!(app.ui.status_error);
+    assert!(app.session.clipboard.is_some(), "the error must not clear the editable copy");
 }
 
 #[test]

@@ -30,6 +30,12 @@ impl PasteQueue {
         }
     }
 
+    /// No paste is delivered this frame because the shell holds the input. Forget the evidence
+    /// of the previous pass but keep this frame's captured markers for when it is delivered.
+    pub(crate) fn pause(&mut self) {
+        self.current.clear();
+    }
+
     pub(crate) fn owns_paste(&mut self) -> bool {
         self.current.pop_front().unwrap_or(false)
     }
@@ -68,6 +74,25 @@ mod tests {
         q.captured(Some("ours"));
         q.begin_frame(1);
         q.copied(None);
+        assert!(!q.owns_paste());
+    }
+
+    #[test]
+    fn a_held_frame_keeps_pending_evidence_and_drops_old_evidence() {
+        let mut q = PasteQueue::default();
+        q.copied(Some("ours".into()));
+        q.captured(Some("ours"));
+        q.begin_frame(1);
+        // The paste was held before the editor consumed it; the evidence must not outlive the frame.
+        q.pause();
+        q.captured(Some("ours"));
+        q.begin_frame(1);
+        assert!(q.owns_paste());
+        assert!(!q.owns_paste());
+        // Evidence captured during a held frame waits for the events, not for an empty frame.
+        q.captured(Some("ours"));
+        q.pause();
+        q.begin_frame(0);
         assert!(!q.owns_paste());
     }
 }

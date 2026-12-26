@@ -782,6 +782,9 @@ pub struct PhotocraftApp {
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,
+    /// An unexported copy became current while `os_clip_export` was converting. The export still
+    /// finishes for that earlier copy, but must not mark the current copy as mirrored.
+    os_clip_export_superseded: bool,
     /// The session clipboard currently holds an image imported from the OS clipboard: it has no
     /// original position, so Paste centres it (see `menus` "edit.paste").
     pub(crate) clip_external: bool,

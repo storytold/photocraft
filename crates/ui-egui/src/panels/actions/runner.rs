@@ -723,6 +723,11 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                if r.is_ok() && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
+                    // A recorded copy is newer than the OS clipboard's image, but playback keeps it
+                    // in the app instead of exporting it to the OS clipboard.
+                    app.copied_by_action();
+                }
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);
                 }

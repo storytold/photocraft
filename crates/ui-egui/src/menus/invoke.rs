@@ -1053,8 +1053,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();
             // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
-            // it (the busy error from the read) rather than pasting the older components.
-            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+            // it (the busy error from the read) rather than pasting the older components. So does an
+            // image the browser is still reading.
+            if app.session.clipboard_busy().is_none() && !app.clipboard_image_pending() && crate::path_components::pastes(app) {
                 return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;
@@ -1081,7 +1082,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // otherwise the engine's Paste in Place runs as before.
         "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             let read = app.import_os_clipboard();
-            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+            if app.session.clipboard_busy().is_none() && !app.clipboard_image_pending() && crate::path_components::pastes(app) {
                 return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;

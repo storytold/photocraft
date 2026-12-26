@@ -107,6 +107,39 @@ fn an_image_copied_elsewhere_before_the_components_does_not_win_paste() {
     assert!(shape_path(&app, id).components().len() > before.components().len(), "the components are pasted");
 }
 
+/// #7842: an image pasted after the components were copied is the newer copy while the browser
+/// still reads it, so neither Paste adds the older components. An unavailable clipboard does not
+/// hide them.
+#[test]
+fn components_do_not_paste_while_a_newer_image_is_being_read() {
+    let pending = std::rc::Rc::new(std::cell::Cell::new(true));
+    let is_pending = pending.clone();
+    let services = crate::Services {
+        clipboard_get_image: Some(Box::new(|| Err("no image yet".into()))),
+        clipboard_image_pending: Some(Box::new(move || is_pending.get())),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    invoke(&mut app, "edit.copy");
+    let before = shape_path(&app, id);
+    let ctx = app.ctx().clone();
+    for paste in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
+        pending.set(true);
+        let error = crate::menus::invoke(&mut app, &ctx, paste, json!({})).unwrap_err().to_string();
+        assert!(error.contains("no image yet"), "{paste} reports the read: {error}");
+        assert_eq!(shape_path(&app, id), before, "{paste} adds nothing while the image is read");
+        pending.set(false);
+        invoke(&mut app, paste);
+        assert!(shape_path(&app, id).components().len() > before.components().len(), "{paste} adds the components");
+        assert!(app.session.undo());
+    }
+}
+
 #[test]
 fn a_locked_shape_layer_refuses_the_components_instead_of_the_work_path_taking_them() {
     let mut app = app();

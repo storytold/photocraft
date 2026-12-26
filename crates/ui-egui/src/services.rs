@@ -476,6 +476,14 @@ pub trait TypeClipboard {
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
 
+/// Whether the last `clipboard_get_image` failure is an external image whose reading is still
+/// pending, not an unavailable clipboard. Paste must report that wait rather than keep an older
+/// internal copy.
+pub type ClipboardImagePendingFn = Box<dyn Fn() -> bool>;
+
+/// Told of each copy PhotoCraft makes ([`Services::clipboard_copied`]).
+pub type ClipboardCopiedFn = Box<dyn FnMut()>;
+
 /// Whether the OS clipboard currently holds pasteable content of a given kind (#18253).
 pub type ClipboardHasFn = Box<dyn Fn() -> bool>;
 
@@ -744,6 +752,14 @@ pub struct Services {
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
+    /// True when the last `clipboard_get_image` failure is the newest external image still being
+    /// read, not an unavailable clipboard. The browser build sets this so Paste reports the wait
+    /// instead of falling back to an older unexported copy.
+    pub clipboard_image_pending: Option<ClipboardImagePendingFn>,
+    /// Told of each Edit › Copy, Cut and Copy Merged, whether or not it reaches the OS clipboard.
+    /// The browser can't put the copy there, so it learns here that the copy is newer than the
+    /// image the system clipboard holds, which a later paste must not bring back (#7842).
+    pub clipboard_copied: Option<ClipboardCopiedFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
     /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
     /// copied last and whether the window was away since (#18977).
