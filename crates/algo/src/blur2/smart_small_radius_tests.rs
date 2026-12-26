@@ -6,7 +6,7 @@ fn subpixel_smart_blur_softens_fine_stripes_but_keeps_high_contrast_edges() {
     let bounds = Rect::new(0, 0, 96, 16);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: false };
     let mut src = Image::new(bounds, 3);
-    for (i, pixel) in src.data.chunks_exact_mut(3).enumerate() {
+    for (i, pixel) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let x = i % 96;
         let level = match x {
             0..32 => {
@@ -32,7 +32,7 @@ fn subpixel_smart_blur_softens_fine_stripes_but_keeps_high_contrast_edges() {
     let mut previous = 100.0;
     for radius in [0.1, 0.25, 0.5, 0.75, 1.0, 3.0] {
         let result = smart_blur(&src, out, &ctx, radius, 25.0, BlurQuality::Low, SmartBlurMode::Normal);
-        let levels: Vec<_> = result.chunks_exact(3).map(|p| p[0] * 255.0).collect();
+        let levels: Vec<_> = result.as_chunks::<3>().0.iter().map(|p| p[0] * 255.0).collect();
         assert!(levels[0] >= previous);
         previous = levels[0];
         let expected = match radius {

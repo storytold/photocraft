@@ -115,9 +115,10 @@ fn offset_fast_path_matches_the_per_channel_oracle() {
     for (mode, n, alpha) in layouts {
         let src = image(win, n, alpha);
         let ctx = Ctx { bounds: win, mode, alpha };
-        // Centre only, unit stride, and a coarse stride for both qualities. At 13 the inner
-        // rectangle still has pixels, so coarse offsets exercise the fast path too.
-        for radius in [0.1f32, 3.0, 13.0] {
+        // Centre only, fractional neighbour weights, unit stride, and a coarse stride for both
+        // qualities. At 13 the inner rectangle still has pixels, so coarse offsets exercise the
+        // fast path too.
+        for radius in [0.1f32, 0.5, 3.0, 13.0] {
             let ri = f32::ceil(radius) as i32;
             // The usual tile (the window less the halo), the whole window, and one sticking out of it.
             let inner = Rect::new(win.x0 + ri, win.y0 + ri, win.x1 - ri, win.y1 - ri);
