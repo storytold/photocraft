@@ -22,6 +22,7 @@ fn default_workspace_puts_brush_settings_with_brushes() {
     let mut app = app();
     assert!(!is_shown(&app, "brushes") && !is_shown(&app, "brushSettings"), "neither starts in the default workspace");
 
+    show_panel(&mut app, "brushes", Some(true)).unwrap();
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "they share one tab group");
     assert!(is_front(&app, "brushSettings") && !is_front(&app, "brushes"), "opening Settings brings it to the front");
@@ -59,6 +60,7 @@ fn open_settings_pick_switches_to_brush_settings() {
 #[test]
 fn a_custom_layout_keeps_the_panels_apart() {
     let mut app = app();
+    show_panel(&mut app, "brushes", Some(true)).unwrap();
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     panel_docking::apply(&mut app, vec![Action::move_beside("brushSettings".to_owned(), "layers".to_owned(), DockPlacement::tab(None))]).unwrap();
     assert!(probe::group_of(&app, "layers").contains(&"brushSettings".to_owned()), "Settings can leave the Brushes group");
@@ -67,7 +69,7 @@ fn a_custom_layout_keeps_the_panels_apart() {
 }
 
 /// The button right of the Brushes panel's Size field switches the shared group to Brush Settings. The click runs in
-/// the dock pass, as on screen: Brushes is an icon of the Essentials column, so Brush Settings must take its flyout.
+/// the dock pass, as on screen: Brushes opens as an icon in Essentials, so Brush Settings must take its flyout.
 #[test]
 fn the_button_right_of_size_switches_to_brush_settings() {
     use crate::app::framework::BuildApp;

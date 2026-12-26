@@ -159,7 +159,11 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         close_held: super::properties::masks_flyout::close_held,
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
-    panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    // As high as beside Properties where a workspace shows it alone (#28311).
+    PanelEntry {
+        heights: Some(PROPERTIES_HEIGHTS),
+        ..panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel))
+    },
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         rows: crate::type_tool::character_menu_ui::panel_rows,
@@ -183,7 +187,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     ),
     // The Navigator's preview grows with its group, as in Photoshop (#2726).
     PanelEntry { heights: Some(NAVIGATOR_HEIGHTS), ..panel("navigator", || tl!("Navigator").to_string(), "navigation", LEAST, super::navigator::navigator) },
+    // Its group is as high as beside the Navigator where a workspace shows it without that panel (#28311).
     PanelEntry {
+        heights: Some(NAVIGATOR_HEIGHTS),
         rows: super::histogram_panel::panel_rows,
         states: super::histogram_panel::source_states,
         run: super::histogram_panel::run_fired,
@@ -566,20 +572,6 @@ fn all_groups(set: &PanelSet) -> [Vec<Vec<&'static str>>; 2] {
     columns
 }
 
-/// The height of a group's tab strip, for the groups [`starting_height`] sizes.
-const TAB_STRIP: f32 = 28.0;
-
-/// The height the expanded group `tabs` starts at when none of its shown panels asks for one. Histogram and Adjustments
-/// leave that to the first panel of their home group; without that panel they would share the column's height evenly
-/// with Layers.
-fn starting_height(tabs: Tabs) -> Option<f32> {
-    if tabs.iter().any(|panel| entry(panel).is_some_and(|entry| entry.heights.is_some())) {
-        return None;
-    }
-    let (home, _) = HOME_GROUPS.iter().find(|(home, _)| tabs.iter().any(|panel| home.contains(panel)))?;
-    home.iter().find_map(|panel| entry(panel)?.heights).map(|heights| heights.default + TAB_STRIP)
-}
-
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons beside the
 /// canvas), and each floating panel in its own window. [`build`] closes what `set` does not show, so every closed panel
@@ -594,13 +586,7 @@ fn full_layout(set: &PanelSet) -> Layout<String> {
     let [expanded, icons] = all_groups(set);
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
     let agent = vec![crate::agent_panel::PANEL];
-    let mut expanded = Column::new(expanded.into_iter().chain([agent]).map(group).collect());
-    for tabs in set.expanded {
-        let sized = expanded.groups.iter_mut().find(|group| group.panels.iter().any(|panel| tabs.contains(&panel.as_str())));
-        if let Some(group) = sized {
-            group.height = starting_height(tabs);
-        }
-    }
+    let expanded = Column::new(expanded.into_iter().chain([agent]).map(group).collect());
     let icons = Column::new(icons.into_iter().chain([STYLE_GROUP.to_vec()]).map(group).collect()).with_iconic(true);
     let docked: Vec<String> = expanded.panels().chain(icons.panels()).cloned().collect();
     let canvas =
@@ -633,11 +619,12 @@ const DEFAULT_PRESET: &str = "Essentials";
 fn build(set: &PanelSet) -> Workspace<String> {
     let layout = full_layout(set);
     let shown = |id: &str| id == TOOLBAR || (id == "timeline" && set.timeline) || set.expanded.iter().chain(set.icons).any(|tabs| tabs.contains(&id));
-    // Panels closed in one step come back together (Window › Character brings Paragraph along). Notes, and the panels
-    // whose group shows others, close one by one, so each comes back alone.
+    // Panels closed in one step come back together (Window › Character brings Paragraph along). Notes, Brush Settings and
+    // Brushes, and the panels whose group shows others, close one by one, so each comes back alone: F5 twice leaves no
+    // Brushes icon behind.
     let alone = |id: &str| {
         let group = layout.place(&id.to_owned()).and_then(|place| layout.group(&place));
-        id == NOTES || group.is_some_and(|group| group.panels.iter().any(|panel| shown(panel)))
+        [NOTES, "brushSettings", "brushes"].contains(&id) || group.is_some_and(|group| group.panels.iter().any(|panel| shown(panel)))
     };
     let (single, together): (Vec<_>, Vec<_>) = PANELS.iter().map(|panel| panel.id).filter(|id| !shown(id)).partition(|id| alone(id));
     let close = |id: &'static str| Action::close(id.to_owned());

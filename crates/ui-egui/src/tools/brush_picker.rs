@@ -711,13 +711,9 @@ fn gear_rows(ui: &mut egui::Ui, section: GearSection) {
     }
 }
 
-/// Shows the Brush Settings panel on its settings tab (what F5 does when it is hidden).
+/// Brings the Brush Settings panel to the front, from behind another tab or out of its icon too.
 pub fn open_settings(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if crate::panel_docking::is_shown(app, "brushSettings") {
-        // The panel is already showing; there is no tab to switch.
-        return;
-    }
-    if let Err(e) = crate::menus::invoke(app, ctx, "window.panel.brushSettings", json!({})) {
+    if let Err(e) = crate::menus::invoke(app, ctx, "window.panel.brushSettings", json!({"show": true})) {
         app.ui.status = e;
     }
 }
@@ -746,7 +742,7 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
     };
     let clone_source = matches!(panel, PanelToggle::CloneSource);
     // Match Window for background tabs, minimized groups, and icon-only flyouts.
-    let shown = if clone_source { crate::panel_docking::window_menu_checked(app, id) } else { crate::panel_docking::is_shown(app, id) };
+    let shown = crate::panel_docking::window_menu_checked(app, id);
     let mut toggled = Vec::new();
     let props = ToggleProps { clone_source, shown, toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);

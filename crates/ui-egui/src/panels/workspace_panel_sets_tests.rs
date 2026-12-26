@@ -81,38 +81,43 @@ fn every_built_in_workspace_shows_its_own_groups_front_tabs_and_icons() {
 /// A panel closed out of a group that shows comes back into it alone: Color in Painting does not bring Histogram along.
 #[test]
 fn a_panel_a_workspace_does_not_show_opens_from_the_window_menu() {
+    let others = [NOTES, "timeline", "glyphs", "cloneSource", "toolPresets", "characterStyles", "paragraphStyles"];
     for (name, ..) in SETS {
-        let start = in_workspace(name);
-        for (_, members) in LEGACY_GROUPS {
-            let group_shows = members.iter().any(|panel| is_shown(&start, panel));
-            for panel in members.iter().chain([&NOTES]).filter(|panel| !is_shown(&start, panel)) {
-                let mut app = in_workspace(name);
+        let mut app = in_workspace(name);
+        let hidden = |app: &PhotocraftApp, panels: &[&'static str]| panels.iter().copied().filter(|panel| !is_shown(app, panel)).collect::<Vec<_>>();
+        for group in LEGACY_GROUPS.iter().map(|(_, members)| *members).chain(others.iter().map(std::slice::from_ref)) {
+            let closed = hidden(&app, group);
+            for panel in &closed {
+                let start: Vec<_> = PANELS.iter().filter(|entry| is_shown(&app, entry.id)).map(|entry| entry.id).collect();
                 invoke(&mut app, &format!("window.panel.{panel}"));
                 assert!(is_front(&app, panel), "{name}: {panel}");
-                if group_shows {
-                    let opened: Vec<_> = PANELS.iter().filter(|entry| is_shown(&app, entry.id) && !is_shown(&start, entry.id)).map(|entry| entry.id).collect();
+                if closed.len() < group.len() {
+                    let opened: Vec<_> = PANELS.iter().map(|entry| entry.id).filter(|id| is_shown(&app, id) && !start.contains(id)).collect();
                     assert_eq!(opened, [*panel], "{name}");
                 }
+                invoke(&mut app, "workspace.reset");
             }
         }
     }
 }
 
-/// Brush Settings is an icon of Painting, not a window left open: F5 twice and a restart keep it. In Essentials, where
-/// the user opened it, a restart still closes it.
+/// Brush Settings is a panel of Painting and Motion, not a window left open: F5 twice and a restart keep it, also with
+/// its column expanded. In Essentials F5 twice leaves nothing behind, and a restart closes a Brush Settings left open.
 #[test]
-fn the_brush_settings_icon_of_painting_stays() {
-    for (name, stays) in [("painting", true), ("essentials", false)] {
+fn brush_settings_stays_where_the_workspace_shows_it() {
+    for (name, stays) in [("painting", true), ("motion", true), ("essentials", false)] {
         let mut app = in_workspace(name);
         app.session.prefs.edit(|prefs| prefs.workspace.remember_workspace_changes = true);
-        if stays {
-            show_panel(&mut app, "brushSettings", None).unwrap();
-            assert!(is_front(&app, "brushSettings"));
-            show_panel(&mut app, "brushSettings", None).unwrap();
-            assert!(!is_front(&app, "brushSettings"));
-        } else {
-            show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-        }
+        let start = app.ui.docking.layout().clone();
+        show_panel(&mut app, "brushSettings", None).unwrap();
+        assert!(is_front(&app, "brushSettings"), "{name}");
+        show_panel(&mut app, "brushSettings", None).unwrap();
+        assert!(!is_front(&app, "brushSettings"), "{name}");
+        assert_eq!(*app.ui.docking.layout(), start, "{name}: F5 twice");
+
+        show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "window.panel.iconic", json!({"panel": "brushSettings", "iconic": false})).unwrap();
         crate::dock::persist(&mut app);
         let mut session = photocraft_engine::Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();

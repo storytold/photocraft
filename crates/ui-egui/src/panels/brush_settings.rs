@@ -115,7 +115,7 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             out.sections.retain(|event| !matches!(event, BrushSectionEvent::Enable { key: SHAPE_DYNAMICS, .. }));
         }
         if apply_section_events(&mut brush, &mut app.ui.brush_section, out.sections) {
-            let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({}));
+            let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({"show": true}));
         }
         if let Some(action) = out.action {
             apply_action(app, &mut brush, action);
