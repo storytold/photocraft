@@ -111,7 +111,7 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     };
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
-    let index = s.add_document(doc, None);
+    let index = s.add_unsaved_document(doc);
     Ok(json!({ "document": index, "name": name }))
 }
 

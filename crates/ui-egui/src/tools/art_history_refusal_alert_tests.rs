@@ -111,6 +111,18 @@ fn lock_all_and_lacks_channel_with_the_mask_targeted_open_alerts() {
     assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 
+/// #32243: in Quick Mask, a source state from before it opens the alert and leaves the Quick Mask as it was.
+#[test]
+fn a_quick_mask_the_source_lacks_opens_the_alert() {
+    let mut app = art_history();
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    let mask = |app: &PhotocraftApp| app.session.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.clone();
+    let before = mask(&app);
+    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding channel.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+    assert_eq!(mask(&app), before);
+}
+
 /// A release-time refusal of a mask target stays in the status bar too, here the 32-bit one;
 /// the same refusal on the layer's pixels is an alert.
 #[test]

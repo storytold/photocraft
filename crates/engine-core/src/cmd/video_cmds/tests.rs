@@ -318,11 +318,20 @@ fn new_video_layer_from_image_sequence() {
     write_png(&format!("{dir}/f02.png"), 16, 12, "#00ff00");
     write_png(&format!("{dir}/f03.png"), 16, 12, "#0000ff");
     let mut s = session();
+    let before = s.active().unwrap().history.past_len();
     let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap();
     assert_eq!(r["frames"], 3);
     let id = LayerId(r["layer"].as_u64().unwrap());
     assert_eq!(frames(&s, id), 3);
     assert!(s.active().unwrap().doc.timeline.as_ref().unwrap().duration >= 3);
+    let history = &s.active().unwrap().history;
+    assert_eq!(history.past_len(), before + 1);
+    assert_eq!(history.undo_label(), Some("Add Video Layer"));
+
+    s.undo();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(id).is_none());
+    assert!(doc.timeline.is_none());
 }
 
 /// CodeRabbit on #9775: footage that isn't on the active artboard stays out of it, as a placed
