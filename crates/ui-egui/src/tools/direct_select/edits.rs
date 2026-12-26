@@ -80,7 +80,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if commit && let Some(change) = &output.change {
         let pointer_move = app.ui.direct_selection.press_at.zip(pointer.release).map(|(press, release)| release - press);
-        change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move });
+        let copy = held_back.as_ref().map(|_| {
+            let ds = app.ui.direct_selection.clone();
+            DirectSelection { editing: None, editing_mods: Mods::default(), editing_overlay: None, press_at: None, ..ds }
+        });
+        change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move, copy });
     }
     if let Some((before, owner)) = held_back
         && Owner::current(app) == owner
@@ -314,13 +318,15 @@ fn convert_handle_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, side: Han
 }
 
 /// How the pass that ends an edit left the pointer, for the Convert Point ⇧ lock (#12739).
-#[derive(Clone, Copy)]
 struct Release {
     /// ⇧ held at the gesture's end.
     shift: bool,
     /// The pointer's own move of the gesture, press to release, in document pixels, when both
     /// ends are known.
     pointer_move: Option<Vec2>,
+    /// The selection of the anchors of the copy an ⌥ drag makes. A live-shape question that waits holds it, and its
+    /// Yes selects it once the copy exists; No or a refused copy leave the selection as it was.
+    copy: Option<DirectSelection>,
 }
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
@@ -369,7 +375,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             let knots = super::path_of(app, &r).and_then(|path| path.subpaths.get(*subpath).map(|sub| sub.knots.len())).unwrap_or(0);
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
             let step = if grabbed.is_some() { "Duplicate Paths" } else { "Drag Path" };
-            command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": step}));
+            let params = json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": step});
+            command_ask_selecting(app, r, tool, "path.moveAnchors", params, release.copy);
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
@@ -521,7 +528,13 @@ fn fail(app: &mut PhotocraftApp, error: String) {
 /// question waits, nothing runs; its Yes runs this command with these params
 /// (`dialogs::live_shape_prompt`).
 fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str, params: Value) -> Option<Value> {
-    if tool == Tool::DirectSelection && crate::dialogs::live_shape_prompt::ask_edit(app, r, id, &params) {
+    command_ask_selecting(app, r, tool, id, params, None)
+}
+
+/// [`command_ask`] for an edit that adds anchors: `select` is the selection of the new ones. A question that waits
+/// keeps it, and its Yes selects it after the command ran.
+fn command_ask_selecting(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str, params: Value, select: Option<DirectSelection>) -> Option<Value> {
+    if tool == Tool::DirectSelection && crate::dialogs::live_shape_prompt::ask_edit(app, r, id, &params, select) {
         return None;
     }
     command(app, r, id, params)
@@ -565,16 +578,6 @@ pub(crate) fn command(app: &mut PhotocraftApp, r: PathRef, id: &str, params: Val
             None
         }
     }
-}
-
-/// Selects the anchors of the last subpath of `r`: the copy a live shape's question held back, which `apply` could not
-/// select at the release because it did not exist yet.
-pub(crate) fn select_last_subpath(app: &mut PhotocraftApp, r: PathRef) {
-    let Some((last, knots)) = super::path_of(app, &r).and_then(|path| path.subpaths.last().map(|sub| (path.subpaths.len() - 1, sub.knots.len()))) else {
-        return;
-    };
-    let anchors = (0..knots).map(|knot| [last, knot]).collect();
-    app.ui.direct_selection = DirectSelection { target: Some(r), anchors, owner: Owner::current(app), ..Default::default() };
 }
 
 /// Edits the pen draft as a path of its own key and hands the result back to the pen. `moved` is the ⌘/Ctrl-drag
