@@ -711,8 +711,14 @@ fn surface_8bit(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32, reach: usize)
     Some(res)
 }
 
+/// The dialog maximum for Surface Blur's radius; the kernel holds stored or
+/// direct parameters to it, as Smart Blur and Lens Blur already do.
+pub(crate) const MAX_SURFACE_RADIUS: f32 = 100.0;
+
 pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
-    let r = radius.max(0.0).round() as i32;
+    // `clamp` propagates NaN, but the NaN then casts to a 0 radius (identity),
+    // as `max` gave before the cap.
+    let r = radius.clamp(0.0, MAX_SURFACE_RADIUS).round() as i32;
     let t = (threshold.max(1.0) / 255.0) * 2.5;
     // Levels within the threshold of the centre (the only ones with any weight), on each side.
     let reach = ((t * 255.0).ceil() as usize).min(255);
@@ -885,6 +891,26 @@ fn surface_direct(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32>
         }
     }
     res
+}
+
+#[cfg(test)]
+#[test]
+fn surface_blur_radius_is_held_to_the_dialog_maximum() {
+    let rect = Rect::new(0, 0, 8, 8);
+    let mut img = Image::new(rect, 1);
+    for (i, v) in img.data.iter_mut().enumerate() {
+        *v = (i % 17) as f32 / 16.0;
+    }
+    let ctx = Ctx { bounds: rect, mode: crate::ColorMode::Grayscale, alpha: false };
+    let at_max = surface(&img, rect, &ctx, MAX_SURFACE_RADIUS, 15.0);
+    for radius in [MAX_SURFACE_RADIUS + 1.0, 1e9, f32::INFINITY] {
+        assert_eq!(surface(&img, rect, &ctx, radius, 15.0), at_max, "radius {radius}");
+        let params = FilterParams::SurfaceBlur { radius, threshold: 15.0 };
+        assert_eq!(params.halo(), crate::Halo::Radius(MAX_SURFACE_RADIUS as i32 + 1), "halo for radius {radius}");
+    }
+    // NaN maps to a 0 radius (identity): `clamp` propagates it and the cast is 0.
+    assert_eq!(surface(&img, rect, &ctx, f32::NAN, 15.0), surface(&img, rect, &ctx, 0.0, 15.0));
+    assert_eq!(FilterParams::SurfaceBlur { radius: f32::NAN, threshold: 15.0 }.halo(), crate::Halo::Radius(1));
 }
 
 #[cfg(test)]

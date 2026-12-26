@@ -655,8 +655,10 @@ impl FilterParams {
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
             FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
+            // The kernel clamps Surface Blur's radius to the dialog maximum: size the
+            // source window by what it uses, not by a stored radius past it.
+            FilterParams::SurfaceBlur { radius, .. } => Halo::Radius((radius.clamp(0.0, blur::MAX_SURFACE_RADIUS).ceil() as i32).saturating_add(1)),
             FilterParams::BoxBlur { radius }
-            | FilterParams::SurfaceBlur { radius, .. }
             | FilterParams::Median { radius }
             | FilterParams::DustAndScratches { radius, .. }
             | FilterParams::Minimum { radius, .. }
