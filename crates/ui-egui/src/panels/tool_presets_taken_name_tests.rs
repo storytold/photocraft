@@ -185,3 +185,21 @@ fn a_new_preset_with_a_taken_name_alerts_and_keeps_the_dialog() {
     assert_eq!(names(&h).len(), before.len() + 1);
     assert!(names(&h).contains(&"Free name".to_owned()));
 }
+
+#[test]
+fn a_new_preset_with_a_long_name_cut_to_a_taken_one_is_refused() {
+    let mut h = harness();
+    let cut = "x".repeat(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME);
+    h.state_mut().run("tool.presets.edit", json!({"action": "rename", "preset": SECOND, "name": cut})).unwrap();
+    let before = names(&h);
+    let id = new_tool_preset::open(h.state_mut(), Tool::Brush).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "name", json!(format!("{}MORE", cut.to_uppercase()))).unwrap();
+    h.run_steps(3);
+    let ok = find(&h, Role::Button, "OK", None);
+    click(&mut h, ok.center(), PointerButton::Primary);
+    assert_taken_alert(&h, "a cut new name");
+    assert_eq!(names(&h), before, "nothing is added");
+    assert_eq!(hosted(&h, new_tool_preset::KEY), Some(id), "the dialog is still open");
+}

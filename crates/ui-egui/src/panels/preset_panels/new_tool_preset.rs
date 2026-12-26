@@ -215,14 +215,18 @@ fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     }
 }
 
-/// Judges OK before the dialog closes: a name another tool preset has, whatever its case, is refused with an alert.
+/// Judges OK before the dialog closes: a name another tool preset has, whatever its case, is refused with an alert. A
+/// name too long for the engine is compared as it would be stored, cut.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     let typed = name(&result.fields);
     if let Some(why) = problem(&names, typed) {
         return Err(Label::from(why));
     }
-    if names.iter().any(|n| n.eq_ignore_ascii_case(typed)) {
+    // The name the engine would store: it cuts a long one, and numbers it when the cut name is taken.
+    let cut: String = typed.chars().take(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME).collect();
+    let cut = cut.trim_end();
+    if names.iter().any(|n| n.eq_ignore_ascii_case(cut)) {
         return Err(super::super::preset_browser::refuse_taken_tool_preset_name(app, None));
     }
     Ok(())
