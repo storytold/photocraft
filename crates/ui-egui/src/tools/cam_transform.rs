@@ -103,11 +103,16 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// Drop the box when what it was made for changed: another tool, document or edit.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) {
     let Some(t) = &app.ui.cam_transform else { return };
-    let valid = app.ui.tool == Tool::ContentAwareMove
-        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some());
-    if !valid {
+    if !is_current(app, t) {
         cancel(app);
     }
+}
+
+/// Whether the box still belongs to the tool, document, edit and selection it was made for. [`cancel_stale`] drops a box
+/// that is not, and Undo's availability ignores one until then.
+fn is_current(app: &PhotocraftApp, t: &CamTransform) -> bool {
+    app.ui.tool == Tool::ContentAwareMove
+        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some())
 }
 
 /// `paint.contentAwareMove`'s params for the box's placement and the options bar.
@@ -140,7 +145,8 @@ pub(crate) fn commit(app: &mut PhotocraftApp) {
 /// While the box is open Undo and Redo step the box, not the document (#33337), as Free Transform's do. `Some(enabled)`
 /// for those commands, else `None` so the caller falls back to document history.
 pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    let session = &app.ui.cam_transform.as_ref()?.session;
+    let t = app.ui.cam_transform.as_ref().filter(|t| is_current(app, t))?;
+    let session = &t.session;
     match id {
         "edit.undo" => Some(session.can_undo()),
         "edit.redo" => Some(session.can_redo()),
