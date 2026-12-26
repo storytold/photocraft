@@ -1331,9 +1331,9 @@ fn held_by_drawing(app: &PhotocraftApp, f: &Fired) -> bool {
         && ((!brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)) || held_by_lasso(app, f))
 }
 
-/// A Lasso outline drawn with the button held takes every command key, and one that Alt keeps open between straight
-/// segments takes the Undo keys, as in the reference application (#34063). With Alt down, Undo's key is Toggle Last
-/// State's, or Step Backward's with the legacy undo keys.
+/// A Lasso outline drawn with the button held takes every command key that runs here, and one that Alt keeps open between
+/// straight segments takes the Undo keys, as in the reference application (#34063). With Alt down, Undo's key is Toggle
+/// Last State's, or Step Backward's with the legacy undo keys. The canvas runs its view keys (zoom, fit, rotate) itself.
 fn held_by_lasso(app: &PhotocraftApp, f: &Fired) -> bool {
     if app.ui.tool != Tool::Lasso || !app.canvas_tools.selection.lasso_open() {
         return false;

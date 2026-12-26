@@ -13,7 +13,15 @@ use crate::state::Tool;
 
 /// 800 x 600 on white, an opaque pixel layer "Red" active, no selection, the Lasso.
 fn app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app_with(false)
+}
+
+/// [`app`], in a run started with or without the legacy undo keys.
+fn app_with(legacy_undo: bool) -> Box<PhotocraftApp> {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|p| p.use_legacy_undo_shortcuts = legacy_undo);
+    session.prefs.launch();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.sync_views();
     app.ui.extras.snap = false;
@@ -81,22 +89,32 @@ fn a_command_key_during_a_held_lasso_drag_changes_nothing() {
     }
 }
 
-/// Between straight segments, with Alt held and the button up, Undo's key takes nothing back (#34063).
+/// Between straight segments, with Alt held and the button up, Undo's key takes nothing back (#34063). The legacy undo
+/// keys give the same chord to Step Backward.
 #[test]
 fn undo_between_straight_segments_changes_nothing() {
-    let mut app = app();
-    let before = steps(&app);
-    testing::press(&mut app, [100.0, 100.0], Modifiers::NONE);
-    testing::move_to(&mut app, [300.0, 100.0], Modifiers::NONE);
-    testing::move_to(&mut app, [300.0, 100.0], Modifiers::ALT);
-    testing::release(&mut app, [300.0, 100.0], Modifiers::ALT);
-    testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
-    assert_eq!(steps(&app), before, "the outline is still open");
-    testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::ALT);
-    assert_eq!(steps(&app), before, "the key changes no step");
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert_eq!(steps(&app)[..before.len()], before[..], "the earlier steps stay");
-    assert_eq!(steps(&app)[before.len()..], ["Lasso"], "letting go of Alt closes the outline into one step");
+    let segments = |legacy_undo: bool, undo: bool| {
+        let mut app = app_with(legacy_undo);
+        let before = steps(&app);
+        testing::press(&mut app, [100.0, 100.0], Modifiers::NONE);
+        testing::move_to(&mut app, [300.0, 100.0], Modifiers::NONE);
+        testing::move_to(&mut app, [300.0, 100.0], Modifiers::ALT);
+        testing::release(&mut app, [300.0, 100.0], Modifiers::ALT);
+        testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
+        assert_eq!(steps(&app), before, "the outline is still open");
+        if undo {
+            testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::ALT);
+            assert_eq!(steps(&app), before, "legacy keys {legacy_undo}: the key changes no step");
+        }
+        testing::modifiers(&mut app, Modifiers::NONE);
+        assert_eq!(steps(&app)[..before.len()], before[..], "legacy keys {legacy_undo}: the earlier steps stay");
+        assert_eq!(steps(&app)[before.len()..], ["Lasso"], "letting go of Alt closes the outline into one step");
+        selection(&app).expect("the outline selects")
+    };
+    let expected = segments(false, false);
+    for legacy_undo in [false, true] {
+        assert_eq!(segments(legacy_undo, true), expected, "legacy keys {legacy_undo}: the same selection as without the key");
+    }
 }
 
 #[test]
