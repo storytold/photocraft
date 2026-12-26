@@ -156,6 +156,10 @@ fn a_sample_that_is_cancelled_or_whose_target_changed_edits_nothing() {
     // The stop's own colour: a command that changes nothing keeps the state before it, name and all.
     app.run(cmds::STOP, json!({"action": "color", "index": 1, "color": "#000000"})).unwrap();
     click(&mut app, STOP);
+    // A state with another name than the sample's, so a rename by the sample shows. The stop stays selected.
+    app.run("layer.renameLayer", json!({"name": "Before no-op sample"})).unwrap();
+    frame(&mut app);
+    assert_ne!(label(&app).as_deref(), Some("Change color stop color"), "the state before has its own name");
     let at = [50.0, 200.0]; // Before the gradient's start the composite is black too.
     assert_eq!(expected(&mut app, at), stop_rgb(&app));
     assert!(super::sample_target(&app).is_some(), "the selected stop takes the sample");
@@ -197,6 +201,8 @@ fn without_a_selected_colour_stop_alt_keeps_the_foreground_eyedropper() {
 
     // Shift+Alt places a colour sampler, also with a stop selected.
     click(&mut app, STOP);
+    // A colour the picture does not have at BESIDE, so a pick into the foreground shows.
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
     let was = before(&mut app);
     let samplers = app.session.active().unwrap().color_samplers.len();
     press(&mut app, BESIDE, Modifiers::ALT | Modifiers::SHIFT);
@@ -223,6 +229,7 @@ fn alt_over_the_image_shows_the_pipette_while_a_stop_is_selected() {
     move_to(&mut app, OUTSIDE, ALT);
     let outside = current(app.ctx());
     click(&mut app, STOP);
+    let was = before(&mut app);
     let normal = current(app.ctx());
     move_to(&mut app, STOP, ALT);
     assert!(matches!(current(app.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) if icon == IconId::new("eyedropper")));
@@ -232,4 +239,5 @@ fn alt_over_the_image_shows_the_pipette_while_a_stop_is_selected() {
     assert_eq!(current(app.ctx()), normal);
     move_to(&mut app, OUTSIDE, ALT);
     assert_eq!(current(app.ctx()), outside, "off the image the cursor is as with no stop selected");
+    unchanged(&mut app, &was, "hovering with Alt");
 }
