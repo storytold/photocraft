@@ -462,7 +462,13 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
     let before = past(&app);
     menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_none());
     assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    // After another filter it can't repeat, it asks before an older one changes the text.
+    app.session.journal.push(("filter.render.flame".into(), json!({})));
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_some());
+    assert_eq!(active_content(&app), "Type");
 }
 
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the

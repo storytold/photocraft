@@ -243,8 +243,9 @@ fn last_filter_on_a_type_layer_is_one_step_or_none() {
             Ok(())
         })
         .unwrap();
-    let kept = states(&edited);
+    let (kept, commands) = (states(&edited), edited.journal.clone());
     assert!(edited.cancel_job(job));
+    assert_eq!(edited.journal, commands);
     assert_eq!((edited.active().unwrap().doc.name.as_str(), states(&edited)), ("Edited", kept));
 
     // Saved while the job ran, the file has the rasterized layer: the type layer brought back is not saved.

@@ -396,30 +396,25 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
-/// The filters that draw something of their own, which Last Filter does not repeat.
-const DRAWING_FILTERS: [&str; 3] = ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"];
-
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
 /// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
-/// Picture Frame (#30213).
+/// Picture Frame (#30213). After another filter it can't repeat, it still asks.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let (layer, smart) = filter_needs(app, id)?;
     if id == "filter.lastFilter" {
-        // `last_filter` does not know the filters that draw: an older one would run in their place. Picture Frame does
-        // nothing here; Flame and Tree, not measured, still ask.
+        // A call with params says itself what it filters and whether it may rasterize.
+        if !(params.is_null() || params.as_object().is_some_and(|fields| fields.is_empty())) {
+            return Some(app.run(id, params.clone()));
+        }
+        // `last_filter` passes over the filters it can't repeat, and an older one would run in their place. Picture
+        // Frame does nothing here; after the others, not measured, the prompt still opens.
         let known = photocraft_engine::filters::last_filter(&app.session).map(|(known, _)| known);
-        let newest = app.session.journal.iter().rev().map(|(id, _)| id.as_str()).find(|id| DRAWING_FILTERS.contains(id) || known.as_deref() == Some(*id));
-        let plain = params.get("rasterize").is_none() && params.get("layer").is_none();
-        match newest {
-            Some("filter.render.pictureFrame") if plain => return Some(Ok(Value::Null)),
-            Some(drawing) if plain && DRAWING_FILTERS.contains(&drawing) => {}
-            _ => {
-                let mut params = if params.is_null() { json!({}) } else { params.clone() };
-                if let Some(fields) = params.as_object_mut() {
-                    fields.entry("rasterize").or_insert(json!(true));
-                }
-                return Some(app.run(id, params));
-            }
+        let newest = app.session.journal.iter().rev().map(|(id, _)| id).find(|id| id.starts_with("filter."));
+        if newest.is_some_and(|newest| newest == "filter.render.pictureFrame") {
+            return Some(Ok(Value::Null));
+        }
+        if newest == known.as_ref() {
+            return Some(app.run(id, json!({"rasterize": true})));
         }
     }
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())

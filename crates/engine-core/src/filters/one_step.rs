@@ -51,7 +51,9 @@ impl Unrasterize {
         }
         st.history.set_current_label(self.before.history.current_label());
         *st.doc_mut() = self.before.doc.clone();
-        st.trim_history();
+        if (st.history.max_states, st.history.max_bytes) != (self.before.history.max_states, self.before.history.max_bytes) {
+            st.trim_history();
+        }
         // A save made meanwhile wrote the rasterized layer.
         let clean = !self.before.is_dirty() && st.saved_revision == self.before.saved_revision;
         st.finish_history_move(false, clean, damage);
