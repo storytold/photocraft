@@ -14,7 +14,7 @@ type OsClipboard = Arc<Mutex<Option<Image>>>;
 
 const PASTES: [&str; 3] = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"];
 
-/// An 8 × 4 copy in a 32 × 32 document, on `os` too.
+/// A 16 × 32 copy in a 32 × 32 document, on `os` too.
 fn copied(os: &OsClipboard) -> Box<PhotocraftApp> {
     let (write, read) = (os.clone(), os.clone());
     let services = Services {
@@ -27,7 +27,7 @@ fn copied(os: &OsClipboard) -> Box<PhotocraftApp> {
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
-    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 32})).unwrap();
     app.run("edit.copy", json!({})).unwrap();
     app
 }
@@ -59,8 +59,10 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
         window_was_away(&app);
         let before = app.session.active().unwrap().doc.clone();
         for id in PASTES {
-            assert!(app.run(id, json!({})).is_err(), "{purge}, then {id}");
+            let refusal = app.run(id, json!({})).unwrap_err();
+            assert!(refusal.contains("the clipboard is empty"), "{purge}, then {id}: {refusal}");
         }
+        assert_eq!(app.new_document_clipboard(), None, "{purge}: New offers no clipboard size");
         assert_eq!(app.session.documents().len(), 1);
         assert_eq!(app.session.active().unwrap().doc, before);
         assert_eq!(enabled(&app), [false; 3], "{purge}: grey again once the paste found nothing newer");
@@ -103,6 +105,15 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     invoke(&mut app, "edit.purge.clipboard").unwrap();
     *os.lock().unwrap() = theirs.clone();
     window_was_away(&app);
+    assert_eq!(paste_width(&mut app), 3);
+
+    // Our own copy came back from there with one pixel changed.
+    let mut app = copied(&os);
+    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    os.lock().unwrap().as_mut().unwrap().2[4] ^= 0xff;
+    window_was_away(&app);
+    assert_eq!(paste_width(&mut app), 16);
+    *os.lock().unwrap() = theirs.clone();
     assert_eq!(paste_width(&mut app), 3);
 
     // Already pasted from there, then purged: it stays on the OS clipboard and can be pasted again.

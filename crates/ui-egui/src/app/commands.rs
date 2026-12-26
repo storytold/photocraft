@@ -499,7 +499,7 @@ impl PhotocraftApp {
         if id == "edit.paste" && self.session.active().is_none() {
             return Err(EngineError::NoDocument);
         }
-        // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
+        // The OS clipboard is read only on an explicit paste or purge, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
                 match params.get("as") {
@@ -541,19 +541,20 @@ impl PhotocraftApp {
             } else if !clip_read {
                 self.import_os_clipboard().map_err(EngineError::Other)?;
             }
-            // After a purge the engine refuses instead, with its reason (#29695).
-            let purged = crate::menus::clipboard_purged(self);
-            if paste_as.is_none() && !purged && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
+            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // The clipboard may well hold an image that can't be reached: say why.
                     notices::clipboard_unreadable(self);
                     return Ok(serde_json::json!({"pasted": false}));
                 }
                 // Enabled on the strength of the OS clipboard, which held no image: a quiet no-op.
-                let message = "Nothing to paste: the clipboard holds no image";
-                self.ui.status = tl!(message).into();
-                self.ui.status_error = false;
-                return Ok(serde_json::json!({"pasted": false}));
+                // After a purge the engine refuses instead, with its reason (#29695).
+                if !crate::menus::clipboard_purged(self) {
+                    let message = "Nothing to paste: the clipboard holds no image";
+                    self.ui.status = tl!(message).into();
+                    self.ui.status_error = false;
+                    return Ok(serde_json::json!({"pasted": false}));
+                }
             }
         }
         let suppress_events = self.automation_input && self.session.prefs().script_events.enabled;
@@ -812,8 +813,8 @@ impl PhotocraftApp {
             self.clip_external = false;
             self.export_os_clipboard();
         }
-        if let Ok(reply) = result {
-            self.after_clipboard_purge(id, reply);
+        if result.is_ok() {
+            self.after_clipboard_purge(id);
         }
     }
 

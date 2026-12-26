@@ -10,6 +10,15 @@ fn holds_pixels(w: u32, h: u32, bytes: &[u8]) -> bool {
     w > 0 && h > 0 && bytes.len() == w as usize * h as usize * 4
 }
 
+/// A hash of every byte: a purged copy must not be taken for another image that differs only
+/// between the bytes [`clip_signature`] samples.
+fn full_hash(w: u32, h: u32, px: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (w, h, px).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
     let mut sig = (w as u64) << 32 | h as u64;
     for b in px.iter().step_by(997) {
@@ -180,32 +189,47 @@ impl PhotocraftApp {
             self.os_clip_svg = None;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
             self.os_clip_ours = true;
+            self.os_clip_purged = None;
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
             crate::menus::forget_clipboard_kinds(self.ctx());
         }
     }
 
-    /// Whether the OS image with signature `sig` is our own copy, purged since (#29695).
-    fn is_purged_copy(&self, sig: u64) -> bool {
-        self.session.clipboard.is_none() && self.os_clip_ours && self.os_clip_sig == Some(sig)
+    /// Whether this OS image is our own copy, purged since (#29695). When the purge could not read
+    /// the OS clipboard, the copy is known only by its signature.
+    fn is_purged_copy(&self, w: u32, h: u32, bytes: &[u8]) -> bool {
+        self.session.clipboard.is_none()
+            && match self.os_clip_purged {
+                Some(purged) => purged == full_hash(w, h, bytes),
+                None => self.os_clip_ours && self.os_clip_sig == Some(clip_signature(w, h, bytes)),
+            }
     }
 
-    /// Command `id` ran with this `reply`. When it was an Edit › Purge that emptied the session
-    /// clipboard (#29695), a copy still being converted no longer goes to the OS clipboard, and
-    /// Paste greys unless another application's image is there. The purge is an explicit request,
-    /// so the OS clipboard is read here, as for a paste.
-    pub(crate) fn after_clipboard_purge(&mut self, id: &str, reply: &serde_json::Value) {
-        let emptied = || reply["purged"].as_array().is_some_and(|items| items.iter().any(|item| item == "clipboard"));
-        if !matches!(id, "edit.purge.clipboard" | "edit.purge.all") || !emptied() {
+    /// Command `id` succeeded. When it was Edit › Purge › Clipboard or All (#29695), a copy still
+    /// being converted no longer goes to the OS clipboard, and Paste greys unless another
+    /// application's image is there. The purge is an explicit request, so the OS clipboard is read
+    /// here, as for a paste.
+    pub(crate) fn after_clipboard_purge(&mut self, id: &str) {
+        if !matches!(id, "edit.purge.clipboard" | "edit.purge.all") {
             return;
         }
         self.drop_os_clipboard_export();
-        let image = self.services.clipboard_get_image.as_mut().and_then(|get| get().ok().flatten());
-        let from_another_app = image.is_some_and(|(w, h, bytes)| holds_pixels(w, h, &bytes) && !self.is_purged_copy(clip_signature(w, h, &bytes)));
-        if !from_another_app {
-            crate::menus::note_clipboard_purged(self);
+        let Some(get) = self.services.clipboard_get_image.as_mut() else { return };
+        match get() {
+            Ok(Some((w, h, bytes))) if holds_pixels(w, h, &bytes) => {
+                if !self.is_purged_copy(w, h, &bytes) {
+                    return;
+                }
+                self.os_clip_purged = Some(full_hash(w, h, &bytes));
+            }
+            Ok(_) => {}
+            // A failed read says nothing about the contents: the next paste reads again. Not so
+            // where the OS clipboard can never be read.
+            Err(_) if !self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) => return,
+            Err(_) => {}
         }
+        crate::menus::note_clipboard_purged(self);
     }
 
     /// If the OS clipboard holds an image that isn't the one we put there, make it the session
@@ -272,8 +296,11 @@ impl PhotocraftApp {
             }
             self.os_clip_svg = None;
             if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
-                photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
-                *self.session.clipboard = None;
+                // Already empty after a purge: nothing goes, and the purge's mark stays (#29695).
+                if self.session.clipboard.is_some() {
+                    photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
+                    *self.session.clipboard = None;
+                }
                 self.clip_external = false;
                 self.clip_unmirrored = true;
             }
@@ -283,7 +310,7 @@ impl PhotocraftApp {
         if self.os_clip_sig == Some(sig) && self.session.clipboard.is_some() {
             return Ok((false, true));
         }
-        if self.is_purged_copy(sig) {
+        if self.is_purged_copy(w, h, &bytes) {
             // The window was away since the purge, but nothing newer was copied: grey Paste again.
             crate::menus::note_clipboard_purged(self);
             return Ok((false, false));

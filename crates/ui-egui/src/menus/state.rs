@@ -53,7 +53,7 @@ pub(crate) fn clipboard_purged(app: &PhotocraftApp) -> bool {
 }
 
 /// Drop the probed clipboard kinds: the next menu read probes again. The shell calls it when the window gains focus,
-/// the one moment another application's copy shows up (#18253).
+/// the one moment another application's copy shows up (#18253). It ends the purged state for the same reason (#29695).
 pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         d.remove::<ClipboardKinds>(kinds_id());
@@ -402,9 +402,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy and Paste act on them.
         "edit.copy" if crate::path_components::copies(app) => true,
-        "edit.paste" if crate::path_components::pastes(app) => true,
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste. The two Edit commands require an open document; New from Clipboard
+        // on an explicit paste or purge. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
