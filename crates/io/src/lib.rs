@@ -95,6 +95,8 @@ mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod xmp_sidecar;
 
 #[cfg(test)]
 mod character_styles_no_type_layer_tests;
@@ -248,6 +250,19 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    /// Whether `now` can be this file after a move, a link or a change of its permissions: only its change time (Unix)
+    /// is another. It can as well be a rewrite with the modification time put back, so the content has to be compared.
+    /// Never on Windows, whose identity has no change time.
+    pub fn only_change_time_differs(&self, now: &Self) -> bool {
+        #[cfg(unix)]
+        return self != now && *self == Self { ctime_secs: self.ctime_secs, ctime_nanos: self.ctime_nanos, ..now.clone() };
+        #[cfg(not(unix))]
+        {
+            let _ = now;
+            false
+        }
+    }
+
     /// Identity of an open file handle.
     ///
     /// Reads the handle's own metadata, never the path, so replacing the path cannot change what
@@ -297,6 +312,81 @@ impl FileIdentity {
         {
             Ok(Self { len, modified })
         }
+    }
+}
+
+/// BLAKE3 of a file's content.
+pub type ContentDigest = [u8; 32];
+
+/// The digest of `bytes`.
+pub fn content_digest(bytes: &[u8]) -> ContentDigest {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// The file a document was opened from, as its open read it: which file it was, and what it held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedFile {
+    pub identity: FileIdentity,
+    pub content: ContentDigest,
+}
+
+impl OpenedFile {
+    /// The bytes of the file at `path` and which file gave them, both from one handle: a file put at `path` later is not
+    /// taken for it. No file is given when it can't be identified or changes while it is read.
+    pub fn read(path: &std::path::Path) -> std::io::Result<(Vec<u8>, Option<Self>)> {
+        let (mut file, len) = photocraft_format::read::open_regular_file(path)?;
+        let identity = FileIdentity::of_handle(&file).ok();
+        let bytes = photocraft_format::read::read_all(&mut file, len)?;
+        let identity = identity.filter(|before| FileIdentity::of_handle(&file).is_ok_and(|after| after == *before));
+        let opened = identity.map(|identity| Self { identity, content: content_digest(&bytes) });
+        Ok((bytes, opened))
+    }
+
+    /// Whether `bytes` are what this file held when it was read.
+    pub fn held(&self, bytes: &[u8]) -> bool {
+        self.content == content_digest(bytes)
+    }
+
+    /// The file `path` leads to now and what it holds; `None` when that is not a regular file, can't be read or changes
+    /// while it is read.
+    pub fn at(path: &std::path::Path) -> Option<Self> {
+        let (identity, content) = Self::digest(path).ok()??;
+        Some(Self { identity, content })
+    }
+
+    /// Whether the file `path` leads to now is this one with the same content. Where its identity can't tell, the file is
+    /// read: after a change of its change time alone (Unix: a second name, other permissions, or a rewrite with the
+    /// modification time put back), and always on systems whose identity has no change time (Windows), where such a
+    /// rewrite leaves it as it was. The answer is for this moment: the file can change right after.
+    pub fn is_at(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        let now = FileIdentity::of_path(path)?;
+        if now == self.identity && cfg!(unix) {
+            return Ok(true);
+        }
+        let may_be = now == self.identity || self.identity.only_change_time_differs(&now);
+        Ok(may_be && Self::digest(path)?.is_some_and(|(read, content)| read == now && content == self.content))
+    }
+
+    /// The identity and content of the file `path` leads to, both from one handle; `None` when it changes meanwhile.
+    fn digest(path: &std::path::Path) -> std::io::Result<Option<(FileIdentity, ContentDigest)>> {
+        // Not opened when it is a pipe or a device, which might never end.
+        if !std::fs::metadata(path)?.is_file() {
+            return Ok(None);
+        }
+        let mut file = std::fs::File::open(path)?;
+        let identity = FileIdentity::of_handle(&file)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut chunk = vec![0; 1 << 16];
+        loop {
+            match std::io::Read::read(&mut file, &mut chunk) {
+                Ok(0) => break,
+                Ok(read) => hasher.update(chunk.get(..read).unwrap_or_default()),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+        }
+        let content = *hasher.finalize().as_bytes();
+        Ok((FileIdentity::of_handle(&file)? == identity).then_some((identity, content)))
     }
 }
 
@@ -981,7 +1071,23 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out, None)
+}
+
+/// [`import_file_for_open_verified`] that also gives the digest of the bytes a raw was developed from, when `digest_out`
+/// is given.
+#[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)]
+pub fn import_file_for_open_digested(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    digest_out: Option<&mut Option<ContentDigest>>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out, digest_out)
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -998,10 +1104,11 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None, None)
 }
 
 #[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)]
 fn import_verified_file(
     name: &str,
     path: &std::path::Path,
@@ -1010,6 +1117,7 @@ fn import_verified_file(
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
+    raw_digest: Option<&mut Option<ContentDigest>>,
 ) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1062,6 +1170,9 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+                if let Some(raw_digest) = raw_digest.filter(|_| raw::is_raw(&bytes)) {
+                    *raw_digest = Some(*blake3::hash(&bytes).as_bytes());
+                }
                 import_for_open_with(name, &bytes, opts, ctl)
             }
         }
@@ -1800,6 +1911,29 @@ mod character_styles_empty_round_trip_tests;
 mod tests {
     use super::{ImportOptions, ImportPreflight, import, import_for_open, import_preflight, is_psd_input, is_svg_input};
     use craft_psd::{Compression, Version, testgen};
+
+    /// The same file with other bytes of the same length and its modification time put back is not the one that was read;
+    /// one that only got its bytes again is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_rewritten_in_place_is_told_by_its_content() {
+        let path = std::env::temp_dir().join(format!("photocraft-opened-file-{}", std::process::id()));
+        std::fs::write(&path, b"the photograph").unwrap();
+        let (bytes, opened) = super::OpenedFile::read(&path).unwrap();
+        let opened = opened.unwrap();
+        assert!(bytes == b"the photograph" && opened.held(&bytes) && !opened.held(b"another photo!"));
+        assert!(opened.is_at(&path).unwrap());
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        for (bytes, same) in [(b"another photo!", false), (b"the photograph", true)] {
+            // Change times are kept in steps of some milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+            assert_eq!(opened.is_at(&path).unwrap(), same);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(opened.is_at(&path).is_err());
+    }
 
     /// The callers that fit several imports into one budget choose their option from this
     /// classification, so it has to follow the same dispatch as [`super::import`].

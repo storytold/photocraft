@@ -13,7 +13,7 @@ use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
 use super::filmstrip::{first_settings, resume_settings, tile_sidecar_start};
 use super::open::document_index;
-use super::sidecar::read_configured_sidecar;
+use super::sidecar::may_develop;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
 
 /// A Save Images job that is running.
@@ -91,8 +91,6 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             // The shown raw as the session has it: its crop is the one Open applies, which a sidecar read when it was
             // first shown may have set after the shelf copy was made.
             let mut raw = if shown { session_raw.clone() } else { held.clone() };
-            // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
-            let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
             let kept = app.raw_shelf.iter().find(|held| held.raw.document == raw.document).and_then(|held| held.kept.clone());
             let (settings, original) = match (workspace.item_settings(*index).cloned(), kept) {
                 (Some(settings), Some((_, original))) => (settings, original),
@@ -124,16 +122,9 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             } else {
                 workspace.filmstrip().get(*index).and_then(|tile| tile.demosaic).map_or(raw.demosaic, from_framework)
             };
-            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on. A raw whose settings the dialog
-            // already holds keeps the crop it was read with, as Open does; one never read yet is read now, with its
-            // crop, as `first_settings` reads it for Open.
-            let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-                None
-            } else if retained {
-                raw.crop
-            } else {
-                raw.crop.or_else(|| raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)).and_then(|(_, report, _)| report.crop))
-            };
+            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on, else the one read with the
+            // settings when the raw joined the dialog.
+            let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
             let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(crop);
             if let Some(bytes) = raw.bytes.clone() {
                 input = input.bytes(bytes);
@@ -141,6 +132,13 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             Some(input)
         })
         .collect()
+}
+
+/// [`may_develop`] of each of the raws at `raws`: one that may not be developed is not saved with other settings.
+fn may_develop_all(app: &mut PhotocraftApp, raws: &[usize]) -> Result<(), String> {
+    let Some(shown) = app.raw.as_ref().and_then(|session| session.raw_open.clone()) else { return Ok(()) };
+    let order = raws_in_order(app, &shown);
+    raws.iter().filter_map(|index| order.get(*index)).try_for_each(|raw| may_develop(app, raw))
 }
 
 /// Starts saving raws `raws` with `options`: in the background where the app has workers, else at once. A refusal
@@ -153,6 +151,10 @@ pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImages
     }
     if app.raw_save.is_some() {
         return Err(tl!("A Save Images is still running").to_string());
+    }
+    if let Err(error) = may_develop_all(app, raws) {
+        end(app, Label::from(crate::i18n::fmt(tl!("Save Images failed: {error}"), &[("error", &error)])));
+        return Err(error);
     }
     let inputs = inputs(app, raws);
     let count = inputs.len();

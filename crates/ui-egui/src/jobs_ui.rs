@@ -393,12 +393,14 @@ fn finish_place(app: &mut PhotocraftApp, ctx: &egui::Context, place: PlaceJob, o
 /// Open a file in the background: a tab appears at once and shows the progress; the document
 /// replaces it when decoded. `path` is remembered for File › Save and Open Recent. `slot` (a file
 /// dropped on the tabs) and `order` (its place in a set opened together) survive an inline
-/// completion, a memory prompt and the open itself, so the tab lands where it belongs either way.
+/// completion, a memory prompt and the open itself, so the tab lands where it belongs either way. `file` is the file
+/// the bytes of an [`OpenSource::Bytes`] were read from, as that read had it open: a raw is saved beside no other.
 pub fn start_open(
     app: &mut PhotocraftApp,
     name: &str,
     path: Option<String>,
     source: OpenSource,
+    file: Option<photocraft_io::OpenedFile>,
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
@@ -413,7 +415,7 @@ pub fn start_open(
         (OpenSource::Bytes(b), None) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    match app.session.start_open_read_for_user(name, source, file, app.background_jobs).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
@@ -1365,6 +1367,8 @@ pub(crate) fn after_open(
         if let Some(index) = app.session.active_index() {
             crate::camera_raw_ui::opened_without_dialog(app, index, name, path, warnings);
         }
+        // Not kept for a document it was not asked for.
+        app.session.take_opened_file(document);
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);

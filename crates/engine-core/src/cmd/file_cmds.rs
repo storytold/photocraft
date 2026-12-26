@@ -640,6 +640,10 @@ mod place_resolution_tests;
 mod raw_defaults_res_unit_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/raw_opened_file_tests.rs"]
+mod raw_opened_file_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/place_pdf_page_tests.rs"]
 mod place_pdf_page_tests;
 
