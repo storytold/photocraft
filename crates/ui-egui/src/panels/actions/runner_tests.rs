@@ -2733,3 +2733,38 @@ fn record_again_of_warp_text_on_a_locked_layer_keeps_its_editor_and_step() {
     assert_eq!(dialog_fields(&app, editor)["style"], "flag", "with the new settings");
     assert_eq!(pairs(&app, 0), stored, "the stored step is as it was");
 }
+
+/// #32434: Record Again of a Warp Text step that names its layer previews, judges and saves that layer, not the
+/// selected, position-locked one. A step whose `layers` the document no longer has records on the selection.
+#[test]
+fn record_again_of_warp_text_keeps_the_layer_the_step_names() {
+    for key in ["layers", "layer"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let [recorded, selected] = two_type_layers_the_selected_one_locked(&mut app);
+        let mut params = json!({"style": "arc"});
+        params[key] = if key == "layer" { json!(recorded) } else { json!([recorded]) };
+        add_action(&mut app, new_action("Warp", vec![("type.warpText".into(), params.clone())]));
+        let editor = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        set_field(&mut app, editor, "style", json!("flag")).unwrap();
+        let ctx = app.ctx().clone();
+        crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+        let preview = app.filter_preview.as_ref().and_then(|p| p.result.clone()).unwrap_or_else(|| panic!("{key}: a preview"));
+        let warped = |id: u64| match &preview.layer(photocraft_doc::LayerId(id)).unwrap().content {
+            photocraft_doc::LayerContent::Text(text) => text.warp.is_some(),
+            _ => panic!("a type layer"),
+        };
+        assert!(warped(recorded) && !warped(selected), "{key}: the preview shows the recorded layer");
+        answer_ok(&mut app, editor).unwrap();
+        assert!(is_warped(&app, recorded) && !is_warped(&app, selected), "{key}");
+        let stored = &app.session.actions().list.actions()[0].steps[0].params;
+        assert_eq!((&stored[key], &stored["style"]), (&params[key], &json!("flag")), "{key}");
+    }
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let [free, _] = two_type_layers_the_selected_one_locked(&mut app);
+    app.run("layer.select", json!({"layer": free})).unwrap();
+    add_action(&mut app, new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc", "layers": [u64::MAX]}))]));
+    let editor = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, editor).unwrap();
+    assert_eq!(app.session.actions().list.actions()[0].steps[0].params["layers"], json!([free]));
+}

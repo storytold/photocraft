@@ -3,7 +3,7 @@ use craft::ui::dialog::DialogId;
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{
     actions_edit_cmds,
-    doc::{DocId, LayerId},
+    doc::{DocId, LayerContent, LayerId},
 };
 use serde_json::{Value, json};
 
@@ -18,6 +18,8 @@ pub(crate) struct Held {
     command: String,
     /// The recorded values the editor hides; its answer keeps them ([`crate::filter_dialog::hidden_values`]).
     hidden: serde_json::Map<String, Value>,
+    /// The `layer` and `layers` a Warp Text step names ([`saved_receiver`]); its answer takes them.
+    receiver: (Option<Value>, Option<Value>),
     document: Option<(DocId, u64, Option<LayerId>)>,
     gate: Option<super::Gate>,
     automated: bool,
@@ -26,6 +28,30 @@ pub(crate) struct Held {
 /// Whether this dialog id still owns a deferred panel operation.
 pub(crate) fn owns_dialog(app: &PhotocraftApp, dialog: DialogId) -> bool {
     app.held_record_again.as_ref().is_some_and(|held| held.dialog == dialog)
+}
+
+/// The `layer` and `layers` a saved Warp Text step names, which its editor has no rows for. Neither for another
+/// command. No `layers` when the open document lacks one of them or none is a type layer: the step can't run on them
+/// there, so it records on the editor's selection.
+fn saved_receiver(app: &PhotocraftApp, command: &str, recorded: &Value) -> (Option<Value>, Option<Value>) {
+    if command != "type.warpText" {
+        return (None, None);
+    }
+    let named = |key: &str| recorded.get(key).filter(|value| !value.is_null()).cloned();
+    let layers = named("layers").filter(|layers| {
+        let Some((st, ids)) = app.session.active().zip(layers.as_array()) else { return false };
+        let found: Vec<_> = ids.iter().map(|id| id.as_u64().and_then(|id| st.doc.layer(LayerId(id)))).collect();
+        found.iter().all(Option::is_some) && found.iter().flatten().any(|layer| matches!(layer.content, LayerContent::Text(_)))
+    });
+    (named("layer"), layers)
+}
+
+/// Give the answer `params` of the editor `dialog` the receiver its recorded step names; another dialog's stay as
+/// they are.
+pub(super) fn add_held_receiver(app: &PhotocraftApp, dialog: DialogId, command: &str, params: &mut Value) {
+    if let Some(held) = app.held_record_again.as_ref().filter(|held| held.dialog == dialog) {
+        super::runner::add_receiver(command, held.receiver.0.as_ref(), held.receiver.1.as_ref(), params);
+    }
 }
 
 /// Apply captured and current permissions to the actual operation and final settings.
@@ -62,6 +88,7 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
         dialog: DialogId::NULL,
         selection,
         hidden: crate::filter_dialog::hidden_values(&target.command, &target.params),
+        receiver: saved_receiver(app, &target.command, &target.params),
         command: target.command,
         document: app.session.active().map(|s| (s.doc.id, s.revision, s.active_layer)),
         gate,
@@ -99,6 +126,7 @@ fn judge(app: &PhotocraftApp, held: &Held, command: &str, params: &Value) -> Res
     }
     let mut params = params.clone();
     crate::filter_dialog::add_hidden_values(&mut params, &held.hidden);
+    super::runner::add_receiver(command, held.receiver.0.as_ref(), held.receiver.1.as_ref(), &mut params);
     let params = &params;
     let mut request = held.selection.clone();
     request["params"] = params.clone();
