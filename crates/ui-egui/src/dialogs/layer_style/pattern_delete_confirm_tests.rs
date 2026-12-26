@@ -24,7 +24,8 @@ pub(super) fn confirm(h: &mut H, ok: bool) {
 fn delete_pattern_asks_and_names_the_librarys_pattern() {
     let mut h = opened();
     let held = h.state().session.active().expect("a document").doc.patterns[0].id.clone();
-    h.state_mut().run("pattern.presets.edit", json!({"action": "rename", "preset": held, "name": "Library name"})).expect("renamed");
+    // As after importing another pattern of that id: the rename command would rename the copy too.
+    h.state_mut().session.patterns.items.iter_mut().find(|pattern| pattern.id == held).expect("in the library").name = "Library name".to_string();
     assert_ne!(h.state().session.active().expect("a document").doc.patterns[0].display_name(), "Library name", "the copy keeps its name");
     let before = library(&h);
     gear_row(&mut h, "Delete Pattern…");
