@@ -144,7 +144,8 @@ fn text_typed_for_one_document_is_written_to_that_document_only() {
     let other = h.state().session.active().expect("a document").doc.id;
     assert_ne!(other, first);
     click(&mut h, "OK");
-    press_edit(&mut h);
+    let values = press_edit(&mut h);
+    assert_eq!(values["description"], json!("Other's own"), "Edit... shows the active document's description: {values}");
     click(&mut h, "OK");
     assert_eq!(staged(&h).as_deref(), Some("Pier at dusk"), "the first document's text is still staged");
     activate(&mut h, first);
@@ -220,9 +221,11 @@ fn a_clients_field_edit_and_a_refused_print_leave_the_description_unwritten() {
     press_edit(&mut h);
     type_over(&mut h, "Pier at dusk");
     click(&mut h, "OK");
+    assert_eq!(staged(&h).as_deref(), Some("Pier at dusk"));
     h.state_mut().automation_input = true;
     click(&mut h, "Print");
     h.state_mut().automation_input = false;
+    assert!(h.state().ui.status.contains("command denied"), "the policy refused the print: {}", h.state().ui.status);
     assert_eq!(description(&h), "Harbour at dawn", "the refused print wrote nothing");
 
     reopen_print(&mut h);
@@ -230,10 +233,10 @@ fn a_clients_field_edit_and_a_refused_print_leave_the_description_unwritten() {
     press_edit(&mut h);
     let id = h.state().framework.dialogs.get::<DescriptionDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog");
     let ctx = h.ctx.clone();
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "description", json!("Pier at dusk")).expect("the field takes the text");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "description", json!("Set by the client")).expect("the field takes the text");
     h.run_steps(3);
     click(&mut h, "OK");
-    assert_eq!(staged(&h).as_deref(), Some("Pier at dusk"), "OK takes the client's text");
+    assert_eq!(staged(&h).as_deref(), Some("Set by the client"), "OK takes the client's text");
     click(&mut h, "Done");
     assert_eq!(description(&h), "Harbour at dawn", "a person's OK does not give the client's text the local user's authority");
 }

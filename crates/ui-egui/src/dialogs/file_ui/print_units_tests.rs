@@ -57,13 +57,15 @@ fn points_and_picas_show_the_measured_values() {
     assert_eq!(fields(&h, id)["units"], "pica");
     assert_shown(&h, &labels, &[372.5 / 12.0, 225.5 / 12.0, 595.0 / 12.0, 841.0 / 12.0], "Picas");
     // The other rows of the menu, on a paper that is no round number in them.
-    for (from, to, unit) in [("Picas", "Millimeters", "mm"), ("Millimeters", "Inches", "in"), ("Inches", "Centimeters", "cm")] {
+    for (from, to, unit, per_inch) in [("Picas", "Millimeters", "mm", 25.4), ("Millimeters", "Inches", "in", 1.0), ("Inches", "Centimeters", "cm", 2.54)] {
         click(&mut h, from);
         click(&mut h, to);
         assert_eq!(fields(&h, id)["units"], unit);
+        assert_shown(&h, &labels, &[372.5, 225.5, 595.0, 841.0].map(|points| points / 72.0 * per_inch), to);
     }
     let kept = fields(&h, id);
     assert_eq!((&kept["paperWidth"], &kept["paperHeight"]), (&json!(595.0), &json!(841.0)), "another unit does not change the paper");
+    assert_eq!((&kept["top"], &kept["left"]), (&json!(372.5 / 72.0), &json!(225.5 / 72.0)), "nor the position");
 }
 
 #[test]

@@ -185,10 +185,10 @@ fn custom_paper_ui_edits_reach_the_layout_and_the_pdf() {
     enter_length(&mut h, "Paper Height", "9.25");
     assert_eq!(fields(&h, id)["paper"], json!([522.0, 666.0]), "the engine takes points, not the displayed units");
     click(&mut h, "Custom");
-    choose_paper(&mut h, "A4", PaperMenuDirection::TowardEarlierSizes);
-    assert_eq!(fields(&h, id)["paper"], "a4");
+    choose_paper(&mut h, "はがき (100 × 148 mm)", PaperMenuDirection::TowardEarlierSizes);
+    assert_eq!(fields(&h, id)["paper"], "postcard", "a preset is stored by its engine name");
     assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
-    click(&mut h, "A4");
+    click(&mut h, "はがき (100 × 148 mm)");
     choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     click(&mut h, "Portrait");
     click(&mut h, "Landscape");

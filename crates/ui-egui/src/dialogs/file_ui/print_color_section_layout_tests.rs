@@ -110,7 +110,7 @@ fn managed_colors_show_the_profile_and_driver_warning_without_an_installed_print
 
 #[test]
 fn remembered_separations_open_as_managed_colors_only_on_a_non_cmyk_document() {
-    for (mode, handling) in [("grayscale", "photocraftManages"), ("cmyk", "separations")] {
+    for (mode, handling) in [("rgb", "photocraftManages"), ("grayscale", "photocraftManages"), ("lab", "photocraftManages"), ("cmyk", "separations")] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         *app.session.printer_source_mut() = Some(Arc::new(Vec::new));
         photocraft_engine::print_cmds::remember_print(&mut app.session, &json!({"colorHandling": "separations"}));

@@ -104,7 +104,8 @@ fn ok_sets_the_bleed_in_inches_in_each_unit_and_cancel_keeps_it() {
 #[test]
 fn a_width_past_the_range_takes_the_widest_bleed_and_names_the_range() {
     let (mut h, id) = print_dialog();
-    open_bleed(&mut h);
+    let values = open_bleed(&mut h);
+    assert_eq!((values["width"].as_f64(), &values["width.unit"]), (Some(0.0), &json!("mm")), "without a bleed it opens on 0 mm");
     enter_width(&mut h, "100");
     let names = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
         [node.label(), node.value()].into_iter().flatten().any(|text| text.contains("76.2") && text.contains("Closest value inserted"))
@@ -137,7 +138,7 @@ fn stated_limit(alert: &str) -> f64 {
 /// is a width that dialog takes. In points: millimetres are what the dialog falls back to.
 #[test]
 fn a_refused_bleed_names_a_limit_the_dialog_takes_in_its_unit_and_keeps_the_bleed() {
-    let (mut h, id) = print_dialog_with(json!({"width": 1584, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0}));
+    let (mut h, id) = print_dialog_with(json!({"width": 1584, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0, "bleed": 0.1}));
     let alert = refusal_alert(&mut h, id, "pt", "216");
     close_alert(&mut h);
     assert!(!alert.contains("file.print"), "no command id: {alert}");
