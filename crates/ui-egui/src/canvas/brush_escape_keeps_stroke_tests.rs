@@ -270,6 +270,45 @@ fn escape_during_a_pen_stroke_still_discards() {
     assert!(alpha(&app, 100, 70) < 0.1, "nothing stays on the layer");
 }
 
+/// #33097: Escape ends an Eraser stroke as a release there does, the rest of the drag erases nothing, and the next
+/// Shift+click line starts where Escape ended it. Pencil and Block mode have no
+/// Airbrush, so a setting left on does not count.
+#[test]
+fn escape_keeps_the_eraser_stroke_like_a_release_there() {
+    for (mode, airbrush) in [("brush", false), ("pencil", true), ("block", true)] {
+        let eraser = || {
+            let mut app = app();
+            app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+            app.ui.tool = Tool::Eraser;
+            app.ui.tool_options.eraser_mode = mode.into();
+            crate::paint_mouse::sync_tool_brush(&mut app);
+            app.run("tools.setBrush", json!({"brush": {"size": 13.0, "smoothing": {"amount": 0.0}}})).unwrap();
+            app.session.tools.brush.build_up = airbrush;
+            press(&mut app, [30.0, 40.0], NONE);
+            move_to(&mut app, [90.0, 40.0], NONE);
+            app
+        };
+        let mut released = eraser();
+        release(&mut released, [90.0, 40.0], NONE);
+
+        let mut app = eraser();
+        let before = steps(&app);
+        key(&mut app, egui::Key::Escape, NONE);
+        assert_eq!(steps(&app), before + 1, "{mode}: Escape commits the stroke at once");
+        assert_eq!(last_name(&app), "Eraser");
+        move_to(&mut app, [170.0, 40.0], NONE);
+        release(&mut app, [170.0, 40.0], NONE);
+        assert_eq!(steps(&app), before + 1, "{mode}: the release adds no state");
+        assert!(alpha(&app, 60, 40) < 0.1, "{mode}: the stroke stays erased");
+        let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+        assert!(pixels(&app) == pixels(&released), "{mode}: the same pixels as a release at that point");
+
+        click(&mut app, [90.0, 120.0], Modifiers::SHIFT);
+        assert!(alpha(&app, 90, 80) < 0.1, "{mode}: the line starts where Escape ended the stroke");
+        assert!(alpha(&app, 130, 80) > 0.9, "{mode}: not where the button came up");
+    }
+}
+
 /// #33021: Escape ends a Pencil stroke as a release there does, the rest of the drag paints nothing, and the next
 /// Shift+click line starts where Escape ended it.
 #[test]
