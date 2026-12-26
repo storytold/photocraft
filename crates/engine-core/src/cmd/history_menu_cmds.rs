@@ -25,7 +25,7 @@ fn step(s: &mut Session, forward: bool) -> Result<Value> {
     if !possible {
         return Err(EngineError::Other(if forward { "no later state to step forward to" } else { "no earlier state to step back to" }.into()));
     }
-    let moved = if forward { s.redo() } else { s.undo() };
+    let moved = if forward { s.step_forward() } else { s.step_back() };
     if !moved {
         return Err(EngineError::Other("the history can't step right now".into()));
     }
