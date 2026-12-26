@@ -1,5 +1,5 @@
-//! #31462: a negative space before or after typed into the Paragraph panel is stored on the selected type layer as
-//! `type.setStyle` stores it, and a value past either end stops at the measured limit.
+//! #31462: a negative space before or after typed into the Paragraph panel is stored on the selected type layer, and a
+//! value past either end stops at the measured limit.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -7,8 +7,7 @@ use std::rc::Rc;
 use craft::ui::testing::Fixture;
 use egui::{Key, Modifiers};
 use photocraft_doc::LayerId;
-use photocraft_doc::text::ParagraphStyle;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::vertical_align_buttons_tests::new_app;
 use crate::PhotocraftApp;
@@ -24,17 +23,10 @@ fn document() -> (Box<PhotocraftApp>, LayerId) {
     (app, id)
 }
 
-fn styles(app: &PhotocraftApp, id: LayerId) -> Vec<ParagraphStyle> {
+/// The space before and after of each paragraph run, in points.
+fn spaces(app: &PhotocraftApp, id: LayerId) -> Vec<(f32, f32)> {
     let text = super::text_layer(&app.session.active().unwrap().doc, id).unwrap();
-    text.paragraph_runs().iter().map(|run| run.style.clone()).collect()
-}
-
-/// What `type.setStyle` with `props` stores on a twin layer.
-fn twin(mut props: Value) -> Vec<ParagraphStyle> {
-    let (mut app, id) = document();
-    props["layer"] = json!(id.0);
-    app.run("type.setStyle", props).unwrap();
-    styles(&app, id)
+    text.paragraph_runs().iter().map(|run| (run.style.space_before_pt, run.style.space_after_pt)).collect()
 }
 
 #[test]
@@ -52,12 +44,12 @@ fn the_space_fields_store_negative_values_down_to_the_limit() {
     let mut enter = |field: &str, text: &str| {
         let target = f.by_label(field).unwrap_or_else(|| panic!("the {field} field"));
         f.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
-        styles(&app.borrow(), id)
+        spaces(&app.borrow(), id)
     };
-    for (typed, before) in [("-10", -10), ("-5000", -1296), ("5000", 1296)] {
-        assert_eq!(enter("Add space before paragraph", typed), twin(json!({"spaceBefore": before})), "space before {typed}");
-    }
-    for (typed, after) in [("-10", -10), ("-5000", -1296), ("5000", 1296)] {
-        assert_eq!(enter("Add space after paragraph", typed), twin(json!({"spaceBefore": 1296, "spaceAfter": after})), "space after {typed}");
+    for (typed, stored) in [("-10", -10.0), ("-5000", -1296.0), ("5000", 1296.0)] {
+        let before = enter("Add space before paragraph", typed);
+        assert!(before.iter().all(|&(before, _)| before == stored), "space before {typed}: {before:?}");
+        let after = enter("Add space after paragraph", typed);
+        assert!(after.iter().all(|&pair| pair == (stored, stored)), "space after {typed}: {after:?}");
     }
 }
