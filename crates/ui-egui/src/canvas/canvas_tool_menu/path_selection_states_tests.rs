@@ -1,8 +1,8 @@
 //! #13289, measured on the reference: Path Selection's canvas menu lists New Guides From Shape and Clipping Path…
 //! enabled with or without a targeted path; its transform row reads Free Transform (greyed) with no path targeted and
 //! Free Transform Path with one; with components selected its Fill and Stroke rows read Fill Subpath… / Stroke
-//! Subpath… and act on those components only. `ui.inspect` lists the rows as the menu shows them. The Pen's menu, which
-//! shares the rows, keeps its states.
+//! Subpath… and act on those components only. `ui.inspect` lists the rows as the menu shows them. The Pen's menu shares the
+//! rows (#27723).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -149,12 +149,72 @@ fn with_no_component_selected_fill_and_stroke_act_on_the_whole_path() {
 }
 
 #[test]
-fn the_pens_menu_keeps_its_states() {
+fn the_pens_menu_enables_guides_and_clipping_path() {
     let mut app = app();
     app.ui.tool = Tool::Pen;
     let h = menu_at(app, [180.0, 130.0]);
-    // Red is a pixel layer and no saved path is targeted: the Pen greys both, as before.
-    assert_rows(&h, "Pen", &[("New Guides From Shape", "view.newGuidesFromShape", false), ("Clipping Path…", "path.clippingPath.set", false)]);
+    // Red is a pixel layer and the saved path isn't targeted: the Pen enables both (#27723) and names no path to transform.
+    assert_rows(
+        &h,
+        "Pen",
+        &[
+            ("New Guides From Shape", "view.newGuidesFromShape", true),
+            ("Clipping Path…", "path.clippingPath.set", true),
+            ("Free Transform", "path.transform", false),
+        ],
+    );
+}
+
+/// #29267: Make Selection… keeps its label with a component selected, selects that one only and leaves the path
+/// targeted. With none selected it selects the whole path and untargets it.
+#[test]
+fn make_selection_uses_the_selected_component_and_keeps_the_path_targeted() {
+    for (at, want, targeted) in [([120.0, 40.0], [false, true], Some("Path 1")), ([180.0, 130.0], [true, true], None)] {
+        let mut app = app();
+        app.ui.selected_path = Some("Path 1".into());
+        crate::path_components::press(&mut app, [f64::from(at[0]), f64::from(at[1])], false);
+        let mut h = menu_at(app, at);
+        assert_rows(&h, "Path Selection", &[("Make Selection…", "path.toSelection", true)]);
+        let ctx = h.ctx.clone();
+        super::choose(h.state_mut(), &ctx, "path.toSelection");
+        h.run_steps(2);
+        confirm_hosted(h.state_mut(), &ctx);
+        let app = h.state();
+        let selection = app.session.active().unwrap().doc.selection.clone().expect("a selection");
+        let selected = [40, 120].map(|x| selection.read_region(photocraft_geom::Rect::from_xywh(x, 40, 1, 1))[0] > 0.99);
+        assert_eq!((selected, app.ui.selected_path.as_deref()), (want, targeted), "opened at {at:?}");
+    }
+}
+
+/// `path.toSelection` without a path name runs on the targeted path: it stays targeted only when parts of it were used.
+#[test]
+fn a_command_without_a_name_keeps_a_partly_used_path_targeted() {
+    for (params, targeted) in [(json!({"subpaths": [1]}), Some("Path 1")), (json!({"subpaths": null}), None), (json!({}), None)] {
+        let mut app = app();
+        app.ui.selected_path = Some("Path 1".into());
+        crate::vector_ui::path_to_selection(&mut app, params.clone()).unwrap();
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{params}");
+        assert_eq!(app.ui.selected_path.as_deref(), targeted, "{params}");
+    }
+}
+
+/// With every component selected Make Selection… uses the path itself: an inverted one still selects around its shapes.
+#[test]
+fn make_selection_with_every_component_selected_uses_the_whole_path() {
+    let mut app = app();
+    let square = json!({"closed": true, "knots": [[100, 20], [140, 20], [140, 60], [100, 60]]});
+    app.run("path.set", json!({"name": "Path 1", "path": {"inverted": true, "subpaths": [square]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    crate::path_components::press(&mut app, [120.0, 40.0], false);
+    let mut h = menu_at(app, [120.0, 40.0]);
+    let ctx = h.ctx.clone();
+    super::choose(h.state_mut(), &ctx, "path.toSelection");
+    h.run_steps(2);
+    confirm_hosted(h.state_mut(), &ctx);
+    let app = h.state();
+    let selection = app.session.active().unwrap().doc.selection.clone().expect("a selection");
+    let selected = [40, 120].map(|x| selection.read_region(photocraft_geom::Rect::from_xywh(x, 40, 1, 1))[0] > 0.99);
+    assert_eq!((selected, app.ui.selected_path.as_deref()), ([true, false], None));
 }
 
 /// The tools past the Eraser run their own `paint.*` command along the path, which must not receive `subpaths` (its

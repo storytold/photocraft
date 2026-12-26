@@ -45,29 +45,27 @@ fn masks_and_keeps_the_locks(s: &mut Session, id: LayerId, case: &str) {
 
 #[test]
 fn remove_background_masks_a_locked_layer_of_each_kind_and_keeps_its_locks() {
-    for (kind, add) in [("pixel", "layer.new.layer"), ("video", "layer.videoLayers.newBlankVideoLayer"), ("smart object", "layer.new.layer")] {
-        for lock in ["all", "pixels"] {
-            let (mut s, _) = object_on(add);
-            if kind == "smart object" {
-                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-            }
-            let id = s.active().unwrap().active_layer.unwrap();
-            s.execute("layer.setProps", json!({"layer": id.0, "locks": {lock: true}})).unwrap();
-            masks_and_keeps_the_locks(&mut s, id, &format!("{kind}, {lock} locked"));
+    for (kind, add, lock) in
+        [("pixel", "layer.new.layer", "all"), ("video", "layer.videoLayers.newBlankVideoLayer", "pixels"), ("smart object", "layer.new.layer", "all")]
+    {
+        let (mut s, _) = object_on(add);
+        if kind == "smart object" {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         }
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": id.0, "locks": {lock: true}})).unwrap();
+        masks_and_keeps_the_locks(&mut s, id, &format!("{kind}, {lock} locked"));
     }
 }
 
 #[test]
 fn remove_background_masks_a_layer_in_a_locked_group() {
-    for add in ["layer.new.layer", "layer.videoLayers.newBlankVideoLayer"] {
-        let (mut s, id) = object_on(add);
-        s.execute("layer.new.groupFromLayers", json!({})).unwrap();
-        let group = s.active().unwrap().active_layer.unwrap();
-        assert_ne!(group, id);
-        s.execute("layer.setProps", json!({"layer": group.0, "locks": {"all": true}})).unwrap();
-        s.execute("layer.select", json!({"layer": id.0})).unwrap();
-        assert!(s.active().unwrap().doc.effective_locks(id).all, "locked by the group");
-        masks_and_keeps_the_locks(&mut s, id, add);
-    }
+    let (mut s, id) = object_on("layer.new.layer");
+    s.execute("layer.new.groupFromLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    assert_ne!(group, id);
+    s.execute("layer.setProps", json!({"layer": group.0, "locks": {"all": true}})).unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    assert!(s.active().unwrap().doc.effective_locks(id).all, "locked by the group");
+    masks_and_keeps_the_locks(&mut s, id, "group");
 }

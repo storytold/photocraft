@@ -12,6 +12,8 @@ use photocraft_doc::LayerContent;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod duotone_preview_tests;
 #[cfg(test)]
+mod every_ink_tests;
+#[cfg(test)]
 mod tests;
 
 /// The proxy factor of a live preview of filter `cmd` with `params` on `doc`, the active document:
@@ -125,7 +127,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         } else if key == crate::dialogs::calculations_ui::COMMAND {
             // Calculations previews the result channel as a grey image over the whole canvas, not the
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
-            crate::dialogs::calculations_ui::preview_request(app, &fields)
+            crate::dialogs::calculations_ui::preview_request(app, &fields)?
         } else {
             (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
         };
@@ -134,12 +136,25 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
-    let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
+    let refused =
+        crate::automation_preview::refusal(app, id, &cmd, &params).or_else(|| photocraft_engine::channel_cmds::ink_filter_refusal(&app.session, &cmd, &params));
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == crate::dialogs::calculations_ui::COMMAND && k > 1 && !photocraft_engine::channel_cmds::calculations_proxy_faithful(&app.session, &params)
+    {
+        // A source a reduced copy would draw wrongly (effect sizes, uncached shapes and patterns) previews at
+        // full size, as a document with a filter layer does (`proxy::app_factor`).
+        1
+    } else {
+        k
+    };
     let params = with_round_corner_layers(app, idx, &cmd, params);
+    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
+    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
+    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
+    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -147,7 +162,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         dialog: id,
         open: app.framework.dialogs.open_serial(id).unwrap_or(0),
         active: st.active_layer,
-        target: st.channel_view.target,
+        target: if every_ink { photocraft_engine::channel_cmds::ChannelTarget::Composite } else { st.channel_view.target },
         command: cmd,
         params,
         k,
@@ -343,7 +358,21 @@ const FADE: &str = "edit.fade";
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
     let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
-    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    let mut target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    if key.command == crate::dialogs::calculations_ui::COMMAND {
+        // A finished frame from another source selection cannot replace this Calculations preview.
+        use std::fmt::Write as _;
+        // The hosted Mask group sends flat selectors, unlike the two nested sources.
+        let flat_mask = ["maskDocument", "maskLayer", "maskChannel"].map(|name| key.params.get(name));
+        let _ = write!(
+            target,
+            "|{:?}|{flat_mask:?}",
+            ["source1", "source2", "mask"].map(|name| {
+                let source = key.params.get(name);
+                ["document", "layer", "channel"].map(|field| source.and_then(|source| source.get(field)))
+            })
+        );
+    }
     PreviewSession::new(key.doc.0, key.revision, layer).and(key.dialog.value()).and(key.open).and(settings_hash(&[target.as_bytes()]))
 }
 
