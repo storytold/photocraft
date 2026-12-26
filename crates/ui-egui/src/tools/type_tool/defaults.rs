@@ -50,7 +50,7 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
 
 /// [`formatting_params`] for a paragraph setting: a bare caret stands for its own paragraph, where a missing range
 /// would mean the whole text (#31457).
-fn paragraph_formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value> {
+pub(super) fn paragraph_formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value> {
     let mut params = formatting_params(app)?;
     if let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
         params["range"] = json!([ed.caret, ed.caret]);
@@ -414,9 +414,9 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     apply_to_layers(app, props, coalesce, |_| true);
 }
 
-/// [`apply`] for the Paragraph controls' settings: at a bare caret only the caret's paragraph changes (#31457).
-pub(super) fn apply_to_paragraphs(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
-    match paragraph_formatting_params(app) {
+/// [`apply`] for the Paragraph controls' settings, on the paragraphs `target` names ([`paragraph_formatting_params`]).
+pub(super) fn apply_to_paragraphs(app: &mut PhotocraftApp, target: Option<serde_json::Value>, props: serde_json::Value, coalesce: Option<String>) {
+    match target {
         Some(params) => {
             let _ = apply_with_params(app, params, props, coalesce);
         }
@@ -468,7 +468,8 @@ fn apply_with_params(app: &mut PhotocraftApp, mut p: serde_json::Value, props: s
             p[key] = value.clone();
         }
     }
-    if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
+    // The key of a text edit is in `p` already.
+    if let Some(key) = coalesce.filter(|_| p.get("coalesce").is_none()) {
         p["coalesce"] = json!(key);
     }
     app.run("type.setStyle", p)?;

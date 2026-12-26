@@ -18,7 +18,9 @@ use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
-use super::defaults::{apply, apply_to_paragraphs, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{
+    apply, apply_to_paragraphs, default_styles, formatting_params, open_color_picker, paragraph_formatting_params, shown_scale, target, target_doc, target_text,
+};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{opentype_command, toggle_opentype};
@@ -609,8 +611,6 @@ pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
 enum Step {
     /// `type.setStyle` properties, or the tool defaults without a target.
     Style(serde_json::Value),
-    /// Paragraph properties of `type.setStyle`; a bare caret formats its own paragraph only (#31457).
-    Paragraph(serde_json::Value),
     /// A kerning value (`"metrics"`, `"optical"` or a number).
     Kerning(serde_json::Value),
     /// An OpenType feature switched on or off.
@@ -816,10 +816,6 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
                 }
                 apply(app, props, key);
             }
-            Step::Paragraph(props) => {
-                remember_defaults(app, &props);
-                apply_to_paragraphs(app, props, key);
-            }
             Step::Kerning(v) => apply_kerning(app, v, key),
             Step::OpenType { tag, on } => {
                 if let Some(id) = opentype_command(tag) {
@@ -849,12 +845,35 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
+/// The document and `type.setStyle` target a paragraph gesture began on. A field applies as it is typed in and once more
+/// when it loses the focus, and the press that takes the focus may have moved the caret or ended the edit by then.
+#[derive(Clone)]
+struct ParagraphTarget {
+    document: Option<u64>,
+    params: serde_json::Value,
+}
+
 /// Applies the Paragraph controls' events in order, one history step per gesture.
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
-    let mut pending = Vec::new();
-    collect(&mut pending, events, |change| paragraph_props(change).map(Step::Paragraph));
-    run(app, pending);
+    for event in events {
+        let key = event.id().map(|id| egui::Id::unique("photocraft.paragraph-gesture-target").with(id));
+        let document = app.session.active_tracked().map(|st| st.source());
+        if let (EditEvent::Begin { .. }, Some(key), Some(target)) = (event, key, paragraph_formatting_params(app)) {
+            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params: target }));
+        }
+        let begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
+        if let Some(props) = applied(event).as_ref().and_then(paragraph_props)
+            && begun.as_ref().is_none_or(|begun| begun.document == document)
+        {
+            remember_defaults(app, &props);
+            let target = begun.map(|begun| begun.params).or_else(|| paragraph_formatting_params(app));
+            apply_to_paragraphs(app, target, props, crate::history_keys::coalesce("type", event));
+        }
+        if let (EditEvent::Commit { .. } | EditEvent::Cancel { .. }, Some(key)) = (event, key) {
+            app.ctx().data_mut(|data| data.remove_temp::<ParagraphTarget>(key));
+        }
+    }
     finish_gestures(app, events);
 }
 
