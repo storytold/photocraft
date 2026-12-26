@@ -331,7 +331,7 @@ pub const EDIT_CLEAR: &str = "edit.clear";
 /// under the selection, live for a selection within one line (#19579).
 pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
-/// The type edit menu's Paste Text Attributes row: applies copied character attributes to the
+/// Paste Text Attributes, in the type edit menu and in Edit › Paste Special: applies copied character attributes to the
 /// selected characters without changing the text (#19578).
 pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
@@ -2296,11 +2296,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
-                // #19578: Paste Text Attributes is enabled when the clipboard holds text, also with
-                // only a caret; greyed with an empty clipboard.
-                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => {
-                    app.ui.text_edit.is_some() && app.ui.styled_text_clipboard.as_ref().is_some_and(|c| !c.text.is_empty())
-                }
+                // #19578: also with only a caret; greyed with nothing copied.
+                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => paste_text_attributes_enabled(app),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
                 // #19579: live for selected characters within one line; greyed at a caret or over several lines.
@@ -2981,6 +2978,22 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         crate::type_tool::name_edit_history(app);
     }
     Ok(())
+}
+
+/// Whether Paste Text Attributes may run, for its right-click row and its Edit › Paste Special row (#29697). Not while a
+/// type mask is edited, whose right-click menu has no such row, nor while a job holds the document.
+pub(crate) fn paste_text_attributes_enabled(app: &PhotocraftApp) -> bool {
+    crate::type_tool::active_edit(app).is_some_and(|ed| !ed.mask)
+        && app.ui.styled_text_clipboard.as_ref().is_some_and(|c| !c.text.is_empty())
+        && app.session.is_enabled(PASTE_TEXT_ATTRIBUTES)
+}
+
+/// Paste Text Attributes from Edit › Paste Special: what the right-click row does (#29697).
+pub(crate) fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &Context) -> Result<(), String> {
+    let pasted = choose_type(app, ctx, PASTE_TEXT_ATTRIBUTES, true);
+    // The menu bar took the keyboard; typing goes on in the edit, also after a refusal.
+    crate::type_tool::focus_editor(ctx);
+    pasted
 }
 
 /// Deletes the running edit's selected characters, one `type.edit` in the edit's history state.
