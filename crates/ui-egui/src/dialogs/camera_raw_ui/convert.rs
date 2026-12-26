@@ -1,4 +1,6 @@
 use photocraft_engine::color_cmds::ColorExt;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 use std::sync::Arc;
 
 use craft::behavior::PixelSize;
@@ -52,11 +54,26 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
             }
             continue;
         }
-        let (id, params) = match step {
-            "bitDepth" => ("image.mode.bits8", json!({})),
-            _ => ("layer.smartObjects.convertToSmartObject", json!({})),
-        };
-        app.session.execute(id, params).map_err(|e| e.to_string())?;
+        if step == "openAsSmartObject" {
+            open_as_smart_object(app)?;
+            continue;
+        }
+        app.session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The active document's photo as a smart object named after the file, without its extension
+/// (#28614), in one step. A layer that has a name already, as after File › Open as Smart Object,
+/// passes it on.
+fn open_as_smart_object(app: &mut PhotocraftApp) -> Result<(), String> {
+    let unnamed = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
+    let step = photocraft_engine::extra_cmds::step_key(&app.session, "rawSmartObject");
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({"coalesce": step})).map_err(|e| e.to_string())?;
+    let file = app.session.active().map(|st| st.doc.name.clone()).unwrap_or_default();
+    let name = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    if unnamed && !name.trim().is_empty() {
+        app.session.execute("layer.renameLayer", json!({"name": name, "coalesce": step})).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -69,25 +86,32 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
     let mut proxy = vec![[0.0f32; 4]; pw * ph];
-    let mut row = vec![[0.0f32; 4]; w];
-    for py in 0..ph {
+    let average = |row: &mut Vec<[f32; 4]>, (py, out): (usize, &mut [[f32; 4]])| {
         // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
         let mut acc = vec![[0.0f64; 5]; pw];
         for sy in py * k..((py + 1) * k).min(h) {
             let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
             let y = area.y0 + sy as i32;
-            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
-            for (x, q) in row.iter().enumerate() {
-                let a = &mut acc[x / k];
-                for c in 0..4 {
-                    a[c] += f64::from(q[c]) * weight;
+            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), row);
+            for (a, block) in acc.iter_mut().zip(row.chunks(k)) {
+                for q in block {
+                    for c in 0..4 {
+                        a[c] += f64::from(q[c]) * weight;
+                    }
+                    a[4] += weight;
                 }
-                a[4] += weight;
             }
         }
-        for (x, a) in acc.iter().enumerate() {
-            proxy[py * pw + x] = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
+        for (o, a) in out.iter_mut().zip(&acc) {
+            *o = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
         }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    proxy.par_chunks_mut(pw.max(1)).enumerate().for_each_init(|| vec![[0.0f32; 4]; w], average);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut row = vec![[0.0f32; 4]; w];
+        proxy.chunks_mut(pw.max(1)).enumerate().for_each(|item| average(&mut row, item));
     }
     proxy
 }
@@ -156,12 +180,6 @@ pub(super) struct RawStart {
     pub(super) original: Option<CameraRaw>,
     /// Camera Raw Defaults › Apply auto tone: the shown settings start from Auto.
     pub(super) auto_tone: bool,
-}
-
-/// The camera tone curve a raw was developed with: Shadows / Highlights act on the raw data in linear light before it, and
-/// the full-size preview retones the whole frame with it, as Open will.
-fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
-    raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
 }
 
 /// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort
@@ -296,7 +314,9 @@ fn open_session(
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
             start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
-        source.set_raw_curve(tone_curve(&start.raw));
+        // The curve it was developed with: Shadows / Highlights act on the raw data in linear light before it, and the
+        // full-size preview retones the whole frame with it, as Open will.
+        source.set_raw_curve(start.raw.curve.clone());
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
         // A raw shown in place of another needs only its place: the workspace keeps the tiles.
@@ -356,6 +376,10 @@ fn open_session(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "smart_object_name_tests.rs"]
+mod smart_object_name_tests;
 
 #[cfg(test)]
 mod box_average_tests {

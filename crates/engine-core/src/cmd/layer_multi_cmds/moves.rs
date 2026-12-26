@@ -198,6 +198,11 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
 pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
+    translate_to(s, p, None)
+}
+
+/// [`translate`], for [`set_position`] also with where its layer has to end up.
+fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result<Value> {
     let (dx, dy) = match p.get("units").and_then(Value::as_str) {
         None | Some("px") => (int_i32("layer.translate", p, "dx")?.unwrap_or(0), int_i32("layer.translate", p, "dy")?.unwrap_or(0)),
         // Points (1/72 in), as a Photoshop action records a nudge: whole pixels at this
@@ -225,6 +230,10 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let carry = flag("selection")?;
     let nest = flag("nest")?;
+    // Moves by hand (Move and Frame tool drags and arrow keys, the Properties panel's X / Y) name `nest`, on or off.
+    // They keep a smart object's pixels after a change of the Image Interpolation preference; a move by command draws it
+    // anew, as in the reference application (#28338).
+    let redraw = p.get("nest").is_none_or(Value::is_null);
     let wrap = flag("wrap")?;
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
@@ -260,6 +269,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
+    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
     let nested = s.edit("Move", |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
@@ -267,6 +277,14 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let moves: Vec<_> = ids.iter().map(|&id| (id, dx, dy)).collect();
         move_layers_wrapped(doc, &before, &moves, tile)?;
+        // The new pixels can have another extent than the ones the move was worked out from: place the layer by them.
+        if redraw
+            && crate::smart_cmds::redraw_moved(doc, &ids, preference)
+            && let Some((dx, dy)) = landing.map(|to| to.offset(doc)).transpose()?.flatten()
+        {
+            let rest: Vec<_> = ids.iter().map(|&id| (id, dx, dy)).collect();
+            move_layers_wrapped(doc, &before, &rest, tile)?;
+        }
         // In the same step, so Undo takes the move and the change of board back together.
         let nested = if nest { auto_nest(doc, &ids) } else { Vec::new() };
         // The layers whose pixels moved: a mask moved alone leaves its layer's pixels where they are.
@@ -307,13 +325,43 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"nested": nested.iter().map(|id| id.0).collect::<Vec<_>>()}))
 }
 
+/// Where [`set_position`] puts the layer `id`: the point (`fx`, `fy`) of its bounds, as fractions of their size, on the
+/// document point (`x`, `y`).
+struct Landing {
+    id: LayerId,
+    x: i32,
+    y: i32,
+    fx: f64,
+    fy: f64,
+}
+
+impl Landing {
+    /// The move that takes the layer there from where it is in `doc`; `None` when it has no pixels to measure. The layer
+    /// is measured by what it draws, as Align does: a shape partly off the canvas by its whole extent, not by its render
+    /// clipped to the canvas.
+    fn offset(&self, doc: &Document) -> Result<Option<(i32, i32)>> {
+        let l = doc.layer(self.id).ok_or(EngineError::NoLayer(self.id))?;
+        let Some(bounds) = crate::damage::align_bounds(l, doc, doc.pixel_format().sample) else { return Ok(None) };
+        // The anchor's point on one axis: the near edge, the middle (rounded down) or the far edge.
+        let at = |lo: i32, len: u32, f: f64| i64::from(lo) + (f64::from(len) * f).floor() as i64;
+        let delta = |to: i32, from: i64, key: &str| {
+            i32::try_from(i64::from(to) - from)
+                .map_err(|_| bad("layer.setPosition", format!("moving the layer to `{key}` = {to} is outside the 32-bit coordinate range")))
+        };
+        let dx = delta(self.x, at(bounds.x0, bounds.width(), self.fx), "x")?;
+        let dy = delta(self.y, at(bounds.y0, bounds.height(), self.fy), "y")?;
+        Ok(Some((dx, dy)))
+    }
+}
+
 /// `layer.setPosition`: moves the layer (the named one, else the active one) so that the `anchor`
 /// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the layer's
 /// pixels as stored, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
 /// the canvas by its whole extent, not by its render clipped to the canvas), a group's the union
 /// of its children's, with layer effects, masks and a clipping base not applied. The delta is
 /// worked out here, from the document as it is now, and the move itself is [`translate`]'s, so
-/// linked layers, locks and canvas growth behave as for any move, in one History step. A position
+/// linked layers, locks and canvas growth behave as for any move, in one History step. A smart
+/// object that move draws anew with other bounds is placed by the new ones. A position
 /// lock refuses the call even when the layer is already there. On a document with artboards,
 /// canvas growth can shift the document's origin, so the anchor ends on (`x`, `y`) as it was
 /// before that shift. Returns the layer's `bounds` (`[x, y, w, h]`, or null) as `layer.list`
@@ -334,13 +382,11 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (fx, fy) = crate::image_cmds::anchor_factors(CMD, anchor)?;
     let id = crate::commands::layer_param(s, p)?;
-    // The layer is placed by what it draws, as Align measures it: a shape partly off the canvas by
-    // its whole extent, not by its render clipped to the canvas.
-    let bounds = {
+    let to = Landing { id, x, y, fx, fy };
+    let offset = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        crate::damage::align_bounds(l, doc, doc.pixel_format().sample)
-            .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
+        to.offset(doc)?.ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
     };
     // A placement that moves nothing is still refused for a locked layer, as a move is.
     {
@@ -351,14 +397,8 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
         }
     }
-    // The anchor's point on one axis: the near edge, the middle (rounded down) or the far edge.
-    let at = |lo: i32, len: u32, f: f64| i64::from(lo) + (f64::from(len) * f).floor() as i64;
-    let delta = |to: i32, from: i64, key: &str| {
-        i32::try_from(i64::from(to) - from).map_err(|_| bad(CMD, format!("moving the layer to `{key}` = {to} is outside the 32-bit coordinate range")))
-    };
-    let dx = delta(x, at(bounds.x0, bounds.width(), fx), "x")?;
-    let dy = delta(y, at(bounds.y0, bounds.height(), fy), "y")?;
-    translate(s, &json!({"layer": id.0, "dx": dx, "dy": dy}))?;
+    let (dx, dy) = offset;
+    translate_to(s, &json!({"layer": id.0, "dx": dx, "dy": dy}), Some(&to))?;
     // The move is done: a layer that has no bounds now still reports success.
     let moved =
         s.active().and_then(|d| d.doc.layer(id)).and_then(crate::layer_multi_cmds::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
@@ -1316,7 +1356,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
     let original_active = st.active_layer;
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
-    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Reorder Layers" }, |doc, active| {
+    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Layer Order" }, |doc, active| {
         let copies = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
         *active = if copy {
             copies.last().copied()
