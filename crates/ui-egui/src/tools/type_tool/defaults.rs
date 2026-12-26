@@ -48,6 +48,16 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
     (!layers.is_empty()).then(|| json!({"layers": layers}))
 }
 
+/// [`formatting_params`] for a paragraph setting: a bare caret stands for its own paragraph, where a missing range
+/// would mean the whole text (#31457).
+pub(super) fn paragraph_formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    let mut params = formatting_params(app)?;
+    if let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
+        params["range"] = json!([ed.caret, ed.caret]);
+    }
+    Some(params)
+}
+
 /// The type layers `formatting_params` formats, each with the character range it covers (`None`: all of it): the edit
 /// layer with its selected range, else every selected type layer (the representative [`target_text`] when none is
 /// selected). What a Type menu row can change, where [`target`] only shows what one run has.
@@ -404,6 +414,17 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     apply_to_layers(app, props, coalesce, |_| true);
 }
 
+/// [`apply`] for the Paragraph controls' settings, on the paragraphs `target` names ([`paragraph_formatting_params`]);
+/// `None` sets the defaults for new type.
+pub(super) fn apply_to_paragraphs(app: &mut PhotocraftApp, target: Option<serde_json::Value>, props: serde_json::Value, coalesce: Option<String>) {
+    match target {
+        Some(params) => {
+            let _ = apply_with_params(app, params, props, coalesce);
+        }
+        None => apply_defaults(app, &props),
+    }
+}
+
 /// Apply `props` to the current type target (`formatting_params`) and keep their character
 /// settings for new type. Fails when there is no type target or `type.setStyle` rejects the edit.
 pub(crate) fn apply_to_target(app: &mut PhotocraftApp, props: serde_json::Value) -> Result<(), String> {
@@ -432,18 +453,24 @@ fn apply_to_layers_result(
     takes: impl Fn(&TextLayer) -> bool,
 ) -> Result<(), String> {
     let mut p = formatting_params(app).ok_or("No type to format")?;
-    // A font chosen at the caret and not yet typed outlives another character change there (#10996).
-    let kept = insertion_style::pending(app).cloned();
-    app.ui.type_insertion_style = None;
     if let (Some(ids), Some(st)) = (p.get_mut("layers").and_then(serde_json::Value::as_array_mut), app.session.active()) {
         ids.retain(|id| id.as_u64().and_then(|id| text_layer(&st.doc, LayerId(id))).is_some_and(&takes));
     }
+    apply_with_params(app, p, props, coalesce)
+}
+
+/// Run `type.setStyle` with `props` on the target `p` names.
+fn apply_with_params(app: &mut PhotocraftApp, mut p: serde_json::Value, props: serde_json::Value, coalesce: Option<String>) -> Result<(), String> {
+    // A font chosen at the caret and not yet typed outlives another change there (#10996).
+    let kept = insertion_style::pending(app).cloned();
+    app.ui.type_insertion_style = None;
     if let Some(props) = props.as_object() {
         for (key, value) in props {
             p[key] = value.clone();
         }
     }
-    if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
+    // The key of a text edit is in `p` already.
+    if let Some(key) = coalesce.filter(|_| p.get("coalesce").is_none()) {
         p["coalesce"] = json!(key);
     }
     app.run("type.setStyle", p)?;
