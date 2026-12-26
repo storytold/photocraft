@@ -1,4 +1,5 @@
-//! The mask bar for a pattern fill layer's and an artboard's layer mask (#28375), through the real canvas and commands.
+//! The mask bar for the layer mask of a pattern fill layer, an artboard (#28375) and a plain group (#28518),
+//! through the real canvas and commands.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -20,10 +21,12 @@ enum Kind {
     GradientFill,
     Artboard,
     Group,
+    /// An ellipse: a top-level rectangle frame has a bar of its own, which would hide the mask bar anyway.
+    Frame,
     SmartObject,
 }
 
-const MEASURED: [Kind; 2] = [Kind::PatternFill, Kind::Artboard];
+const MEASURED: [Kind; 3] = [Kind::PatternFill, Kind::Artboard, Kind::Group];
 
 /// An 800 x 600 document whose active layer is of `kind` and has no mask, with no selection and the Move tool.
 fn harness(kind: Kind) -> (AppHarness, LayerId) {
@@ -39,6 +42,7 @@ fn harness(kind: Kind) -> (AppHarness, LayerId) {
         Kind::GradientFill => ("layer.newFillLayer.gradient", json!({})),
         Kind::Artboard => ("layer.new.artboardFromLayers", json!({})),
         Kind::Group => ("layer.groupLayers", json!({})),
+        Kind::Frame => ("layer.new.frame", json!({"x": 100, "y": 100, "width": 200, "height": 150, "shape": "ellipse"})),
         Kind::SmartObject => ("layer.smartObjects.convertToSmartObject", json!({})),
     };
     app.run(command, params).unwrap();
@@ -171,7 +175,7 @@ fn with_the_content_targeted_there_is_no_bar() {
 /// Not measured in the reference, so these keep having no mask bar.
 #[test]
 fn other_kinds_have_no_mask_bar() {
-    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::Group, Kind::SmartObject] {
+    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::Frame, Kind::SmartObject] {
         let (mut h, _) = harness(kind);
         run(&mut h, "layer.layerMask.revealAll", json!({}));
         assert!(h.state().ui.mask_target && h.state().layer_mask_targeted(), "{kind:?}: the mask is targeted");
