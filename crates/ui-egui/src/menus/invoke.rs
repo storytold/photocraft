@@ -1795,8 +1795,8 @@ mod view_show_grid_extras_off_tests;
 mod frame_convert_dialog_tests;
 
 #[cfg(test)]
-#[path = "type_edit_paste_automation_tests.rs"]
-mod type_edit_paste_automation_tests;
-#[cfg(test)]
 #[path = "last_filter_smart_object_tests.rs"]
 mod last_filter_smart_object_tests;
+#[cfg(test)]
+#[path = "type_edit_paste_automation_tests.rs"]
+mod type_edit_paste_automation_tests;
