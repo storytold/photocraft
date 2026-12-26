@@ -309,12 +309,14 @@ pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
     }
     let current = app.session.active_index();
     if let Some(home) = app.session.documents().iter().position(|st| st.doc.id == window.doc) {
+        let used = app.session.use_order();
         app.session.set_active(home);
         if app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (window.layer, &window.selected, window.anchor)) {
             let _ = app.session.restore_layer_selection(window.layer, &window.selected, window.anchor);
         }
         if let Some(current) = current.filter(|&index| index != home) {
             app.session.set_active(current);
+            app.session.restore_use_order(used);
         }
     }
     Ok(Value::Null)

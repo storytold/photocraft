@@ -18,6 +18,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(test)]
+mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
@@ -26,6 +28,8 @@ mod blur;
 mod blur2;
 pub mod camera_raw;
 pub mod channel_noise;
+#[cfg(test)]
+mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
@@ -34,6 +38,8 @@ mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
+#[cfg(test)]
+mod displace_wrap_seam_tests;
 mod distort;
 mod distort2;
 #[cfg(test)]
@@ -42,6 +48,8 @@ pub mod erase;
 pub mod exif;
 pub mod faces;
 pub mod features;
+#[cfg(test)]
+mod filter_gallery_ocean_ripple_magnitude_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -78,6 +86,7 @@ pub mod remove;
 mod render;
 pub mod render2;
 pub mod resample;
+pub mod resize_noise;
 pub mod retouch;
 pub mod scale_axes;
 pub mod scancrop;
@@ -554,6 +563,11 @@ pub enum FilterParams {
     },
 
     // ---- Other ----
+    /// Fixed 3×3 Blur kernel `[0 1 0; 1 4 1; 0 1 0] / 8`. Colour is weighted by alpha, unless the
+    /// layer's transparency is locked: then alpha stays and empty neighbours are left out.
+    Blur {
+        transparency_locked: bool,
+    },
     /// 5×5 kernel (row-major, centre = index 12), divided by `scale`, plus `offset` levels.
     Custom {
         kernel: Vec<f32>,
@@ -650,7 +664,7 @@ impl FilterParams {
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
-            FilterParams::FindEdges => Halo::Radius(1),
+            FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
             FilterParams::Average
             | FilterParams::RadialBlur { .. }
@@ -804,6 +818,7 @@ impl FilterParams {
             FilterParams::FieldBlur { .. } => "Field Blur",
             FilterParams::SpinBlur { .. } => "Spin Blur",
             FilterParams::PathBlur { .. } => "Path Blur",
+            FilterParams::Blur { .. } => "Blur",
             FilterParams::Custom { .. } => "Custom",
             FilterParams::HsbHsl { .. } => "HSB/HSL",
             FilterParams::ColorToAlpha { .. } => "Color to Alpha",
@@ -859,7 +874,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
-        FilterParams::DeInterlace { .. } => r(1.0),
+        // The farthest row Interpolation reads is three away; `r` adds one.
+        FilterParams::DeInterlace { .. } => r(2.0),
         FilterParams::FilterGallery { effects } if artistic_fx::is_global(effects) => Halo::Bounds,
         FilterParams::FilterGallery { effects } => Halo::Radius(artistic_fx::reach(effects)),
         _ => Halo::Radius(0),
@@ -905,7 +921,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
-        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some(*threshold)),
+        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
@@ -973,8 +989,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
-        FilterParams::Displace { horizontal, vertical, stretch, map, map_8bit, .. } => {
-            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, map.as_deref(), *map_8bit)
+        FilterParams::Displace { horizontal, vertical, stretch, undefined, map, map_8bit } => {
+            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref().map(|m| (m, *map_8bit)))
         }
         FilterParams::Shear { points, undefined } => distort2::shear(src, out, ctx, points, *undefined),
         FilterParams::ZigZag { amount, ridges, style } => distort2::zigzag(src, out, ctx, *amount, *ridges, *style),
@@ -1065,6 +1081,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::FieldBlur { pins } => gallery::field(src, out, ctx, pins),
         FilterParams::SpinBlur { pins } => gallery::spin(src, out, ctx, pins),
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
+        FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
         FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
@@ -1131,7 +1148,8 @@ pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection
 }
 
 /// Applies a filter to `area` of `surface`, mixing with the original by the
-/// selection coverage (channel 0 of `selection`). Returns the new surface.
+/// selection coverage (channel 0 of `selection`); Dust & Scratches takes any coverage as full.
+/// Returns the new surface.
 pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>) -> Surface {
     apply_tiled(surface, params, area, bounds, selection, auto_tile(params, bounds), None)
 }
@@ -1492,6 +1510,8 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1640,19 +1660,32 @@ fn apply_tiled_with_impl(
                 None => Some(kernel(params, src, *t, &ctx)),
             },
             (None, None) => match *params {
+                FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
+                }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
+                // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
+                FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
+                }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
                     let fast = preview_scale
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
             return (*t, TileData::Samples(Vec::new()));
         };
         if let Some(sel) = selection {
-            mix_selection(&mut data, *t, sel, src, fmt.alpha);
+            if matches!(params, FilterParams::DustAndScratches { .. }) {
+                restore_unselected(&mut data, *t, sel, src);
+            } else {
+                mix_selection(&mut data, *t, sel, src, fmt.alpha);
+            }
         }
         tick();
         (*t, finish(data))
@@ -1864,6 +1897,23 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
     }
 }
 
+/// The selection step of Dust & Scratches: any coverage takes the filtered pixel whole, because a
+/// partial mix would leave faded dust along a feathered edge. Pixels with none keep the original.
+fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
+    let w = t.width() as usize;
+    let mask = sel.read_region(t);
+    let sc = sel.channels().max(1);
+    for (i, px) in data.chunks_exact_mut(orig.ch.max(1)).enumerate() {
+        if mask.get(i * sc).is_some_and(|k| *k > 0.0) {
+            continue;
+        }
+        let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
+        for (c, v) in px.iter_mut().enumerate() {
+            *v = orig.get(x, y, c);
+        }
+    }
+}
+
 /// Bytes of float filter results held at once by [`apply_tiled`].
 const RESULT_BUDGET: usize = 256 << 20;
 
@@ -1943,8 +1993,35 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod custom_rounding_tests;
+#[cfg(test)]
+mod custom_zero_matrix_tests;
+#[cfg(test)]
+mod deinterlace_duplication_tests;
+#[cfg(test)]
+mod dust_and_scratches_feather_tests;
+#[cfg(test)]
+mod dust_and_scratches_threshold_tests;
+#[cfg(test)]
+mod dust_and_scratches_whole_pixel_tests;
+#[cfg(test)]
+mod extrude_grid_tests;
+#[cfg(test)]
+mod filter_gallery_grain_contrast_tests;
+#[cfg(test)]
+mod filter_gallery_grain_sprinkles_tests;
+#[cfg(test)]
+mod filter_gallery_grain_stippled_tests;
+#[cfg(test)]
+mod filter_gallery_grain_strength_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
+#[cfg(test)]
+mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
+
+#[cfg(test)]
+mod deinterlace_interpolation_tests;

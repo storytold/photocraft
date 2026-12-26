@@ -17,6 +17,7 @@ mod color_replacement_reset_tip;
 mod crop_ctrl_straighten;
 mod crop_defaults;
 mod crop_options_bar_chrome;
+mod crop_ratio_starts_crop;
 mod crop_task_bar;
 mod display_names;
 mod eraser_reset_defaults;
@@ -66,5 +67,6 @@ mod gpu_tests {
     mod drag_preview_canvas;
     mod live_stroke_canvas;
     mod pattern_preview_canvas;
+    mod transform_lone_mask_live;
     mod ui_scale_canvas;
 }

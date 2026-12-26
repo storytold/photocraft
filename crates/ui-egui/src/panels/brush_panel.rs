@@ -49,31 +49,56 @@ pub const SECTIONS: [(&str, bool); 13] = [
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
 
-/// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode.
-///
-/// The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges (name dimmed, check box
-/// greyed, not clickable). The Eraser in Pencil mode greys Color Dynamics, Wet Edges and Build-up,
-/// and in Block mode, which erases a fixed square, every page (#25421). Other tools keep every page
-/// live. Stored flags are unchanged either way.
-pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
+/// Whether `tool` uses none of Brush Settings: the Move tool paints nothing (#27445), and Color Replacement and Spot
+/// Healing take only the size and tip values of their options bar (#28358). The whole panel is greyed: every check box
+/// clear, every value field and the stroke preview empty. The stored brush stays.
+pub(super) fn no_brush_settings(tool: crate::state::Tool) -> bool {
     use crate::state::Tool;
+    matches!(tool, Tool::Move | Tool::ColorReplacement | Tool::SpotHealing)
+}
+
+/// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode and `bitmap` whether the
+/// active document is in Bitmap mode. A greyed page's name is dimmed and its check box and lock take no input.
+///
+/// - The tools of [`no_brush_settings`] grey every page.
+/// - The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges.
+/// - The Eraser greys Color Dynamics and Wet Edges in Brush mode (#27445), Build-up too in Pencil mode, and every page
+///   in Block mode, which erases a fixed square (#25421).
+/// - The Clone Stamp greys Color Dynamics and Smoothing, the Pencil Wet Edges, and the Brush Wet Edges in a Bitmap
+///   document (#27445).
+///
+/// Other tools keep every page live. Stored flags are unchanged either way.
+pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap: bool, i: usize) -> bool {
+    use crate::state::Tool;
+    if no_brush_settings(tool) {
+        return false;
+    }
     match (tool, eraser_mode) {
+        (Tool::Eraser, "block") => false,
         (Tool::MixerBrush, _) => !matches!(i, 4 | 5 | 8 | 9),
         (Tool::Eraser, "pencil") => !matches!(i, 5 | 9 | 10),
-        (Tool::Eraser, "block") => false,
+        (Tool::Eraser, _) => !matches!(i, 5 | 9),
+        (Tool::CloneStamp, _) => !matches!(i, 5 | 11),
+        (Tool::Pencil, _) => i != 9,
+        (Tool::Brush, _) => !(bitmap && i == 9),
         _ => true,
     }
 }
 
 /// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
-/// Eraser's Pencil mode, and every page in its Block mode (#25421). The flag itself is kept, so
-/// the Brush mode shows it again.
+/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
+/// The flag itself is kept, so a tool or mode that uses the page shows it again.
 pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
     match (tool, eraser_mode) {
         (crate::state::Tool::Eraser, "pencil") => i == 10,
         (crate::state::Tool::Eraser, "block") => true,
-        _ => false,
+        _ => no_brush_settings(tool),
     }
+}
+
+/// Whether the active document is in Bitmap mode, where the Brush has no Wet Edges ([`section_usable`]).
+pub(super) fn bitmap_document(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
 }
 
 /// The enable flag behind section `i` (None for Brush Tip Shape).
@@ -203,6 +228,53 @@ pub fn clear_brush_controls(current: &BrushSettings) -> BrushSettings {
     b
 }
 
+/// `current` with every lock open and each section that was locked as `preset`, the current preset's brush, has it
+/// (#27457). Smoothing stays the tool's, as when a preset is picked. Without a preset, or while its library is still
+/// loading, the sections keep their settings.
+fn reset_locked_sections(current: &BrushSettings, preset: Option<&BrushSettings>) -> BrushSettings {
+    let mut b = current.clone();
+    b.locks = photocraft_paint::brush::SectionLocks::default();
+    let Some(mut p) = preset.cloned() else { return b };
+    // The Dual Brush tip keeps its size relative to the brush, as when the preset is picked.
+    p.resize_with_dual_brush(current.size);
+    let l = &current.locks;
+    if l.shape_dynamics {
+        b.shape_dynamics = p.shape_dynamics.clone();
+    }
+    if l.scattering {
+        b.scattering = p.scattering.clone();
+    }
+    if l.texture {
+        b.texture = p.texture.clone();
+    }
+    if l.dual_brush {
+        b.dual_brush = p.dual_brush.clone();
+    }
+    if l.color_dynamics {
+        b.color_dynamics = p.color_dynamics.clone();
+    }
+    if l.transfer {
+        b.transfer = p.transfer.clone();
+    }
+    if l.pose {
+        b.pose = p.pose.clone();
+    }
+    if l.noise {
+        b.noise = p.noise;
+    }
+    if l.wet_edges {
+        b.wet_edges = p.wet_edges;
+    }
+    if l.build_up {
+        b.build_up = p.build_up;
+        b.build_up_rate = p.build_up_rate;
+    }
+    if l.protect_texture {
+        b.protect_texture = p.protect_texture;
+    }
+    b
+}
+
 /// Copy the current brush's Texture settings to other painting tools that have Texture enabled.
 pub fn copy_texture_to_other_tools(app: &mut PhotocraftApp) {
     let texture = app.session.tools.brush.texture.clone();
@@ -224,7 +296,7 @@ pub(crate) enum BrushSettingsCommand {
     /// Turn off every unlocked section except Smoothing and reset its options.
     #[command(label = "Clear Brush Controls")]
     ClearControls,
-    /// Unlock every section.
+    /// Unlock every section and put the locked ones except Smoothing back to the current preset.
     #[command(label = "Reset All Locked Settings")]
     ResetLocks,
     /// Copy the Texture settings to the other tools that have Texture on.
@@ -272,10 +344,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             commit(app, &before, &cleared);
         }
         BrushSettingsCommand::ResetLocks => {
-            let before = (*app.session.tools.brush).clone();
-            let mut after = before.clone();
-            after.locks = photocraft_paint::brush::SectionLocks::default();
-            commit(app, &before, &after);
+            let tools = &app.session.tools;
+            let preset = tools.current_preset_index().and_then(|i| tools.presets.get(i)).map(|p| &p.brush);
+            let before = (*tools.brush).clone();
+            let after = reset_locked_sections(&before, preset);
+            if before != after {
+                let mut patch = brush_patch(&before, &after);
+                // `brush_patch` names no pattern id that is gone, and the picker would keep showing the old pattern.
+                if before.texture.pattern_id.is_some() && after.texture.pattern_id.is_none() {
+                    patch["texture"]["patternId"] = Value::Null;
+                }
+                run_or_status(app, "tools.setBrush", json!({ "brush": patch }));
+            }
         }
         BrushSettingsCommand::CopyTexture => copy_texture_to_other_tools(app),
     }
@@ -283,14 +363,21 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 #[cfg(test)]
+#[path = "brush_settings_reset_locked_tests.rs"]
+mod brush_settings_reset_locked_tests;
+#[cfg(test)]
 mod brushes_delete_key_tests;
 #[cfg(test)]
 mod brushes_drop_group_tests;
+#[cfg(test)]
+mod brushes_empty_area_menu_tests;
 #[cfg(test)]
 mod brushes_inline_rename_tests;
 #[cfg(test)]
 mod brushes_search_group_tests;
 #[cfg(test)]
 mod brushes_view_remembered_tests;
+#[cfg(test)]
+mod last_painting_tool_tests;
 #[cfg(test)]
 mod tests;
