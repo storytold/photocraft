@@ -2001,6 +2001,8 @@ mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
 #[cfg(test)]
+mod dust_and_scratches_alpha_tests;
+#[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
 mod dust_and_scratches_threshold_tests;
