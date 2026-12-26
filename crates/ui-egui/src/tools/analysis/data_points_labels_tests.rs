@@ -120,6 +120,14 @@ fn unticking_one_count_unticks_all_three_and_ok_stores_the_set() {
     h.query_all_by_role_and_label(Role::CheckBox, "Count").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
     h.run_steps(4);
     assert_eq!(states(&h), [Some(Toggled::False); 3]);
+    // An unchecked data point can be checked one box at a time, then unticked again before OK.
+    let first_count = |h: &H| h.query_all_by_role_and_label(Role::CheckBox, "Count").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    first_count(&h);
+    h.run_steps(4);
+    assert_eq!(states(&h), [Some(Toggled::True); 3]);
+    first_count(&h);
+    h.run_steps(4);
+    assert_eq!(states(&h), [Some(Toggled::False); 3]);
 
     let stored = |h: &H| h.state().session.analysis.data_points.of("ruler").to_vec();
     let before = stored(&h);

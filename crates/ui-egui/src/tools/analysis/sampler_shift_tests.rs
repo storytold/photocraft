@@ -36,6 +36,9 @@ fn shift_constrains_a_new_point_from_the_press() {
     let mut app = app();
     drag(&mut app, [279.5, 189.5], [100.0, 10.0], SHIFT);
     assert_eq!(samplers(&app), vec![[379.5, 189.5]]);
+    // The raw pointer ends past the bottom edge (y = 620.5), the constrained point stays on the press's row.
+    drag(&mut app, [279.5, 590.5], [100.0, 30.0], SHIFT);
+    assert_eq!(samplers(&app), vec![[379.5, 189.5], [379.5, 590.5]]);
 }
 
 /// #23965: while the pointer of a sideways Shift drag is past the bottom edge, the carried marker still sits on the

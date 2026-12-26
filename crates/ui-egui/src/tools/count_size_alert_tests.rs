@@ -66,12 +66,14 @@ fn an_out_of_range_size_alerts_once_and_takes_the_closest_value() {
         assert_eq!(open.len(), 1, "{field} {typed}: one alert");
         let opened = h.state().framework.dialogs.open_serial(open[0]).unwrap();
         assert!(opened > serial, "{field} {typed}: an alert of its own");
-        h.run_steps(3);
-        assert_eq!(h.state().framework.dialogs.open_serial(open[0]), Some(opened), "{field} {typed}: not once per frame");
         serial = opened;
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
+        // An alert asked for again on each frame would come back once OK has closed it; one frame shows the close,
+        // the others that nothing reopens it.
         h.run_steps(1);
         assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed}: OK closes the alert");
+        h.run_steps(3);
+        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed}: not once per frame");
         assert_eq!(size(&h), want, "{field} {typed}: the closest value stays");
     }
 }
