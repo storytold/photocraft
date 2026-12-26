@@ -97,6 +97,62 @@ fn on_a_stroke_on_a_type_layer_does_the_same() {
     assert_new_layer_above(app, "Type");
 }
 
+/// Whether an alert whose message contains `words` is open.
+fn alerted(app: &PhotocraftApp, words: &str) -> bool {
+    let open = app.framework.dialogs.open_dialogs();
+    open.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).any(|message| message.contains(words))
+}
+
+fn lock(app: &mut PhotocraftApp, lock: &str) {
+    app.run("layer.lockLayers", json!({ (lock): true })).unwrap();
+}
+
+/// A stroke that is refused with an alert saying `words` and leaves the document as it was.
+fn assert_refused(mut app: Box<PhotocraftApp>, words: &str) {
+    let (before, steps) = (stack(&app), past(&app));
+    stroke(&mut app);
+    assert!(alerted(&app, words), "an alert says: {words}");
+    assert_eq!((stack(&app), past(&app)), (before, steps), "{words}: nothing is added");
+}
+
+/// #31702: the stroke does not touch the locked layer, so its own lock does not refuse the press.
+#[test]
+fn on_a_locked_smart_object_or_type_layer_takes_a_new_layer_above_it_too() {
+    for name in ["all", "pixels"] {
+        assert_new_layer_above(app_with(true, |app| lock(app, name)), "Smart Object");
+        let text = app_with(true, |app| {
+            app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 12})).unwrap();
+            lock(app, name);
+        });
+        assert_new_layer_above(text, "Type");
+    }
+}
+
+#[test]
+fn a_locked_layer_keeps_the_locked_alert_with_the_setting_off_or_its_group_locked() {
+    assert_refused(app_with(false, |app| lock(app, "all")), "layer is locked");
+    let in_locked_group = app_with(true, |app| {
+        let smart = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.groupLayers", json!({})).unwrap();
+        lock(app, "all");
+        app.run("layer.select", json!({"layer": smart.0})).unwrap();
+    });
+    assert_refused(in_locked_group, "layer is locked");
+}
+
+#[test]
+fn on_a_hidden_smart_object_locked_or_not_keeps_the_hidden_alert() {
+    for locked in [false, true] {
+        let hidden = app_with(true, |app| {
+            app.run("layer.setProps", json!({"visible": false})).unwrap();
+            if locked {
+                lock(app, "all");
+            }
+        });
+        assert_refused(hidden, "target layer is hidden");
+    }
+}
+
 #[test]
 fn on_with_a_pixel_layer_already_above_the_new_layer_still_goes_directly_above_the_smart_object() {
     let mut app = app(true);
