@@ -82,8 +82,9 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!("tools.defaultColors", "Default Foreground and Background Colors", [], Some("D"), "{}", always, |s, _| {
             // Quick Mask resets its own pair, regardless of which channel or layer mask is targeted.
+            // Every ink together resets to black over white, one channel to white over black (#28469).
             let [foreground, background] =
-                if !s.tools.quick_mask_on && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
+                if !s.tools.session_pair_shown() && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
             s.tools.foreground = foreground;
             s.tools.background = background;
             s.tools.clear_role_cmyk(0);

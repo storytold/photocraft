@@ -25,6 +25,7 @@ use craft::ui::runtime::{
     measure, overlay,
 };
 use craft::ui::shell::ScreenMode;
+use photocraft_doc::DocId;
 use serde_json::{Map, Value, json};
 
 use super::brush_sections::PanelWidths;
@@ -176,7 +177,8 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
     }
-    app.ui.docking = Arc::new(next);
+    let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
+    keep_layers_name(app, before);
     stop_closed_timeline(app, &closed);
     if !dragging {
         crate::dock::persist(app);
@@ -400,6 +402,19 @@ pub(crate) struct DockModel {
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
     toolbar_extra: u16,
+    pub(super) layers_name: LayersName,
+}
+
+/// An open name field of the Layers panel, kept through a change of the workspace that hides the panel
+/// ([`keep_layers_name`]).
+#[derive(Default)]
+pub(super) struct LayersName {
+    /// The document for which a text field of the panel had the key focus in the panel's last run.
+    pub(super) editing: Option<DocId>,
+    /// The panel ends an open rename with its typed name in this pass.
+    pub(super) commit: bool,
+    /// The workspace that showed the panel, which the next dock pass draws once more while this document is active.
+    hidden_from: Option<(DocId, Arc<Workspace>)>,
 }
 
 impl Default for DockModel {
@@ -411,7 +426,30 @@ impl Default for DockModel {
             flyout_requested: false,
             flyout_focus: None,
             toolbar_extra: 0,
+            layers_name: LayersName::default(),
         }
+    }
+}
+
+/// Follows a change of the workspace from `before`, whether a tab pick, a key, a command or a workspace switch made
+/// it. A press on a panel tab leaves the key focus where it is, so a name being typed in the Layers panel is not
+/// committed by it, and a panel that no longer shows cannot commit it either (#28439). The change applies at once, so
+/// every reader of the workspace sees it; when it hides the panel while a field of it is edited, the next dock pass
+/// still draws `before`, in which the panel ends the rename.
+pub(crate) fn keep_layers_name(app: &mut PhotocraftApp, before: Arc<Workspace>) {
+    let front = |workspace: &Workspace| workspace.layout().panel_state(&"layers".to_owned()) == PanelState::Front;
+    let active = app.session.active().map(|st| st.doc.id);
+    let shows = front(&app.ui.docking);
+    let name = &mut app.dock_model.layers_name;
+    if shows {
+        // Shown again before a pass drew it hidden: the rename stays open.
+        name.hidden_from = None;
+    } else if name.hidden_from.is_none()
+        && front(&before)
+        && let Some(doc) = name.editing.filter(|doc| active == Some(*doc))
+    {
+        name.hidden_from = Some((doc, before));
+        app.ctx().request_repaint();
     }
 }
 
@@ -924,7 +962,9 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// the toolbar. In Standard mode it hides the toolbar with the panel column immediately to its right,
 /// and in Full Screen Mode it shows every docked panel without the toolbar.
 ///
-/// The area shows the live workspace and writes none of it. Every change of the pass reaches [`apply`] once, after
+/// The area shows the live workspace, or for one pass the one that showed the Layers panel ([`keep_layers_name`]), and
+/// writes none of it; the actions the area itself reads in that one pass are dropped, as they were read against a
+/// workspace that is no longer live. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
 /// for while it ran (`show_panel` and the other [`apply`] callers). Each pass applies only its own input: the area
 /// reads the pass's pointer and the files dropped on it, and a second pass in the same frame gets neither again, so
@@ -932,7 +972,6 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
-    let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
     // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
     let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
@@ -943,6 +982,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     let flyout = app.ui.flyout.clone();
     app.dock_model.flyout_requested = false;
+    // A change hid the Layers panel while a name was typed in it: this pass draws the workspace that showed it, so
+    // the panel ends the rename, and the live one comes back after the area.
+    let hidden_from = app.dock_model.layers_name.hidden_from.take().filter(|(doc, _)| app.session.active().is_some_and(|st| st.doc.id == *doc));
+    let live = hidden_from.map(|(_, before)| std::mem::replace(&mut app.ui.docking, before));
+    app.dock_model.layers_name.commit = live.is_some();
+    let workspace = app.ui.docking.clone();
     let specs = dock_specs(app);
     // The columns the specs add to the toolbar's grid: the pass's fit may change them while it runs.
     let toolbar_extra = app.dock_model.toolbar_extra;
@@ -997,6 +1042,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         probe::record_columns(&ctx, &output.columns);
     }
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
+    if let Some(live) = live {
+        app.ui.docking = live;
+        app.dock_model.layers_name.commit = false;
+        app.dock_model.layers_name.editing = None;
+        // The area read its input against the workspace that showed the panel, not the live one: an action of its own
+        // (a group-relative move, a tab pick) could meet other panels in its group here. Its input of this one pass is
+        // dropped; the panels' own requests name their panels and are checked against the live workspace below.
+        actions.clear();
+        ctx.request_repaint();
+    }
     if toolbar_extra > 0 {
         wrapped_edge_steps(app, &ctx, toolbar_extra, &mut actions);
     }
@@ -1466,8 +1521,10 @@ fn newer(docking: &Value) -> bool {
 /// before the workspace (`panels`, `dockTabs`, `dock`, `timelineOpen`) migrates once onto the default.
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
+    let before = app.ui.docking.clone();
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
     close_unoffered_agent(app);
+    keep_layers_name(app, before);
 }
 
 /// Closes the Agent panel, its place kept, while this run does not offer it: a layout saved with the AI-MCP flag on

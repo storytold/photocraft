@@ -549,7 +549,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let tool = app.ui.tool;
     // "Choose an object" on the Adjustment Brush: the pointer is Object Selection's, the crosshair
     // with the small dotted square at its lower right, instead of the brush tip (#17619).
-    if tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
+    if crate::adjustment_brush::choosing(app, tool) {
         return crate::canvas::cursor_policy::object_selection_cursor(None, cx.precise());
     }
     let prefs = &app.session.prefs().cursors;
