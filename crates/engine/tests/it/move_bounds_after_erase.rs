@@ -76,7 +76,10 @@ fn cut_and_delete_keep_framing_the_rest() {
             let mut s = block(depth);
             s.execute("select.rect", json!({"x": 90, "y": 30, "width": 50, "height": 100})).unwrap();
             s.execute(cmd, json!({})).unwrap();
-            s.execute("select.deselect", json!({})).unwrap();
+            // Cut has already dropped the selection (#29616).
+            if cmd == "edit.clear" {
+                s.execute("select.deselect", json!({})).unwrap();
+            }
             assert_eq!(frame(&s), LEFT_HALF, "{depth}-bit {cmd}");
         }
     }
