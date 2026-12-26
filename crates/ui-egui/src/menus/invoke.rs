@@ -1543,7 +1543,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             {
                 return Ok(dialog_reply(prompt));
             }
-            crate::transform_tool::begin_warp(app, ctx)?;
+            if id == "layer.smartObjects.warp" {
+                crate::transform_tool::begin_layer_warp(app, ctx)?;
+            } else {
+                crate::transform_tool::begin_warp(app, ctx)?;
+            }
             Ok(transform_reply(app))
         })()),
         "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {

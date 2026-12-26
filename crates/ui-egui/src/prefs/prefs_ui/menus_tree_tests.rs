@@ -141,6 +141,8 @@ fn a_hidden_submenu_greys_its_items_keeps_their_states_and_leaves_the_live_menus
 #[test]
 fn a_coloured_submenu_tints_only_its_own_row_and_keeps_the_colour_when_hidden() {
     let mut h = harness();
+    // Edit › Transform has another title with no document open (#29673).
+    h.state_mut().run("file.new", json!({"width": 64, "height": 48})).unwrap();
     open_menus(&mut h);
     open_node(&mut h, "Edit");
     press(&mut h, |h| in_row(h, "Paste Special>", Role::ComboBox, "Color"));

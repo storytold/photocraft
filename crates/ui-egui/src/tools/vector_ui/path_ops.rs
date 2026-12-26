@@ -206,18 +206,22 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     }
 }
 
+/// Whether a pixel selection, a mask or a channel is what a transform would take before the path selected in the Paths
+/// panel.
+fn other_target(app: &PhotocraftApp) -> bool {
+    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
+    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
+    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some()
+}
+
 /// The work path while it is the path selected in the Paths panel, whatever the tool, for Edit ›
 /// Transform's Rotate and Flip (#29734). `None` with a selection, a targeted mask or channel, and
 /// for saved paths: these transform what they did before.
 pub(crate) fn selected_work_path(app: &PhotocraftApp) -> Option<&Path> {
-    let st = app.session.active()?;
-    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
-    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
-    let other = st.doc.selection.is_some()
-        || targeted_vector_mask_id(app).is_some()
-        || crate::canvas::paint_target(app) != "pixels"
-        || photocraft_engine::color_channels::selected(&app.session).is_some();
-    let (name, path) = selected_document_geometry(app).filter(|_| !other)?;
+    let (name, path) = selected_document_geometry(app).filter(|_| !other_target(app))?;
     (name == "work" && app.ui.selected_path.as_deref() == Some("work")).then_some(path)
 }
 
@@ -417,8 +421,44 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection or Add Anchor Point's selected anchors): the path the
-/// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
+/// Edit › Free Transform Path (⌘T): the path the box transforms and `path.transform`'s params that
+/// name it. With a path tool it is the one Path Selection edits
+/// ([`tool_free_transform_path`]), with any other tool the one selected in the Paths panel
+/// ([`panel_path`], #29673).
+pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    tool_free_transform_path(app).or_else(|| {
+        let (target, path) = panel_path(app)?;
+        Some((target.params(app), path.clone()))
+    })
+}
+
+/// Whether [`free_transform_path`] is a work or saved path, not a layer's own. Asked by the menu facts every frame, so
+/// it copies no path.
+pub(crate) fn transforms_document_path(app: &PhotocraftApp) -> bool {
+    let path = if tool_transforms_path(app) { target_path_ref(app).filter(|(_, path)| path.control_bounds().is_some()) } else { panel_path(app) };
+    path.is_some_and(|(target, _)| matches!(target, PathRef::Work | PathRef::Saved(_)))
+}
+
+/// The work or saved path selected in the Paths panel, whatever the tool, while Edit › Free
+/// Transform Path takes it instead of the layer (#29673). `None` with a pixel selection, a targeted
+/// mask or channel, or a path still being drawn: those were not measured and keep the layer's box.
+pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    selected_document_geometry(app)?;
+    let other = app.ui.pen.is_some() || other_target(app);
+    let (target, path) = target_path_ref(app).filter(|_| !other)?;
+    path.control_bounds()?;
+    Some((target, path))
+}
+
+/// Whether the tool itself makes ⌘T transform a path: Path Selection, Direct Selection, and Add Anchor Point while it has
+/// anchors selected (#33087).
+fn tool_transforms_path(app: &PhotocraftApp) -> bool {
+    matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) || free_transform_points(app)
+}
+
+/// [`free_transform_path`] while [`tool_transforms_path`], else `None`. Asked by the boxes a
+/// press on the layer's own handles opens, whatever the Paths panel has selected: Move's Show Transform Controls and the
+/// Frame tool.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
@@ -427,9 +467,9 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
 /// selection keep today's whole-path transform. The Add Anchor Point tool transforms the anchors it has
-/// selected the same way (#33087); without any, its ⌘T stays on the layer.
-pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
-    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !free_transform_points(app) {
+/// selected the same way (#33087).
+pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    if !tool_transforms_path(app) {
         return None;
     }
     let (target, path) = target_path(app)?;
@@ -464,7 +504,8 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 /// On any pixel layer, the Background included, the work or saved path active in the Paths panel,
 /// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
 /// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
-/// states give `None`, so the icon keeps transforming the layer.
+/// states give `None`, so the icon runs Edit › Free Transform, which
+/// takes [`free_transform_path`]'s path, else the layer (#29673).
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;

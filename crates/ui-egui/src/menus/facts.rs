@@ -116,6 +116,8 @@ struct UiRuleFacts<'a> {
     /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
     /// running commit.
     transform: Option<(u64, bool, usize, bool)>,
+    /// A layer's box is still being prepared (#29673).
+    transform_preparing: bool,
     /// Whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942) and whether it is any split point
     /// (Convert Warp Anchor Point, #28381).
     warp_pick: (bool, bool),
@@ -159,6 +161,9 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Edit: the Paths panel's selected path takes Free Transform and greys Content-Aware Scale and Puppet Warp (#29673).
+    /// Then whether Rotate and Flip take that path too (#29734), and whether Free Transform takes the selected anchors.
+    panel_path: (bool, bool, bool),
     pin_warp: bool,
 }
 
@@ -187,11 +192,9 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
-    free_transform_points: bool,
-    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
-    /// document revision moves with (#19685).
-    free_transform_path: bool,
+    /// Edit › Free Transform's and Transform's names: they follow the targeted path, the anchors selected on it and the
+    /// open box, UI state no document revision moves with (#16902, #19685, #29673).
+    transform_names: Option<(&'static str, &'static str)>,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
     pixel_aspects: u64,
     /// The menu shown with every row for this open (#14333).
@@ -234,8 +237,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
-                free_transform_points: crate::vector_ui::free_transform_points(app),
-                free_transform_path: super::items::free_transform_reads_path(app),
+                transform_names: super::items::transform_names(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
                 show_all: app.menu_show_all.full.as_deref(),
             },
@@ -295,6 +297,7 @@ impl<'a> RuleFacts<'a> {
                     .transform
                     .as_ref()
                     .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                transform_preparing: app.transform_preparing.is_some(),
                 warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
@@ -323,6 +326,11 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                panel_path: (
+                    crate::vector_ui::panel_path(app).is_some(),
+                    crate::vector_ui::selected_work_path(app).is_some(),
+                    crate::vector_ui::free_transform_points(app),
+                ),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

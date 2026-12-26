@@ -2610,9 +2610,10 @@ fn free_transform_moves_the_selected_path_not_pixels() {
     assert_eq!(st.history.past_len(), steps + 3, "one step: {}", app.ui.status);
     assert!(st.doc.work_path.as_ref().unwrap().subpaths[0].knots.len() > 4, "the warp bends the edges");
 
-    // Without a path tool, ⌘T is the pixel transform again.
+    // Without a path tool and with no path selected in the Paths panel, ⌘T is the pixel transform again.
     app.ui.tool = Tool::Move;
     app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.selected_path = None;
     assert!(crate::vector_ui::free_transform_path(&app).is_none());
 }
 
