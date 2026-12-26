@@ -139,7 +139,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some((y, id)) = number(ui, "Y", offset("Clone Source Y Offset"), off[1], -300_000.0..=300_000.0, UnitKind::Pixels) {
             offset_edit = Some(([off[0], y], id));
         }
-        // The W/H chain: with it on, a new W or H scales the other by the same factor.
+        // The W/H chain: with it on, `cloneSource.set` gives a new W or H to both (#27606).
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
         let mut linked = slot.linked;
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(-1000.0..=1000.0).show(ui);
