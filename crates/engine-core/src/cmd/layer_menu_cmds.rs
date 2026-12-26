@@ -385,13 +385,35 @@ fn matting_defringe(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Remove Black / White Matte: un-premultiply colours that were composited over black or white.
 fn remove_matte(s: &mut Session, white: bool) -> Result<Value> {
-    edit_rgba(s, if white { "Remove White Matte" } else { "Remove Black Matte" }, 0, |px, _| {
-        for q in px.iter_mut().filter(|q| q[3] > 0.0 && q[3] < 1.0) {
-            let a = q[3];
-            for v in &mut q[..3] {
-                *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
-            }
+    let id = layer_param(s, &Value::Null)?;
+    let label = if white { "Remove White Matte" } else { "Remove Black Matte" };
+    s.edit(label, |doc, _| {
+        let bounds = doc.bounds();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let r = surf.content_bounds().intersect(&bounds);
+        if r.is_empty() {
+            return Ok(Value::Null);
         }
+        let fmt = surf.format();
+        let mut pixels = surf.try_read_region(r)?;
+        for px in pixels.chunks_exact_mut(fmt.channels()) {
+            let a = if fmt.alpha { px[fmt.mode.color_channels()] } else { 1.0 };
+            let partial = a > 0.0 && a < 1.0;
+            // An RGB round trip changes even untouched CMYK inks, including those hidden by zero alpha.
+            if fmt.mode == ColorMode::Cmyk && !partial {
+                continue;
+            }
+            let mut q = to_rgba(&fmt, px);
+            if partial {
+                for v in &mut q[..3] {
+                    *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
+                }
+            }
+            from_rgba_into(&fmt, q, px);
+        }
+        surf.try_write_region(r, &pixels)?;
+        surf.prune();
+        Ok(Value::Null)
     })
 }
 
@@ -1595,3 +1617,7 @@ mod scale_effects_rounding_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_locks_tests.rs"]
 mod layer_mask_from_transparency_locks_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_cmyk_tests.rs"]
+mod remove_matte_cmyk_tests;
