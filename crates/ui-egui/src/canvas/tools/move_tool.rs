@@ -140,7 +140,9 @@ pub(crate) struct MoveTool {
     held: Option<(CanvasKey, DialogId, Vec<SnapLine>)>,
 }
 
-/// A handed-over press that becomes the Move tool's own press at its first drag.
+/// A handed-over press that becomes the Move tool's own press at its first drag, for Rotate View's press. The Artboard
+/// tool's press stays pending through any drag that has not left the press ([`leaves_press`]) and becomes the Move
+/// tool's own press only once the pointer has left it.
 struct PendingDrag {
     /// The press, in document units.
     at: [f64; 2],

@@ -219,12 +219,16 @@ fn a_move_that_does_not_leave_a_handed_over_press_keeps_floating_pixels() {
     assert_eq!(steps(&app), s0, "a click adds no history step");
 }
 
-/// Hands the Move tool a press at `press` in a pass whose host reported the gesture's end, after a frame in which `button`
-/// came up at `to` with `mods` held. No input puts a press and its release in one pass here, so this runs what `drain`
-/// runs for such a hand-over.
-fn hand_over_ended(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], button: egui::PointerButton, mods: egui::Modifiers) {
-    let pos = testing::to_screen(app, to);
-    testing::raw_frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed: false, modifiers: mods }]);
+/// Hands the Move tool a press at `press` in a pass whose host reported the gesture's end, after a frame in which each
+/// button of `releases` came up in turn at its point with `mods` held. No input puts a press and its release in one pass
+/// here, so this runs what `drain` runs for such a hand-over.
+fn hand_over_ended(app: &mut PhotocraftApp, press: [f64; 2], releases: &[(egui::PointerButton, [f64; 2])], mods: egui::Modifiers) {
+    let mut events = Vec::new();
+    for &(button, to) in releases {
+        let pos = testing::to_screen(app, to);
+        events.extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed: false, modifiers: mods }]);
+    }
+    testing::raw_frame(app, events);
     let host = CanvasHost::main(app.session.active_index().unwrap());
     let mut mover = MoveTool::default();
     hand_over(app, &mut mover, host, press, craft::keymap::Mods::NONE, Some(GesturePhase::Commit));
@@ -232,22 +236,24 @@ fn hand_over_ended(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], butto
 }
 
 /// A hand-over the host ended in the same pass reads the release: a drag to where it went up, under the modifiers held
-/// there, and a click where it went up on the press or where the release was another button's.
+/// there, and a click where it went up on the press or where no primary release is found. Another button's release after
+/// the primary's in the pass leaves the primary's own release point the drag's end.
 #[test]
 fn a_hand_over_ended_in_the_same_pass_routes_by_the_release() {
     let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
     let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
-    for (to, button, mods, moved) in [
-        ([210.0, 190.0], left, none, [30.0, 10.0]),
-        ([210.0, 190.0], left, shift, [30.0, 0.0]),
-        ([180.0, 180.0], left, none, [0.0, 0.0]),
-        ([210.0, 190.0], right, none, [0.0, 0.0]),
+    for (releases, mods, moved) in [
+        (vec![(left, [210.0, 190.0])], none, [30.0, 10.0]),
+        (vec![(left, [210.0, 190.0])], shift, [30.0, 0.0]),
+        (vec![(left, [180.0, 180.0])], none, [0.0, 0.0]),
+        (vec![(right, [210.0, 190.0])], none, [0.0, 0.0]),
+        (vec![(left, [210.0, 190.0]), (right, [180.0, 180.0])], none, [30.0, 10.0]),
     ] {
         let (mut app, ab) = board();
         let layer = square(&app, ab);
         let (at, s0) = (square_at(&app, layer), steps(&app));
-        hand_over_ended(&mut app, [180.0, 180.0], to, button, mods);
-        let case = format!("{to:?} {button:?} {mods:?}");
+        hand_over_ended(&mut app, [180.0, 180.0], &releases, mods);
+        let case = format!("{releases:?} {mods:?}");
         assert_eq!(app.ui.tool, Tool::Move, "{case}");
         assert_eq!(app.session.active().unwrap().selected_layers(), [layer], "{case}");
         assert_eq!(square_at(&app, layer), [at[0] + moved[0], at[1] + moved[1]], "{case}");

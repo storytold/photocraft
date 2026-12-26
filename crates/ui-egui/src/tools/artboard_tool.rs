@@ -187,7 +187,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &m
 /// A press inside a board at `press` with `mods`, in a pass whose host reported `gesture`: selects the Move tool and
 /// hands it the press. The host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A
 /// press the host already ended in the same pass is the Move tool's at once: a click when the pointer came up less than
-/// half a document pixel from the press on each axis, else the drag from the press to the release point. A cancelled one
+/// half a document pixel from the press on each axis, else the drag from the press to the primary button's release point. A cancelled one
 /// only selects the tool.
 fn hand_over(app: &mut PhotocraftApp, mover: &mut MoveTool, host: CanvasHost, press: [f64; 2], mods: Mods, gesture: Option<GesturePhase>) {
     crate::tool_memory::select(app, Tool::Move);
@@ -202,16 +202,24 @@ fn hand_over(app: &mut PhotocraftApp, mover: &mut MoveTool, host: CanvasHost, pr
 }
 
 /// Where the pass's primary pointer went up, in document space on the canvas `host` showed, with the modifiers held at
-/// the release, that view and the pointer's slop. `None` when the canvas shows no view, the pointer is not in the
-/// window, or the pass's last release was another button's, whose position is not the press's: the press then counts as
-/// a click.
+/// the release, that view and the pointer's slop. When the pass's last release was another button's, its position is not
+/// the press's: the primary release's own position is read from the frame's input events instead. `None` when the
+/// canvas shows no view, the pointer is not in the window, or no primary release position can be found: the press then
+/// counts as a click.
 fn released_at(app: &PhotocraftApp, host: CanvasHost) -> Option<([f64; 2], Mods, CanvasView, f64)> {
     let frame = craft::ui::runtime::pointer::frame(app.ctx());
-    if frame.release.is_some_and(|button| button != PointerButton::Primary) {
-        return None;
-    }
+    let release_pos = if frame.release.is_some_and(|button| button != PointerButton::Primary) {
+        app.ctx().input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+                _ => None,
+            })
+        })?
+    } else {
+        frame.pick_pos.or(frame.pos)?
+    };
     let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
-    let at = view.to_doc(frame.pick_pos.or(frame.pos)?);
+    let at = view.to_doc(release_pos);
     Some(([at.x, at.y], frame.click_mods, view, f64::from(frame.slop)))
 }
 
