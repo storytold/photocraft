@@ -567,6 +567,14 @@ fn set_paste_label(app: &PhotocraftApp, ed: &TextEdit, name: &'static str) {
     app.ctx().data_mut(|data| data.insert_temp(paste_label_key(), label));
 }
 
+/// The open edit's character runs: what Paste Text Attributes changes, so a caller can tell a paste
+/// that changed the formatting from one that only advanced the revision (#28249).
+pub(crate) fn edit_char_runs(app: &PhotocraftApp) -> Option<Vec<photocraft_doc::text::TextRun>> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    Some(text_layer(&st.doc, LayerId(ed.layer))?.char_runs())
+}
+
 /// Edit > Undo's name after Paste Text Attributes changed the open edit (#28249).
 pub(crate) fn name_attributes_paste(app: &PhotocraftApp) {
     if let Some(ed) = &app.ui.text_edit {

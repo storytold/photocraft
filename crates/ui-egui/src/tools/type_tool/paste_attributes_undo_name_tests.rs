@@ -41,3 +41,22 @@ fn pasted_attributes_name_the_undo_entry_until_the_next_edit() {
     let app = frames(app, vec![egui::Event::Text("z".into())]);
     assert_ne!(menu_undo(&app), "Undo Paste Formatting", "typing on drops the name");
 }
+
+#[test]
+fn pasting_attributes_the_selection_already_has_sets_no_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 240, "height": 120})).unwrap();
+    let layer = app.run("type.create", json!({"text": "Base", "size": 20, "x": 10, "y": 50})).unwrap()["layer"].clone();
+    app.run("type.setStyle", json!({"layer": layer, "range": [0, 1], "fauxBold": true})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Type;
+    edit_active(&mut app);
+    super::remember_range(&mut app, 0, 1);
+
+    // The first paste settles the run (it also fills in the font's PostScript name).
+    paste_attributes(&mut app, 0, 1);
+    let revision = app.session.active().unwrap().revision;
+    paste_attributes(&mut app, 0, 1);
+    assert_ne!(app.session.active().unwrap().revision, revision, "the paste still advances the revision");
+    assert_ne!(menu_undo(&app), "Undo Paste Formatting", "the formatting did not change");
+}
