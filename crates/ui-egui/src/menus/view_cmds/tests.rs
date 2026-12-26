@@ -563,8 +563,8 @@ fn the_rows_follow_the_type_layer_selected_first_and_any_run_of_it() {
     // Dutch first: greyed, also once a third layer joins (the English one is the lowest, so not by document order).
     let third = make(&mut app, 200, "Fraction 3/4", "en");
     app.run("layer.select", json!({"layer": dutch})).unwrap();
-    for added in [english, third] {
-        app.run("layer.select", json!({"layer": added, "mode": "toggle"})).unwrap();
+    for (added, mode) in [(english, "toggle"), (third, "add")] {
+        app.run("layer.select", json!({"layer": added, "mode": mode})).unwrap();
         assert!(!enabled(&app), "the Dutch layer was selected first");
     }
     // A Shift-click range has no click order: any of its layers offers the row.

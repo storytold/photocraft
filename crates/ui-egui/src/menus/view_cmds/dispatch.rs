@@ -528,7 +528,7 @@ fn defer_opentype() {
 /// while editing a range, else every run of the layer), when all of those runs have a language: the face of any run
 /// must offer the row's feature for the script of its text and its language (#18314). With several layers
 /// selected, only the one selected first is asked (see [`first_selected_type_layer`]), though the command formats all of
-/// them (#32342). A face that offers
+/// them (#32342); for a range, or when that one is no type layer, any selected type layer may offer the row. A face that offers
 /// no feature any row sets for those languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
 /// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
 /// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
@@ -601,7 +601,8 @@ fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::tex
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
-/// menu reads (the selection start while editing a range, else the first run of the layer selected first) has the
+/// menu reads (the selection start while editing a range, else the first run of the layer selected first, or of the
+/// layer the Type controls show where [`first_selected_type_layer`] has none) has the
 /// form's feature and that run's language is Japanese, as in the reference application. `None` for
 /// other ids.
 fn japanese_form_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
