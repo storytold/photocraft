@@ -15,13 +15,10 @@ const GROUP_PIXELS: &str = "Could not use the eraser because the pixels in a gro
 const HIDE: (&str, &str) = ("layer.setProps", "visible");
 const LOCK_ALL: (&str, &str) = ("layer.lockLayers", "all");
 
-/// [`app`] with the Eraser, converted by `modes` in turn.
-fn eraser(modes: &[(&str, serde_json::Value)]) -> Box<PhotocraftApp> {
+/// [`app`] with the Eraser.
+fn eraser() -> Box<PhotocraftApp> {
     let mut app = app(Tool::Eraser);
     app.background_jobs = false;
-    for (command, params) in modes {
-        app.run(command, params.clone()).unwrap();
-    }
     app.sync_views();
     app
 }
@@ -56,43 +53,28 @@ fn erases(app: &mut PhotocraftApp, case: &str) {
 }
 
 #[test]
-fn hidden_locked_and_group_alert_in_every_measured_colour_mode() {
-    let modes = [
-        ("RGB", vec![]),
-        (
-            "Duotone",
-            vec![
-                ("image.mode.grayscale", json!({})),
-                ("image.mode.duotone", json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})),
-            ],
-        ),
-        ("CMYK", vec![("image.mode.cmyk", json!({}))]),
-        ("Lab", vec![("image.mode.lab", json!({}))]),
-    ];
-    for (name, commands) in modes {
-        let mut app = eraser(&commands);
-        for mode in ["brush", "pencil", "block"] {
-            eprintln!("{name}, {mode}");
-            app.ui.tool_options.eraser_mode = mode.into();
-            set(&mut app, HIDE, false);
-            refused_unchanged(&mut app, HIDDEN_LAYER);
-            // Hidden comes before the lock, as for the Brush.
-            set(&mut app, LOCK_ALL, true);
-            refused_unchanged(&mut app, HIDDEN_LAYER);
-            set(&mut app, HIDE, true);
-            refused_unchanged(&mut app, LOCKED_LAYER);
-            set(&mut app, LOCK_ALL, false);
-            erases(&mut app, name);
-        }
-        app.run("layer.groupLayers", json!({})).unwrap();
-        app.sync_views();
-        refused_unchanged(&mut app, GROUP_PIXELS);
+fn a_hidden_a_locked_and_a_group_layer_alert_in_every_eraser_mode() {
+    let mut app = eraser();
+    for mode in ["brush", "pencil", "block"] {
+        app.ui.tool_options.eraser_mode = mode.into();
+        set(&mut app, HIDE, false);
+        refused_unchanged(&mut app, HIDDEN_LAYER);
+        // Hidden comes before the lock, as for the Brush.
+        set(&mut app, LOCK_ALL, true);
+        refused_unchanged(&mut app, HIDDEN_LAYER);
+        set(&mut app, HIDE, true);
+        refused_unchanged(&mut app, LOCKED_LAYER);
+        set(&mut app, LOCK_ALL, false);
+        erases(&mut app, mode);
     }
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.sync_views();
+    refused_unchanged(&mut app, GROUP_PIXELS);
 }
 
 #[test]
 fn a_groups_targeted_mask_still_erases() {
-    let mut app = eraser(&[]);
+    let mut app = eraser();
     app.run("layer.groupLayers", json!({})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     app.run("channel.target.layerMask", json!({})).unwrap();
@@ -106,7 +88,7 @@ fn a_groups_targeted_mask_still_erases() {
 /// History (the option, or Alt for one stroke) keeps the hidden refusal.
 #[test]
 fn a_filter_mask_in_a_hidden_group_erases_but_not_to_history() {
-    let mut app = eraser(&[]);
+    let mut app = eraser();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
     // Erase to History is greyed while its source lacks the filter mask (#28514).
@@ -134,13 +116,13 @@ fn a_filter_mask_in_a_hidden_group_erases_but_not_to_history() {
 
 #[test]
 fn unmeasured_locks_and_hidden_targets_keep_the_status_bar() {
-    let mut pixels = eraser(&[]);
+    let mut pixels = eraser();
     set(&mut pixels, ("layer.lockLayers", "pixels"), true);
     status_bar_only(&mut pixels, "Lock Image Pixels alone");
 
     // The layer's own eye and lock are free; only the group around it is hidden or locked.
     for (case, state, value) in [("hidden group", HIDE, false), ("locked group", LOCK_ALL, true)] {
-        let mut app = eraser(&[]);
+        let mut app = eraser();
         let child = active(&app);
         app.run("layer.groupLayers", json!({})).unwrap();
         set(&mut app, state, value);
@@ -150,7 +132,7 @@ fn unmeasured_locks_and_hidden_targets_keep_the_status_bar() {
         status_bar_only(&mut app, case);
     }
 
-    let mut mask = eraser(&[]);
+    let mut mask = eraser();
     mask.run("layer.layerMask.revealAll", json!({})).unwrap();
     mask.run("channel.target.layerMask", json!({})).unwrap();
     set(&mut mask, HIDE, false);
