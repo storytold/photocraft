@@ -591,8 +591,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Language Options"], "Default Features", None, "type.languageOptions.defaultFeatures"),
     (&["Type", "Language Options"], "East Asian Features", None, "type.languageOptions.eastAsianFeatures"),
     (&["Type", "Language Options"], "Middle Eastern Features", None, "type.languageOptions.middleEasternFeatures"),
-    (&["Type", "Language Options"], "---", None, "---"),
-    (&["Type", "Language Options"], "Middle Eastern & South Asian Composer", None, "type.languageOptions.middleEasternAndSouthAsianComposer"),
     (&["Type"], "---", None, "---"),
     (&["Type"], "Update All Text Layers", None, "type.updateAllTextLayers"),
     (&["Type"], "Manage Missing Fonts", None, "type.resolveMissingFonts"),
