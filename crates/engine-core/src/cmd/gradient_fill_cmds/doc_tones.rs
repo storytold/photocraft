@@ -38,19 +38,23 @@ impl DocTones {
         self.stops_except(stops, &[])
     }
 
-    /// [`Self::stops`], with a colour the layer already has (`kept`) taking that colour's exact tone and keeping its
-    /// own alpha, so moving or fading the stop still works. A colour the layer has to the last bit is matched first;
-    /// [`shown`] matches only a colour parsed back from the stop editor's 8-bit value, so two tones that display alike
-    /// keep their own values.
-    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[Color]) -> Vec<(f32, Color)> {
-        let tone = |c: Color| match kept.iter().find(|k| k.to_rgb() == c.to_rgb()).or_else(|| kept.iter().find(|k| shown(k) == shown(&c))) {
-            Some(k) => {
-                let [r, g, b] = k.to_rgb();
-                Color::rgba(r, g, b, c.alpha)
+    /// [`Self::stops`], with a colour the layer already has (`kept`, with its location) taking that colour's exact tone
+    /// and keeping its own alpha, so moving or fading the stop still works. A colour the layer has to the last bit is
+    /// matched first; [`shown`] matches only a colour parsed back from the stop editor's 8-bit value, and of the tones
+    /// that display alike the one at the stop's own location wins, so a stop sent back as it was keeps its own tone.
+    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[(f32, Color)]) -> Vec<(f32, Color)> {
+        let tone = |t: f32, c: Color| {
+            let exact = kept.iter().find(|(_, k)| k.to_rgb() == c.to_rgb());
+            let alike = || kept.iter().filter(|(_, k)| shown(k) == shown(&c));
+            match exact.or_else(|| alike().find(|(kt, _)| *kt == t)).or_else(|| alike().next()) {
+                Some((_, k)) => {
+                    let [r, g, b] = k.to_rgb();
+                    Color::rgba(r, g, b, c.alpha)
+                }
+                None => self.color(c),
             }
-            None => self.color(c),
         };
-        stops.into_iter().map(|(t, c)| (t, tone(c))).collect()
+        stops.into_iter().map(|(t, c)| (t, tone(t, c))).collect()
     }
 
     /// A gradient fill with its colours converted; one that keeps its own stops ([`source_view`]) has those converted
@@ -59,7 +63,7 @@ impl DocTones {
         self.fill_except(f, &[])
     }
 
-    fn fill_except(&self, mut f: Fill, kept: &[Color]) -> Fill {
+    fn fill_except(&self, mut f: Fill, kept: &[(f32, Color)]) -> Fill {
         if self.0.is_none() {
             return f;
         }
@@ -85,15 +89,15 @@ impl DocTones {
     /// parsed 8-bit value, and keeps its own alpha. An edit that comes out as
     /// `old`, such as setting the colours it was made with again, is `old` itself.
     pub fn edited(&self, new: Fill, old: &Fill) -> Fill {
-        let colors = |f: &Fill| -> Vec<Color> {
+        let colors = |f: &Fill| -> Vec<(f32, Color)> {
             match source_view(f) {
-                Fill::Gradient { stops, .. } => stops.iter().map(|(_, c)| *c).collect(),
+                Fill::Gradient { stops, .. } => stops,
                 _ => Vec::new(),
             }
         };
         let kept = colors(old);
         // Every new colour is one the layer has, with the tone it has: nothing to convert or restore.
-        let has_tone = |c: &Color| kept.iter().any(|k| k.to_rgb() == c.to_rgb());
+        let has_tone = |c: &(f32, Color)| kept.iter().any(|k| k.1.to_rgb() == c.1.to_rgb());
         if self.0.is_none() || colors(&new).iter().all(has_tone) {
             return new;
         }

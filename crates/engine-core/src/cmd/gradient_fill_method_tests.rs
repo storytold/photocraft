@@ -230,6 +230,17 @@ fn recolouring_a_stop_leaves_tones_that_display_alike_as_they_are() {
     let after = source_rgb(&s.active().unwrap().doc, id);
     assert_eq!(after[0].1, [dark; 3], "the first stop keeps its tone");
     assert_eq!(after[1].1, [darker; 3], "the second stop keeps its own tone, not the first one's");
+    // The editors send the displayed colours back: each stop keeps the tone it has at its location, and the alpha sent.
+    s.execute(SET, json!({"layer": id.0, "stops": [[0, "#333333"], [0.5, "#33333380"], [1, "#0000ff"]]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let sent = source_rgb(doc, id);
+    assert_eq!(sent[0].1, [dark; 3], "the first stop keeps its tone");
+    assert_eq!(sent[1].1, [darker; 3], "a stop sent back as displayed keeps its own tone");
+    let Fill::Gradient { interpolation: Some(src), .. } = fill(doc, id) else { panic!("a kept gradient") };
+    let mut alphas: Vec<_> = src.stops.iter().map(|(t, c)| (*t, c.alpha)).collect();
+    alphas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(alphas.iter().map(|a| a.1 > 0.99).collect::<Vec<_>>(), [true, false, true], "the recoloured stop has the alpha it was sent with: {alphas:?}");
+    assert!((alphas[1].1 - 128.0 / 255.0).abs() < 0.01, "{alphas:?}");
 }
 
 /// #32934: colour alpha that cannot round-trip through PSD opacity stops (Smooth with unequal alphas) still renders as the
