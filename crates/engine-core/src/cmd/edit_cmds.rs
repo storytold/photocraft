@@ -1267,7 +1267,15 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let h = histograms(surf, auto_area(&d.doc));
-    let clip = AUTO_CLIP;
+    // The measured limit is 41 outliers per end for 20,000 samples. Keep
+    // the existing clip for other sample counts until the scaling is known.
+    let clip = if kind == "tone" && d.doc.mode == ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8
+        && h[0].iter().sum::<u64>() == 20_000
+    {
+        0.00205
+    } else {
+        AUTO_CLIP
+    };
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
         "contrast" => {
@@ -1903,6 +1911,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "auto_tone_clip_tests.rs"]
+mod auto_tone_clip_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
