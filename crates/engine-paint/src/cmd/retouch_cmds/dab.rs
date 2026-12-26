@@ -243,7 +243,9 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 ///
 /// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
 /// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
-/// limit moves along, so the dabs of a drag that follow don't undo it.
+/// limit moves along, so the dabs of a drag that follow don't undo it. Such a dab deposits
+/// [`HELD_DODGE_SHARE`] of a full one, and in 8- and 16-bit documents darkens no channel further than
+/// the limit does.
 fn build_up_stroke(
     fmt: PixelFormat,
     limit: BoxedTone,
@@ -335,7 +337,13 @@ fn build_up_stroke(
                         let held = (past_limit && fp.dab.timed && !first).then(|| toned(from));
                         for c in 0..3 {
                             if let Some(t) = held {
-                                let (d, left) = ((t[c] - from[c]) * add, p.limit[c] - from[c]);
+                                let (mut d, left) = ((t[c] - from[c]) * add * HELD_DODGE_SHARE, p.limit[c] - from[c]);
+                                // Highlights with Protect Tones scales a colour pushed above white
+                                // back, which must not add up over a hold (#12680). Float documents
+                                // don't take that curve.
+                                if d < 0.0 && fmt.sample != SampleType::F32 {
+                                    d = d.max(left.min(0.0));
+                                }
                                 // Not a number for an infinite channel, which stays as it is.
                                 if d.is_finite() && d != 0.0 {
                                     p.now[c] = from[c] + d;
@@ -428,6 +436,12 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
+/// The share of a full dab that each dab of the airbrush's clock deposits in Dodge on a pixel the stroke
+/// already touched, held still or in a slow drag (#17182). A pixel's first dab is a full one. Fitted to the one
+/// hold measured in the reference, at the default rate of 10 dabs a second: 3 s at Exposure 10 % take
+/// grey 128 to 179, which full dabs pass within 2 s.
+const HELD_DODGE_SHARE: f32 = 0.475;
+
 /// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what sets the share of its later dabs.
 type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 
@@ -435,23 +449,26 @@ type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 /// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
 /// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge, which
 /// brings its own limit), so this is the curve that effect itself uses there.
-fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) -> BoxedTone {
+fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool, rgb_colour: bool) -> BoxedTone {
+    Box::new(move |c| tone_colour(fmt, c, 1.0, range, burn, protect, rgb_colour))
+}
+
+/// One Dodge or Burn dab on a colour in `fmt`, where no curve of its own applies. The Protect Tones
+/// curves were measured in RGB only (#12680, #12663): the other modes, layer masks and channels keep
+/// moving luma, and for Dodge so does a stroke that isn't on the layer's whole colour (`rgb_colour`).
+#[inline]
+fn tone_colour(fmt: PixelFormat, c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: bool, rgb_colour: bool) -> [f32; 3] {
     if fmt.sample == SampleType::F32 {
-        Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
+        dodge_burn_float(c, e, range, burn, protect)
+    } else if protect && (fmt.mode != ColorMode::Rgb || !(burn || rgb_colour)) {
+        dodge_burn_by_luma(c, e, range, burn)
     } else {
-        Box::new(move |c| dodge_burn_in(fmt.mode, c, 1.0, range, burn, protect))
+        dodge_burn(c, e, range, burn, protect)
     }
 }
 
-/// Dodge or Burn of a colour of an 8- or 16-bit document in `mode`. Burn's Protect Tones curves
-/// were measured in RGB only (#12663): the other modes, layer masks and channels keep moving luma.
-#[inline]
-fn dodge_burn_in(mode: ColorMode, c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: bool) -> [f32; 3] {
-    if protect && mode != ColorMode::Rgb { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, protect) }
-}
-
-/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
-/// reference's Protect Tones curves for Burn (#12663) were measured in 8 bits only. Light above
+/// Dodge or Burn of a 32-bit colour, moving luma with [`tone_curve`] for Protect Tones: the
+/// reference's Protect Tones curves (#12680, #12663) weren't measured in 32 bits. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -509,7 +526,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, rgb_colour: bool, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -588,6 +605,11 @@ impl DabTool {
                     // reference's single-channel curve. An alpha channel, the Quick Mask and a
                     // filter mask weren't measured.
                     single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
+                    // The layer's colour in an RGB document, every colour channel targeted: the
+                    // only target Dodge's Protect Tones curves were measured on (#12680).
+                    rgb_colour: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels)
+                        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb)
+                        && crate::color_channels::target(s, p).ok().flatten().is_none_or(|c| c.len() == ColorMode::Rgb.color_channels()),
                     // A stroke the other tool swapped to with ⌥ held (#12676).
                     alt_swap: flag(p, "altSwap", false),
                 };
@@ -647,8 +669,8 @@ impl DabTool {
     /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. A Dodge or Burn stroke
     /// builds up from dab to dab to what one dab at 100 % Exposure does (#12681, #12664). `airbrush`
     /// is the brush's Airbrush build-up, which only Dodge reads (#12682): with it on, the dabs a
-    /// pointer held still keeps laying go on past that, to the tone curve's own limit. A held
-    /// Burn stops at the 100 % dab (#12665).
+    /// pointer held still keeps laying go on past that, to the tone curve's own limit, each with
+    /// [`HELD_DODGE_SHARE`] of a full dab (#17182). A held Burn stops at the 100 % dab (#12665).
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
@@ -658,7 +680,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), None, 0.0, airbrush && !burn, move |c| {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true, false), None, 0.0, airbrush && !burn, move |c| {
                     c.map(|v| single_channel_midtones(v, burn))
                 })
             }
@@ -676,7 +698,7 @@ impl DabTool {
             {
                 let least = if burn { 0.0 } else { exposure };
                 let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true));
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), least, airbrush && !burn, move |c| {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true, false), Some(later), least, airbrush && !burn, move |c| {
                     c.map(|v| linear_midtones(v, exposure, burn))
                 })
             }
@@ -690,19 +712,15 @@ impl DabTool {
                 let limit: BoxedTone = if alt_swap_tone_curve(0.5, 1.0, range, burn).is_some() {
                     Box::new(move |c| c.map(|v| alt_swap_tone_curve(v, 1.0, range, burn).unwrap_or(v)))
                 } else {
-                    full_exposure(fmt, range, burn, false)
+                    full_exposure(fmt, range, burn, false, true)
                 };
                 build_up_stroke(fmt, limit, None, 0.0, airbrush && !burn, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => {
+            Self::Tone { burn, range, exposure, protect, rgb_colour, .. } => {
                 // The measured rule of Dodge with Protect Tones on: a dab goes Exposure's share of the way.
                 let least = if protect && !burn { exposure } else { 0.0 };
-                let limit = full_exposure(fmt, range, burn, protect);
-                if fmt.sample == SampleType::F32 {
-                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_float(c, exposure, range, burn, protect))
-                } else {
-                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_in(fmt.mode, c, exposure, range, burn, protect))
-                }
+                let limit = full_exposure(fmt, range, burn, protect, rgb_colour);
+                build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| tone_colour(fmt, c, exposure, range, burn, protect, rgb_colour))
             }
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other

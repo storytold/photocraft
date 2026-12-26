@@ -3,12 +3,10 @@
 //! the stroke's limit (one dab at 100 % Exposure, #12681). With it off, a pointer held still adds
 //! nothing; a drag builds up to the limit either way (`dodge_build_up_tests`).
 //!
-//! The reference application's measured pixels (132 held off, 179 held for 3 s, and the 163
-//! per-stroke limit of #12681) are not pinned here: the epic's tone-curve items are not in `main`
-//! yet, so the numbers this document would produce are not the reference's. What is
-//! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off a hold stays one dab - and that the other retouching tools,
-//! except Burn (#12665, `burn_airbrush_tests`), take none of it.
+//! The reference application's measured pixels (132 held off, 179 held for 3 s) are pinned in one
+//! test (#17182). The others pin the order the issue describes - more held time is strictly lighter,
+//! the build-up never lightens past white, and off a hold stays one dab - and that the other
+//! retouching tools, except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
 
@@ -217,6 +215,15 @@ fn a_held_airbrush_dodge_keeps_lightening() {
 }
 
 #[test]
+fn a_three_second_hold_gives_the_measured_grey() {
+    // #17182: measured in the reference with this tip on grey 128 at Exposure 10 %.
+    let (off, on) = (grey_dodged(false, &held_points(30), 10.0), grey_dodged(true, &held_points(30), 10.0));
+    assert!((off - 132).abs() <= 1, "off: {off}, measured 132");
+    assert!((on - 179).abs() <= 2, "on: {on}, measured 179");
+    assert!(grey_dodged(true, &held_points(80), 10.0) > on, "a longer hold goes further");
+}
+
+#[test]
 fn airbrush_repeats_lighten_past_one_dab() {
     // With Build-up off a held pointer gives one dab, the same as this single press. The held repeats go past it, which is the whole point of the toggle.
     let one_pass = grey_dodged(false, &held_points(0), 50.0);
@@ -262,6 +269,52 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
     assert!(early - first >= 0 && long[0] - mid <= early - first, "the steps shrink: +{} early, +{} late", early - first, long[0] - mid);
     // And a grey stays neutral: the build-up lightens, it does not tint.
     assert!(long[0] == long[1] && long[1] == long[2], "grey 128 stays a grey: {long:?}");
+}
+
+#[test]
+fn a_held_highlights_dodge_keeps_what_one_full_dab_lightens() {
+    // #12680: Protect Tones scales a colour pushed above white back, which must not add up over a hold.
+    let dodged = |holds: usize, exposure: f64| {
+        let mut s = grey();
+        airbrush(&mut s, true);
+        s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
+        let mut p = dodge(&held_points(holds), exposure);
+        p["range"] = json!("highlights");
+        s.execute("paint.dodge", p).unwrap();
+        rgb_at(&s, 30, 20)
+    };
+    let (held, full) = (dodged(20, 50.0), dodged(0, 100.0));
+    assert!((0..3).all(|c| held[c] >= full[c]), "held {held:?}, one full dab {full:?}");
+}
+
+#[test]
+fn a_held_highlights_dodge_darkens_no_further_than_one_full_dab() {
+    // #12680: one dab at 100 % leaves this colour's green and blue below where they were, so the
+    // hold may take them that far and no further, in the core and on a soft tip's edge.
+    let filled = || {
+        let mut s = grey();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#e6331a"})).unwrap();
+        s
+    };
+    let highlights = |mut p: Value| {
+        p["range"] = json!("highlights");
+        p
+    };
+    let mut s = filled();
+    let from = rgb_at(&s, 30, 20);
+    s.execute("paint.dodge", highlights(dodge(&held_points(0), 100.0))).unwrap();
+    let floor = rgb_at(&s, 30, 20);
+    assert!(floor[1] < from[1] && floor[2] < from[2], "{from:?} -> {floor:?}");
+
+    let held = |params: Value, x: i32| {
+        let mut s = filled();
+        airbrush(&mut s, true);
+        s.execute("paint.dodge", highlights(params)).unwrap();
+        rgb_at(&s, x, 20)
+    };
+    assert_eq!(held(dodge(&held_points(20), 50.0), 30), floor);
+    let edge = held(dodge_soft(&held_points(20), 50.0), 45);
+    assert!((1..3).all(|i| edge[i] >= floor[i] && edge[i] < from[i]), "from {from:?}, floor {floor:?}, edge {edge:?}");
 }
 
 #[test]
