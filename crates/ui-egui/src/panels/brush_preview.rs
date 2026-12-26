@@ -3,13 +3,14 @@
 //! depends on; the framework's texture store keys its textures by them, so a preview re-renders
 //! only when something that changes it changes.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use craft::draw::ui::brush_settings::PreviewStroke;
 use egui::Color32;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, Pattern, StrokePoint, TipShape};
+use photocraft_engine::paint::{self, Control, Pattern, ResponseCurve, StrokePoint, TipShape};
 
 fn js<T: serde::Serialize>(h: &mut DefaultHasher, v: &T) {
     serde_json::to_vec(v).unwrap_or_default().hash(h);
@@ -59,6 +60,44 @@ pub fn preview_sig(b: &BrushSettings) -> u64 {
         p => js(&mut h, p),
     }
     h.finish()
+}
+
+/// The brush whose stroke the Brush Settings strip shows for `b`. A mouse stroke has no pressure reading and paints
+/// at full pressure, so until a pen is there (`pen`) a size set to Pen Pressure is held at its full-pressure value
+/// and the stroke keeps an even width (#27465). Everything else, Brush Pose with its own pressure included, still
+/// previews with the test stroke's simulated pen. The strip takes both its signature and its picture from this
+/// brush, so it is redrawn when a pen appears.
+pub(super) fn strip_brush(b: &BrushSettings, pen: bool) -> Cow<'_, BrushSettings> {
+    let shape = &b.shape_dynamics;
+    let sized = b.pressure_size || (shape.enabled && shape.size.control == Control::PenPressure);
+    if pen || !sized || b.pose.enabled {
+        return Cow::Borrowed(b);
+    }
+    let mut even = b.clone();
+    let size = &mut even.shape_dynamics.size;
+    if b.pressure_size {
+        // The options bar's Pressure for Size replaces the section's control, whichever it is.
+        even.pressure_size = false;
+        size.control = Control::Off;
+    } else {
+        // A response curve can end below 1: full pressure is its end, not always the whole size.
+        let full = size.curve.eval(1.0);
+        size.curve = ResponseCurve::new(&[[0.0, full], [1.0, full]]);
+    }
+    Cow::Owned(even)
+}
+
+/// `b` as the Pencil paints it, for its stroke preview: every dab is covered or not, whatever the Hardness. It has no
+/// Flow, and its Wet Edges page is greyed, so neither thins the preview (#28356).
+pub(super) fn pencil_brush(b: &BrushSettings) -> BrushSettings {
+    let mut pencil = b.clone();
+    pencil.aliased = true;
+    pencil.pencil_rim_hardness = Some(b.hardness);
+    pencil.hardness = 1.0;
+    pencil.flow = 1.0;
+    pencil.transfer.flow = paint::Dynamic::default();
+    pencil.wet_edges = false;
+    pencil
 }
 
 /// Signature of a tip thumbnail's inputs.
@@ -170,6 +209,12 @@ fn shrink(g: &paint::GrayTile, max: u32) -> (u32, u32, Vec<f32>) {
 /// Coverage (0..1) of a brush tip drawn into an `n × n` cell, with the tip's angle, roundness,
 /// flips and (for computed tips) hardness: the Brush Tip Shape grid and Brushes panel thumbnails.
 pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip: (bool, bool), n: u32) -> Vec<f32> {
+    cell_alpha(tip, (hardness, angle, roundness), flip, n, false)
+}
+
+/// [`tip_alpha`]. With `keep_thin` a sampled tip stays thick enough to show, however thin and flat it is: in a cell of a
+/// few pixels it would fall between the samples (#28242).
+fn cell_alpha(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), flip: (bool, bool), n: u32, keep_thin: bool) -> Vec<f32> {
     let n = n.clamp(2, 512);
     let c = n as f32 / 2.0;
     let r = c - 1.0;
@@ -198,8 +243,11 @@ pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip
                     Some((tw, th, data)) => {
                         // The tip's larger side spans the cell diameter.
                         let k = (*tw).max(*th) as f32 / (2.0 * r);
-                        let tx = u * k + *tw as f32 / 2.0 - 0.5;
-                        let ty = -v * k + *th as f32 / 2.0 - 0.5;
+                        // The samples nearest the centre are a quarter pixel off each axis: up to this scale they
+                        // still reach a side. `v` is already divided by the roundness.
+                        let reach = |side: u32| if keep_thin { (2 * side + 1) as f32 } else { f32::INFINITY };
+                        let tx = u * k.min(reach(*tw)) + *tw as f32 / 2.0 - 0.5;
+                        let ty = -v * k.min(reach(*th) * round) + *th as f32 / 2.0 - 0.5;
                         bilinear(data, *tw, *th, tx, ty)
                     }
                 };
@@ -229,10 +277,29 @@ fn bilinear(data: &[f32], w: u32, h: u32, x: f32, y: f32) -> f32 {
 /// roundness) in `color`, as the picture a framework texture takes. Key the texture by
 /// [`tip_sig`] and `n`.
 pub fn tip_image(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), n: u32, color: Color32) -> egui::ColorImage {
-    let a = tip_alpha(tip, hardness, angle, roundness, (false, false), n);
+    alpha_image(&tip_alpha(tip, hardness, angle, roundness, (false, false), n), n, color)
+}
+
+/// [`tip_image`] for a tip at its real size, which may be a few pixels: a thin sampled tip does not vanish.
+pub(crate) fn small_tip_image(tip: &TipShape, shape: (f32, f32, f32), n: u32, color: Color32) -> egui::ColorImage {
+    alpha_image(&cell_alpha(tip, shape, (false, false), n, true), n, color)
+}
+
+fn alpha_image(alpha: &[f32], n: u32, color: Color32) -> egui::ColorImage {
     let side = n.clamp(2, 512) as usize;
-    let px: Vec<u8> = a.iter().flat_map(|v| [color.r(), color.g(), color.b(), (v * 255.0).round() as u8]).collect();
+    let px: Vec<u8> = alpha.iter().flat_map(|v| [color.r(), color.g(), color.b(), (v * 255.0).round() as u8]).collect();
     egui::ColorImage::from_rgba_unmultiplied([side, side], &px)
+}
+
+/// [`tip_image`] as the Pencil stamps the tip: every pixel is covered or not, and a computed tip is a hard disc whatever
+/// its hardness (#28356). `shape` is angle and roundness; the short axis stays at least 2 pixels across, so a thin tip
+/// does not fall between the pixels.
+pub(super) fn pencil_tip_image(tip: &TipShape, (angle, roundness): (f32, f32), n: u32, color: Color32) -> egui::ColorImage {
+    let side = n.clamp(2, 512);
+    let radius = (side as f32 / 2.0 - 1.0).max(1.0);
+    let covered = tip_alpha(tip, 1.0, angle, roundness.max(1.0 / radius), (false, false), side);
+    let pixels = covered.iter().map(|&a| if a >= 0.5 { color } else { Color32::TRANSPARENT }).collect();
+    egui::ColorImage::new([side as usize; 2], pixels)
 }
 
 #[cfg(test)]
