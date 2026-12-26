@@ -80,7 +80,7 @@ fn smooth_indents_meet_rounded_tips_without_a_kink() {
 #[test]
 fn a_smooth_indents_value_that_is_not_a_bool_is_an_error_for_every_shape() {
     let mut s = session();
-    for shape in ["rectangle", "polygon", "custom"] {
+    for shape in ["rectangle", "ellipse", "triangle", "polygon", "custom"] {
         let r = s.execute("layer.new.frame", json!({"x": 10, "y": 10, "width": 50, "height": 50, "shape": shape, "smoothIndents": "yes"}));
         let err = r.expect_err(shape).to_string();
         assert!(err.contains("smoothIndents"), "{shape}: {err}");
@@ -94,12 +94,19 @@ fn at_100_percent_the_frame_is_todays_polygon() {
     let full = anchors(&mut s, json!({"x": 50, "y": 50, "width": 100, "height": 100, "shape": "polygon", "sides": 5, "starRatio": 100}));
     assert_eq!(plain.len(), 5);
     assert_eq!(full, plain);
-    let smooth =
-        anchors(&mut s, json!({"x": 50, "y": 50, "width": 100, "height": 100, "shape": "polygon", "sides": 5, "starRatio": 100, "smoothIndents": true}));
-    assert_eq!(smooth, plain, "smooth indents change nothing at 100 %");
-    // Other shapes don't take it.
+    // Other shapes don't take the star ratio.
     let rect = anchors(&mut s, json!({"x": 50, "y": 50, "width": 100, "height": 100, "starRatio": 40}));
     assert_eq!(rect.len(), 4);
+}
+
+/// #33935: smooth indents are for stars; any other outline keeps its anchors and handles.
+#[test]
+fn smooth_indents_change_nothing_but_stars() {
+    let mut s = session();
+    let frame = |shape: &str, smooth: bool| json!({"x": 50, "y": 50, "width": 100, "height": 100, "shape": shape, "radius": 8, "starRatio": 100, "smoothIndents": smooth});
+    for shape in ["rectangle", "ellipse", "triangle", "polygon"] {
+        assert_eq!(knots(&mut s, frame(shape, true)), knots(&mut s, frame(shape, false)), "{shape}");
+    }
 }
 
 #[test]
