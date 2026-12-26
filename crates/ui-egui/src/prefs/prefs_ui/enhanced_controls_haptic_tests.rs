@@ -50,27 +50,37 @@ fn the_page_starts_with_the_haptic_response_box_and_photocraft_rows_follow() {
 }
 
 #[test]
-fn off_is_stored_by_ok_and_dropped_by_cancel() {
+fn off_is_stored_by_ok_and_dropped_by_cancel_and_the_other_rows_edit_their_own_settings() {
     let mut h = page();
     let before = h.state().session.prefs().enhanced_controls.clone();
+    // Haptics alone first: the other boxes start on too, so changing them together would hide a mix-up.
     for (button, on) in [("Cancel", true), ("OK", false)] {
-        for name in [ENABLE, "Zoom with trackpad pinch", "Rotate view with trackpad"] {
-            h.get_by_role_and_label(Role::CheckBox, name).click();
-            h.run_steps(2);
-        }
+        h.get_by_role_and_label(Role::CheckBox, ENABLE).click();
+        h.run_steps(2);
         assert!(!is_on(&h), "the click turned the box off");
         h.get_by_label(button).click();
         h.run_steps(4);
-        let now = &h.state().session.prefs().enhanced_controls;
-        assert_eq!(now.haptic_feedback, on, "{button}");
-        assert_eq!(now.zoom_with_trackpad_pinch == before.zoom_with_trackpad_pinch, on, "{button}");
-        assert_eq!(now.rotate_view_with_trackpad == before.rotate_view_with_trackpad, on, "{button}");
+        assert_eq!(h.state().session.prefs().enhanced_controls, prefs::EnhancedControls { haptic_feedback: on, ..before.clone() }, "{button}");
         crate::prefs_ui::open_preferences(h.state_mut(), "enhancedControls");
         h.run_steps(4);
         assert_eq!(is_on(&h), on, "{button}: what the page shows on the next open");
     }
     let saved = h.state().session.prefs().to_json();
     assert!(saved["enhancedControls"].get("hapticRequirements").is_none(), "the requirement line is not a setting: {saved}");
+
+    for name in ["Zoom with trackpad pinch", "Rotate view with trackpad"] {
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        h.run_steps(2);
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let expected = prefs::EnhancedControls {
+        haptic_feedback: false,
+        zoom_with_trackpad_pinch: !before.zoom_with_trackpad_pinch,
+        rotate_view_with_trackpad: !before.rotate_view_with_trackpad,
+        ..before
+    };
+    assert_eq!(h.state().session.prefs().enhanced_controls, expected);
 }
 
 #[test]
