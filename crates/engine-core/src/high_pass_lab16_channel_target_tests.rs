@@ -51,15 +51,30 @@ fn a_and_b_targeted_together_stay_neutral() {
     }
 }
 
+/// Only a target of a or b alone keeps 0.5; beside L they get the Lab middle too.
+#[test]
+fn lightness_with_a_or_b_targeted_stays_neutral() {
+    for r in RADII {
+        for colors in [[0, 1], [0, 2]] {
+            let [l, a, b] = high_pass(r, Some(json!({"colors": colors})));
+            assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "{colors:?}, radius {r}: {l} {a} {b}");
+        }
+    }
+}
+
 #[test]
 fn only_lightness_targeted_is_unchanged_by_the_middle() {
-    let [l, a, b] = high_pass(3, Some(json!({"colors": [0]})));
-    assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "{l} {a} {b}");
+    for r in RADII {
+        let [l, a, b] = high_pass(r, Some(json!({"colors": [0]})));
+        assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "radius {r}: {l} {a} {b}");
+    }
 }
 
 /// Every colour channel targeted is the composite: the Lab middle applies.
 #[test]
 fn all_three_colour_channels_targeted_match_no_target() {
-    let [l, a, b] = high_pass(3, Some(json!({"colors": [0, 1, 2]})));
-    assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "{l} {a} {b}");
+    for r in RADII {
+        let [l, a, b] = high_pass(r, Some(json!({"colors": [0, 1, 2]})));
+        assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "radius {r}: {l} {a} {b}");
+    }
 }
