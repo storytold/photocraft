@@ -568,6 +568,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
 }
 
 #[cfg(test)]
+#[path = "canvas_testing.rs"]
+mod canvas_testing;
+
+#[cfg(test)]
 #[path = "canvas_shared_selection_tests.rs"]
 mod canvas_shared_selection_tests;
 
