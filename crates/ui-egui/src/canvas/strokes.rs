@@ -943,6 +943,11 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
+    // The Healing Brush's line ends with a step back through History too (#33993); the note on the other tools above
+    // leaves it out.
+    if tool == Tool::Healing && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     // After an Undo the Brush goes on from the last stroke still in effect, if there is one (#31941).
     let in_effect = app.session.active()?.history.stroke_end();
     if tool == Tool::Brush && in_effect != app.brush_history_end {
