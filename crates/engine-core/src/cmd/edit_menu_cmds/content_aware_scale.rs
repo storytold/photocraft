@@ -150,7 +150,11 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                     let mut sel = Surface::new(PixelFormat::GRAY8);
                     if !moved.is_empty() {
                         let ones = crate::allocation::filled(moved.width() as usize * moved.height() as usize, 1.0, "moving the selection")?;
-                        sel.try_write_solid_selection(moved, &ones).map_err(|e| EngineError::Other(e.to_string()))?;
+                        // The proof is declined while a scratch read failure is active; the box is still
+                        // written, so the selection never ends up empty over a box on the canvas.
+                        if !sel.try_write_solid_selection(moved, &ones).map_err(|e| EngineError::Other(e.to_string()))? {
+                            sel.try_write_region(moved, &ones).map_err(|e| EngineError::Other(e.to_string()))?;
+                        }
                     }
                     doc.selection = Some(sel);
                 }
