@@ -165,6 +165,11 @@ fn yes_saves_every_preset_lists_the_file_and_then_replaces() {
             _ => None,
         })
         .expect("the saved set is listed at once");
+    // `ui.inspect` names the file too: every saved set has the same command id (#31470).
+    crate::panel_docking::show_panel(&mut app, "toolPresets", Some(true)).unwrap();
+    let menus = crate::control::inspect(&app, app.ctx())["panelMenus"].clone();
+    let listed = menus["toolPresets"].as_array().unwrap().iter().find(|row| row["label"] == "Before reset").expect("ui.inspect lists the saved set");
+    assert_eq!((&listed["id"], &listed["params"]), (&json!(row.id), &json!({"path": path})));
     pick(&mut app, row);
     answer::<ReplaceQuestion>(&mut app, "alternate");
     assert_eq!(presets(&app), [print_size_set(), mine()].concat());

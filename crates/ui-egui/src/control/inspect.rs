@@ -1,4 +1,5 @@
 use super::{PhotocraftApp, Tool, Value, json};
+use crate::app::framework::SourceStates;
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
 use craft::ui::menu::PanelRow;
@@ -15,9 +16,9 @@ fn entry_json(entry: &Entry<String>) -> Value {
 }
 
 /// The menu rows of a panel as they show: without the ones the user hid and the separators that would then stand at an
-/// end or twice in a row. A command row's `id` runs with `ui.menu.invoke`; its title, check and enabled state come from
-/// `states`, which a command run in the same batch has already changed, else from the last frame. A submenu row has
-/// `entries`, and the `key` that names it in Edit › Menus when it has one.
+/// end or twice in a row. `ui.menu.invoke` runs a command row's `id`, with its `params` when it has some; its title, check
+/// and enabled state come from `states`, which a command run in the same batch has already changed, else from the last
+/// frame. A submenu row has `entries`, and the `key` that names it in Edit › Menus when it has one.
 fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]) -> Vec<Value> {
     fn row_json(ctx: &egui::Context, states: &SourceStates, row: &PanelRow) -> Option<Value> {
         let submenu =
@@ -42,7 +43,11 @@ fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]
                 let title = now.and_then(|state| state.title_ref()).unwrap_or(&shown.label);
                 let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &**title };
                 let (enabled, checked) = now.map_or((shown.enabled, shown.checked), |state| (state.is_enabled(), state.is_checked()));
-                Some(json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked}))
+                let mut json = json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked});
+                if command.params.as_object().is_some_and(|params| !params.is_empty()) {
+                    json["params"] = command.params.clone();
+                }
+                Some(json)
             }
         }
     }
