@@ -45,6 +45,26 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
+/// The Layer › Matting commands: a pixel layer that isn't the Background (#30578), as their menu entries have it.
+fn can_matte(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let layer = active_layer(s)?;
+    if s.active().is_some_and(|d| d.doc.is_background(layer.id)) {
+        return Err("the Background layer has no transparent edge to matte (Layer › New › Layer from Background makes it a normal layer)".into());
+    }
+    Ok(())
+}
+
+/// Remove Black Matte and Remove White Matte: [`can_matte`], and not with the Background among the selected layers,
+/// whichever is active (#30604). Several ordinary pixel layers aren't measured and keep them on the active layer.
+fn can_remove_matte(s: &Session) -> Enabled {
+    can_matte(s)?;
+    if s.active().is_some_and(|d| d.selected_layers().iter().any(|id| d.doc.is_background(*id))) {
+        return Err("the Background layer is among the selected layers: select only the pixel layer".into());
+    }
+    Ok(())
+}
+
 fn can_mask_from_transparency(s: &Session) -> Enabled {
     has_raster(s)?;
     let layer = active_layer(s)?;
@@ -1428,15 +1448,15 @@ pub fn specs() -> Vec<CommandSpec> {
             hide_selection
         ),
         spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
-        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, has_raster, matting_defringe),
-        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, false)),
-        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, true)),
+        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
+        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, false)),
+        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, true)),
         spec!(
             "layer.matting.colorDecontaminate",
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            has_raster,
+            can_matte,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1566,6 +1586,14 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "matting_background_tests.rs"]
+mod matting_background_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_selected_layers_tests.rs"]
+mod remove_matte_selected_layers_tests;
 
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_locks_tests.rs"]
