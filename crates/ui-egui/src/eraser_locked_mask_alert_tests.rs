@@ -39,14 +39,19 @@ fn lock_all_shows_one_alert_and_keeps_the_mask_and_history() {
 
 #[test]
 fn partial_locks_still_allow_erasing_the_mask() {
-    let mut app = masked();
-    app.run("layer.lockLayers", json!({"pixels": true, "position": true})).unwrap();
-    let original = mask(&app).clone();
-    let history = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert!(mask(&app) != &original, "the mask was written");
-    assert_eq!(steps(&app), history + 1, "one Eraser state");
+    // Transparency alone, then Lock Image Pixels with Lock Position: setting `pixels` clears `transparency`, so the
+    // transparency lock needs a layer of its own. A second stroke over the same pixels would not change the mask, so
+    // each case starts from a fresh one.
+    for locks in [json!({"transparency": true}), json!({"pixels": true, "position": true})] {
+        let mut app = masked();
+        app.run("layer.lockLayers", locks.clone()).unwrap();
+        let original = mask(&app).clone();
+        let history = steps(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "{locks}: {:?}", alerts(&app));
+        assert!(mask(&app) != &original, "{locks}: the mask was written");
+        assert_eq!(steps(&app), history + 1, "{locks}: one Eraser state");
+    }
 }
 
 #[test]

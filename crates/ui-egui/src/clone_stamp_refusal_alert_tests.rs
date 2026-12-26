@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
-use crate::tools::brush_refusal::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
+use crate::tools::brush_refusal::brush_refusal_alert_tests::{active, alerts, app, refused, steps};
 
 const HIDDEN: &str = "Could not use the clone stamp tool because the target layer is hidden.";
 const GROUP: &str = "Could not use the clone stamp tool because the source is a group.";
@@ -49,11 +49,10 @@ fn a_group_with_sample_current_layer() {
 fn a_group_with_another_sample_setting_keeps_todays_alert() {
     let mut app = clone_stamp();
     app.run("layer.new.group", json!({})).unwrap();
-    app.ui.tool_options.clone_sample = "currentAndBelow".into();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert_eq!(alerts(&app), [TODAY_GROUP]);
-    assert_eq!(steps(&app), before, "no History step");
+    for sample in ["currentAndBelow", "all"] {
+        app.ui.tool_options.clone_sample = sample.into();
+        refused(&mut app, TODAY_GROUP);
+    }
 }
 
 #[test]
