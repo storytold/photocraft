@@ -213,8 +213,9 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
-    if crate::view_cmds::show_dashed(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536), and so does a
+    // Type › OpenType item that is on in only some of the selected type layers (#32341).
+    if crate::view_cmds::show_dashed(app, id) || crate::view_cmds::opentype_dashed(app, id) {
         row = row.kind(ItemKind::Mixed);
     } else if let Some(on) = checked(app, id) {
         // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
