@@ -282,3 +282,20 @@ fn script_events_manager_ok_adds_the_binding_and_sets_enabled() {
     let events = &app.session.prefs().script_events;
     assert!(!events.enabled && events.bindings.len() == 1, "{events:?}");
 }
+
+/// Adding a script turns events on even with Enabled unticked, so the next opening shows Enabled ticked: an OK that
+/// changes nothing must not turn them off.
+#[test]
+fn script_events_manager_reopens_on_the_saved_enabled_state() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    set(&mut app, &ctx, id, "script", json!("/scripts/tag.jsx"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.session.prefs().script_events.enabled, "adding a script turns events on");
+
+    let id = open_script_events(&mut app);
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.session.prefs().script_events.enabled, "an unchanged OK leaves them on");
+}

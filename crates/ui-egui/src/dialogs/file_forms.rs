@@ -222,7 +222,8 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
     let enabled = app.session.prefs().script_events.enabled;
     let events: Vec<&str> = photocraft_engine::automate_cmds::EVENTS.iter().map(|e| e.0).collect();
     let rows = vec![
-        Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
+        // Adding a script, or a command call, can turn events on: open on the saved state, not on the last OK's box.
+        Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)).not_remembered(),
         Param::new("event", tl!("Event"), ParamKind::choice(ids(&events), Some("openDocument".into()))),
         Param::new("script", tl!("Script"), ParamKind::text("")),
         Param::new("name", tl!("Name"), ParamKind::text("")),
