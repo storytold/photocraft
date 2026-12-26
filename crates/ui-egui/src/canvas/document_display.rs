@@ -413,17 +413,29 @@ pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
 }
 
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
-/// content, else the document's. It walks the document and the layers' tiles, so the canvas asks for it only in the
+/// content, or zero to ask the canvas for Fit on Screen. It walks the document and the layers' tiles, so the canvas asks for it only in the
 /// pass that runs the command.
 fn layer_bounds(doc: &Document, active: Option<LayerId>, selected: &[LayerId]) -> Rect64 {
     let mut layers = DRect::EMPTY;
-    for id in photocraft_engine::selected_in(doc, active, selected) {
+    let ids = photocraft_engine::selected_in(doc, active, selected);
+    let single = ids.len() == 1;
+    for id in ids {
         if let Some(bounds) = doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()) {
             layers = if layers.is_empty() { bounds } else { layers.union(&bounds) };
         }
     }
-    if layers.is_empty() {
-        layers = doc.bounds();
+    layer_fit_bounds(layers, doc.bounds(), single)
+}
+
+#[cfg(test)]
+#[path = "view_fit_layers_fallback_tests.rs"]
+mod view_fit_layers_fallback_tests;
+
+fn layer_fit_bounds(layers: DRect, canvas: DRect, single: bool) -> Rect64 {
+    // Only a single, partly overhanging layer falls back. Keep fitting wholly outside or enclosing layers as before.
+    let crosses_edge = single && !canvas.contains_rect(&layers) && !layers.contains_rect(&canvas) && !layers.intersect(&canvas).is_empty();
+    if layers.is_empty() || crosses_edge {
+        return Rect64::ZERO;
     }
     Rect64::new(f64::from(layers.x0), f64::from(layers.y0), f64::from(layers.x1), f64::from(layers.y1))
 }
