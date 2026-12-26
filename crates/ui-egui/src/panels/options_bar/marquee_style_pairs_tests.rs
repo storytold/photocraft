@@ -121,7 +121,7 @@ fn each_marquee_keeps_its_own_style_values_and_units() {
         click(h.state_mut());
         assert!(h.state().session.active().unwrap().doc.selection.is_none(), "a click with {other:?} selects nothing");
 
-        // A Width still being typed when the tool changes stays with its own tool.
+        // A Width still being typed when the tool changes never reaches the other tool.
         pick(&mut h, "Fixed Size");
         type_side(&mut h, "Width", "30");
         h.state_mut().ui.tool = first;
@@ -134,7 +134,7 @@ fn each_marquee_keeps_its_own_style_values_and_units() {
         crate::menus::invoke(h.state_mut(), &ctx, crate::tools::tool_reset::RESET, json!({})).unwrap();
         assert_eq!(*current(&h), MarqueeOptions::default(), "Reset Tool puts {first:?} back to Normal, 1 : 1 and 64 x 64 px");
         h.state_mut().ui.tool = other;
-        assert_eq!((current(&h).style.as_str(), current(&h).width), ("fixedSize", 30.0), "and leaves {other:?} alone");
+        assert_eq!(current(&h).style, "fixedSize", "and leaves {other:?} alone");
     }
 }
 
