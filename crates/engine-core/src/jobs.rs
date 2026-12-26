@@ -1087,6 +1087,59 @@ pub fn edit_job_then<R: Send + 'static>(
     )
 }
 
+/// [`edit_job`] for an edit that can turn out to change nothing: `same` is asked first, on the worker when started in
+/// the background (so it can be cancelled with the job, and does not hold up the caller), with the document the edit
+/// would start from. When it says the document stays as it is, no history step is made and `finish` gets `None`;
+/// else `f` edits and `finish` gets `Some` of its output.
+pub fn edit_job_unless_same<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    same: impl FnOnce(&Document, &JobCtx) -> Result<bool> + Send + 'static,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(Option<R>) -> Value + Send + 'static,
+) -> Result<Value> {
+    if !s.jobs.threaded() {
+        let ctx = s.jobs.inline.clone().unwrap_or_default();
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if same(&st.doc, &ctx)? {
+            return Ok(finish(None));
+        }
+        let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
+        return Ok(finish(Some(r)));
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (base, active) = (st.doc.clone(), st.active_layer);
+    let label_owned = label.to_string();
+    let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            if same(&base, ctx)? {
+                return Ok(None);
+            }
+            ctx.check()?;
+            let mut doc = (*base).clone();
+            let mut active = active;
+            let r = f(&mut doc, &mut active, ctx)?;
+            Session::prepare_edit_document(&base, &mut doc, restrict, filter_mask_layer, ctx)?;
+            Ok(Some((doc, active, r)))
+        },
+        move |s, done| match done {
+            None => Ok(finish(None)),
+            Some((doc, new_active, r)) => {
+                s.edit_after_calibration(&label_owned, move |d, active| {
+                    *d = doc;
+                    *active = new_active;
+                    Ok(())
+                })?;
+                Ok(finish(Some(r)))
+            }
+        },
+    )
+}
+
 /// Scan every layer surface's content bounds into the shared tile bounds cache, so the first
 /// draw of a document opened in the background doesn't do it on the UI thread: GPU planning
 /// asks each layer for its bounds, a multi-second scan on a multi-gigabyte PSB (#4024).
