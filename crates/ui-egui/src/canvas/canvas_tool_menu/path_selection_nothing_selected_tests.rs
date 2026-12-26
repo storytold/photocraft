@@ -23,6 +23,11 @@ fn outline_shown(app: &PhotocraftApp, layer: u64) -> bool {
     crate::vector_ui::overlay::overlay_paths(app, doc).iter().any(|(path, ..)| *path == PathRef::Layer(layer))
 }
 
+/// Whether the scale box and the corner widgets show round the active live shape.
+fn controls_shown(app: &PhotocraftApp) -> (bool, bool) {
+    (crate::shape_controls::box_shows(app), !crate::shape_controls::corner_targets(app).is_empty())
+}
+
 /// `ui.inspect`'s label and enabled state of each path row, and Copy Fill's, in the menu a right-click opens.
 fn rows(app: &mut PhotocraftApp) -> Vec<(String, bool)> {
     assert!(open_here(app, Tool::PathSelection, SHAPE_2));
@@ -56,16 +61,19 @@ fn a_click_on_another_layers_shape_deselects_the_active_shapes_path() {
     click(&mut app, SHAPE_2);
     let (before, selected) = (state(&app), rows(&mut app));
     assert!(outline_shown(&app, shape_2));
+    assert_eq!(controls_shown(&app), (true, true));
 
     click(&mut app, SHAPE_1);
     assert_eq!(state(&app), before, "the layer stays active and nothing is recorded");
     assert!(!outline_shown(&app, shape_2), "Shape 2's outline is hidden");
+    assert_eq!(controls_shown(&app), (false, false), "and so are its box and corner widgets");
     let greyed = |label: &str| (label.to_owned(), false);
     let want = [greyed("Delete Path"), greyed("Define Custom Shape…"), greyed("Make Selection…"), greyed("Free Transform"), ("Copy Fill".to_owned(), true)];
     assert_eq!(rows(&mut app), want);
 
     click(&mut app, SHAPE_2);
     assert!(outline_shown(&app, shape_2), "a click on its own shape selects the path again");
+    assert_eq!(controls_shown(&app), (true, true));
     assert_eq!(rows(&mut app), selected);
 
     click(&mut app, SHAPE_1);

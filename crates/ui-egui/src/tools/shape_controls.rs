@@ -71,11 +71,12 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 // The scale box
 
 /// The tools that show the box, while View › Extras and View › Show › Target Path show paths
-/// (hidden handles take no press).
-fn box_shows(app: &PhotocraftApp) -> bool {
+/// (hidden handles take no press), unless a click deselected the shape's path (#27735).
+pub(crate) fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && !crate::blur_pins::gallery_open(app)
         && app.ui.view.shows(app.active_show().target_path)
+        && !crate::vector_ui::shape_path_unselected(app)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
@@ -315,6 +316,8 @@ fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
         && !crate::blur_pins::gallery_open(app)
+        // They go with the path a click deselected (#27735).
+        && !crate::vector_ui::shape_path_unselected(app)
         && match app.ui.tool {
             Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
             Tool::Move => app.ui.tool_options.move_show_transform,
