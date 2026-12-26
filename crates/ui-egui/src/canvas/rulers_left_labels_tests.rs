@@ -104,7 +104,9 @@ fn assert_labelled(h: &AppHarness, case: &str) {
     let apart = (step / units.per_doc) as f32 * view.zoom as f32;
     let (canvas, zero) = (view.rect, h.state().session.active().unwrap().doc.ruler_origin[1]);
     let painted = left_characters(h);
-    let ticks = (0..).map(|index| f64::from(index) * step).map(|value| (value, testing::to_screen(h.state(), [0.0, zero + value / units.per_doc]).y));
+    // The ticks above the zero point are written with their distance from it, as the ones below.
+    let above = ((testing::to_screen(h.state(), [0.0, zero]).y - canvas.top()) / apart).max(0.0).ceil() as i64 + 1;
+    let ticks = (-above..).map(|index| index as f64 * step).map(|value| (value, testing::to_screen(h.state(), [0.0, zero + value / units.per_doc]).y));
     let in_view = ticks.skip_while(|(_, at)| *at < canvas.top()).take_while(|(_, at)| at + apart <= canvas.bottom());
     let mut checked = 0;
     for (value, at) in in_view {
@@ -113,7 +115,7 @@ fn assert_labelled(h: &AppHarness, case: &str) {
         let written: String = number.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(
             written.replace(',', "."), // the system's region may write a decimal comma
-            format!("{value:.*}", *units.label_decimals(step).end()),
+            format!("{:.*}", *units.label_decimals(step).end(), value.abs()),
             "{case}: labelled every {step}, {apart} points apart, painted {painted:?}"
         );
         checked += 1;
@@ -150,6 +152,14 @@ fn the_left_ruler_writes_every_number_from_a_moved_zero_point() {
     let mut h = harness(900);
     h.state_mut().run("view.setRulerOrigin", json!({"x": 0, "y": -500})).unwrap();
     assert_every_zoom_labelled(&mut h, 900, "zero point 500 px above");
+}
+
+/// The numbers above the zero point are distances too, written without a minus sign.
+#[test]
+fn the_left_ruler_writes_every_number_above_the_zero_point() {
+    let mut h = harness(4000);
+    h.state_mut().run("view.setRulerOrigin", json!({"x": 0, "y": 3000})).unwrap();
+    assert_every_zoom_labelled(&mut h, 4000, "zero point 3000 px down");
 }
 
 /// Numbers that already fit keep the top ruler's step.
