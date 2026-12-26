@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::doc_path::NotFollowed;
 use crate::document_preset_cmds::MAX_RESOLUTION;
-use crate::link_watch::Stamp;
+use crate::link_watch::{MIXED_VERSIONS, Stamp};
 use crate::{EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -1923,12 +1923,12 @@ fn follow_links_from(doc: &mut Document, original: Option<&str>) {
         }
         let kept = read.entry(path.clone()).or_default();
         *kept = match (*kept, stamp) {
-            // Links that read different versions: keep one the file no longer matches, so it shows as out of date.
-            // That is the older one, unless the file was since replaced by one that kept that earlier time.
+            // Links that read different versions: keep the older one while the file matches neither. A file that
+            // matches one of them, or can't be read, must not make the other layers' version look current.
             (Some(a), Some(b)) if a != b => {
-                let (older, newer) = if b.1 < a.1 { (b, a) } else { (a, b) };
                 let now = crate::link_watch::stamp(crate::doc_path::resolve_in(path, Some(original)).ok().as_deref());
-                Some(if now == Some(older) { newer } else { older })
+                let older = if b.1 < a.1 { b } else { a };
+                Some(if now.is_some_and(|n| n != a && n != b) { older } else { MIXED_VERSIONS })
             }
             (a, b) => a.or(b),
         };
@@ -1944,7 +1944,9 @@ fn follow_links_from(doc: &mut Document, original: Option<&str>) {
 /// Image → Duplicate.
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let original = d.path.clone();
+    // An automation session names a document by its path inside the session's folders: a relative one does not
+    // start at the working directory, so links are not resolved from it.
+    let original = d.path.clone().filter(|path| s.authorize.is_none() || std::path::Path::new(path).is_absolute());
     let mut doc = (*d.doc).clone();
     // As Photoshop: the copy starts without a selection (the source keeps its own); alpha
     // channels, guides and paths are copied.

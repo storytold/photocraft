@@ -43,6 +43,10 @@ pub const UPDATE_SMART_OBJECTS: &str = "Update Smart Objects";
 
 pub use crate::state::{LinkScan, Stamp};
 
+/// The record of a file whose layers read different versions of it: no file has this stamp, so it
+/// stays out of date until a layer reads the file again.
+pub(crate) const MIXED_VERSIONS: Stamp = (u64::MAX, 0);
+
 /// Stamps `file`, a linked path resolved by [`crate::doc_path`]; `None` (not looked at, like a
 /// missing file) when it is not followed.
 #[cfg(not(target_arch = "wasm32"))]

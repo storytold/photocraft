@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use photocraft_doc::{LayerContent, LayerId, SmartSource};
 use photocraft_geom::Rect;
@@ -115,6 +116,48 @@ fn a_copy_of_two_links_that_read_different_versions_shows_the_file_out_of_date()
         assert_eq!(links(&s), [file.clone(), file.clone()]);
         assert_eq!(s.out_of_date_links(), [file.clone()].into(), "one of the copy's layers is out of date");
     }
+}
+
+#[test]
+fn a_copy_of_two_versions_stays_out_of_date_when_the_file_comes_to_match_the_newer_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let art = folder.path().join("art.png");
+    let file = art.to_string_lossy().into_owned();
+    let saved = folder.path().join("copy.pcraft");
+    let mut s = poster(folder.path());
+    s.execute("file.placeLinked", json!({"path": file})).unwrap();
+    let now = s.active().unwrap().doc.metadata.linked_stamps[&file];
+    // One layer read the file as it is, the other a version five seconds later.
+    let later = Duration::from_secs(5);
+    let newer = (now.0, now.1 + later.as_nanos());
+    s.edit("stamps", |doc, _| {
+        doc.metadata.linked_stamps.insert("art.png".into(), now);
+        doc.metadata.linked_stamps.insert(file.clone(), newer);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.duplicate", json!({})).unwrap();
+    s.execute("file.saveACopy", json!({"path": saved.to_string_lossy()})).unwrap();
+    s.close(1);
+    // The newer version is back before the copy is opened again.
+    let handle = std::fs::File::options().write(true).open(&art).unwrap();
+    let modified = handle.metadata().unwrap().modified().unwrap();
+    handle.set_modified(modified + later).unwrap();
+    drop(handle);
+    let bytes = std::fs::read(&saved).unwrap();
+    crate::file_cmds::open_bytes_as(&mut s, "copy.pcraft", &bytes, None, Some(saved.to_string_lossy().into_owned())).unwrap();
+    assert_eq!(s.out_of_date_links(), [file].into(), "one layer still holds the other version");
+}
+
+#[test]
+fn a_restricted_copy_does_not_take_a_relative_document_path_from_the_working_directory() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = poster(folder.path());
+    // Automation sessions name a document by its path inside their folders.
+    s.saved_to("poster.pcraft".into());
+    s.authorize = Some(|_, _| Ok(()));
+    s.execute("image.duplicate", json!({})).unwrap();
+    assert_eq!(links(&s), ["art.png"]);
 }
 
 #[test]
