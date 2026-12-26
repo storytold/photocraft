@@ -75,6 +75,43 @@ fn the_toggle_is_burn_s_own_and_reset_tool_turns_it_off() {
     assert!(!on(&h) && !h.state().session.tools.brush.build_up, "Reset Tool turns Airbrush off");
 }
 
+/// #33244: Dodge neither follows Burn's Range, Exposure and Protect Tones nor resets them.
+#[test]
+fn burn_and_dodge_keep_their_own_toning_options() {
+    let mut h = bar();
+    let pick = |h: &mut H, tool: Tool| {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(3);
+    };
+    // Range, Exposure and Protect Tones as the bar shows them.
+    let shown = |h: &H| {
+        let protect = h.get_by_role_and_label(Role::CheckBox, "Protect Tones").accesskit_node().toggled() == Some(Toggled::True);
+        let value = |role, label| h.get_by_role_and_label(role, label).accesskit_node().value();
+        (value(Role::ComboBox, "Range"), value(Role::SpinButton, "Exposure"), protect)
+    };
+    pick(&mut h, Tool::Dodge);
+    let dodge = shown(&h);
+    pick(&mut h, Tool::Burn);
+    h.get_by_role_and_label(Role::CheckBox, "Protect Tones").click();
+    h.run_steps(2);
+    h.state_mut().ui.tool_options.burn.exposure = 20.0;
+    crate::brush_mode_menu::choose(h.state_mut(), crate::brush_mode_menu::Item::Range("highlights"));
+    h.run_steps(3);
+    let burn = shown(&h);
+    assert!(burn.0 != dodge.0 && burn.1 != dodge.1 && !burn.2 && dodge.2, "{burn:?} {dodge:?}");
+    pick(&mut h, Tool::Dodge);
+    assert_eq!(shown(&h), dodge, "Dodge shows its own");
+    crate::brush_mode_menu::choose(h.state_mut(), crate::brush_mode_menu::Item::Range("shadows"));
+    h.run_steps(3);
+    assert_ne!(shown(&h).0, dodge.0, "the menu sets Dodge's Range");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(shown(&h), dodge, "Reset Tool restores Dodge");
+    pick(&mut h, Tool::Burn);
+    assert_eq!(shown(&h), burn, "and leaves Burn alone");
+}
+
 /// The canvas at 1:1 over a grey 128 document with the Burn tool, its brush a 40 px hard round with
 /// Airbrush `build_up`, Exposure 10 %.
 fn canvas(build_up: bool) -> H {
@@ -84,7 +121,7 @@ fn canvas(build_up: bool) -> H {
     app.ui.tool = Tool::Burn;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"size": 40.0, "hardness": 1.0, "buildUp": build_up}})).unwrap();
-    app.ui.tool_options.exposure = 10.0;
+    app.ui.tool_options.burn.exposure = 10.0;
     app.sync_views();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
