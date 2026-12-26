@@ -925,6 +925,11 @@ impl StrokeHistory {
 
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    // After a step back through History the Dodge tool's next ⇧-click lightens a lone spot (#33522); the note
+    // on the other tools below leaves it out.
+    if tool == Tool::Dodge && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
     // After a step back through History the Clone Stamp's next ⇧-click clones a lone dab too (#33271); what is said of
@@ -1348,6 +1353,10 @@ mod shift_line_document_switch_tests;
 #[cfg(test)]
 #[path = "eraser_shift_click_undo_tests.rs"]
 mod eraser_shift_click_undo_tests;
+
+#[cfg(test)]
+#[path = "dodge_shift_click_undo_tests.rs"]
+mod dodge_shift_click_undo_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]

@@ -149,7 +149,7 @@ pub(super) fn builtin_group(name: &str) -> Option<&str> {
 }
 
 /// What the panel shows for a preset: a built-in's translated name, any other name as it is.
-fn preset_label(p: &BrushPreset) -> &str {
+pub(crate) fn preset_label(p: &BrushPreset) -> &str {
     if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
 }
 
@@ -225,14 +225,9 @@ pub(crate) fn tip_paint(tip: &TipShape, shape: (f32, f32, f32)) -> FacePaint {
     })
 }
 
-/// [`paint_of`] with the tip as the Pencil stamps it.
-fn pencil_paint_of(b: &BrushSettings) -> BrushRowPaint {
-    BrushRowPaint::new(pencil_tip_paint(&b.tip, (b.angle, b.roundness)), paint_of(b).stroke)
-}
-
 /// [`tip_paint`] as the Pencil stamps the tip. The picture has the pixels it covers on the screen, on their grid, so no
 /// scaling softens its edge.
-fn pencil_tip_paint(tip: &TipShape, (angle, roundness): (f32, f32)) -> FacePaint {
+pub(crate) fn pencil_tip_paint(tip: &TipShape, (angle, roundness): (f32, f32)) -> FacePaint {
     let tip = tip.clone();
     let tip_key = brush_preview::tip_sig(&tip, 1.0, angle, roundness, (false, false));
     // Apart from the smooth picture of the same tip.
@@ -261,19 +256,9 @@ fn brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &E
     preset_rows(input.0.as_slice(), env, input.1)
 }
 
-/// [`brush_source`] with every tip drawn as the Pencil stamps it: the Brush Tip Shape grid with that tool (#28356).
-pub(crate) fn pencil_tip_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
-    PresetSource::new((presets, parts), PresetFns::new(|input, env| rows_painted(input.0.as_slice(), env, input.1, pencil_paint_of)))
-}
-
 /// The rows of every preset in the engine's panel order (the order `,` and `.` step through): a
 /// group row before the first preset of each group and each folder, with its count.
 pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardParts) -> Vec<PresetRow<BrushKey>> {
-    rows_painted(presets, env, parts, paint_of)
-}
-
-/// [`preset_rows`] with each preset's pictures from `paint`.
-fn rows_painted(presets: &[BrushPreset], env: &Env, parts: BrushCardParts, paint: fn(&BrushSettings) -> BrushRowPaint) -> Vec<PresetRow<BrushKey>> {
     let mut counts: std::collections::HashMap<(&str, &[String]), usize> = std::collections::HashMap::new();
     for p in presets {
         let path = path_of(p);
@@ -311,7 +296,7 @@ fn rows_painted(presets: &[BrushPreset], env: &Env, parts: BrushCardParts, paint
             f64::from(p.brush.size),
             parts,
             env,
-            &paint(&p.brush),
+            &paint_of(&p.brush),
         );
         row.trailing.extend(color_chip(p));
         rows.push(row);
