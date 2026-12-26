@@ -474,7 +474,7 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
 
 /// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
 /// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
-fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id != "filter.pixelate.colorHalftone" || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return Ok(());
     }

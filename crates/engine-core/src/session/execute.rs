@@ -121,6 +121,10 @@ impl Session {
         if id == "filter.pixelate.crystallize" && crate::float_cmds::drops_for(self, id) {
             crate::filters::crystallize_refusal(self, &run_params)?;
         }
+        // A Color Halftone radius a smart object refuses likewise (#27337).
+        if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }

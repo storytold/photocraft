@@ -86,6 +86,31 @@ fn an_exact_half_and_a_smart_object_radius_outside_the_range_behave_as_before() 
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
+/// The refusal comes before the floating piece drops: a Move in the history for a refused call would change the document.
+#[test]
+fn a_refused_smart_object_radius_leaves_the_floating_piece_and_the_history_alone() {
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 300, 40), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "a piece floats");
+    let (doc, steps, revision) = (st.doc.clone(), st.history.past_len(), st.revision);
+    let error = s.execute(HALFTONE, json!({"layer": smart.0, "maxRadius": 200})).unwrap_err().to_string();
+    assert!(error.contains("maxRadius"), "{error}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc) && (st.history.past_len(), st.revision) == (steps, revision), "nothing changed");
+}
+
 #[test]
 fn a_radius_clamped_on_pixels_repeats_on_a_smart_object() {
     let mut s = session();
