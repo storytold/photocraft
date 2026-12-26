@@ -6,9 +6,9 @@ use serde_json::json;
 
 use crate::{EngineError, Session};
 
-fn method(s: &Session, id: u64) -> AntiAlias {
+fn text_and_method(s: &Session, id: u64) -> (&str, AntiAlias) {
     let LayerContent::Text(t) = &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content else { panic!("not a type layer") };
-    t.antialias
+    (&t.text, t.antialias)
 }
 
 #[test]
@@ -16,9 +16,18 @@ fn type_edit_keeps_the_windows_methods_and_refuses_unknown_ones() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
     let id = s.execute("type.create", json!({"text": "A", "size": 12, "x": 5, "y": 25})).unwrap()["layer"].as_u64().unwrap();
-    for (value, want) in [("smooth", AntiAlias::Smooth), ("windows", AntiAlias::Windows), ("windowsLcd", AntiAlias::WindowsLcd)] {
+    for (value, want) in [
+        (json!("none"), AntiAlias::None),
+        (json!("smooth"), AntiAlias::Smooth),
+        (json!("sharp"), AntiAlias::Sharp),
+        (json!("crisp"), AntiAlias::Crisp),
+        (json!("strong"), AntiAlias::Strong),
+        (json!("windows"), AntiAlias::Windows),
+        (json!("windowsLcd"), AntiAlias::WindowsLcd),
+        (json!(null), AntiAlias::WindowsLcd),
+    ] {
         s.execute("type.edit", json!({"layer": id, "antialias": value})).unwrap();
-        assert_eq!(method(&s, id), want, "{value}");
+        assert_eq!(text_and_method(&s, id), ("A", want), "{value}");
     }
 
     // A floating selection drops when a command runs, so a refused call must be refused before that.
@@ -31,6 +40,6 @@ fn type_edit_keeps_the_windows_methods_and_refuses_unknown_ones() {
         assert!(matches!(refused, Err(EngineError::BadParams { .. })), "{value}: {refused:?}");
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{value}: the piece still floats");
         assert_eq!(s.active().unwrap().history.entries().len(), states, "{value}: no History step");
-        assert_eq!(method(&s, id), AntiAlias::WindowsLcd, "{value}: the layer keeps its method");
+        assert_eq!(text_and_method(&s, id), ("A", AntiAlias::WindowsLcd), "{value}: the layer is unchanged");
     }
 }

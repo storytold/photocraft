@@ -133,7 +133,8 @@ fn check_antialias(p: &Value) -> std::result::Result<(), String> {
 }
 
 /// The `check_params` hook: an `autoLeading` outside 0 to 500 % or a `type.edit` `antialias` that names no method is
-/// refused before a floating selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// refused before a floating selection drops, so a refused call changes nothing and adds no History step. The
+/// commands check both again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
