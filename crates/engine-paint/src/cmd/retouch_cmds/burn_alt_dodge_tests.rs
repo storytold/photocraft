@@ -1,6 +1,7 @@
 //! A Dodge or Burn stroke that ⌥ swapped from the other tool (`altSwap`) tones as the reference does
 //! with Protect Tones off (#12676): much more strongly than the tool's own click. With Protect Tones
-//! on, and in the cases the reference wasn't measured in, it keeps the tool's own result.
+//! on, in other formats than 8-bit RGB, and for Burn where the reference wasn't measured, it keeps the
+//! tool's own result.
 
 use crate::Session;
 use serde_json::{Value, json};
@@ -68,7 +69,36 @@ fn alt_with_dodge_burns_at_the_measured_values_with_protect_tones_off() {
     }
 }
 
-/// With Protect Tones on, and where the reference wasn't measured (other exposures, Burn
+/// The tool's own Dodge is much weaker (#12679), so a swapped stroke must not fall back to it at the
+/// exposures between and above the measured ones: more Exposure always dodges further.
+#[test]
+fn a_swapped_dodge_grows_with_exposure() {
+    for range in ["shadows", "midtones", "highlights"] {
+        let got = [25, 50, 75, 100].map(|exposure| click(GREY, 8, "paint.dodge", &swapped(range, exposure, false)).0[0]);
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "{range} at 25/50/75/100 %: {got:?}");
+    }
+}
+
+/// The tool's own Dodge with Protect Tones off is the measured curve in 8-bit RGB only (#12679); the
+/// 16- and 32-bit documents, which weren't measured, keep the tool's own curve.
+#[test]
+fn an_unprotected_dodge_is_measured_in_8bit_rgb_only() {
+    use photocraft_algo::retouch::{ToneRange, dodge_curve, tone_curve};
+    for (name, range) in [("shadows", ToneRange::Shadows), ("midtones", ToneRange::Midtones), ("highlights", ToneRange::Highlights)] {
+        for exposure in [25_u32, 50, 100] {
+            let e = exposure as f32 / 100.0;
+            let own = json!({"range": name, "exposure": exposure, "protectTones": false});
+            let (got, _) = click(GREY, 8, "paint.dodge", &own);
+            let want = dodge_curve(128.0 / 255.0, e, range) * 255.0;
+            assert!((got[0] - want).abs() <= 1.0, "8-bit {name}/{exposure}: got {got:?}, expected {want}");
+            let (got, _) = click(GREY, 16, "paint.dodge", &own);
+            let want = tone_curve(128.0 / 255.0, e, range, false) * 255.0;
+            assert!((got[0] - want).abs() <= 0.5, "16-bit {name}/{exposure}: got {got:?}, expected {want}");
+        }
+    }
+}
+
+/// With Protect Tones on, and where the reference wasn't measured (Burn at other exposures, Burn
 /// Highlights, 16-bit), the swapped stroke is the other tool's own click.
 #[test]
 fn alt_swap_keeps_the_tools_own_result_elsewhere() {
@@ -76,8 +106,7 @@ fn alt_swap_keeps_the_tools_own_result_elsewhere() {
         ("paint.dodge", "midtones", 50, true, 8),
         ("paint.dodge", "shadows", 50, true, 8),
         ("paint.burn", "midtones", 50, true, 8),
-        ("paint.dodge", "midtones", 49, false, 8),
-        ("paint.dodge", "highlights", 100, false, 8),
+        ("paint.burn", "shadows", 49, false, 8),
         ("paint.burn", "highlights", 50, false, 8),
         ("paint.dodge", "midtones", 50, false, 16),
     ];
