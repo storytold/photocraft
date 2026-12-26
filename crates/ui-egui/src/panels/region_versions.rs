@@ -149,7 +149,8 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress, file_size))
 }
 
-/// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
+/// The version of the toolbar's footer: the colour chips and the Default Colors icon, the active document's Quick Mask
+/// state and the screen mode.
 /// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
 /// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
 /// greyed, which the active document and the file service decide (#16880): a document closed or a service released

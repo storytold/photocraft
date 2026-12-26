@@ -734,9 +734,12 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8) {
         return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
     }
-    // A spot channel, one ink or every ink takes grey levels, as one colour channel does (#28472).
+    // A spot channel, one ink or every ink takes grey levels (#28472): by the channel sum in RGB and Indexed documents,
+    // as one colour channel does, and through the Gray working space in the other modes.
     if ink_target(app).is_some() {
-        return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+        let sum = app.session.active().is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Indexed));
+        let grey = if sum { channel_grey } else { grey_equivalent };
+        return colors.map(|c| grey(&app.session, c).unwrap_or(c));
     }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
     // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
@@ -770,7 +773,7 @@ enum InkTarget {
     Several,
 }
 
-/// The spot channels or inks targeted; `None` for any other target and in Quick Mask, which edits the mask.
+/// The spot channels or inks targeted; `None` for any other target and in Quick Mask, which has its own colour pair.
 fn ink_target(app: &PhotocraftApp) -> Option<InkTarget> {
     let st = app.session.active().filter(|_| !app.session.tools.quick_mask_on)?;
     let photocraft_engine::channel_cmds::ChannelTarget::Alpha(i) = st.channel_view.target else { return None };
@@ -786,7 +789,7 @@ pub(crate) fn default_icon_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if ink_target(app) == Some(InkTarget::One) { photocraft_engine::ToolState::MASK_COLORS } else { photocraft_engine::ToolState::PIXEL_COLORS }
 }
 
-/// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
+/// What a one-channel, mask or spot channel target shows for a tool colour (#17567, #27758, #28472): the flat 8-bit grey level a brush
 /// writes there (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
 /// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
 /// `None` when a conversion fails.
