@@ -3325,6 +3325,10 @@ mod define_brush_empty_area_before_name_tests;
 mod warp_text_styles_tests;
 
 #[cfg(test)]
+#[path = "warp_text_none_reset_tests.rs"]
+mod warp_text_none_reset_tests;
+
+#[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
 mod color_settings_preview_tests;
 #[cfg(test)]
