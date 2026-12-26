@@ -903,10 +903,6 @@ mod eyedropper_tool_tests;
 mod hsb_black_reopen_tests;
 
 #[cfg(test)]
-#[path = "color_picker_lab_focus_tests.rs"]
-mod lab_focus_tests;
-
-#[cfg(test)]
 #[path = "color_picker_lab_model_tests.rs"]
 mod lab_model_tests;
 

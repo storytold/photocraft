@@ -65,83 +65,45 @@ fn picker_open(h: &Harness<'static, Box<PhotocraftApp>>, picker: DialogId) -> bo
 }
 
 #[test]
-fn add_to_swatches_asks_for_the_name_and_ok_adds_it_with_the_picker_still_open() {
+fn add_to_swatches_asks_for_the_name_with_the_first_free_number_and_returns_to_the_picker() {
     let mut h = harness();
+    for name in ["Swatch 1", "Swatch 3"] {
+        h.state_mut().run("swatches.add", json!({"color": "#000000", "name": name})).unwrap();
+    }
     let before = swatches(h.state_mut());
     let picker = add_to_swatches(&mut h);
     let dialog = top(h.state_mut());
     assert_eq!(dialog["key"], "colorPicker.swatchName", "{dialog}");
     assert!(h.query_all_by_label("Color Swatch Name").next().is_some(), "the dialog's title");
-    assert_eq!(dialog["fields"]["name"], "Swatch 1", "pre-filled with the first free number: {dialog}");
-    assert_eq!(swatches(h.state_mut()), before, "nothing is added before OK");
+    assert_eq!(dialog["fields"]["name"], "Swatch 2", "pre-filled with the first free number: {dialog}");
     assert!(h.get_all_by_role_and_label(egui::accesskit::Role::ColorWell, "Swatch color").next().is_some(), "the chip shows the colour");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(top(h.state_mut())["id"], json!(picker.value().to_string()), "Escape returns to the picker");
+    assert_eq!(swatches(h.state_mut()), before, "and adds nothing");
 
-    // Enter answers the top dialog's OK; the picker below has its own OK and Cancel.
-    h.key_press(egui::Key::Enter);
+    // Typing replaces the selected default name; Enter answers the top dialog's OK, not the picker's.
+    h.get_by_label("Add to Swatches").click();
     h.run_steps(4);
-    let after = swatches(h.state_mut());
-    assert_eq!(after.len(), before.len() + 1);
-    assert!(after.contains(&("Swatch 1".to_owned(), "#336699".to_owned())), "{after:?}");
-    assert!(picker_open(&h, picker), "OK returns to the picker, which stays open");
-}
-
-#[test]
-fn typing_replaces_the_selected_default_name() {
-    let mut h = harness();
-    let picker = add_to_swatches(&mut h);
     h.event(egui::Event::Text("Sea".into()));
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(swatches(h.state_mut()).contains(&("Sea".to_owned(), "#336699".to_owned())), "{:?}", swatches(h.state_mut()));
-    assert!(picker_open(&h, picker));
-}
+    h.run_steps(3);
+    let after = swatches(h.state_mut());
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(after.contains(&("Sea".to_owned(), "#336699".to_owned())), "{after:?}");
+    assert!(picker_open(&h, picker), "OK returns to the picker, which stays open");
 
-#[test]
-fn escape_adds_nothing_and_keeps_the_picker() {
-    let mut h = harness();
-    let before = swatches(h.state_mut());
-    let picker = add_to_swatches(&mut h);
-    h.key_press(egui::Key::Escape);
+    // Over the control channel: a blank name, which `swatches.add` refuses, keeps the dialog open and adds nothing.
+    h.get_by_label("Add to Swatches").click();
     h.run_steps(4);
-    assert_eq!(swatches(h.state_mut()), before);
-    assert!(picker_open(&h, picker), "Escape returns to the picker");
-    assert_eq!(top(h.state_mut())["id"], json!(picker.value().to_string()), "the name dialog is gone");
-}
-
-#[test]
-fn the_default_is_the_first_free_number() {
-    let mut h = harness();
-    for name in ["Swatch 1", "Swatch 3"] {
-        h.state_mut().run("swatches.add", json!({"color": "#000000", "name": name})).unwrap();
+    let dialog = top(h.state_mut())["id"].clone();
+    for (name, count) in [("  ", after.len()), ("Deep Sea", after.len() + 1)] {
+        assert_eq!(call(h.state_mut(), "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": name}))["ok"], true);
+        call(h.state_mut(), "ui.dialog.confirm", json!({"dialog": dialog}));
+        h.run_steps(2);
+        assert_eq!(swatches(h.state_mut()).len(), count, "{name:?}");
+        assert_eq!(top(h.state_mut())["id"] == dialog, name.trim().is_empty(), "only the blank name keeps the dialog open");
     }
-    add_to_swatches(&mut h);
-    assert_eq!(top(h.state_mut())["fields"]["name"], "Swatch 2");
-}
-
-#[test]
-fn the_control_channel_confirms_it_with_a_name() {
-    let mut h = harness();
-    let picker = add_to_swatches(&mut h);
-    let dialog = top(h.state_mut())["id"].clone();
-    assert_ne!(dialog, json!(picker.value().to_string()), "the name dialog sits above the picker");
-    assert_eq!(call(h.state_mut(), "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "Deep Sea"}))["ok"], true);
-    assert_eq!(call(h.state_mut(), "ui.dialog.confirm", json!({"dialog": dialog}))["ok"], true);
-    h.run_steps(2);
     assert!(swatches(h.state_mut()).contains(&("Deep Sea".to_owned(), "#336699".to_owned())));
-    assert!(picker_open(&h, picker));
-}
-
-/// A blank name, which `swatches.add` refuses, keeps the dialog open and adds nothing.
-#[test]
-fn a_blank_name_is_refused_and_the_dialog_stays() {
-    let mut h = harness();
-    let before = swatches(h.state_mut());
-    add_to_swatches(&mut h);
-    let dialog = top(h.state_mut())["id"].clone();
-    assert_eq!(call(h.state_mut(), "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "  "}))["ok"], true);
-    call(h.state_mut(), "ui.dialog.confirm", json!({"dialog": dialog}));
-    h.run_steps(2);
-    assert_eq!(swatches(h.state_mut()), before);
-    assert_eq!(top(h.state_mut())["id"], dialog, "the dialog stays open");
 }
