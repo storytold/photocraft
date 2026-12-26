@@ -98,3 +98,25 @@ fn a_document_window_canvas_takes_no_tool_drag_under_a_dialog() {
     assert_eq!(history(app), before, "no History step under the dialog");
     assert_eq!(app.session.active().unwrap().revision, revision, "the document untouched");
 }
+
+/// A document window's input hook runs as the window is shown, inside the main window's pass, so the edit state it reads
+/// is what the pass left before that: an edit the pass ended (or one it started) shows in the first input of the window,
+/// whatever an earlier pass noted (#28596).
+#[test]
+fn a_document_window_reads_the_edit_state_of_the_pass_that_shows_it() {
+    let mut app = app_with_a_layer();
+    let ctx = app.ctx().clone();
+    app.run("type.create", json!({"text": "ONE", "x": 20, "y": 40, "size": 24, "color": "#000000"})).unwrap();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    assert!(app.ui.text_edit.is_some());
+    let mut h = harness(app);
+    // An earlier pass left the edit unnoted: the window's pass notes it before its input.
+    crate::type_tool::record_text_edit_open(&ctx, false);
+    h.run_steps(1);
+    assert!(crate::type_tool::text_edit_open(&ctx), "the edit open in this pass");
+    // The edit ended outside the window's pass, as the logic tick or the main canvas can end it.
+    crate::type_tool::cancel(&mut h.state_mut().0);
+    assert!(h.state().0.ui.text_edit.is_none());
+    h.run_steps(1);
+    assert!(!crate::type_tool::text_edit_open(&ctx), "no edit open in this pass");
+}

@@ -763,6 +763,16 @@ pub(crate) fn map_document(p: &Value) -> Option<&Value> {
     p.get("mapDocument").filter(|d| !d.is_null() && d.as_i64().is_none_or(|i| i >= 0))
 }
 
+/// Whether Displace's `p` names the active document as its own map.
+pub(crate) fn maps_by_active_document(s: &Session, p: &Value) -> bool {
+    let map = match map_document(p).filter(|_| map_path(p).is_none()) {
+        Some(Value::String(name)) => s.documents().iter().position(|d| d.doc.name == *name || d.path.as_deref() == Some(name.as_str())),
+        Some(index) => index.as_u64().map(|k| k as usize),
+        None => None,
+    };
+    map.is_some() && map == s.active_index()
+}
+
 /// Largest displacement-map file read (the same cap as imported presets).
 const MAX_MAP_FILE_BYTES: u64 = 512 << 20;
 
