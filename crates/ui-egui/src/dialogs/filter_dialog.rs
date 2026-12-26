@@ -1007,9 +1007,17 @@ const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
 /// at their opening values. `params_of` drops `__` keys, so no command sees it.
 const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
 
+/// The settings of `fields` that Save as defaults keeps and an opening takes back: those the dialog library remembers,
+/// and Color and Midtone, whose custom rows it leaves out.
+fn shadows_settings(params: &[Param], fields: &DialogFields) -> DialogFields {
+    let mut values = ParamDialog::remembered(params, fields);
+    super::shadows_highlights_dialog::copy_signed(fields, &mut values);
+    values
+}
+
 fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
     if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
-        for (key, value) in ParamDialog::remembered(params, &saved).iter() {
+        for (key, value) in shadows_settings(params, &saved).iter() {
             fields.set(key, value.clone());
         }
     }
@@ -1035,7 +1043,7 @@ fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context
                 }
                 None
             } else {
-                Some(ParamDialog::remembered(&params, fields))
+                Some(shadows_settings(&params, fields))
             };
             set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
             match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {

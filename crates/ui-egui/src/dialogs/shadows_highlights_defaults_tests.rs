@@ -76,7 +76,9 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     let mut expected = factory.clone();
     expected["highlightAmount"] = recorded["highlightAmount"].clone();
     check(&h, id, &expected);
-    // Alt+Reset of a recorded step also returns to the factory values, not the saved ones.
+    // Alt+Reset of a recorded step also returns to the factory values, not the saved ones. The first Alt+Reset put the
+    // compact form back, whose hidden rows take no input.
+    set(&mut h, id, &json!({(more): true}));
     set(&mut h, id, &saved);
     alt_reset(&mut h);
     check(&h, id, &factory);
@@ -85,6 +87,7 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     h.run_steps(3);
     let id = open(&mut h);
     check(&h, id, &saved);
+    set(&mut h, id, &json!({(more): true}));
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Reset defaults").click_modifiers(Modifiers::SHIFT);
