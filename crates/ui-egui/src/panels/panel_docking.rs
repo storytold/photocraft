@@ -977,9 +977,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
     crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
-    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
-    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
-    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
+    // A press in the options dialog of a style, or in the Color Picker on it, is not one beside the style's panel.
+    let under_options = crate::type_panels_ui::options_dialog::current(app).is_some_and(|options| app.ui.flyout.as_deref() == Some(options.kind().panel()));
+    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_options;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
         app.ui.flyout = None;
@@ -1169,7 +1169,7 @@ pub(crate) fn toggle_panel(id: &str) -> Option<&'static str> {
 }
 
 /// The `show` (or `on`) param of a panel toggle: `None` toggles.
-fn show_param(params: &Value) -> Result<Option<bool>, String> {
+pub(crate) fn show_param(params: &Value) -> Result<Option<bool>, String> {
     match params.get("show").or_else(|| params.get("on")) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_bool().map(Some).ok_or_else(|| "show must be a boolean".into()),
