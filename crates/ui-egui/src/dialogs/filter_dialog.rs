@@ -640,14 +640,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
-            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
-                p = warp_text_styles::style_row(p);
-            }
-            // OK over an emptied Warp Text number shows the invalid-entry alert and leaves the dialog open (#32429).
-            if command == "type.warpText" && matches!(p.key.as_str(), "bend" | "horizontalDistortion" | "verticalDistortion") {
-                p = p.alert_when_empty();
-            }
+            p = warp_text_row(command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -1811,6 +1804,19 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     overlay(&params, recorded, &mut opening);
     let build = builder(app, command, title_of(label), params, reset, previews(command), true);
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
+}
+
+/// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656), and OK over an
+/// emptied number shows the invalid-entry alert and leaves the dialog open (#32429).
+fn warp_text_row(command: &str, p: Param) -> Param {
+    if command != warp_text_styles::COMMAND {
+        return p;
+    }
+    match p.key.as_str() {
+        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
+        _ => p,
+    }
 }
 
 /// Crystallize's cell size is a whole number (#27711).
