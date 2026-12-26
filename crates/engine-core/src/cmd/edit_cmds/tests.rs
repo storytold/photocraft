@@ -1906,16 +1906,16 @@ fn content_centred_just_left_of_a_board_is_not_placed_in_it() {
     assert_eq!(crate::layer_place::centre(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), (-1, -1));
 }
 
-/// In a document without artboards nothing changes (#10538 review): Paste in the same document
-/// keeps the canvas position, and the clip has no source board.
+/// A document without artboards has no board to keep a place on (#10538 review): the clip has no
+/// source board, and Paste goes to the middle of the canvas (#29661).
 #[test]
-fn paste_in_a_document_without_artboards_keeps_the_canvas_position() {
+fn paste_in_a_document_without_artboards_goes_to_the_canvas_centre() {
     let mut s = session();
     s.execute("edit.copy", json!({})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().board, None);
     let r = s.execute("edit.paste", json!({})).unwrap();
-    assert_eq!(r["offset"], json!([0, 0]));
-    assert_eq!(active_bounds(&s), Rect::new(10, 10, 50, 30));
+    assert_eq!(r["offset"], json!([20, 30]));
+    assert_eq!(active_bounds(&s), Rect::new(30, 40, 70, 60));
 }
 
 /// Pasting onto a smaller board keeps the same offset from the board's origin; what falls past
