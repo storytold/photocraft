@@ -152,6 +152,79 @@ fn a_group_across_the_canvas_edge_moves_like_its_shape() {
     assert_eq!(shape.path.control_bounds().unwrap(), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
 }
 
+/// Adds a canvas-sized layer of red pixels to the active layer's place.
+fn photo(s: &mut Session) {
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, SOURCE.0, SOURCE.1), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The mask of the group's first layer after the group `build` makes in a [`SOURCE`] document is
+/// pasted in place into one of size `target`.
+fn grouped_mask_after_paste(build: impl FnOnce(&mut Session), target: (u32, u32)) -> Rect {
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    build(&mut s);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().is_group());
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, target, 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let group = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    group.children().unwrap()[0].mask.as_ref().unwrap().surface.content_bounds()
+}
+
+/// A canvas-sized photo masked to a square is measured by the square, not by the photo: the one at
+/// the right edge lands on the canvas, the one at the left edge keeps its fraction of it.
+#[test]
+fn a_group_is_measured_by_what_its_masks_show() {
+    for (at, want) in [((300, 100), Rect::from_xywh(125, 25, 100, 100)), ((0, 100), Rect::from_xywh(-25, 25, 100, 100))] {
+        let moved = grouped_mask_after_paste(
+            |s| {
+                photo(s);
+                s.edit("mask", |doc, a| {
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface.fill_rect(Rect::from_xywh(at.0, at.1, 100, 100), &[1.0]);
+                    doc.layer_mut(a.unwrap()).unwrap().mask = Some(mask);
+                    Ok(())
+                })
+                .unwrap();
+            },
+            (200, 150),
+        );
+        assert_eq!(moved, want, "the square at {at:?}");
+    }
+}
+
+/// An image clipped to a shape shows only within the shape.
+#[test]
+fn a_clipped_image_is_measured_by_its_base() {
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    square(&mut s, (300, 100));
+    let base = s.active().unwrap().active_layer.unwrap().0;
+    photo(&mut s);
+    s.edit("clip", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layer": base, "mode": "add"})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (200, 150), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let group = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let [shape, image] = group.children().unwrap() else { panic!("two layers in the group") };
+    assert!(image.clipped);
+    assert_eq!(shape.surface().unwrap().content_bounds(), Rect::from_xywh(125, 25, 100, 100), "the square, not the photo, was measured");
+}
+
 /// A fill has no pixels of its own, and what it shows ends at the canvas, so its mask tells where it went.
 #[test]
 fn a_masked_fill_across_the_canvas_edge_moves_like_its_mask() {

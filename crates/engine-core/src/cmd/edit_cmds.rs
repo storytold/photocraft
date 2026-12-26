@@ -946,30 +946,89 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
 
 /// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
 /// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
-/// a group from the visible layers it holds, a frame from its own edges, any other layer from its
-/// surface, and one without pixels (a fill, an adjustment) from what its mask shows. Empty when
-/// nothing is found, and then the clipboard pixels are measured. A shape that shows everywhere has
-/// no extent of its own: alone it leaves the measure to the clipboard pixels, in a group it counts
-/// with its cache.
+/// a group from what its visible layers show (see below), a frame from its own edges, any other
+/// layer from its surface, and one without pixels (a fill, an adjustment) from what its mask shows.
+/// Empty when nothing is found, and then the clipboard pixels are measured. A shape that shows
+/// everywhere has no extent of its own: alone it leaves the measure to the clipboard pixels, in a
+/// group it counts with its cache.
+///
+/// A group is measured by what it shows, as its own surface (the composite) would be, but with the
+/// parts beyond the canvas: each visible layer in it is limited to where its enabled layer mask
+/// and vector mask show anything ([`mask_limit`]), a clipped layer to its clipping base, and the
+/// union to the group's own masks. A fill layer in a group shows the canvas, so it counts by its
+/// mask within the canvas; an adjustment layer shows nothing of its own.
 fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
     fn bounds(layer: &Layer, copied: &Document, in_group: bool) -> Rect {
         if let Some(frame) = &layer.frame {
             return frame.bounds();
         }
+        let canvas = copied.bounds();
         let content = match &layer.content {
             LayerContent::Shape(shape) => crate::damage::shape_pixel_bounds(shape, copied, copied.depth)
                 .or_else(|| in_group.then(|| layer.surface().map(Surface::covered_bounds)).flatten())
                 .unwrap_or(Rect::EMPTY),
             LayerContent::Group(group) => {
-                group.children.iter().filter(|child| child.visible).fold(Rect::EMPTY, |all, child| all.union(&bounds(child, copied, true)))
+                // Bottom to top: a clipped layer shows only within the base below it, the nearest
+                // layer that is not clipped. Over a hidden base it shows nothing.
+                let mut base: Option<Rect> = None;
+                let mut all = Rect::EMPTY;
+                for child in &group.children {
+                    let own = if child.visible { bounds(child, copied, true) } else { Rect::EMPTY };
+                    let shown = match base.filter(|_| child.clipped) {
+                        Some(base) => own.intersect(&base),
+                        None => own,
+                    };
+                    if !child.clipped {
+                        // An adjustment layer shows nothing itself, but what clips to it shows
+                        // wherever its mask lets the adjustment through.
+                        base = Some(match (&child.content, child.visible) {
+                            (_, false) => Rect::EMPTY,
+                            (LayerContent::Adjustment(_), true) => limited(canvas, mask_limit(child)),
+                            _ => own,
+                        });
+                    }
+                    all = all.union(&shown);
+                }
+                all
             }
+            // A fill shows the canvas; alone, only its mask tells where it went.
+            LayerContent::Fill(_) if in_group => canvas,
             _ => layer.surface().map_or(Rect::EMPTY, Surface::covered_bounds),
         };
+        if in_group || layer.is_group() {
+            return limited(content, mask_limit(layer));
+        }
         // A mask that hides what it was not painted on has an extent; one that shows it has none.
         let mask = layer.mask.as_ref().filter(|mask| content.is_empty() && mask.enabled && mask.surface.default_pixel().iter().all(|&v| v == 0.0));
         mask.map_or(content, |mask| mask.surface.content_bounds())
     }
     bounds(layer, copied, false)
+}
+
+/// `bounds` cut to `limit`, when there is one.
+fn limited(bounds: Rect, limit: Option<Rect>) -> Rect {
+    limit.map_or(bounds, |limit| bounds.intersect(&limit))
+}
+
+/// Where a layer's enabled masks can show anything, with their feather: the area of a pixel mask
+/// that hides what it was not painted on (at full density; below that it hides nothing completely)
+/// and of a vector mask that hides everything far from its path. None when neither limits the
+/// layer.
+fn mask_limit(layer: &Layer) -> Option<Rect> {
+    let pixel = layer
+        .mask
+        .as_ref()
+        .filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|&v| v == 0.0))
+        .map(|mask| photocraft_vector::feather::grow(mask.surface.content_bounds(), photocraft_compose::masks::feather_sigma(mask.feather)));
+    let vector = layer.vector_mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0).filter(|mask| {
+        let far = Rect::from_xywh(-1_000_000, -1_000_000, 1, 1);
+        photocraft_vector::CompiledVectorMask::new(mask).render_sequential(far).first().is_some_and(|&v| v <= 0.0)
+    });
+    let vector = vector.map(|mask| photocraft_vector::feather::path_area(&mask.path, photocraft_compose::masks::feather_sigma(mask.feather)));
+    match (pixel, vector) {
+        (Some(a), Some(b)) => Some(a.intersect(&b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// [`in_place_offset`] of the span `b0..b1` along one axis; the new edge's fraction is cut off
