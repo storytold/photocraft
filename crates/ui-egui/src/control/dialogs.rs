@@ -626,14 +626,14 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
     // question open with the refusal as the reply, as a command that fails does.
-    // Yes on the delete question does the same once its workspace is the current one or deleted.
+    // Yes on the delete question does the same once nothing it asks about can be deleted.
     if !answers_cancel(app, id)
         && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id).or_else(|| crate::workspace_ui::delete_question_refusal(app, id))
     {
         return err(refusal);
     }
-    // OK on Delete Workspace… over a built-in workspace or all saved ones asks first. With another question open it could not, so the
-    // dialog stays.
+    // OK on Delete Workspace… over a built-in workspace or all saved ones asks first. With another question open it
+    // could not, so the dialog stays.
     let delete_workspace = key_of(app, id).is_some_and(|key| key == "workspace.delete");
     let question_open = crate::dialogs::alerts::prompt_open(app);
     let asks = |fields: &Value| fields["all"] == true || app.workspaces.listed_builtin().any(|w| fields["name"] == w.name.as_str());
