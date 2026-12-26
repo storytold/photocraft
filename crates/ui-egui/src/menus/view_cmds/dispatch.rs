@@ -855,6 +855,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
                 // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
                 app.ui.document_show.hide_selections_over_extras();
             }
+            if !on {
+                app.ui.analysis.samplers_over_extras.clear();
+            }
             Ok(json!(on))
         }
         "view.flipHorizontal" => {

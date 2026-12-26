@@ -166,7 +166,8 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
-/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361),
+/// an artboard's that goes with its contents Delete Artboard (#30866).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
 /// A layer that was alone in its group leaves that group active (#32055).
@@ -192,11 +193,18 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::layer_multi_cmds::delete_selected(s);
     }
     let id = layer_param(s, p)?;
-    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let layer = s.active().and_then(|st| st.doc.layer(id));
+    let is_group = layer.is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let is_artboard = layer.is_some_and(|l| l.artboard().is_some());
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+    let name = match (is_group, is_artboard && !group_only) {
+        (_, true) => "Delete Artboard",
+        (true, false) => "Delete Group",
+        (false, false) => "Delete Layer",
+    };
+    s.edit(name, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
         let bound = crate::variables_cmds::bound_layers(doc);

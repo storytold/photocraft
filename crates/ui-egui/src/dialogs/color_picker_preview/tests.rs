@@ -358,8 +358,9 @@ fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
     exact_stop_rgb(doc, id, i).map(|v| (v * 255.0).round() as u8)
 }
 
+/// A Classic gradient, whose stops are the colours given (Smooth, the default, bakes its curve into more of them, #27124).
 fn new_gradient_fill(app: &mut PhotocraftApp) -> LayerId {
-    LayerId(app.run("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff"})).unwrap()["layer"].as_u64().unwrap())
+    LayerId(app.run("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff", "method": "classic"})).unwrap()["layer"].as_u64().unwrap())
 }
 
 #[test]
