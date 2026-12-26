@@ -253,19 +253,19 @@ fn the_tab_menus_close_of_one_view_keeps_the_perspective_crop_guard() {
     assert_eq!(h.state().session.documents().len(), 6);
 }
 
-/// Consolidate All to Here is enabled for one document shown in two places (review of #17781): two tabs, or a tab and
-/// the floating window of its other view.
+/// Consolidate All to Here is enabled for one document shown in two places (review of #17781): a tab and the floating
+/// window of its other view. Two tabs of one bar have nothing to gather (#27789).
 #[test]
 fn consolidate_all_is_enabled_for_two_views_of_one_document() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     let id = app.session.documents()[0].doc.id;
-    let consolidate = |app: &PhotocraftApp| super::super::tabs::tab_context_items(id, 0, 1, super::super::tabs::view_count(app), false)[0].3;
+    let consolidate = |app: &PhotocraftApp| super::super::tabs::tab_context_items(id, 0, 1, super::super::tabs::can_consolidate(app), false)[0].3;
     assert!(!consolidate(&app), "one view: nothing to consolidate");
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert!(consolidate(&app), "two tabs of one document");
+    assert!(!consolidate(&app), "two tabs of one document share one bar");
     let second = views_of(&app, id).into_iter().find(|key| key.view != 0).unwrap();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": id.0, "view": second.view})).unwrap();
     assert_eq!(app.ui.document_windows.floating.len(), 1);

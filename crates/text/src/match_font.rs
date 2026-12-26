@@ -576,7 +576,7 @@ pub(crate) fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Int
             break;
         }
         let faces = engine.fonts.faces(&family);
-        let Some(info) = engine.fonts.fcx.collection.family_by_name(&family) else {
+        let Some(info) = engine.fonts.family_info(&family) else {
             continue;
         };
         let fonts: Vec<_> = info.fonts().to_vec();
@@ -729,12 +729,12 @@ fn rank(engine: &mut TextEngine, glyphs: &[Glyph], cache: &mut MatchCache, limit
 #[cfg(test)]
 mod tests {
     use super::{Coverage, MatchCache, MatchScript, candidates, glyphs_of, rank};
-    use crate::TextEngine;
+    use crate::match_font_recognition_tests::small_engine;
     use photocraft_raster::Interrupt;
 
     #[test]
     fn uncached_faces_still_compete_when_the_template_budget_runs_out() {
-        let mut engine = TextEngine::new();
+        let mut engine = small_engine();
         let script = MatchScript::Roman;
         let faces = candidates(&mut engine, script, &Interrupt::NONE);
         let mut cache = MatchCache::new(script, faces);

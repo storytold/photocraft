@@ -90,7 +90,8 @@ fn a_grip_drag_floats_the_bar_and_only_the_band_under_the_menu_bar_docks_it() {
     assert!(floating.floating && !floating.bottom, "a release in the bottom band floats the bar");
     assert!(body(&h).top() < docked_body.top(), "the band under the menu bar closes: the document area moves up");
     let floated = grip(&h).expect("the floating bar keeps its grip");
-    assert!(floated.center().y > docked_grip.center().y + docked.height(), "the bar floats where it was released");
+    // #32017: the bar landed its own height above the pointer.
+    assert!(floated.y_range().contains(to.y), "the grip is at the height it was released: {floated:?}, {to:?}");
 
     // A release in the band under the menu bar docks it again.
     drag_grip(&mut h, Pos2::new(docked.center().x, docked.top() + docked.height() / 4.0));

@@ -290,7 +290,7 @@ fn craft_fonts_render_cjk_without_system_fonts() {
     for (code, expected) in [("ja", ui_font), ("zh-hans", chinese)] {
         crate::i18n::with_language(crate::i18n::Lang::EN, || {
             let ctx = egui::Context::default();
-            crate::i18n::sync_context(&ctx, code);
+            crate::theme::sync_language(&ctx, code);
             assert!(render(&ctx, "日本語の文字"), "tofu in 日本語の文字");
             assert!(render(&ctx, "レイヤー 1"), "tofu in kana");
             assert_eq!(first_han_face(&ctx), Some(expected), "{code}");
@@ -310,7 +310,7 @@ fn craft_faces_draw_the_first_frame_in_both_families() {
         crate::i18n::with_language(crate::i18n::Lang::EN, || {
             let ctx = egui::Context::default();
             ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
-            crate::i18n::sync_context(&ctx, code);
+            crate::theme::sync_language(&ctx, code);
             ctx.run_ui(Default::default(), |ui| {
                 ui.label(text);
                 ui.label(egui::RichText::new(text).monospace());
@@ -335,10 +335,10 @@ fn language_change_reloads_eager_faces_through_the_app_context() {
     };
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let ctx = egui::Context::default();
-        crate::i18n::sync_context(&ctx, "ja");
+        crate::theme::sync_language(&ctx, "ja");
         render(&ctx, "日");
         assert_eq!(first_han_face(&ctx), Some(ui_font));
-        crate::i18n::sync_context(&ctx, "zh-hans");
+        crate::theme::sync_language(&ctx, "zh-hans");
         render(&ctx, "日");
         assert_eq!(first_han_face(&ctx), Some(chinese), "the language reload puts the Chinese face first");
     });
