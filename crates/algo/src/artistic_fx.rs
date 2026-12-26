@@ -1019,7 +1019,8 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
     match e.filter {
         F::DiffuseGlow => {
             let (amount, clear) = (g("glowAmount"), g("clearAmount"));
-            let mut tone: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+            // The mean is taken in f64: three finite channels near f32::MAX must not sum to infinity.
+            let mut tone: Vec<f32> = win.c.iter().map(|p| ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32).collect();
             // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on. A tone that is no
             // number or infinite is left out of both blurs like a transparent pixel; the others stay between black and 1000.
             let finite = (!tone.iter().all(|v| v.is_finite())).then(|| {

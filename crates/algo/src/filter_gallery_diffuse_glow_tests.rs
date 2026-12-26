@@ -191,6 +191,15 @@ fn an_infinite_pixel_or_alpha_does_not_change_the_glow_around_it() {
 }
 
 #[test]
+fn a_huge_but_finite_pixel_still_glows() {
+    // Three channels of 2e38 sum to infinity in 32 bits, but the pixel is a number and a light one.
+    let dark = float_layer(false, SPOT, &[0.0; 3], &[0.0; 3]);
+    let huge = float_layer(false, SPOT, &[2e38; 3], &[0.0; 3]);
+    assert!(huge.iter().zip(&dark).any(|(a, b)| a > b), "the pixel glows into its black neighbours");
+    assert_eq!(huge, float_layer(false, SPOT, &[1e3; 3], &[0.0; 3]), "as a tone of 1000");
+}
+
+#[test]
 fn a_layer_that_is_faint_all_over_glows_as_an_opaque_one() {
     let colours = |alpha: f32| {
         let out = float_layer(true, Rect::new(0, 0, 6, 32), &[1.0, 1.0, 1.0, alpha], &[0.0, 0.0, 0.0, alpha]);
