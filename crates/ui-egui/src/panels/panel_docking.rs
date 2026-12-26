@@ -84,14 +84,14 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 }
 
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it, unless
-/// the built-in workspace in use shows it ([`workspace_shows_brush_settings`]).
+/// the workspace in use shows it by itself ([`workspace_shows_brush_settings`]).
 const TRANSIENT_PANEL: &str = "brushSettings";
 
-/// Whether the current workspace is a built-in one that shows Brush Settings, as Painting and Motion do (#28311): there
-/// it is a panel like any other and no window left open.
+/// Whether the current workspace, built-in or saved, shows Brush Settings by itself, as Painting, Motion and a copy
+/// saved from them do (#28311): there it is a panel like any other and no window left open.
 fn workspace_shows_brush_settings(app: &PhotocraftApp) -> bool {
     let set = &app.workspaces.set;
-    set.builtin.iter().any(|workspace| workspace.id == set.current && workspace.layout.layout().contains(&TRANSIENT_PANEL.to_owned()))
+    set.find(&set.current).is_some_and(|workspace| workspace.layout.layout().contains(&TRANSIENT_PANEL.to_owned()))
 }
 
 /// Focuses a rendered panel control. A flyout chooses its initial stop when its popup finishes opening,
@@ -1495,7 +1495,7 @@ pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
-/// closed (its place kept for when it opens), unless the built-in workspace in use shows it. A workspace switch
+/// closed (its place kept for when it opens), unless the workspace in use shows it by itself. A workspace switch
 /// loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
     let mut workspace = loaded(app, saved);

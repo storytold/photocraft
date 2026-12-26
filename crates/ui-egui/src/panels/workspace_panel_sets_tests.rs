@@ -118,11 +118,17 @@ fn navigator_opens_in_its_own_group_after_brushes() {
 }
 
 /// Brush Settings is a panel of Painting and Motion, not a window left open: F5 twice and a restart keep it, also with
-/// its column expanded. In Essentials F5 twice leaves nothing behind, and a restart closes a Brush Settings left open.
+/// its column expanded, and so does a workspace saved from one. In Essentials F5 twice leaves nothing behind, and a
+/// restart closes a Brush Settings left open.
 #[test]
 fn brush_settings_stays_where_the_workspace_shows_it() {
-    for (name, stays) in [("painting", true), ("motion", true), ("essentials", false)] {
+    for (name, copy, stays) in
+        [("painting", false, true), ("motion", false, true), ("painting", true, true), ("essentials", false, false), ("essentials", true, false)]
+    {
         let mut app = in_workspace(name);
+        if copy {
+            crate::workspace_ui::save(&mut app, "Mine").unwrap();
+        }
         app.session.prefs.edit(|prefs| prefs.workspace.remember_workspace_changes = true);
         let start = app.ui.docking.layout().clone();
         show_panel(&mut app, "brushSettings", None).unwrap();

@@ -76,7 +76,7 @@ pub fn restore(app: &mut PhotocraftApp) {
     }
     let saved = app.session.prefs().panel_layout.clone();
     // Brush Settings is a transient window: a remembered workspace does not open it on a fresh launch, especially
-    // with no document, unless the built-in workspace in use shows it. A workspace switch keeps it as the workspace
+    // with no document, unless the workspace in use shows it by itself. A workspace switch keeps it as the workspace
     // saved it.
     crate::panel_docking::load_at_launch(app, &saved);
     apply_panels(app, &saved);

@@ -136,7 +136,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: color_run,
         ..panel("color", || tl!("Color").to_string(), "palette", LEAST, super::color::panel)
     },
+    // As high as Color where it leads its group without that panel (#28311).
     PanelEntry {
+        heights: Some(COLOR_HEIGHTS),
         rows: super::swatches_ui::panel_rows,
         states: super::swatches_ui::source_states,
         run: super::swatches_ui::run_fired,
