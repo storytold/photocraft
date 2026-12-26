@@ -1,7 +1,9 @@
 //! The Info panel's line for the Hand tool, and the zoom lines while Ctrl or Alt is held (#28541).
 
 use craft::imaging::ui::adjust::TonePicker;
+use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::jobs::JobId;
 
 use super::info_zoom_tool_hint_tests::{AppHarness, ZOOM_IN, harness, modifiers, move_pointer, shown};
@@ -132,9 +134,11 @@ fn a_floating_panel_keeps_the_hand_hint_when_the_pointer_leaves_right_after_the_
     h.state_mut().run("window.panel.float", float).unwrap();
     h.run_steps(8);
     let on = to_screen(h.state(), [200.0, 150.0]);
-    let off = to_screen(h.state(), [200.0, -40.0]);
     move_pointer(&mut h, on);
     assert!(shown(&h, HAND));
+    // The drag scrolls the image with the pointer, so an image point stays under it: the pointer leaves the canvas for
+    // the floating panel, a layer above it, where the canvas has no place for the Info panel.
+    let off = h.get_by_role_and_label(Role::Label, HAND).rect().center();
 
     h.event(Event::PointerButton { pos: on, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.step();
