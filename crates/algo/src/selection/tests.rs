@@ -112,6 +112,41 @@ fn wand_contiguous_vs_global() {
     assert!(magic_wand(&px, a, (50, 3), 10.0, true, false).iter().all(|v| *v == 0.0));
 }
 
+/// The span fill follows a region through noise, round corners and past dead ends exactly as far as stepping from
+/// neighbour to neighbour does.
+#[test]
+fn wand_contiguous_fill_reaches_exactly_the_connected_pixels() {
+    let (w, h) = (61usize, 151usize);
+    let mut state = 7u32;
+    let pixels: Vec<[u8; 4]> = (0..w * h)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            if (state >> 24) < 96 { [255; 4] } else { [0, 0, 0, 255] }
+        })
+        .collect();
+    let area = Rect::new(-3, 5, -3 + w as i32, 5 + h as i32);
+    let start = (0..w * h).filter(|i| pixels[*i][0] == 0).min_by_key(|i| (i % w).abs_diff(w / 2) + (i / w).abs_diff(h / 2)).unwrap();
+    let mut connected = vec![false; w * h];
+    let mut stack = vec![start];
+    while let Some(i) = stack.pop() {
+        if connected[i] || pixels[i][0] != 0 {
+            continue;
+        }
+        connected[i] = true;
+        let (x, y) = (i % w, i / w);
+        stack.extend([(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten());
+    }
+    let dark = pixels.iter().filter(|p| p[0] == 0).count();
+    let reached = connected.iter().filter(|c| **c).count();
+    assert!(reached > dark / 2 && reached < dark, "a large region and pockets cut off from it: {reached} of {dark}");
+    let at = |i: usize| (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
+    let region = wand_region(&pixels, area, at(start), 32.0, true, false).unwrap();
+    for (i, want) in connected.iter().enumerate() {
+        let (x, y) = at(i);
+        assert_eq!(region.at(x, y) > 0.0, *want, "pixel {x},{y}");
+    }
+}
+
 #[test]
 fn wand_tolerance() {
     let px = img(10, 1, |x, _| [x as f32 * 10.0 / 255.0, 0.0, 0.0, 1.0]);

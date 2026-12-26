@@ -829,6 +829,112 @@ fn region_by_rule(
     )
 }
 
+/// A pixel's mark in a wand fill: it matches, but [`fill_connected`] has not reached it.
+const MATCHES: u8 = 1;
+/// A pixel's mark in a wand fill: it is in the region.
+const IN_REGION: u8 = 255;
+/// How many rows [`fill_connected`] compares together.
+const FILL_BAND_ROWS: usize = 64;
+/// [`fill_connected`] compares a band together once one in this many pixels of it, or of a band beside it, is taken.
+const FILL_BAND_SHARE: usize = 8;
+
+/// Marks the pixels 4-connected to `seed` for which `matches` holds as [`IN_REGION`] in `marks` (`w` × `h`, all zero),
+/// and returns their bounds: left, top, right and bottom, inclusive (left is `usize::MAX` when the seed doesn't match).
+///
+/// The fill compares pixels as it goes, which takes up to three comparisons a pixel on one thread, until it has taken a
+/// good share of a band of rows. Then the rest of that band, and the bands beside it as the fill reaches them, are
+/// compared once, in parallel. So a large region is fast, and a small or thin one doesn't wait for pixels far from it.
+fn fill_connected(marks: &mut [u8], w: usize, h: usize, seed: (usize, usize), matches: impl Fn(usize) -> bool + Sync) -> (usize, usize, usize, usize) {
+    let bands = h.div_ceil(FILL_BAND_ROWS);
+    let (mut filled, mut compared) = (vec![0usize; bands], vec![false; bands]);
+    // Whether the band of row `y` is compared, after comparing it if it is time to.
+    let band_ready = |marks: &mut [u8], filled: &[usize], compared: &mut [bool], y: usize| {
+        let band = y / FILL_BAND_ROWS;
+        let beside = band.saturating_sub(1)..(band + 2).min(bands);
+        if compared[band] || filled[beside].iter().all(|n| *n <= w * FILL_BAND_ROWS / FILL_BAND_SHARE) {
+            return compared[band];
+        }
+        let top = band * FILL_BAND_ROWS;
+        let rows = &mut marks[top * w..(top + FILL_BAND_ROWS).min(h) * w];
+        let compare_row = |(yy, row): (usize, &mut [u8])| {
+            for (x, m) in row.iter_mut().enumerate() {
+                if *m == 0 && matches((top + yy) * w + x) {
+                    *m = MATCHES;
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            rows.par_chunks_mut(w).enumerate().for_each(compare_row);
+        }
+        #[cfg(target_arch = "wasm32")]
+        rows.chunks_mut(w).enumerate().for_each(compare_row);
+        compared[band] = true;
+        true
+    };
+    // Whether the fill can take a pixel, by its mark and index, in a band that is compared and in one that is not.
+    let known = |m: u8, _: usize| m == MATCHES;
+    let unknown = |m: u8, i: usize| m == 0 && matches(i);
+    let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    // Span fill: fill a run, then scan the rows above and below it for new seeds.
+    let mut stack = vec![seed];
+    while let Some((x, y)) = stack.pop() {
+        let row = y * w;
+        let run = if band_ready(marks, &filled, &mut compared, y) {
+            run_at(&marks[row..row + w], row, x, known)
+        } else {
+            run_at(&marks[row..row + w], row, x, unknown)
+        };
+        let Some((l, r)) = run else { continue };
+        marks[row + l..=row + r].fill(IN_REGION);
+        filled[y / FILL_BAND_ROWS] += r + 1 - l;
+        (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
+        for ny in [y.wrapping_sub(1), y + 1] {
+            if ny >= h {
+                continue;
+            }
+            let start = ny * w + l;
+            let end = ny * w + r;
+            if band_ready(marks, &filled, &mut compared, ny) {
+                push_runs(&marks[start..=end], start, (l, ny), &mut stack, known);
+            } else {
+                push_runs(&marks[start..=end], start, (l, ny), &mut stack, unknown);
+            }
+        }
+    }
+    (bx0, by0, bx1, by1)
+}
+
+/// The first and last column of the run of pixels around column `x` that `open` takes, by mark and picture index. `row`
+/// is the marks of one row, which starts at index `start`.
+fn run_at(row: &[u8], start: usize, x: usize, open: impl Fn(u8, usize) -> bool) -> Option<(usize, usize)> {
+    if !open(row[x], start + x) {
+        return None;
+    }
+    let (mut l, mut r) = (x, x);
+    while l > 0 && open(row[l - 1], start + l - 1) {
+        l -= 1;
+    }
+    while r + 1 < row.len() && open(row[r + 1], start + r + 1) {
+        r += 1;
+    }
+    Some((l, r))
+}
+
+/// Pushes the first pixel of each run that `open` takes in `marks`, part of a row that starts at index `start` and at
+/// pixel `(x, y)`.
+fn push_runs(marks: &[u8], start: usize, (x, y): (usize, usize), stack: &mut Vec<(usize, usize)>, open: impl Fn(u8, usize) -> bool) {
+    let mut in_run = false;
+    for (i, m) in marks.iter().enumerate() {
+        let ok = open(*m, start + i);
+        if ok && !in_run {
+            stack.push((x + i, y));
+        }
+        in_run = ok;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn region_levels_by_rule(
     len: usize,
@@ -900,43 +1006,13 @@ fn region_levels_by_rule(
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
-        // Span fill: fill a run, then scan the rows above and below it for new seeds.
-        let mut stack = vec![((seed.0 - area.x0) as usize, (seed.1 - area.y0) as usize)];
-        while let Some((x, y)) = stack.pop() {
-            let row = y * w;
-            if marks[row + x] != 0 {
-                continue;
-            }
-            let (mut l, mut r) = (x, x);
-            while l > 0 && marks[row + l - 1] == 0 && similar(row + l - 1) && inside(row + l - 1) {
-                l -= 1;
-            }
-            while r + 1 < w && marks[row + r + 1] == 0 && similar(row + r + 1) && inside(row + r + 1) {
-                r += 1;
-            }
-            marks[row + l..=row + r].fill(255);
-            (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
-            for ny in [y.wrapping_sub(1), y + 1] {
-                if ny >= h {
-                    continue;
-                }
-                let nrow = ny * w;
-                let mut in_run = false;
-                for nx in l..=r {
-                    let ok = marks[nrow + nx] == 0 && similar(nrow + nx) && inside(nrow + nx);
-                    if ok && !in_run {
-                        stack.push((nx, ny));
-                    }
-                    in_run = ok;
-                }
-            }
-        }
+        (bx0, by0, bx1, by1) = fill_connected(&mut marks, w, h, ((seed.0 - area.x0) as usize, (seed.1 - area.y0) as usize), |i| similar(i) && inside(i));
     } else {
         let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
             let mut span: Option<(usize, usize)> = None;
             for (x, m) in row.iter_mut().enumerate() {
                 if similar(y * w + x) {
-                    *m = 255;
+                    *m = IN_REGION;
                     span = Some(span.map_or((x, x), |(a, _)| (a, x)));
                 }
             }
@@ -963,7 +1039,7 @@ fn region_levels_by_rule(
     let (x0, y0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
     let (x1, y1) = ((bx1 + 1 + pad).min(w), (by1 + 1 + pad).min(h));
     let bw = x1 - x0;
-    let at = |x: usize, y: usize| marks[y * w + x];
+    let at = |x: usize, y: usize| if marks[y * w + x] == IN_REGION { 255 } else { 0 };
     let mut mask = vec![0u8; bw * (y1 - y0)];
     let fill_row = |yy: usize, out: &mut [u8]| {
         let y = y0 + yy;
@@ -1112,43 +1188,13 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
-        // Span fill: fill a run, then scan the rows above and below it for new seeds.
-        let mut stack = vec![((seed.0 - px.area.x0) as usize, (seed.1 - px.area.y0) as usize)];
-        while let Some((x, y)) = stack.pop() {
-            let row = y * w;
-            if marks[row + x] != 0 {
-                continue;
-            }
-            let (mut l, mut r) = (x, x);
-            while l > 0 && marks[row + l - 1] == 0 && similar(row + l - 1) && inside(row + l - 1) {
-                l -= 1;
-            }
-            while r + 1 < w && marks[row + r + 1] == 0 && similar(row + r + 1) && inside(row + r + 1) {
-                r += 1;
-            }
-            marks[row + l..=row + r].fill(255);
-            (bx0, bx1, by0, by1) = (bx0.min(l), bx1.max(r), by0.min(y), by1.max(y));
-            for ny in [y.wrapping_sub(1), y + 1] {
-                if ny >= h {
-                    continue;
-                }
-                let nrow = ny * w;
-                let mut in_run = false;
-                for nx in l..=r {
-                    let ok = marks[nrow + nx] == 0 && similar(nrow + nx) && inside(nrow + nx);
-                    if ok && !in_run {
-                        stack.push((nx, ny));
-                    }
-                    in_run = ok;
-                }
-            }
-        }
+        (bx0, by0, bx1, by1) = fill_connected(&mut marks, w, h, ((seed.0 - px.area.x0) as usize, (seed.1 - px.area.y0) as usize), |i| similar(i) && inside(i));
     } else {
         let scan = |y: usize, row: &mut [u8]| -> Option<(usize, usize)> {
             let mut span: Option<(usize, usize)> = None;
             for (x, m) in row.iter_mut().enumerate() {
                 if similar(y * w + x) {
-                    *m = 255;
+                    *m = IN_REGION;
                     span = Some(span.map_or((x, x), |(a, _)| (a, x)));
                 }
             }
@@ -1175,7 +1221,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     let (x0, y0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
     let (x1, y1) = ((bx1 + 1 + pad).min(w), (by1 + 1 + pad).min(h));
     let bw = x1 - x0;
-    let at = |x: usize, y: usize| marks[y * w + x];
+    let at = |x: usize, y: usize| if marks[y * w + x] == IN_REGION { 255 } else { 0 };
     let mut mask = vec![0u8; bw * (y1 - y0)];
     let fill_row = |yy: usize, out: &mut [u8]| {
         let y = y0 + yy;
