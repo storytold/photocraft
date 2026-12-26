@@ -1651,19 +1651,13 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         load.push("mask".into());
     }
     load.push("selection".into());
-    let operation = |with_replace: bool| {
-        let mut list = vec![("new", tl!("New"))];
-        if with_replace {
-            list.push(("replace", tl!("Replace")));
-        }
-        list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
-        opts(&list)
-    };
+    let operation =
+        || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
             Param::new("name", tl!("Name"), ParamKind::text("")),
-            choice("operation", tl!("Operation"), operation(true), "new"),
+            choice("operation", tl!("Operation"), operation(), "new"),
         ],
         "select.loadSelection" => {
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
@@ -1674,7 +1668,20 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             vec![
                 choice("channel", tl!("Channel"), channels(&load), &first),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
-                choice("operation", tl!("Operation"), operation(false), "new"),
+                // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
+                Param::new(
+                    "operation",
+                    tl!("Operation"),
+                    ParamKind::radio(
+                        opts(&[
+                            ("new", tl!("New Selection")),
+                            ("add", tl!("Add to Selection")),
+                            ("subtract", tl!("Subtract from Selection")),
+                            ("intersect", tl!("Intersect with Selection")),
+                        ]),
+                        Some("new".to_owned()),
+                    ),
+                ),
             ]
         }
         "image.applyImage" => {
