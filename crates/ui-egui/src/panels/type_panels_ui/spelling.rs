@@ -644,7 +644,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if acted {
         let items = relist(app);
-        if let Some(dialog) = app.framework.dialogs.get_mut::<CheckSpellingDialog>() {
+        // A refused relist has no replacement: keep the opening document's remaining words.
+        if ordinary_run_guard(app).is_ok()
+            && let Some(dialog) = app.framework.dialogs.get_mut::<CheckSpellingDialog>()
+        {
             dialog.set_items(items);
         }
     }
