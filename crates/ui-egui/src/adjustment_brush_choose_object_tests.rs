@@ -447,16 +447,19 @@ fn a_locked_layer_and_other_modes_find_the_object_too() {
     }
 }
 
-/// A 32-bit document's linear samples go through the sRGB curve before the search, and in Grayscale the squares come
-/// out as greys of low contrast, which Object Selection's finder runs out over.
+/// A 32-bit document's linear samples go through the sRGB curve before the search: without it the red square runs into
+/// the orange one. In Grayscale the squares come out as greys of low contrast, which Object Selection's finder runs out over.
 #[test]
 fn linear_and_low_contrast_documents_give_the_same_objects() {
     let mut app = scene_app();
-    for (cmd, at, want) in [("image.mode.bits32", [130.5, 150.5], [65, 90, 185, 210]), ("image.mode.grayscale", [275.5, 125.5], [250, 100, 350, 200])] {
+    let [orange, red] = [([275.5, 125.5], [250, 100, 350, 200]), ([360.5, 215.5], [325, 175, 375, 225])];
+    for (cmd, (at, want), (_, other)) in [("image.mode.bits32", red, orange), ("image.mode.grayscale", orange, red)] {
         let mask = mask_after(&mut app, cmd, json!({}), at);
         let [x0, y0, x1, y1] = want;
         let bounds = cover(&mask).0;
         assert!(near(bounds, photocraft_geom::Rect::new(x0, y0, x1, y1), 4), "{cmd}: mask {bounds:?}");
-        assert!(mask.surface.sample_channel(340, 190, 0) < 0.5, "{cmd}: without the red square");
+        let (held, left) = ((want[0] + 10, want[3] - 10), (other[2] - 10, other[1] + 10));
+        let on = |(x, y)| mask.surface.sample_channel(x, y, 0) >= 0.5;
+        assert!(on(held) && !on(left), "{cmd}: one square without the other");
     }
 }

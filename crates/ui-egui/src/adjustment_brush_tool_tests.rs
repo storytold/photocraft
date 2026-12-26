@@ -178,6 +178,10 @@ fn selecting_an_adjustment_layer_sets_the_dropdown() {
     let n = layers(&app);
     stroke(&mut app, 100.0);
     assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Exposure 1"));
+    // The brush paints Grain (#25442), so a Grain layer sets it too.
+    app.run("layer.newAdjustmentLayer.grain", json!({"amount": 40})).unwrap();
+    crate::adjustment_brush::follow_active_layer(&mut app);
+    assert_eq!(crate::adjustment_brush::kind(&app), "grain");
 }
 
 /// A Brightness/Contrast layer counts as Light (#25441): the click paints its mask, in 8 bit RGB too, where
