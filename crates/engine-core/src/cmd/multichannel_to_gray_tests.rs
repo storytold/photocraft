@@ -29,6 +29,10 @@ fn gray_uses_the_first_plate_and_keeps_the_other_two() {
     assert_eq!(d.history.undo_label(), Some("Grayscale"));
     assert!(s.undo());
     assert_eq!(s.active().unwrap().doc, before);
+    let restored = &s.active().unwrap().channel_view;
+    assert_eq!(restored.target, view.target);
+    assert_eq!(restored.all_inks, view.all_inks);
+    assert_eq!(restored.alpha_visible, view.alpha_visible);
     s.execute("image.mode.rgb", json!({})).unwrap();
     let rgb = s.active().unwrap().doc.layers[0].surface().unwrap();
     assert_eq!(rgb.rgba(2, 2)[..3], [1.0, 0.0, 0.0]);

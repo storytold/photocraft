@@ -238,6 +238,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     let first_as_gray = mode == ColorMode::Grayscale
         && s.active().is_some_and(|st| {
             st.doc.depth == photocraft_color::SampleType::U8
+                && st.doc.quick_mask.is_none()
                 && st.doc.channels.len() == 3
                 && ink_names(&st.doc) == ["Cyan", "Magenta", "Yellow"]
                 && (view.all_inks || view.target == ChannelTarget::Composite)
@@ -247,6 +248,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     } else {
         spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect()
     };
+    let view_before = first_as_gray.then(|| crate::channel_cmds::view_before_step(s)).flatten();
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
         let (mut inks, mut others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
@@ -303,6 +305,9 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         Ok(if reinterpret { "channels" } else { "appearance" })
     })?;
     remap_view(s, &view, &map);
+    if first_as_gray && let Some(after) = s.active().map(|st| Box::new(st.channel_view.clone())) {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
     Ok(json!({ "mode": format!("{mode:?}").to_lowercase(), "from": "multichannel", "converted": how }))
 }
 
