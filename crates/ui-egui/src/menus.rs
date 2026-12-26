@@ -47,7 +47,7 @@ pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
-/// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
+/// rules (a full-window workspace, a pending crop, waiting Remove strokes). Both bars, the runtime's command gate and
 /// [`allows`] read this one function.
 pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
     let inputs = MenuGateInputs::of(app);
@@ -60,6 +60,7 @@ struct MenuGateInputs {
     gate: Gate,
     workspace: bool,
     pending_crop: bool,
+    remove_strokes: bool,
     perspective_document: Option<usize>,
 }
 
@@ -69,21 +70,24 @@ impl MenuGateInputs {
             gate: Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app)),
             workspace: app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some(),
             pending_crop: crate::crop_ui::pending(app),
+            remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
             perspective_document: crate::perspective_crop_ui::menu_document(app),
         }
     }
 
     fn rules(&self) -> ModalRules {
         let pending = self.pending_crop;
+        let strokes = self.remove_strokes;
         let perspective = self.perspective_document;
-        let rule = (pending || perspective.is_some()).then(|| {
+        let rule = (pending || strokes || perspective.is_some()).then(|| {
             Arc::new(move |c: &CommandRef| {
                 (!pending || crate::crop_ui::available_while_pending(&c.id))
+                    && (!strokes || crate::retouch_ui::wait::available(&c.id))
                     && perspective.is_none_or(|active| crate::perspective_crop_ui::menu_available(&c.id, active))
             }) as PendingRule
         });
         // The active document's Window entry stays available during Perspective Crop.
-        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
+        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | u64::from(strokes) << 2 | perspective.map_or(0, |active| (active as u64 + 1) << 3);
         ModalRules::default()
             .in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied().chain(["updates.status"]))
             .workspace(self.workspace)
@@ -142,9 +146,10 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
-    // A pending crop greys the catalogue rows that have no command yet too (#17622): the
-    // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
-    if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
+    // A pending crop, or waiting Remove strokes, grey the catalogue rows that have no command yet too (#17622): the
+    // gate passes ids nothing runs, so their rules are asked here (#1918).
+    let held = |id: &str| crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    if !is_live(&command.id) && held(&command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
         return false;
     }
     let (gate, rules) = menu_gate(app);
@@ -166,7 +171,9 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::{clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
+pub(crate) use state::{
+    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_out_at_minimum,
+};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the

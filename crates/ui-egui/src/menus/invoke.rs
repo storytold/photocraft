@@ -90,6 +90,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    if crate::retouch_ui::wait::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -107,7 +110,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         app.menu_show_all = super::ShowAll::default();
     }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
-    if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
+    if matches!(id, "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && crate::enable_rules::refusal(app, id, &params).is_none()
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
@@ -423,7 +426,7 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
     // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
-    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+    if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::remove_pending_undo_last(app) {
         return Some(Ok(json!({"strokes": app.remove_pending.len()})));
     }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
@@ -489,6 +492,10 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Save for Web, Print and the other File-menu dialogs added with slices.
     if let Some(r) = crate::file_ui::invoke(app, ctx, id, params) {
+        return Some(r);
+    }
+    // While editing type, View › Extras hides the text's selection highlight and line instead (#28589).
+    if let Some(r) = crate::type_tool::edit_marks::intercept(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::view_cmds::invoke(app, ctx, id, params) {
@@ -895,7 +902,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     match id {
         "edit.search" => {
-            app.ui.palette.open = !app.ui.palette.open;
+            crate::palette::toggle(app);
             Ok(Value::Null)
         }
         "help.about" => Ok(dialog_reply(crate::credits::open_about(app, Default::default()))),
