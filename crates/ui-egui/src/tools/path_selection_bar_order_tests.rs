@@ -129,6 +129,9 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
             assert!(select.right() <= fill.left() && fill.right() <= paint.left(), "{case}: Select, Fill {fill:?}, Stroke {paint:?}");
             assert!(paint.right() <= stroke[0].rect().left(), "{case}: Stroke before its width");
             assert_greyed_size_cells(h, case);
+        } else {
+            let fill = bar_node(h, FILL).rect();
+            assert!(select.right() <= fill.left() && fill.right() <= stroke[0].rect().left(), "{case}: Select, Fill {fill:?}, stroke width");
         }
         for node in &menus[..3] {
             assert_eq!(node.accesskit_node().is_disabled(), !ops, "{case}: {:?}", node.accesskit_node().label());
@@ -175,8 +178,13 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     let mut h = harness(Tool::DirectSelection);
     h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 40], "radii": 10, "fill": "#2050c0"})).unwrap();
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
-    // Moved: the path and the live rectangle each round their own sum, so they no longer agree to the last bit.
-    h.state_mut().run("shape.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 0.1, 0.0]})).unwrap();
+    // As reopened from a PSD: its path records round the points, its live settings are exact.
+    let edited = h.state_mut().session.edit("Round the path", |doc, _| {
+        let photocraft_doc::LayerContent::Shape(sh) = &mut doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap().content else { panic!("a shape layer") };
+        sh.path = sh.path.transform(&photocraft_geom::Affine::translate(2e-5, -2e-5));
+        Ok(())
+    });
+    edited.unwrap();
     h.run_steps(4);
     let app = h.state_mut();
     let picked = vec![[0, 5]];
@@ -186,7 +194,7 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     assert_eq!(h.state().ui.direct_selection.anchors, picked, "one anchor picked");
     type_into(&mut h, W, "120");
     let Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) = live_shape(&h) else { panic!("still a live rectangle") };
-    assert_eq!((rect, radii), ([10.1, 10.0, 120.0, 40.0], [10.0; 4]));
+    assert_eq!((rect, radii), ([10.0, 10.0, 120.0, 40.0], [10.0; 4]));
     let app = h.state();
     let st = app.session.active().unwrap();
     let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
@@ -421,6 +429,9 @@ fn a_typed_unit_stays_and_the_picked_component_too() {
     assert!((live_rect(&h)[2] - ppi).abs() < 0.01, "one inch wide: {:?}", live_rect(&h));
     let text = bar_field(&h, W).accesskit_node().value().unwrap_or_default();
     assert!(text.contains("in"), "W shows inches, got {text:?}");
+    // A later edit elsewhere asks for the component's signature: it is the scaled path's.
+    h.state_mut().run("layer.setProps", json!({"layer": layer, "opacity": 0.5})).unwrap();
+    h.run_steps(4);
     let app = h.state();
     assert_eq!(app.ui.direct_selection.target, Some(picked));
     assert!(still_valid(app, &app.ui.direct_selection), "the component is still picked");
