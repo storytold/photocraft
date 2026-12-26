@@ -211,12 +211,65 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
     }
-    let events = overlay.show_at(ui, at).events;
+    let shown = overlay.show_at(ui, at);
     if !own {
         return;
     }
-    for event in events {
+    if tool_on && tool == Tool::SliceSelect && !app.session.file_menu.slices_locked {
+        let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
+        select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
+    }
+    for event in shown.events {
         apply(app, event);
+    }
+}
+
+/// Slice Select's arrow and knife (#26587), asked for after the overlay so it wins over the overlay's own pointer on a
+/// slice (the same part priority, asked later) and over the tool's arrow elsewhere on the canvas (hover priority, which
+/// a part's pointer still beats). A handle of the selected user slice keeps its resize arrows: the pointer follows the
+/// part a press would grab there, and while a press that went down on a handle is held. Only the canvas itself (its
+/// background part, or nothing) takes the hover-priority arrow and knife; the scroll bars and other canvas controls
+/// keep their own pointers. Alt over the selected slice adds the "+". Space (the Hand), Ctrl and Precise Other
+/// Cursors or Caps Lock keep today's pointers: the reference was not measured with them here, and Ctrl is the Slice
+/// tool's (#26586).
+fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, precise_preference: bool) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // The space's precise flag is the preference toggled by Caps Lock, so it is off when both are on: the preference
+    // itself keeps today's pointers too.
+    if space.space_held() || space.precise() || precise_preference {
+        return;
+    }
+    let mods = pointer::mods(ui.ctx());
+    if mods.cmd || mods.ctrl {
+        return;
+    }
+    // A handle drag keeps the overlay's resize arrow, wherever the pointer runs ahead of the handle.
+    if pointer::held_press_in(ui.ctx(), overlay).and_then(|held| held.part).is_some_and(|part| part.key.name() == "handle") {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    // The overlay's parts: `slice` (one per shown slice, indexed by its number) and `handle`; the canvas's own surface
+    // is its `background` part.
+    let part = pointer::press_winner_at(ui.ctx(), at).and_then(|(_, part)| part);
+    match part.map(|part| (part.key.name(), part.index)) {
+        Some(("slice", index)) => {
+            let plus = mods.alt && index.is_some() && index == selected.map(|number| number as u64);
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(plus), CursorPriority::Part);
+        }
+        None | Some(("background", _)) => {
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(false), CursorPriority::Hover);
+        }
+        Some(_) => {}
     }
 }
 
