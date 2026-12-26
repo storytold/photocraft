@@ -1,6 +1,7 @@
 //! #29131: New Workspace takes OK for any name, and a refused one opens an alert that says why.
 
-use craft::ui::dialog::DialogId;
+use craft::behavior::dock::{WorkspaceChrome, WorkspaceKeeps};
+use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::dock::HostedNewWorkspace;
 use egui::accesskit::Role;
 use egui::vec2;
@@ -8,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
-use super::{load, save, select};
+use super::{delete, load, save, select, store};
 use crate::dialogs::alerts::alerts;
 use crate::{PhotocraftApp, Services, menus};
 
@@ -41,6 +42,11 @@ fn press_ok(h: &mut H) {
     h.run_steps(4);
 }
 
+/// The name New Workspace shows, while it is open.
+fn shown_name(h: &H) -> Option<Value> {
+    h.state().framework.dialogs.get::<HostedNewWorkspace<String>>().and_then(|dialog| dialog.json_fields()).map(|fields| fields["name"].clone())
+}
+
 /// The open alert's message; its OK is pressed and it closes.
 fn dismiss_alert(h: &mut H) -> String {
     let id: DialogId = *alerts(h.state()).first().expect("an alert is open");
@@ -65,7 +71,9 @@ fn ok_on_a_refused_name_says_why_and_returns_to_the_selected_name() {
         press_ok(&mut h);
         let reason = dismiss_alert(&mut h);
         assert!(reason.contains(&format!("\"{name}\"")), "the alert shows the name as typed: {reason}");
-        assert!(h.state().framework.dialogs.get::<HostedNewWorkspace<String>>().is_some(), "{name}: the dialog stays open");
+        assert_eq!(shown_name(&h), Some(json!(name)), "the dialog stays open with the name");
+        let command = invoke(&mut app(), "window.workspace.newWorkspace", json!({"name": name})).unwrap_err();
+        assert_eq!(command, reason, "the command gives the alert's reason");
         assert!(h.state().workspaces.set.saved.is_empty(), "{name}: nothing is saved");
         reasons.push(reason);
     }
@@ -82,15 +90,19 @@ fn the_command_refuses_the_names_in_words_and_an_older_save_under_one_still_work
     let mut app = app();
     for name in ["", "  ", "painting", "select and mask"] {
         let error = invoke(&mut app, "window.workspace.newWorkspace", json!({"name": name})).unwrap_err();
-        assert!(error.contains(' ') && error.contains(name.trim()), "{name:?}: {error}");
+        assert!(error.contains(' '), "{name:?} is refused in words: {error}");
         assert!(app.workspaces.set.saved.is_empty(), "{name:?}");
     }
-    // A workspace an earlier version saved under the name loads and can be picked.
+    // A workspace an earlier version saved under the name loads, can be picked and deleted.
+    let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     app.workspaces.set.reserved.clear();
-    let id = save(&mut app, "Select and Mask").unwrap();
-    select(&mut app, "painting").unwrap();
+    let id = app.workspaces.set.save("Select and Mask", live, WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    store(&mut app);
     load(&mut app);
     select(&mut app, &id).unwrap();
     assert_eq!(app.workspaces.set.current, id);
-    assert!(save(&mut app, "Select and Mask").is_err(), "the name is refused again after the load");
+    assert!(save(&mut app, "Select and Mask").is_err(), "it is not saved over");
+    select(&mut app, "painting").unwrap();
+    delete(&mut app, "Select and Mask").unwrap();
+    assert!(app.workspaces.set.saved.is_empty());
 }

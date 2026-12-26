@@ -68,9 +68,6 @@ const BUILTIN: [(&str, &str); 6] = [
     ("motion", "Motion"),
 ];
 
-/// The task workspace whose name New Workspace refuses, although no list shows it (#29131).
-const SELECT_AND_MASK: &str = "Select and Mask";
-
 /// The preference keys a workspace can capture beside its layout.
 const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 
@@ -143,7 +140,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
-/// Why the workspace set refused `error`, in the interface language; `name` is the name asked for, where there is one.
+/// Why the workspace set refused. The refusals of a new workspace's `name` are in the interface language.
 fn refused(error: WorkspaceError, name: &str) -> String {
     match error {
         WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
@@ -170,12 +167,6 @@ fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
 
 pub fn load(app: &mut PhotocraftApp) {
     restore_pars(app);
-    load_set(app);
-    // Last, so a workspace an earlier version saved under the name still loads.
-    app.workspaces.set.reserved = vec![SELECT_AND_MASK.to_owned(), tl!(SELECT_AND_MASK).to_owned()];
-}
-
-fn load_set(app: &mut PhotocraftApp) {
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
@@ -412,7 +403,15 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
     save_keeping(app, name, WorkspaceKeeps::new(false, false, false))
 }
 
+/// Reserves the names no new workspace may take although no list shows them (#29131): the Select and Mask task
+/// workspace's, in English and in the interface language. Set before each name check, since the language can change; a
+/// workspace an earlier version saved under the name still loads.
+fn reserve_names(app: &mut PhotocraftApp) {
+    app.workspaces.set.reserved = vec!["Select and Mask".to_owned(), tl!("Select and Mask").to_owned()];
+}
+
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
+    reserve_names(app);
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(|error| refused(error, name))?;
@@ -531,6 +530,7 @@ fn judge_new_name(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() else { return };
     let parent = dialog.id();
     let Some(NewWorkspace { name, .. }) = dialog.take_ok() else { return };
+    reserve_names(app);
     let answer = app.workspaces.set.check_name(&name).map(|_| ()).map_err(|error| refused(error, &name));
     if let Err(message) = &answer {
         crate::dialogs::alerts::show_under(app, Alert::new(tl!("New Workspace"), message.clone()), Some(parent));
