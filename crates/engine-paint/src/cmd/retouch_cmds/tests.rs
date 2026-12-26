@@ -2792,7 +2792,8 @@ fn remove_on_an_empty_layer_is_a_no_op_without_a_history_step() {
 fn remove_thin_scratches_take_their_surroundings() {
     let mut s = session(80, 40, 16, "rgb");
     paint_layer(&mut s, |x, y| if y == 20 { [1.0, 1.0, 1.0, 1.0] } else { [x as f32 / 80.0, 0.4, 0.6, 1.0] });
-    s.execute("paint.remove", json!({"points": [[5, 20], [75, 20]], "size": 2})).unwrap();
+    // Over the whole scratch: the fill carries on a line that sticks out of the hole.
+    s.execute("paint.remove", json!({"points": [[0, 20], [80, 20]], "size": 2})).unwrap();
     for x in [10, 40, 70] {
         assert!(near(rgba(&s, x, 20), [x as f32 / 80.0, 0.4, 0.6, 1.0], 0.02), "x {x}: {:?}", rgba(&s, x, 20));
     }
@@ -2964,7 +2965,8 @@ fn remove_strokes_each_keep_their_own_brush() {
         let mut s = square_session(8, "rgb");
         let bg = rgba(&s, 10, 10);
         s.execute("paint.remove", json!({"strokes": strokes, "size": size})).unwrap();
-        [(41, 30), (46, 30), (51, 30)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
+        // The last one lies off the strokes' line, where only the 16 px brush reaches.
+        [(41, 30), (46, 30), (51, 30), (46, 25)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
     };
     let (a, b) = (json!([[38, 30], [45, 30]]), json!([[47, 30], [54, 30]]));
     assert!(removed(json!([entry(a.clone(), 16.0), entry(b.clone(), 16.0)]), 2.0), "each entry's 16 px, not the 2 px of the call");

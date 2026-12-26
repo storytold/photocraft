@@ -40,7 +40,8 @@ pub enum Limits {
     /// Matching pixels connected to the brush centre.
     #[default]
     Contiguous,
-    /// Contiguous, and stop at edges (no soft tolerance falloff).
+    /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
+    /// only with Anti-alias on).
     FindEdges,
 }
 
@@ -93,6 +94,9 @@ impl Default for ReplaceSettings {
         }
     }
 }
+
+#[path = "replace_find_edges.rs"]
+mod find_edges;
 
 #[cfg(test)]
 #[path = "replace_tolerance_falloff_tests.rs"]
@@ -169,7 +173,10 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
     // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
     let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
-    let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
+    let soft = rs.anti_alias;
+    // Find Edges grades by its own curve and by the steps on the way (#33286). With Anti-alias off
+    // it wasn't measured and stays like Contiguous.
+    let by_edges = soft && rs.limits == Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
     // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
     // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
@@ -181,6 +188,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     let match_w = move |d: f32, tol: f32| -> f32 {
         if d > tol {
             0.0
+        } else if by_edges {
+            find_edges::strength(d, tol)
         } else if soft && tol > 0.0 {
             // Soft across the whole tolerance, as the reference measures (#11916): each dab
             // replaces less the further a colour is from the sample. The exponent is fitted to
@@ -232,11 +241,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled), tol);
             }
         }
-        if rs.limits != Limits::Discontiguous {
+        let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
+        let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
+        if by_edges {
+            find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
+        } else if rs.limits != Limits::Discontiguous {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
-            let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
-            let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
             if weight[si] > 0.0 {
                 let mut stack = vec![si];
                 keep[si] = true;

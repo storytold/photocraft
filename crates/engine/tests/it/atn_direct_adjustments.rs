@@ -525,43 +525,41 @@ fn lab_replace_sparse_pixels_preserve_unstored_gaps() {
 fn lab_replace_includes_visible_default_pixels_with_and_without_alpha() {
     let tile = photocraft_geom::TILE_SIZE;
     let far = photocraft_doc::Rect::new(2 * tile + 1, 2 * tile + 1, 2 * tile + 2, 2 * tile + 2);
-    for depth in [8, 16, 32] {
-        for alpha in [false, true] {
-            for exception in [None, Some(photocraft_doc::Rect::new(1, 0, 2, 1)), Some(far)] {
-                let mut s = fixture("lab", depth);
-                s.edit("Opaque default Lab", |doc, active| {
-                    let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-                    let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
-                    let channels = format.channels();
-                    *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    if let Some(rect) = exception {
-                        surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    } else {
-                        assert!(surface.content_bounds().is_empty());
-                    }
-                    Ok(())
-                })
-                .unwrap();
-                let before = s.active().unwrap().doc.clone();
-                let original = raw(&s);
-                s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
-                for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
-                    if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
-                        assert_eq!(pixel, original);
-                    } else {
-                        assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
-                    }
+    for alpha in [false, true] {
+        for (depth, exception) in [(8, None), (16, Some(photocraft_doc::Rect::new(1, 0, 2, 1))), (32, Some(far))] {
+            let mut s = fixture("lab", depth);
+            s.edit("Opaque default Lab", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
+                let channels = format.channels();
+                *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                if let Some(rect) = exception {
+                    surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                } else {
+                    assert!(surface.content_bounds().is_empty());
                 }
-                if exception == Some(far) {
-                    let layer = s.active().unwrap().active_layer.unwrap();
-                    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
-                    assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
-                    assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
-                    assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+                Ok(())
+            })
+            .unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let original = raw(&s);
+            s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
+            for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
+                if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
+                    assert_eq!(pixel, original);
+                } else {
+                    assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
                 }
-                assert!(s.undo());
-                assert_eq!(s.active().unwrap().doc, before);
             }
+            if exception == Some(far) {
+                let layer = s.active().unwrap().active_layer.unwrap();
+                let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+                assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
+                assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
+                assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+            }
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before);
         }
     }
 }

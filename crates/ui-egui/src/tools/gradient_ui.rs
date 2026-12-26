@@ -204,7 +204,8 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
 }
 
 /// Options-bar params of a new live gradient. Its fill layer is Normal at 100 %: the options bar's
-/// blend Mode and Opacity belong to the Classic gradient (#12007).
+/// blend Mode and Opacity belong to the Classic gradient (#12007). The options bar sets up only this
+/// next gradient: the active layer's own settings are the Properties panel's and the task bar's (#32948).
 fn create_params(app: &PhotocraftApp, from: [f32; 2], to: [f32; 2]) -> Value {
     let o = &app.ui.tool_options;
     json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither})
@@ -364,32 +365,6 @@ fn selected_gradient(app: &PhotocraftApp) -> Option<Layer> {
     let l = st.doc.layer(st.active_layer?)?;
     fill_of(l)?;
     Some(l.clone())
-}
-
-/// Live mode: style, reverse and dither changes in the options bar also edit the selected gradient
-/// fill layer (one history step each), as in Photoshop. Its blend mode and opacity are the Layers
-/// panel's: the live bar has no Mode or Opacity (#12007).
-pub fn options_changed(app: &mut PhotocraftApp, before: &crate::state::ToolOptions) {
-    let o = app.ui.tool_options.clone();
-    // A gradient fill layer is edited live whatever the stored choice (#12008).
-    if app.ui.tool != Tool::Gradient || (o.gradient_classic && !fill_layer_active(app)) {
-        return;
-    }
-    let Some((l, ..)) = active_gradient(app) else { return };
-    if o.gradient_style == before.gradient_style && o.gradient_reverse == before.gradient_reverse && o.gradient_dither == before.gradient_dither {
-        return;
-    }
-    let mut p = json!({"layer": l.id.0});
-    if o.gradient_style != before.gradient_style {
-        p["style"] = json!(o.gradient_style);
-    }
-    if o.gradient_reverse != before.gradient_reverse {
-        p["reverse"] = json!(o.gradient_reverse);
-    }
-    if o.gradient_dither != before.gradient_dither {
-        p["dither"] = json!(o.gradient_dither);
-    }
-    let _ = app.run(cmds::SET, p);
 }
 
 /// Properties panel for a live gradient. Every change uses the existing gradient commands.

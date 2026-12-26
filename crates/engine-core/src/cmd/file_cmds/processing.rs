@@ -602,7 +602,7 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
-    let i = s.add_document(stack, None);
+    let i = s.add_unsaved_document(stack);
     if align {
         s.execute("select.allLayers", json!({}))?;
         // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more

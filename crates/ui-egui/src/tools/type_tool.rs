@@ -25,6 +25,7 @@ mod fonts;
 mod glyph_alternates;
 mod host;
 pub(crate) mod insertion_style;
+mod keyboard_return;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
@@ -65,6 +66,7 @@ pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
+pub(crate) use keyboard_return::return_keyboard;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;
@@ -172,6 +174,8 @@ mod layout_cache_tests;
 #[cfg(test)]
 mod tab_key_tests;
 
+#[cfg(test)]
+mod keyboard_return_tests;
 #[cfg(test)]
 mod keypad_enter_commit_tests;
 

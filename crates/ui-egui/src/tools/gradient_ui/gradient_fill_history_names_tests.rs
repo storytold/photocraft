@@ -57,14 +57,40 @@ fn restored_step(h: &mut UiHarness, before: Arc<Document>, past: usize, label: &
     assert_eq!(doc(h), after, "settling the controls adds no stale edit");
 }
 
+/// #32948: with a gradient layer active the bar sets up the next gradient only, whichever gradient mode is stored.
 #[test]
-fn options_bar_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
-    let mut h = bar();
-    for (control, label) in [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")] {
+fn options_bar_changes_leave_the_active_layer_and_set_up_the_next_gradient() {
+    for classic in [false, true] {
+        let mut h = bar();
+        h.state_mut().ui.tool_options.gradient_classic = classic;
+        h.run_steps(2);
         let before = doc(&h);
         let past = steps(&h);
-        click(&mut h, control);
-        restored_step(&mut h, before, past, label);
+        for control in ["Radial", "Reverse", "Dither"] {
+            click(&mut h, control);
+            assert_eq!(doc(&h), before, "{control}, Classic stored: {classic}");
+            assert_eq!(steps(&h), past, "{control}: no history state, Classic stored: {classic}");
+        }
+        let app = h.state_mut();
+        super::tool::draw_new_line(app, [20.0, 20.0], [150.0, 80.0]);
+        let made = app.run(cmds::GET, json!({})).unwrap();
+        assert_eq!((&made["style"], &made["reverse"], &made["dither"]), (&json!("radial"), &json!(true), &json!(false)), "{made}");
+
+        // The bar now differs from the new layer. A redraw sends only the new line, so the layer keeps its own settings.
+        app.ui.tool_options.gradient_style = "diamond".to_owned();
+        app.ui.tool_options.gradient_reverse = false;
+        app.ui.tool_options.gradient_dither = true;
+        let (layer_before, past) = (doc(&h), steps(&h));
+        let app = h.state_mut();
+        crate::canvas::testing::press(app, [100.0, 10.0], egui::Modifiers::NONE);
+        crate::canvas::testing::move_to(app, [80.0, 40.0], egui::Modifiers::NONE);
+        crate::canvas::testing::move_to(app, [60.0, 90.0], egui::Modifiers::NONE);
+        crate::canvas::testing::release(app, [60.0, 90.0], egui::Modifiers::NONE);
+        let redrawn = app.run(cmds::GET, json!({})).unwrap();
+        assert_eq!((&redrawn["style"], &redrawn["reverse"], &redrawn["dither"]), (&made["style"], &made["reverse"], &made["dither"]), "{redrawn}");
+        assert_ne!(redrawn["from"], made["from"], "the redraw moved the line: {redrawn}");
+        assert_ne!(doc(&h), layer_before);
+        assert_eq!(steps(&h), past + 1, "the redraw is the only new history state, Classic stored: {classic}");
     }
 }
 

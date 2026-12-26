@@ -413,6 +413,8 @@ impl eframe::App for PhotocraftApp {
         if !shortcuts::measuring(self) {
             shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         }
+        // After a click on a control the open text edit gets the keys back, before this frame's keys (#33033).
+        crate::type_tool::return_keyboard(self, ctx);
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]

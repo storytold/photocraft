@@ -606,6 +606,13 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
     app.ui.brush_picker = Some(at);
 }
 
+/// Scrolls the open picker to the current preset: one the user just made in the New Brush dialog (#28239).
+pub(crate) fn reveal_current(app: &mut PhotocraftApp) {
+    if let Some(key) = current_key(&app.session.tools) {
+        app.ui.brush_picker_state.reveal(key);
+    }
+}
+
 /// Closes the canvas picker. A hold of its recent row ends, so a brush picked there takes its place in the row.
 pub(crate) fn close(app: &mut PhotocraftApp) {
     app.ui.brush_picker = None;
@@ -842,6 +849,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "../brush_picker_resize_tests.rs"]
 mod resize_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_panel/picker_reveal_new_tests.rs"]
+mod reveal_new_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_brush_popup_tests.rs"]

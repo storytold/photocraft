@@ -18,8 +18,7 @@ use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_backg
 pub struct BgEraseSettings {
     pub sampling: Sampling,
     /// Which matching pixels are erased. [`Limits::FindEdges`] grades the erase over the Tolerance
-    /// like [`Limits::Contiguous`] in this tool (#11904), unlike Color Replacement, where it turns
-    /// the soft falloff off.
+    /// like [`Limits::Contiguous`] in this tool (#11904), but erases less past a colour step (#18062).
     pub limits: Limits,
     /// 0..1: how far from the sampled colour a colour is still partly erased. The distance is the
     /// largest increase plus the largest decrease over the colour channels (`dist`); an exact

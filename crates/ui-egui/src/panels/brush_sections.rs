@@ -70,8 +70,6 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
 const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
 /// The tip grids' height before they scroll.
 const GRID_HEIGHT: f32 = 104.0;
-/// The longest side of a tile made from a library pattern.
-const LIBRARY_TILE_SIDE: u32 = 256;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
@@ -624,9 +622,9 @@ impl Pane<'_> {
     fn texture_pattern(&mut self, ui: &mut Ui, tx: &mut paint::Texture) {
         let selected = tx.pattern_id.clone().unwrap_or_default();
         if let Some(id) = pattern_picker(self.app, ui, &selected)
-            && let Some(tile) = self.app.session.patterns.items.iter().find(|p| p.id == id).map(library_tile)
+            && let Some(picked) = self.app.session.patterns.items.iter().find(|p| p.id == id)
         {
-            tx.pattern = Pattern::Tile(tile);
+            tx.pattern = Pattern::Tile(photocraft_engine::pattern_cmds::library_brush_tile(&self.app.session, picked));
             tx.pattern_id = Some(id);
         }
     }
@@ -680,7 +678,9 @@ impl Pane<'_> {
         self.field(ui, tl!("Depth"), &mut tx.depth, dd.depth, AMOUNT, true);
         let each = tx.each_tip;
         Stack::new().enabled(each).show(ui, |ui, _| {
-            self.field(ui, tl!("Minimum Depth"), &mut tx.depth_jitter.minimum, dd.depth_jitter.minimum, AMOUNT, true);
+            // Greyed while neither the jitter nor a control varies the depth (#27447).
+            let varies = tx.depth_jitter.jitter > 0.0 || tx.depth_jitter.control != Control::Off;
+            self.field(ui, tl!("Minimum Depth"), &mut tx.depth_jitter.minimum, dd.depth_jitter.minimum, AMOUNT, varies);
             self.field(ui, tl!("Depth Jitter"), &mut tx.depth_jitter.jitter, dd.depth_jitter.jitter, AMOUNT, true);
             self.control_row(ui, "brush-depth-ctl", &mut tx.depth_jitter, false);
         });
@@ -766,21 +766,6 @@ impl Pane<'_> {
         self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, Shown::percent(1.0, 100.0), true);
         self.check(ui, tl!("Override Pressure"), &mut p.override_pressure);
     }
-}
-
-/// A grayscale tile of the library pattern `p` for the brush's texture: luminance, sampled so the longer side is at
-/// most `LIBRARY_TILE_SIDE` (a pattern file can declare a padded source of any size).
-fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
-    let (w, h) = (p.width.max(1), p.height.max(1));
-    let format = p.surface.format();
-    let step = (w.max(h) as f32 / LIBRARY_TILE_SIDE as f32).max(1.0);
-    let (tw, th) = (((w as f32 / step) as u32).max(1), ((h as f32 / step) as u32).max(1));
-    paint::tile::GrayTile::from_fn(tw, th, |x, y| {
-        let (sx, sy) = (((x as f32 * step) as u32).min(w - 1), ((y as f32 * step) as u32).min(h - 1));
-        let px = p.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
-        let [r, g, b, _] = photocraft_raster::to_rgba(&format, &px);
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    })
 }
 
 /// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
