@@ -5,7 +5,7 @@
 //! shows ([`PcVanishingSource`]), the clone strokes painted onto a copy of the layer ([`Preview`]), and the answer to
 //! OK, which runs `filter.vanishingPoint` with the workspace's command so the whole session is one history step.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use web_time::Instant;
 
@@ -258,6 +258,9 @@ struct Preview {
     latest: Mutex<PaintContext>,
     picture: OnceLock<SharedPicture>,
     shown: AtomicBool,
+    /// Counts the repaints and hides the app ran itself after a change of the session. A preview job that started
+    /// before one paints an older session and must not publish it.
+    epoch: AtomicU64,
 }
 
 impl Preview {
@@ -270,19 +273,27 @@ impl Preview {
     /// follows the pointer, and the paste is cut to the selection again when the drag ends.
     /// True when the picture went.
     fn hide_dragged_paste(&self, session: &VanishingPointSession) -> bool {
-        session.strokes.is_empty() && self.hide(&mut locked(&self.state))
+        if !session.strokes.is_empty() {
+            return false;
+        }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.hide(&mut locked(&self.state))
     }
 
-    /// Paints `session`'s strokes with the context the app last saw.
-    fn paint_latest(&self, session: &VanishingPointSession) -> bool {
+    /// Paints `session`'s strokes with the context the app last saw. A job gives the epoch it started in, and paints
+    /// nothing when the app has repainted since (checked under the state lock, so a hide cannot be undone by it).
+    fn paint_latest(&self, session: &VanishingPointSession, epoch: Option<u64>) -> bool {
         let context = *locked(&self.latest);
-        self.paint(session, context)
+        self.paint(session, context, epoch)
     }
 
     /// Paints what the picture does not show yet: the strokes after the ones painted, or everything when the planes,
     /// the paste or New Layer changed or the strokes are not a continuation. True when the picture changed.
-    fn paint(&self, session: &VanishingPointSession, context: PaintContext) -> bool {
+    fn paint(&self, session: &VanishingPointSession, context: PaintContext, epoch: Option<u64>) -> bool {
         let mut guard = locked(&self.state);
+        if epoch.is_some_and(|epoch| epoch != self.epoch.load(Ordering::Acquire)) {
+            return false;
+        }
         // A paste alone is the workspace's own overlay, except with a selection, which cuts it.
         let cut_paste = self.inputs.base.selection.is_some() && self.inputs.clip.is_some() && context.paste.is_some();
         if session.strokes.is_empty() && !cut_paste {
@@ -410,6 +421,7 @@ impl PcVanishingSource {
             latest: Mutex::new(PaintContext::default()),
             picture: OnceLock::new(),
             shown: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
         });
         PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, clear_paste, preview }
     }
@@ -447,12 +459,13 @@ impl VanishingPointSource for PcVanishingSource {
     fn preview_job(&self, request: &VanishingPreviewRequest) -> Job<PreviewDone, String> {
         let preview = self.preview.clone();
         let session = request.session.clone();
+        let epoch = preview.epoch.load(Ordering::Acquire);
         Job::new(move |_, cancel| {
             let start = Instant::now();
             if cancel.is_cancelled() {
                 return Err("cancelled".to_string());
             }
-            preview.paint_latest(&session);
+            preview.paint_latest(&session, Some(epoch));
             Ok(PreviewDone::new(start.elapsed()).backend("CPU"))
         })
     }
@@ -649,7 +662,7 @@ fn open_on(
     // Given back strokes show at once, as they did before OK.
     if restored && let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(dialog) {
         *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
-        source.preview.paint_latest(hosted.workspace().session());
+        source.preview.paint_latest(hosted.workspace().session(), None);
     }
     app.vanishing = Some(VpApp { document, layer, dialog, source, seen, gesture: false });
     app.ui.status = tl!("Vanishing Point: click four corners to create a plane").into();
@@ -730,10 +743,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     if paint {
+        // A job that started before this paints an older session.
+        source.preview.epoch.fetch_add(1, Ordering::AcqRel);
         if refresh {
             *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
         }
-        changed = source.preview.paint_latest(hosted.workspace().session());
+        changed = source.preview.paint_latest(hosted.workspace().session(), None);
     }
     if dragging {
         changed |= source.preview.hide_dragged_paste(hosted.workspace().session());

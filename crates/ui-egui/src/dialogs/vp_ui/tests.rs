@@ -411,6 +411,24 @@ fn undoing_the_last_stroke_shows_the_layer_and_the_paste_overlay_again() {
     assert!(read_at(src.paste().unwrap(), 5, 5)[0] > 230, "and the paste overlay is back");
 }
 
+// A preview job can start painting before an undo and take the state lock after the app hid the picture.
+#[test]
+fn a_preview_job_that_started_before_an_undo_does_not_bring_the_stroke_back() {
+    let mut app = app_with_layer();
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    set_in_frames(&mut app, json!({"clone": [{"source": [100, 60], "points": [[40, 120], [48, 120], [56, 120]], "size": 16}]}));
+    assert!(src.stamp_preview().is_some(), "the stroke is on the preview");
+    let (id, started) = (app.vanishing.as_ref().unwrap().dialog, src.preview.epoch.load(Ordering::Acquire));
+    let with_stroke = app.framework.dialogs.get_by_id::<Hosted>(id).unwrap().workspace().session().clone();
+
+    undo_key(&mut app);
+    assert!(src.stamp_preview().is_none(), "no strokes, no preview");
+    assert!(!src.preview.paint_latest(&with_stroke, Some(started)), "the late job paints nothing");
+    assert!(src.stamp_preview().is_none(), "and the undone stroke stays off the picture");
+    assert!(src.preview.paint_latest(&with_stroke, Some(src.preview.epoch.load(Ordering::Acquire))), "a job of the current epoch still paints");
+}
+
 #[test]
 fn undoing_a_paste_move_cuts_the_paste_at_its_old_place_again() {
     let mut app = app_with_layer();
