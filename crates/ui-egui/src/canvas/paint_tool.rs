@@ -68,8 +68,8 @@ pub(crate) struct PaintStroke {
     /// The pointer's last constrained position in the drag, also when the move was too small to add
     /// a point: Escape ends the stroke there, as a release would (#17608).
     pub(crate) pointer_at: Option<[f64; 2]>,
-    /// The view's rotation at the press, for a Brush or Eraser tip that keeps its angle on the screen
-    /// (`brush_cursor::tip_view_angle`), else 0.
+    /// The view's rotation at the press for a Brush or Eraser stroke (`brush_cursor::tip_view_angle`), else 0. The
+    /// engine decides which tips turn by it.
     pub(crate) view_angle: f64,
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
@@ -950,7 +950,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, stroke)
+            crate::brush_cursor::cursor(app, cx, stroke, self.state.stroke.as_ref().map(|stroke| stroke.view_angle))
         })
     }
 

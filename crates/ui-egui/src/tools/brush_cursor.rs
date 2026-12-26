@@ -156,18 +156,20 @@ pub(crate) fn tip_view_angle(app: &PhotocraftApp, tool: Tool, rotation: f64) -> 
     if measured && rotation.is_finite() { rotation } else { 0.0 }
 }
 
-/// How far a press now would turn the tip of `brush` in a view rotated by `rotation`: [`tip_view_angle`] for a tip that
-/// follows the screen, else 0.
-fn cursor_view_angle(app: &PhotocraftApp, brush: &BrushSettings, rotation: f64) -> f64 {
+/// How far the running stroke, whose angle from its press is `held`, or else a press now, turns the tip of `brush` in a
+/// view rotated by `rotation`: 0 for a tip that does not follow the screen.
+fn cursor_view_angle(app: &PhotocraftApp, brush: &BrushSettings, rotation: f64, held: Option<f64>) -> f64 {
     // The stroke takes its dynamics from the session brush, also with a stylus eraser's borrowed tip.
-    let follows = BrushSettings::follows_screen(&brush.tip, brush.roundness, &app.session.tools.brush.shape_dynamics);
-    planned_tool(app).filter(|_| follows).map_or(0.0, |tool| tip_view_angle(app, tool, rotation))
+    if !BrushSettings::follows_screen(&brush.tip, brush.roundness, &app.session.tools.brush.shape_dynamics) {
+        return 0.0;
+    }
+    held.unwrap_or_else(|| planned_tool(app).map_or(0.0, |tool| tip_view_angle(app, tool, rotation)))
 }
 
 /// [`cursor_view_angle`] in the active document's view.
 fn held_view_angle(app: &PhotocraftApp, brush: &BrushSettings) -> f64 {
     let view = app.session.active_index().and_then(|i| app.ui.views.get(i));
-    view.map_or(0.0, |view| cursor_view_angle(app, brush, f64::from(view.rotation)))
+    view.map_or(0.0, |view| cursor_view_angle(app, brush, f64::from(view.rotation), None))
 }
 
 /// The brush whose tip the stroke `tool` would paint now has: a stylus eraser's borrowed tip, except for an Eraser that
@@ -564,8 +566,9 @@ fn pencil_cross(tone: RingTone) -> Cursor {
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow. `stroke` is the running stroke's modifiers, whose sign Quick Selection's ring keeps until the
-/// release; the ring takes the [`ring_tone`] of the backdrop, held during a stroke.
-pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Option<Mods>) -> Cursor {
+/// release, and `view_angle` the angle its press gave the tip; the ring takes the [`ring_tone`] of the backdrop, held
+/// during a stroke.
+pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Option<Mods>, view_angle: Option<f64>) -> Cursor {
     let painting = stroke.is_some();
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
@@ -642,7 +645,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
     let brush = &app.session.tools.brush;
-    let view_angle = cursor_view_angle(app, painted_brush(app, tool), space.view.rotation);
+    let view_angle = cursor_view_angle(app, painted_brush(app, tool), space.view.rotation, view_angle);
     let cursor = BrushCursor::new(tip)
         .pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample), view_angle))
         .centre(centre)

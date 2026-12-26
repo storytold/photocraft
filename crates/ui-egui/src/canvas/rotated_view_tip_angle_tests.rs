@@ -99,6 +99,8 @@ fn a_tip_keeps_its_screen_angle_in_a_rotated_view() {
         let before = pixels(&app.session.documents()[0].doc);
         tool_event(&mut app, ToolEvent::Down { x: MIDDLE, y: MIDDLE, pressure: 1.0 }, M);
         let live = pixels(&display_doc(&mut app, 0).0);
+        // The stroke keeps the angle of its press when the view turns before the release.
+        app.ui.views[0].rotation = 10.0;
         tool_event(&mut app, ToolEvent::Up { x: MIDDLE, y: MIDDLE }, M);
         let done = pixels(&app.session.documents()[0].doc);
         assert_eq!(dab_lies(&before, &done, &shown_view), Some(expected), "{why}: the dab");
