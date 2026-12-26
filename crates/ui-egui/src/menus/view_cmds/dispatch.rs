@@ -211,6 +211,9 @@ fn japanese_rows_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some((style, tag)) = opentype_without_document(app, id) {
+        return Some(new_type_offers(style, tag));
+    }
     if let Some(on) = japanese_form_enabled(app, id) {
         return Some(on && engine_enabled());
     }
@@ -419,6 +422,9 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND {
         return Some(true);
     }
+    if let Some((style, tag)) = opentype_without_document(app, id) {
+        return Some(photocraft_engine::type_extra_cmds::feature_on(&style, tag));
+    }
     let t = t?;
     // The style where the menu reads: the selection start while editing a range (as the Character
     // panel shows it), else the layer's first run.
@@ -446,6 +452,55 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
     }
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// With no document open, the Type › OpenType rows show and set the Type tool's own character style (#32346): that style
+/// and the row's feature. `None` with a document open and for the other ids. Numerals and Stylistic Sets are not
+/// measured there and stay greyed.
+fn opentype_without_document(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::text::CharStyle, &'static str)> {
+    use photocraft_engine::type_extra_cmds::JapaneseForm;
+    let key = id.strip_prefix("type.openType.").filter(|key| !key.starts_with("numerals.") && !key.starts_with("stylisticSets."))?;
+    let tag = JapaneseForm::from_id(key).and_then(JapaneseForm::tag).or_else(|| opentype_tag(key))?;
+    Some((crate::type_tool::style_without_document(app)?, tag))
+}
+
+/// Whether the font of new type has the feature `tag`, whatever the script and language: there is no text yet. The
+/// Japanese rows also need Japanese as the language, as on a type layer. While the answer is unknown (the font scan or
+/// a background job holds the font engine, a missing font) the row stays enabled, as it does for a type layer.
+fn new_type_offers(mut style: photocraft_doc::text::CharStyle, tag: &str) -> bool {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, KANA_FEATURE_TAG, ROMAN_ITALIC_FEATURE_TAG, language_is_japanese};
+    let japanese_row = JAPANESE_FORM_TAGS.contains(&tag) || matches!(tag, KANA_FEATURE_TAG | ROMAN_ITALIC_FEATURE_TAG);
+    if japanese_row && !language_is_japanese(style.language.as_deref()) {
+        return false;
+    }
+    style.language = None;
+    let sample = photocraft_doc::TextLayer { runs: vec![photocraft_doc::text::TextRun { len: 0, style }], ..Default::default() };
+    let offered = free_font_engine().and_then(|mut held| held.fonts.opentype_features_over(&sample, None));
+    offered.is_none_or(|offered| offered.contains(tag) || (tag == "liga" && offered.contains("clig")))
+}
+
+/// What choosing the Type › OpenType row `id` gives with no document open, as the engine's reply on a type layer reads:
+/// `remember_opentype_result` stores it in the Type tool's settings (#32346). `None` when the engine is to answer.
+pub(crate) fn opentype_choice_without_document(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Value> {
+    use photocraft_engine::type_extra_cmds::{JapaneseForm, feature_on, japanese_form_of};
+    let (style, tag) = opentype_without_document(app, id)?;
+    if is_enabled(app, id) != Some(true) || params.as_object().is_some_and(|params| params.keys().any(|key| key != "on")) {
+        return None;
+    }
+    let was_on = feature_on(&style, tag);
+    let on = params.get("on").and_then(Value::as_bool).unwrap_or(!was_on);
+    let Some(form) = JapaneseForm::ROWS.into_iter().find(|form| form.tag() == Some(tag)) else {
+        return Some(json!({"feature": tag, "on": on}));
+    };
+    // Switching a form off leaves another one that is on.
+    let form = if on {
+        form
+    } else if was_on {
+        JapaneseForm::Default
+    } else {
+        japanese_form_of(&style)
+    };
+    Some(json!({"japaneseForm": form.id(), "on": on}))
 }
 
 /// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
@@ -524,6 +579,19 @@ fn defer_opentype() {
     }
 }
 
+/// The shared font engine, unless the font scan still runs or a job holds it (the menu is built again once it is free).
+/// Never waits for it on the UI thread: a job that lays out type holds it for seconds.
+fn free_font_engine() -> Option<std::sync::MutexGuard<'static, photocraft_text::TextEngine>> {
+    match photocraft_text::try_shared()?.try_lock() {
+        Ok(held) => Some(held),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            defer_opentype();
+            None
+        }
+    }
+}
+
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
 /// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
 /// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
@@ -551,16 +619,7 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
         return None;
     }
-    let engine = photocraft_text::try_shared()?;
-    // Never wait for the engine on the UI thread: a job that lays out type holds it for seconds.
-    let mut held = match engine.try_lock() {
-        Ok(held) => held,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            defer_opentype();
-            return None;
-        }
-    };
+    let mut held = free_font_engine()?;
     let mut offered: Option<photocraft_text::opentype_features::AvailableFeatures> = None;
     for (layer, range) in targets {
         let found = held.fonts.opentype_features_over(layer, range)?;
