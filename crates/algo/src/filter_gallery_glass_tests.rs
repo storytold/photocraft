@@ -122,3 +122,37 @@ fn the_shift_does_not_depend_on_the_tiles() {
         assert!(worst < 0.05, "{settings:?}, {texture}: {worst} px");
     }
 }
+
+fn glass_only(distortion: f32) -> GalleryEffect {
+    let mut e = GalleryEffect::new(GalleryFilter::Glass);
+    e.set("distortion", distortion);
+    e
+}
+
+/// Admission counts the texture grids and shifts that Glass holds beside its source window, on every worker.
+#[test]
+fn admission_counts_what_glass_holds_per_tile() {
+    let area = Rect::new(0, 0, 1024, 1024);
+    let bytes = |effects: Vec<GalleryEffect>| crate::working_bytes(&FilterParams::FilterGallery { effects }, area, area, 4);
+    // Colored Pencil and Glass at Distortion 0 both reach 2 pixels, so the stacks differ only in what Glass holds.
+    let pencil = bytes(vec![GalleryEffect::new(GalleryFilter::ColoredPencil)]);
+    let glass = bytes(vec![glass_only(0.0)]);
+    let workers = (rayon::current_num_threads().max(1) as u64).min(16);
+    let side = 256 + 4;
+    let extra = glass - pencil;
+    assert!(extra >= workers * 16 * side * side, "{extra}");
+    assert!(extra <= workers * 16 * (side + 40) * (side + 40), "{extra}");
+}
+
+/// A Glass before a Cutout runs over the whole image, one after it over each worker's tile.
+#[test]
+fn admission_counts_what_glass_holds_around_a_cutout() {
+    let area = Rect::new(0, 0, 600, 400);
+    let bytes = |effects: Vec<GalleryEffect>| crate::working_bytes(&FilterParams::FilterGallery { effects }, area, area, 4);
+    let cutout = || GalleryEffect::new(GalleryFilter::Cutout);
+    let alone = bytes(vec![cutout()]);
+    let before = bytes(vec![glass_only(5.0), cutout()]);
+    let whole = 600 * 400 * 16;
+    assert!(before - alone >= whole && before - alone <= whole + whole / 5, "{}", before - alone);
+    assert!(bytes(vec![cutout(), glass_only(5.0)]) > alone);
+}

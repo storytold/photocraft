@@ -969,19 +969,53 @@ fn glass_limit(e: &GalleryEffect) -> f32 {
     e.get("distortion") * if e.choice("texture") == "frosted" { 8.6 } else { 2.0 }
 }
 
+/// The distance to either side that Glass takes the slope of its texture over, and the blur of the texture.
+fn glass_step_and_blur(e: &GalleryEffect) -> (usize, f32) {
+    let smoothness = e.get("smoothness");
+    if e.choice("texture") == "frosted" { (1, 0.3 * smoothness.max(3.0)) } else { (2, 0.3 * (smoothness - 3.0)) }
+}
+
+/// Bytes Glass holds beside a window of `w` x `h` pixels: its two texture grids (a margin wider than the window on every
+/// side, see [`glass_shifts`]) and the shift of every pixel. The widest Glass of `effects` counts; none gives 0.
+fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
+    let margin = effects
+        .iter()
+        .map(GalleryEffect::clamped)
+        .filter(|e| e.filter == F::Glass)
+        .map(|e| {
+            let (step, blur) = glass_step_and_blur(&e);
+            gs(blur) as u64 + step as u64
+        })
+        .max();
+    let Some(margin) = margin else { return 0 };
+    let grids = w.saturating_add(2 * margin).saturating_mul(h.saturating_add(2 * margin)).saturating_mul(2 * std::mem::size_of::<f32>() as u64);
+    grids.saturating_add(w.saturating_mul(h).saturating_mul(std::mem::size_of::<(f32, f32)>() as u64))
+}
+
+/// What the Glass effects of a stack hold at once, for the admission of a run with `workers` tiles in flight. A stack without a
+/// Cutout runs Glass on each worker's `side` x `side` source window. With one, the effects before the last Cutout run over the
+/// whole `w` x `h` image once, and then the later ones over each worker's window grown by their reach.
+pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>, side: u64, workers: u64) -> u64 {
+    let cut = global.zip(effects.iter().rposition(|e| e.filter == F::Cutout));
+    let Some(((w, h), last)) = cut else { return glass_scratch_bytes(effects, side, side).saturating_mul(workers) };
+    let rest = effects.get(last + 1..).unwrap_or_default();
+    let window = side.saturating_add(2 * reach(rest).max(0) as u64);
+    glass_scratch_bytes(effects.get(..last).unwrap_or_default(), w, h).max(glass_scratch_bytes(rest, window, window).saturating_mul(workers))
+}
+
 /// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
 /// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other textures were measured at the default
 /// Smoothness of 3 only and are there as before.
 fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
     let kind = e.choice("texture");
-    // The distance to either side that a slope is taken over, the gain, and the blur of the texture.
-    let (step, gain, blur, scale) = if kind == "frosted" {
+    let (step, blur) = glass_step_and_blur(e);
+    let (gain, scale) = if kind == "frosted" {
         // Frost is no finer than a pixel, so below 100 % only the shift shrinks.
         let strength = 0.84 * distortion + 0.0017 * distortion.powi(3);
-        (1, 11.3 * strength * scale.sqrt().min(1.0), 0.3 * smoothness.max(3.0), scale.max(1.0))
+        (11.3 * strength * scale.sqrt().min(1.0), scale.max(1.0))
     } else {
-        (2, 3.0 * distortion, 0.3 * (smoothness - 3.0), scale)
+        (3.0 * distortion, scale)
     };
     let gain = if e.flag("invert") { -gain } else { gain };
     let limit = glass_limit(e);
