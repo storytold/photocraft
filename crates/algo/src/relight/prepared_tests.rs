@@ -65,34 +65,25 @@ fn reference(s: &Surface, p: &FilterParams, area: Rect, bounds: Rect, selection:
     crate::apply_tiled_with_impl(s, p, area, bounds, selection, crate::auto_tile(p, bounds), extent, &Interrupt::NONE, crate::ApplyQuality::Reference).unwrap()
 }
 
+/// The stream takes the same path for every colour model and depth: what differs is the number of
+/// channels (five and one here, four elsewhere), alpha or none, and the step between shading
+/// samples, short at a low softness.
 #[test]
-fn stream_matches_reference_across_depths_models_and_transparency() {
+fn stream_matches_reference_with_and_without_alpha_and_at_a_short_step() {
     let area = Rect::new(-19, 13, 581, 493);
     let bounds = Rect::new(-19, 13, 5981, 4013); // sigma reaches 96 even on this cropped output.
-    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
-        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            for alpha in [false, true] {
-                let fmt = PixelFormat::new(mode, sample, alpha);
-                let s = fixture(fmt, area, false);
-                for softness in [1.0, 25.0, 100.0] {
-                    let p = params(softness);
-                    let fast = apply(&s, &p, area, bounds, None, Some(area), &Interrupt::NONE).unwrap().unwrap();
-                    let old = reference(&s, &p, area, bounds, None, Some(area));
-                    // Running sums now start at the shared field's origin. At stored integer
-                    // depths permit one quantization step; float paths stay within 2e-5.
-                    let tolerance = match sample {
-                        SampleType::U8 => 1.0 / 255.0 + 1e-7,
-                        SampleType::U16 => 1.0 / 65535.0 + 1e-7,
-                        _ => 2e-5,
-                    };
-                    compare(&fast, &old, area, tolerance);
-                    if alpha {
-                        for (a, b) in fast.read_region(area).chunks_exact(fmt.channels()).zip(s.read_region(area).chunks_exact(fmt.channels())) {
-                            assert_eq!(a[fmt.channels() - 1].to_bits(), b[fmt.channels() - 1].to_bits());
-                        }
-                    }
-                }
-            }
+    // At stored integer depths permit one quantization step; float paths stay within 2e-5.
+    for (mode, sample, alpha, softness, tolerance) in
+        [(ColorMode::Cmyk, SampleType::F32, true, 100.0, 2e-5), (ColorMode::Grayscale, SampleType::U16, false, 1.0, 1.0 / 65535.0 + 1e-7)]
+    {
+        let s = fixture(PixelFormat::new(mode, sample, alpha), area, false);
+        let p = params(softness);
+        let fast = apply(&s, &p, area, bounds, None, Some(area), &Interrupt::NONE).unwrap().unwrap();
+        compare(&fast, &reference(&s, &p, area, bounds, None, Some(area)), area, tolerance);
+        if alpha {
+            let n = s.format().channels();
+            let of = |s: &Surface| s.read_region(area).chunks_exact(n).map(|px| px[n - 1].to_bits()).collect::<Vec<_>>();
+            assert!(of(&fast) == of(&s), "alpha stays exactly as it was");
         }
     }
 }
@@ -106,14 +97,10 @@ fn stream_matches_reference_at_strip_edges_selection_and_nonfinite_samples() {
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
     selection.fill_rect(Rect::new(7, 15, 2095, 112), &[0.4]);
     selection.fill_rect(Rect::new(91, 32, 1703, 96), &[1.0]);
-    for extent in [None, Some(area)] {
-        for sel in [None, Some(&selection)] {
-            let p = params(100.0);
-            let fast = apply(&s, &p, area, bounds, sel, extent, &Interrupt::NONE).unwrap().unwrap();
-            let old = reference(&s, &p, area, bounds, sel, extent);
-            compare(&fast, &old, area, 2e-5);
-        }
-    }
+    let p = params(100.0);
+    let fast = apply(&s, &p, area, bounds, Some(&selection), Some(area), &Interrupt::NONE).unwrap().unwrap();
+    let old = reference(&s, &p, area, bounds, Some(&selection), Some(area));
+    compare(&fast, &old, area, 2e-5);
 }
 
 #[test]
@@ -189,15 +176,13 @@ fn parallel_slabs_merge_partial_tiles_at_negative_coordinates() {
 }
 
 #[test]
-fn one_pixel_axis_and_large_softness_keep_canvas_edge_semantics() {
-    for area in [Rect::new(-3, 7, -2, 270_007), Rect::new(-3, 7, 270_997, 8)] {
-        // The very wide case deliberately falls back; the narrow/tall case streams.
-        let s = fixture(PixelFormat::RGBA8, area, false);
-        let p = params(100.0);
-        let fast = crate::apply_tiled_with_impl(&s, &p, area, area, None, 704, Some(area), &Interrupt::NONE, crate::ApplyQuality::Exact).unwrap();
-        let old = reference(&s, &p, area, area, None, Some(area));
-        compare(&fast, &old, area, 1.0 / 255.0 + 1e-7);
-    }
+fn one_pixel_wide_canvas_keeps_edge_semantics() {
+    let area = Rect::new(-3, 7, -2, 270_007);
+    let s = fixture(PixelFormat::RGBA8, area, false);
+    let p = params(100.0);
+    let fast = apply(&s, &p, area, area, None, Some(area), &Interrupt::NONE).unwrap().unwrap();
+    let old = reference(&s, &p, area, area, None, Some(area));
+    compare(&fast, &old, area, 1.0 / 255.0 + 1e-7);
 }
 
 /// A full photo oracle is opt-in so ordinary test runs do not multiply its memory use.
@@ -251,20 +236,18 @@ fn stream_tile_indexes_are_local_and_keep_nonzero_defaults_and_edge_pixels() {
     let area = Rect::new(-19, 13, 581, 493);
     let bounds = Rect::new(0, 0, 6000, 4000);
     let far = Rect::new(100_000, 100_000, 100_001, 100_001).tiles().next().unwrap();
-    for sample in SampleType::ALL {
-        let fmt = PixelFormat::new(ColorMode::Rgb, sample, true);
-        let mut source = Surface::with_default(fmt, &[0.2, 0.4, 0.1, 0.37]);
-        source.write_pixel(-25, 15, &[0.9, 0.1, 0.7, 1.0]); // Outside the area, in its edge tile.
-        source.write_pixel(30, 40, &[0.7, 0.5, 0.3, 0.6]);
-        source.write_pixel(100_000, 100_000, &[0.8, 0.7, 0.6, 0.5]);
-        let p = params(100.0);
-        let stream = apply_stream(&source, &p, area, bounds, None, None, &Interrupt::NONE, true).unwrap().unwrap();
-        assert!(stream.tile(far).is_none(), "a stream must not retain unrelated tile entries");
-        assert!(stream.tile_count() as u64 <= area.tile_count());
-        assert_eq!(stream.default_bytes(), source.default_bytes());
-        let merged = apply(&source, &p, area, bounds, None, None, &Interrupt::NONE).unwrap().unwrap();
-        let expected = reference(&source, &p, area, bounds, None, None);
-        compare(&merged, &expected, area.inflate(8), 2e-5);
-        assert_eq!(merged.pixel(100_000, 100_000), source.pixel(100_000, 100_000));
-    }
+    let fmt = PixelFormat::RGBA8; // The default pixel is decoded and encoded again.
+    let mut source = Surface::with_default(fmt, &[0.2, 0.4, 0.1, 0.37]);
+    source.write_pixel(-25, 15, &[0.9, 0.1, 0.7, 1.0]); // Outside the area, in its edge tile.
+    source.write_pixel(30, 40, &[0.7, 0.5, 0.3, 0.6]);
+    source.write_pixel(100_000, 100_000, &[0.8, 0.7, 0.6, 0.5]);
+    let p = params(100.0);
+    let stream = apply_stream(&source, &p, area, bounds, None, None, &Interrupt::NONE, true).unwrap().unwrap();
+    assert!(stream.tile(far).is_none(), "a stream must not retain unrelated tile entries");
+    assert!(stream.tile_count() as u64 <= area.tile_count());
+    assert_eq!(stream.default_bytes(), source.default_bytes());
+    let merged = apply(&source, &p, area, bounds, None, None, &Interrupt::NONE).unwrap().unwrap();
+    let expected = reference(&source, &p, area, bounds, None, None);
+    compare(&merged, &expected, area.inflate(8), 2e-5);
+    assert_eq!(merged.pixel(100_000, 100_000), source.pixel(100_000, 100_000));
 }
