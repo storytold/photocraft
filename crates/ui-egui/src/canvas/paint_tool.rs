@@ -811,11 +811,14 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Dodge stroke is kept as the Brush's (#33505); its Airbrush, and Burn turned to Dodge with Alt, were not
+            // measured and keep the discard.
             let mouse = app.stylus.feed.get().is_none();
             let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,
                 Tool::Brush => mouse && !stroke.pen && !airbrush,
+                Tool::Dodge => mouse && !stroke.pen && !airbrush && !stroke.modifiers.alt,
                 Tool::Pencil => !stroke.pen && mouse,
                 Tool::Eraser => {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
@@ -833,7 +836,7 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Dodge, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
