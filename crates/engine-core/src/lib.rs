@@ -310,7 +310,8 @@ pub struct Session {
     /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
     /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
     /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
-    /// clipboard.
+    /// clipboard. Whatever a call leaves is dropped when its dispatch ends, so a refused call
+    /// (including one refused before the command runs) leaves nothing for the next one.
     pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
@@ -517,3 +518,5 @@ mod dust_and_scratches_script_values_tests;
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod vanishing_point_modes_tests;
