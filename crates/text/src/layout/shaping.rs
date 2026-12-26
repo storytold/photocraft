@@ -10,6 +10,7 @@ use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
+use super::lines::round_to;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
@@ -519,6 +520,8 @@ impl<'a> Para<'a> {
     fn cross_cells(&self) -> Vec<CrossCell> {
         let env = self.env;
         let mut cells: Vec<CrossCell> = Vec::new();
+        // The largest em of the whitespace after the last cell's ink so far.
+        let mut blank = 0.0f32;
         if !env.vertical {
             return cells;
         }
@@ -535,18 +538,31 @@ impl<'a> Para<'a> {
                 if ends_line || self.tabs.binary_search(&at).is_ok() {
                     continue;
                 }
-                match cells.last_mut().filter(|c| c.range.end == at) {
-                    Some(cell) => {
-                        cell.range.end += ch.len_utf8();
-                        cell.len = cell.len.max(len);
-                    }
-                    None => cells.push(CrossCell { range: at..at + ch.len_utf8(), ink_end: 0, len }),
+                if cells.last().is_none_or(|c| c.range.end != at) {
+                    cells.push(CrossCell { range: at..at, ink_end: 0, len });
+                    blank = 0.0;
+                }
+                let Some(cell) = cells.last_mut() else { continue };
+                cell.range.end += ch.len_utf8();
+                if !ch.is_whitespace() {
+                    cell.ink_end = cell.range.end;
+                    cell.len = cell.len.max(len).max(blank);
+                    blank = 0.0;
+                } else if cell.ink_end == 0 {
+                    cell.len = cell.len.max(len);
+                } else {
+                    blank = blank.max(len);
                 }
             }
         }
         for cell in &mut cells {
-            let ink = self.text_of(cell.range.clone()).trim_end().len();
-            cell.ink_end = if ink == 0 { cell.range.end } else { cell.range.start + ink };
+            if cell.ink_end == 0 {
+                cell.ink_end = cell.range.end;
+            }
+            // Fractional widths off: a whole number of document pixels, as its neighbours take.
+            if let Some(px) = env.whole_pixel {
+                cell.len = round_to(cell.len, px).max(px);
+            }
         }
         cells
     }
@@ -743,9 +759,10 @@ impl<'a> Para<'a> {
                 let end = rs.saturating_add(env.runs.get(ri).map_or(0, |r| r.len));
                 ri == self.si0 || (rs.max(self.start) < end.min(self.content_end))
             })
-            .filter_map(|ri| env.styles.get(ri))
-            // It widens tate-chu-yoko across the column, not along it.
-            .filter(|st| !(env.vertical && st.tate_chu_yoko))
+            .filter_map(|ri| Some((ri, env.styles.get(ri)?)))
+            // It widens tate-chu-yoko across the column, not along it; a list marker in that style is in no cell.
+            .filter(|(ri, st)| !(env.vertical && st.tate_chu_yoko) || (*ri == self.si0 && !self.marker.is_empty()))
+            .map(|(_, st)| st)
             .map(effective_horizontal_scale)
             .fold(0.0f32, f32::max);
         if scale > 0.0 { scale } else { 1.0 }

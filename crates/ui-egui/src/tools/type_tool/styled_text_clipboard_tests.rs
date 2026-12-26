@@ -258,12 +258,13 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
         let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
         doc.text_styles.character.push(sheet.clone());
         let LayerContent::Text(source) = &mut doc.layer_mut(source).unwrap().content else { panic!("expected type") };
-        let plain = source.runs[0].style.clone();
+        let plain = photocraft_doc::text::CharStyle { rotate_roman: true, ..source.runs[0].style.clone() };
         let rich = photocraft_doc::text::CharStyle {
             font_style: "Source face".into(),
             postscript_name: Some("SourceFace".into()),
             features: vec![FontFeature { tag: "ss02".into(), value: 1 }],
             variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }, FontVariation { axis: "wght".into(), value: f32::INFINITY }],
+            rotate_roman: false,
             tate_chu_yoko: true,
             style_sheet: Some(7),
             ..plain.clone()
@@ -288,7 +289,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
             style.font_style = "Caret face".into();
             style.features = vec![FontFeature { tag: "ss01".into(), value: 1 }];
             style.variations = vec![FontVariation { axis: "wght".into(), value: 650.0 }];
-            style.rotate_roman = true;
+            style.tate_chu_yoko = true;
             style.style_sheet = Some(7);
         }
         begin_edit(&mut app, target);
@@ -300,7 +301,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
         assert_eq!(a.style.font_style, plain.font_style);
         assert_eq!(a.style.postscript_name, plain.postscript_name);
         assert!(a.style.features.is_empty() && a.style.variations.is_empty());
-        assert!(!a.style.rotate_roman);
+        assert!(a.style.rotate_roman && !a.style.tate_chu_yoko);
         assert_eq!(a.style.style_sheet, None);
         assert_eq!(b.style.font_style, "Source face");
         assert_eq!(b.style.postscript_name.as_deref(), Some("SourceFace"));

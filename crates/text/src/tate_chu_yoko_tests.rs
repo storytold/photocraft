@@ -54,6 +54,10 @@ fn neighbouring_characters_share_one_cell_of_the_column() {
     let spaced = e.layout(&only("00 ", cross()), 72.0);
     assert!(spaced.glyphs[0].x < one.x - 3.0, "a space at the end counts when they are centred: {:?}", spaced.glyphs);
 
+    let large = TextLayer { text: "AB0 CD".into(), ..layer(cross(), CharStyle { size_pt: 80.0, ..cross() }) };
+    let end = |l: &crate::TextLayout| l.glyphs.last().map_or(f32::NAN, |g| g.y);
+    assert!(near(end(&e.layout(&large, 72.0)), end(&l)), "a large space at the end doesn't lengthen the cell");
+
     let mut ink = |shift| e.render(&only("00", CharStyle { baseline_shift_pt: shift, ..cross() }), 72.0, PixelFormat::RGBA8).1.rect;
     let (flat, raised) = (ink(0.0), ink(10.0));
     assert_eq!((raised.x0, raised.y0), (flat.x0, flat.y0 - 10), "baseline shift moves them up");

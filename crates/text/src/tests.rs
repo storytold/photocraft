@@ -1527,6 +1527,27 @@ fn txt2_glyph_alternates_pick_the_characters_glyph() {
     assert_eq!(feats(&back), vec![(4, vec![])]);
 }
 
+/// #32333: turning tate-chu-yoko on reaches the file's `Txt2` runs, whether or not they hold a
+/// direction (key 35); horizontal type, which draws none, keeps the file's block.
+#[test]
+fn txt2_takes_tate_chu_yoko() {
+    let text = "AB12";
+    let mut t = styled(text, CharStyle { tate_chu_yoko: true, ..Default::default() });
+    for keys in ["/11 1", "/11 1 /35 1"] {
+        let prev = txt2_with_alternates(text, &[(5, keys.into())], &[(5, "")]);
+        t.orientation = photocraft_doc::text::Orientation::Horizontal;
+        assert_eq!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)), prev, "{keys}");
+        t.orientation = photocraft_doc::text::Orientation::Vertical;
+        let saved = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+        let out = crate::psd::parse_txt2(&saved).unwrap();
+        let object = out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).unwrap();
+        let runs = object.path(&["0", "6", "0"]).and_then(|r| r.as_array()).unwrap();
+        let set: Vec<_> = runs.iter().map(|r| r.path(&["0", "0", "6", "35"]).and_then(|v| v.as_i64())).collect();
+        assert!(!set.is_empty() && set.iter().all(|v| *v == Some(3)), "{keys}: {runs:?}");
+        assert_eq!(crate::psd::build_txt2(&[(0, &t)], Some(&saved)), saved, "{keys}: saved again unchanged");
+    }
+}
+
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
 /// restores every auto-kern mode on import (#1348: a new Optical layer used to reopen as
 /// Metrics, because EngineData's `AutoKerning true` covers both).

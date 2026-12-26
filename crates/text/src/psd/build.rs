@@ -277,8 +277,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
         style.set("11", E::Int(txt2_mode(s)));
-        // It says nothing for horizontal type, which keeps the file's value.
-        if layer.orientation == Orientation::Vertical {
+        // Horizontal type needs none, but a run built on one that has it must not keep that one's value.
+        if layer.orientation == Orientation::Vertical || style.get(TXT2_DIRECTION).is_some() {
             style.set(TXT2_DIRECTION, E::Int(direction_code(s)));
         }
         run.set("1", E::Int(n));
@@ -315,7 +315,11 @@ impl std::error::Error for Txt2Error {}
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_style_agrees(s, style, fonts, k))
+    let vertical = layer.orientation == Orientation::Vertical;
+    // Only tate-chu-yoko, and only where it is drawn: EngineData leaves the other two values to a
+    // default that can differ from the one here. A run without the key is not set in it.
+    let direction_agrees = |s: &CharStyle, style: &E| !vertical || (style.get(TXT2_DIRECTION).and_then(E::as_i64) == Some(3)) == s.tate_chu_yoko;
+    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| direction_agrees(s, style) && txt2_style_agrees(s, style, fonts, k))
 }
 
 /// [`txt2_style_matches`] for the older Photoshop's object at `/DocumentObjects /TextObjects`
@@ -382,10 +386,6 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
-        return false;
-    }
-    // Only tate-chu-yoko: EngineData leaves the other two to a default that can differ from the value here.
-    if style.get(TXT2_DIRECTION).and_then(E::as_i64).is_some_and(|v| (v == 3) != s.tate_chu_yoko) {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {

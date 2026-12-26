@@ -398,7 +398,7 @@ impl<'a> Stretch<'a> {
 }
 
 /// `v` to the nearest whole number of steps of `px`.
-fn round_to(v: f32, px: f32) -> f32 {
+pub(super) fn round_to(v: f32, px: f32) -> f32 {
     let rounded = (v / px).round() * px;
     if rounded.is_finite() { rounded } else { v }
 }
@@ -667,18 +667,16 @@ impl Para<'_> {
             let from = next;
             next += slots[from..].iter().take_while(|s| s.cross == slot.cross).count().max(1);
             let Some((cell, CrossCell { len, ink_end, .. })) = slot.cross.and_then(|c| Some((c, self.cross.get(c)?))) else { continue };
-            // Fractional widths off: a whole number of document pixels, as its neighbours take.
-            let len = env.whole_pixel.map_or(*len, |px| round_to(*len, px).max(px));
             let inside: Vec<usize> = (from..next).filter(|&j| slots.get(j).is_some_and(|s| s.start < *ink_end)).collect();
             let style_of = |s: &KernSlot| &env.styles[env.style_at(self.map_offset(s.start))];
             let height = |s: &KernSlot| s.size * vertical_stretch(style_of(s));
             let Some(tallest) = inside.iter().filter_map(|&j| slots.get(j)).max_by(|a, b| height(a).total_cmp(&height(b))) else { continue };
             let origin = VMetrics::new(&tallest.font, &tallest.coords, tallest.size).em_origin * vertical_stretch(style_of(tallest));
-            let share = len / inside.len() as f32;
+            let share = *len / inside.len() as f32;
             let (mut x, mut along) = (0.0f32, 0.0f32);
             for j in from..next {
                 let (Some(s), Some(kern), Some(place)) = (slots.get(j), kern_px.get_mut(j), out.get_mut(j)) else { continue };
-                *place = Some(CrossSlot { cell, x, along, len, origin });
+                *place = Some(CrossSlot { cell, x, along, len: *len, origin });
                 let st = style_of(s);
                 let hs = effective_horizontal_scale(st);
                 let advance = self.cross_advance(s.start).map_or(s.advance, |a| a * hs);
@@ -738,7 +736,9 @@ impl Para<'_> {
         let word_space: Vec<bool> = slots
             .iter()
             .enumerate()
-            .map(|(j, s)| fills_width && !s.ink && !s.tab && j > first_ink && j < last_ink && j >= after_tab && s.start >= self.prefix.len())
+            .map(|(j, s)| {
+                fills_width && !s.ink && !s.tab && s.cross.is_none() && j > first_ink && j < last_ink && j >= after_tab && s.start >= self.prefix.len()
+            })
             .collect();
         let spaces = word_space.iter().filter(|&&space| space).count();
         let mut back = 0.0f32;

@@ -303,7 +303,7 @@ fn the_caret_and_clicks_keep_to_the_fitted_line() {
     // At a soft wrap a pending shift has the scale of the line the caret is shown on.
     let w = TextEngine::new().layout(&block("Dynamic text fits into any box now", 300.0, 400.0), 72.0);
     let at = w.lines[1].range.start;
-    let one = |offset, upstream| w.typing_shift(offset, upstream, 1.0, None);
+    let one = |offset, upstream| w.typing_shift(offset, upstream, 1.0, None, false);
     assert_eq!((one(at, true), one(at, false)), (one(at - 2, false), one(at + 1, false)));
     assert_ne!(one(at, true), one(at, false));
     // So has the rise of superscript, whose size comes from the character before the wrap.
@@ -311,7 +311,7 @@ fn the_caret_and_clicks_keep_to_the_fitted_line() {
     t.runs[0].style.baseline = FontBaseline::Superscript;
     let w = TextEngine::new().layout(&t, 72.0);
     let at = w.lines[1].range.start;
-    let rise = |offset, upstream| w.typing_shift(offset, upstream, 0.0, None);
+    let rise = |offset, upstream| w.typing_shift(offset, upstream, 0.0, None, false);
     assert!((rise(at, false) - rise(at + 1, false)).abs() < 0.01 && (rise(at, true) - rise(at - 2, false)).abs() < 0.01);
     assert!((rise(at, false) - rise(at, true)).abs() > 0.5, "the lines have different scales");
     // The large line's descent covers the top of the small one below it.
@@ -330,7 +330,7 @@ fn baseline_shift_makes_room_above_the_letters() {
     let lower = raised.lines[0].baseline - plain.lines[0].baseline;
     assert!((lower - raised.caret_shift(1)).abs() < 0.5 && lower > 6.0, "{lower}");
     // The next typed letter would be raised as far as this one.
-    assert!((raised.typing_shift(1, false, 6.0, None) - raised.caret_shift(1)).abs() < 0.01);
+    assert!((raised.typing_shift(1, false, 6.0, None, false) - raised.caret_shift(1)).abs() < 0.01);
 }
 
 /// Latin letters lie on their side in a column, so their height is across it.

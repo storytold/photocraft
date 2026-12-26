@@ -343,13 +343,13 @@ impl TextLayout {
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
     /// Superscript and subscript come from the character the new text inherits from. `upstream` is for a caret shown
-    /// at the end of the line a soft wrap ends.
-    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
-        let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+    /// at the end of the line a soft wrap ends; `tate_chu_yoko` says whether the character is set in it.
+    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>, tate_chu_yoko: bool) -> f32 {
         // It moves tate-chu-yoko along the column (see `run_shift`).
-        if self.vertical && self.styles.get(run).is_some_and(|st| st.tate_chu_yoko) {
+        if self.vertical && tate_chu_yoko {
             return 0.0;
         }
+        let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
         // The settings are the layer's; a fitted line draws them at its own scale.
         let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
         let scale = fitted(self.caret_run(offset, upstream));

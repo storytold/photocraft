@@ -90,7 +90,7 @@ pub(crate) struct VerticalMarks {
 impl VerticalMarks {
     fn of<'a>(chars: impl IntoIterator<Item = &'a CharStyle>) -> Self {
         chars.into_iter().fold(Self { roman_turned: true, tate_chu_yoko: true }, |m, s| Self {
-            roman_turned: m.roman_turned && s.rotate_roman,
+            roman_turned: m.roman_turned && s.rotate_roman && !s.tate_chu_yoko,
             tate_chu_yoko: m.tate_chu_yoko && s.tate_chu_yoko,
         })
     }

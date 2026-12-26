@@ -196,7 +196,7 @@ fn is_opening(c: char) -> bool {
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
 /// squeezed characters keep whole-pixel spacing. Characters in one of `cells` (tate-chu-yoko) don't
-/// stand after each other along the column: they are left alone. Returns the total length removed.
+/// stand after each other along the column: nothing is cut there. Returns the total length removed.
 pub(crate) fn squeeze_punctuation(
     text: &str,
     cells: &[std::ops::Range<usize>],
@@ -212,11 +212,13 @@ pub(crate) fn squeeze_punctuation(
     for i in 1..clusters.len() {
         let (Some(prev), Some(cur)) = (clusters.get(i - 1), clusters.get(i)) else { continue };
         let in_cell = |c: &ClusterInfo| super::cell_at(cells, c.range.start).is_some();
-        if prev.rtl || cur.rtl || in_cell(prev) || in_cell(cur) {
+        if prev.rtl || cur.rtl {
             continue;
         }
         let (Some(a), Some(b)) = (last(prev), first(cur)) else { continue };
-        let cut = if is_closing(a) && (is_opening(b) || is_closing(b)) {
+        let cut = if in_cell(prev) || in_cell(cur) {
+            0.0
+        } else if is_closing(a) && (is_opening(b) || is_closing(b)) {
             prev.advance * 0.5
         } else if is_opening(a) && is_opening(b) {
             cur.advance * 0.5

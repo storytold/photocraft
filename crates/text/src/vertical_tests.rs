@@ -342,6 +342,15 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .collect();
     assert_eq!(squeeze_punctuation(text, &[], &mut cl, &mut [], None), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 20.0, 60.0]);
+    // Tate-chu-yoko (「12」) isn't squeezed, but moves back with the rest of the column.
+    let text = "ト、「12」東";
+    let mut cl: Vec<ClusterInfo> = text
+        .char_indices()
+        .enumerate()
+        .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 40.0 * i as f32, advance: 40.0, line: 0, rtl: false })
+        .collect();
+    assert_eq!(squeeze_punctuation(text, &[9..11], &mut cl, &mut [], None), 20.0);
+    assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 40.0, 60.0, 100.0, 140.0, 180.0, 220.0]);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
     assert_eq!(squeeze_punctuation("東京", &[], &mut none, &mut [], None), 0.0);
