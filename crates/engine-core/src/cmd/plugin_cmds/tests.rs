@@ -336,8 +336,27 @@ fn bad_params_are_errors_not_panics() {
     assert!(crate::session().execute("plugin.run", json!({"id": "x"})).is_err());
 }
 
+/// Runs the calling test in a process of its own: the folder load is process-wide and follows the preferences applied
+/// last, which other tests' sessions apply too. True in that process.
+#[cfg(not(target_arch = "wasm32"))]
+fn isolated(test: &str) -> bool {
+    const CHILD: &str = "PHOTOCRAFT_PLUGIN_FOLDER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(CHILD, "1").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn preference_folder_is_loaded() {
+    if !isolated("preference_folder_is_loaded") {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("pc-plugin-prefs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("grey.wasm"), wat_plugin("test.cmds.folder", "{}", GREY)).unwrap();
@@ -355,6 +374,103 @@ fn preference_folder_is_loaded() {
     assert_eq!(r["loaded"], json!(["test.cmds.folder"]));
     registry::remove("test.cmds.folder");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #33076: a folder on a slow server ends loading after the start went on. What was chosen meanwhile stands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
+    if !isolated("a_late_folder_load_yields_to_what_was_chosen_meanwhile") {
+        return;
+    }
+    let [replaced, removed, other] = ["test.late.replaced", "test.late.removed", "test.late.other"];
+    let dir = tempfile::tempdir().unwrap();
+    for id in [replaced, removed, other] {
+        std::fs::write(dir.path().join(format!("{id}.wasm")), wat_plugin(id, "{}", GREY)).unwrap();
+    }
+    let folder = dir.path().to_str().unwrap();
+    let mut s = crate::session();
+
+    // The setting is off by the time the folder was read.
+    let late = folder_load().begin(folder);
+    sync_prefs(&s);
+    finish(folder, late, read(folder, &|| true));
+    assert!(registry::get(other).is_none(), "the folder is no longer wanted");
+    assert_eq!(s.execute("plugin.list", json!({})).unwrap()["folder"], Value::Null);
+
+    // One plug-in is replaced and one removed while the folder is read.
+    s.execute("plugin.install", json!({"data": b64(&wat_plugin(removed, "{}", GREY))})).unwrap();
+    let late = folder_load().begin(folder);
+    s.execute("plugin.install", json!({"data": b64(&wat_plugin(replaced, "{}", GREY))})).unwrap();
+    s.execute("plugin.remove", json!({"id": removed})).unwrap();
+    finish(folder, late, read(folder, &|| true));
+    assert!(registry::get(replaced).unwrap().source().is_none(), "the installed one, not the folder's");
+    assert!(registry::get(removed).is_none());
+    assert!(registry::get(other).is_some());
+    for id in [replaced, other] {
+        registry::remove(id);
+    }
+
+    // An install that must not replace, made while the folder is read, waits for what the folder brings.
+    let late = folder_load().begin(folder);
+    let read_later = folder.to_string();
+    // The interface thread's preview planning neither waits nor scales by a manifest it does not have yet.
+    assert_eq!(preview_factor(&json!({"id": other, "radius": 10}), 4), 1, "full resolution while the folder may bring the plug-in");
+    let loader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        finish(&read_later, late, read(&read_later, &|| true));
+    });
+    let refused = s.execute("plugin.install", json!({"data": b64(&wat_plugin(other, "{}", GREY)), "replace": false}));
+    assert!(refused.is_err(), "the folder's plug-in is there first");
+    loader.join().unwrap();
+    assert_eq!(preview_factor(&json!({"id": "test.late.never", "radius": 10}), 4), 4, "a plug-in no load may bring keeps the proxy");
+    for id in [replaced, removed, other] {
+        registry::remove(id);
+    }
+
+    // A dialog reading the pixels below a smart filter does not wait on a folder that stays silent for good.
+    let gone = "test.late.gone";
+    let mut d = doc(8);
+    d.execute("plugin.install", json!({"data": b64(&wat_plugin(gone, "{}", GREY))})).unwrap();
+    d.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    d.execute("plugin.run", json!({"id": gone})).unwrap();
+    d.execute("plugin.remove", json!({"id": gone})).unwrap();
+    let late = folder_load().begin(folder);
+    let started = std::time::Instant::now();
+    {
+        let st = d.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a smart object") };
+        assert!(crate::smart_cmds::render_below_filter(&st.doc, sm, 1).unwrap().is_some());
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(15), "gave up on the folder after {:?}", started.elapsed());
+    assert!(folder_load().running, "the folder is still loading");
+    finish(folder, late, read(folder, &|| true));
+    for id in [gone, replaced, removed, other] {
+        registry::remove(id);
+    }
+}
+
+/// A smart filter whose plug-in is missing leaves the pixels alone, which must not outlast the plug-in's arrival.
+#[test]
+fn a_smart_filter_runs_once_its_plugin_arrives() {
+    let _serial = serial();
+    let id = "test.late.smart";
+    let bytes = b64(&wat_plugin(id, "{}", GREY));
+    let mut s = doc(8);
+    s.execute("plugin.install", json!({"data": bytes})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("plugin.run", json!({"id": id})).unwrap();
+    let rerender = |s: &mut Session| {
+        for visible in [false, true] {
+            s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": visible})).unwrap();
+        }
+        pixels(s)
+    };
+    s.execute("plugin.remove", json!({"id": id})).unwrap();
+    let without = rerender(&mut s);
+    s.execute("plugin.install", json!({"data": bytes})).unwrap();
+    assert_ne!(rerender(&mut s), without);
+    s.execute("plugin.remove", json!({"id": id})).unwrap();
 }
 
 #[test]

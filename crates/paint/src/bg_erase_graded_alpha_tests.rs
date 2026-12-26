@@ -16,6 +16,8 @@ const SAMPLE: [i32; 3] = [200, 40, 40];
 
 /// Allowed deviation from the measured alpha ("within 8 levels").
 const LEVELS: i32 = 8;
+/// The Lab distance (#33262) is accepted within four levels of the measured alpha.
+const LAB_LEVELS: i32 = 4;
 
 fn rgb(c: [i32; 3]) -> [f32; 4] {
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
@@ -173,5 +175,38 @@ fn the_distance_is_measured_in_the_documents_own_channels() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn in_lab_the_distance_is_the_largest_change_of_one_channel() {
+    // #33262: measured with a drag (Sampling Once) through patches that differ by these (L, a, b)
+    // levels from the first one, (128,128,128); opposite changes do not add up as they do in RGB.
+    // 8 and 16 bit gave the same values.
+    for sample in [SampleType::U8, SampleType::U16] {
+        let fmt = PixelFormat::new(ColorMode::Lab, sample, true);
+        let level = |d: [i32; 3]| d.map(|v| (128 + v) as f32 / 255.0);
+        let check = |bs: BgEraseSettings, rows: &[([i32; 3], i32)]| {
+            let mut s = Surface::new(fmt);
+            for (i, (d, _)) in rows.iter().enumerate() {
+                let (x, [l, a, b]) = (100 * i as i32, level(*d));
+                s.fill_rect(Rect::new(x, 0, x + 100, 60), &[l, a, b, 1.0]);
+            }
+            let mut stroke = click((50.0, 30.0));
+            stroke.points.push(StrokePoint::new(100.0 * rows.len() as f64 - 50.0, 30.0, 1.0));
+            apply_background_eraser(&mut s, &stroke, &bs, None).unwrap();
+            for (i, (d, want)) in rows.iter().enumerate() {
+                let got = (s.rgba(100 * i as i32 + 50, 30)[3] * 255.0).round() as i32;
+                let what = format!("{sample:?} Tolerance {}, protect {}, {d:?}", bs.tolerance, bs.protect_foreground);
+                assert!((got - want).abs() <= LAB_LEVELS, "{what}: got alpha {got}, measured {want}");
+            }
+        };
+        let once = |tolerance| BgEraseSettings { sampling: Sampling::Once, limits: Limits::Discontiguous, tolerance, ..Default::default() };
+        check(once(0.5), &[([0, 0, 0], 0), ([0, -30, 30], 49), ([0, 30, 30], 49), ([60, 0, -60], 112), ([-60, 60, -60], 114), ([0, 0, 0], 0)]);
+        check(once(0.3), &[([0, 0, 0], 0), ([42, -50, 20], 161), ([34, 16, -16], 104), ([-18, 47, -34], 152), ([0, 0, 0], 0)]);
+        // Protect Foreground Color narrows by the same distance: 50 levels here, not 100.
+        let [l, a, b] = level([0, 50, -50]);
+        let protect = BgEraseSettings { protect_foreground: true, foreground: photocraft_raster::to_rgba(&fmt, &[l, a, b, 1.0]), ..once(0.5) };
+        check(protect, &[([0, 0, 0], 0), ([0, 12, 0], 53), ([0, 30, 0], 149), ([0, 60, 0], 255), ([0, 0, 0], 0)]);
     }
 }

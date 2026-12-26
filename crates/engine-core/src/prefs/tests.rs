@@ -623,6 +623,24 @@ fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits()
 }
 
 #[test]
+fn autosave_requires_background_saving_and_keeps_its_interval() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosaveMinutes": 30, "fileHandling.saveInBackground": false}})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    assert_eq!(s.prefs().file_handling.autosave_minutes, 30);
+
+    // Older files could store this combination. A single request can still turn both back on.
+    s.load_prefs_json(r#"{"fileHandling":{"saveInBackground":false,"autosave":true}}"#).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosave": true, "fileHandling.saveInBackground": true}})).unwrap();
+    assert!(s.prefs().file_handling.autosave);
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
@@ -910,7 +928,8 @@ fn linux_only_preferences_show_only_on_linux() {
 #[test]
 fn windows_only_preferences_show_only_on_windows() {
     assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
-    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
+    let defaults = Preferences::default().to_json();
+    assert!(WINDOWS_ONLY.iter().all(|p| get_path(&defaults, p).is_some()), "every Windows-only preference is a real one");
 }
 
 #[test]
@@ -1397,14 +1416,13 @@ fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
     assert!(s.load_prefs_json(r#"{"interface": {"theme": 3, "uiScale": [1]}, "workspaces": {"x": 1}, "menus": 1}"#).is_ok());
 }
 
-/// A saved Memory Usage is kept as stored, and means the same on desktop; only the web build
-/// caps what it honours (and History, the machine's memory: `history_budget_stays_within_the_machine`).
+/// Where the machine's memory is unknown, a saved Memory Usage in MB is the limit as stored; only the web build
+/// caps what it honours. A known machine: `history_budget_stays_within_the_machine`.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_history_budget_is_the_stored_memory_usage_on_native() {
     for mb in [0u32, 1, 1536, 8192, 65536, u32::MAX] {
         let p = Performance { memory_usage_mb: mb, ..Performance::default() };
-        assert_eq!(p.effective_memory_usage_mb(), mb);
         assert_eq!(p.history_budget_for(None), (mb as usize).saturating_mul(1 << 20), "{mb} MB");
     }
     let mut s = crate::session();
@@ -1587,8 +1605,8 @@ fn workflow_presets_sharing_a_name_are_refused() {
 }
 
 /// History is capped at the Memory Usage percent of the machine's memory (70 % by default and
-/// when unset): the 8 GB default holds on a 16 GB machine, an 8 GB one gets 5.6 GB (3.2 GB at
-/// 40 %), and an unknown machine the preference as set. Expected values are literal byte counts
+/// when unset): an 8 GB machine gets 5.6 GB (3.2 GB at 40 %), a lower limit in MB still holds, and
+/// an unknown machine gets the limit in MB. Expected values are literal byte counts
 /// in `u64`, fitted to `usize` so 32-bit targets saturate. Native only: the web build caps the
 /// preference itself.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1604,12 +1622,12 @@ fn history_budget_stays_within_the_machine() {
     for (ram, expected) in [
         (None, default),
         (Some(0), default),
-        (Some(64 * gib), default),
-        (Some(16 * gib), default),          // 70 % is 12_025_908_370
+        (Some(64 * gib), 48_103_633_690), // 68_719_476_736 / 100 * 70, rounded down first
+        (Some(16 * gib), 12_025_908_370),
         (Some(8 * gib), 6_012_954_150),     // 8_589_934_592 / 100 * 70, rounded down first
         (Some(1_000_000_007), 700_000_000), // not divisible by 100
         (Some(1000), 700),                  // very small
-        (Some(u64::MAX), default),          // 70 % is past a 32-bit usize
+        (Some(u64::MAX), 12_912_720_851_596_686_120),
     ] {
         assert_eq!(p.history_budget_for(ram), fit(expected), "{ram:?}");
     }
@@ -1620,17 +1638,17 @@ fn history_budget_stays_within_the_machine() {
     assert_eq!(huge.history_budget_for(Some(8 * gib)), fit(6_012_954_150));
     let forty = Performance { memory_usage_percent: Some(40), ..Performance::default() };
     assert_eq!(forty.history_budget_for(Some(8 * gib)), fit(3_435_973_800));
-    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640), "below the 8 GB preference");
+    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640));
     let unset = Performance { memory_usage_percent: None, ..Performance::default() };
     assert_eq!(unset.history_budget_for(Some(8 * gib)), fit(6_012_954_150), "unset falls back to 70 %");
 }
 
-/// The public budget is the testable one on this machine, and never past the default 70 % of its
-/// memory.
+/// The public budget is the testable one on this machine, and never past the default 70 % of the
+/// memory the process can reach.
 #[test]
 fn history_budget_bytes_uses_this_machine() {
     let p = Performance::default();
-    let ram = crate::memory::physical_memory();
+    let ram = crate::memory::reachable_memory();
     assert_eq!(p.history_budget_bytes(), p.history_budget_for(ram));
     if let Some(ram) = ram.filter(|&r| r > 0) {
         assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
@@ -1747,4 +1765,18 @@ fn an_inline_set_refuses_a_menu_command_a_bare_key() {
     }
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "F9", "tools.select.move": "K"}}}})).unwrap();
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "A"}}}, "checkMenuKeys": false})).unwrap();
+}
+
+/// #25961: on by default and for older settings files, whatever they say about the older key.
+#[test]
+fn multithreaded_compositing_defaults_on_and_round_trips() {
+    let path = "performance.multithreadedCompositing";
+    let old: Preferences = serde_json::from_value(json!({"performance": {"legacyCompositing": true}})).unwrap();
+    assert!(old.performance.multithreaded_compositing);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.multithreaded_compositing);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.multithreaded_compositing);
 }
