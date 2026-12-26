@@ -935,6 +935,26 @@ fn smart_object_warp_cancelled_while_running_leaves_the_document() {
     }
 }
 
+/// #29674: a layer without alpha is opaque where it holds its default pixel too (black here), so a selected part of it
+/// warps. The first warp gives the layer alpha and leaves that default opaque; the second warps such pixels as well.
+#[test]
+fn puppet_moves_the_default_pixels_of_a_layer_without_alpha() {
+    let mut s = session(8);
+    s.edit("no alpha", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, false));
+        Ok(())
+    })
+    .unwrap();
+    for (x, y) in [(50, 40), (10, 10)] {
+        s.execute("select.rect", json!({"x": x, "y": y, "width": 16, "height": 12})).unwrap();
+        s.execute(PUPPET, json!({"pins": [{"src": [x + 8, y + 6], "dst": [x + 14, y + 6]}], "mode": "rigid"})).unwrap();
+        let surf = active_surface(&s);
+        assert_eq!(surf.rgba(x + 1, y + 6)[3], 0.0, "({x}, {y}): the pixels moved away");
+        assert_eq!(surf.rgba(x + 11, y + 6), [0.0, 0.0, 0.0, 1.0], "({x}, {y}): to where others left");
+    }
+}
+
 #[test]
 fn puppet_refuses_a_selection_with_nothing_in_it() {
     // The block sits at (10, 10)..(60, 40); the selection is clear pixels away from it. The warp
