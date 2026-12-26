@@ -1066,16 +1066,62 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+/// Nothing where Brush Projection lengthens the tip instead (#28480).
 /// Pressure for Size replaces the size control and its Tilt Scale (#28482); flat and sampled tips
 /// were not measured with it and still stretch.
 fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
     let replaced = b.pressure_size && b.roundness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round);
-    if !sd.enabled || sd.size.control != Control::PenTilt || replaced {
+    if !sd.enabled || sd.size.control != Control::PenTilt || replaced || projection_lengthens(b) {
         return 1.0;
     }
     let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
     if k.is_finite() { k } else { 1.0 }
+}
+
+/// How much Brush Projection lengthens a round tip per unit of the pen's slope (the tangent of its tilt).
+const PROJECTION_PER_SLOPE: f32 = 0.25;
+/// The steepest measured tilt in degrees; a pen leaning further lengthens the tip no more.
+const PROJECTION_MAX_TILT: f32 = 75.0;
+
+/// Whether Brush Projection lengthens the tip of `b` along the pen's lean, as measured with a round computed tip
+/// (#28480). Flat, sampled and varied-roundness tips were not measured: they are still foreshortened.
+fn projection_lengthens(b: &BrushSettings) -> bool {
+    let sd = &b.shape_dynamics;
+    sd.enabled
+        && sd.brush_projection
+        && matches!(&*b.tip, crate::brush::TipShape::Round)
+        && b.roundness >= 1.0
+        && sd.roundness.control == Control::Off
+        && sd.roundness.jitter <= 0.0
+}
+
+/// Brush Projection of a tip `diameter` pixels across for the pen at `p`: the direction of the lean (radians,
+/// counter-clockwise, y up) and the tip's factor along it, as [`Dab::proj_angle`] and [`Dab::proj_scale`] hold them.
+/// `(0, 1)` without it and for an upright pen.
+///
+/// A round tip grows by a quarter of the pen's slope, a smooth curve through the measured 41 px tip: 51 px long at 45
+/// degrees, 79 at 75 (#28480).
+pub fn pen_projection(b: &BrushSettings, p: &StrokePoint, diameter: f32) -> (f32, f32) {
+    let sd = &b.shape_dynamics;
+    if !(sd.enabled && sd.brush_projection) {
+        return (0.0, 1.0);
+    }
+    if projection_lengthens(b) {
+        // Short of flat, where the slope has no end; only the length stops at the steepest measured tilt.
+        let slope = |degrees: f32| degrees.clamp(-89.0, 89.0).to_radians().tan();
+        let (x, y) = (slope(p.tilt_x), slope(p.tilt_y));
+        let lean = x.hypot(y);
+        // Also false for a tilt that is not a number.
+        if lean > 0.0 {
+            // The long side stops at the largest brush size.
+            let scale = 1.0 + PROJECTION_PER_SLOPE * lean.min(slope(PROJECTION_MAX_TILT));
+            return ((-y).atan2(x), scale.min((MAX_BRUSH_SIZE / diameter).max(1.0)));
+        }
+        return (0.0, 1.0);
+    }
+    let tilt = p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0);
+    if tilt > 0.0 { ((-p.tilt_y).atan2(p.tilt_x), tilt.to_radians().cos().max(0.05)) } else { (0.0, 1.0) }
 }
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
@@ -1186,18 +1232,11 @@ impl DabBuilder {
                 }
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
-            let (mut proj_angle, mut proj_scale) = (0.0, 1.0);
             // The stretched height stops at the largest brush size.
             let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));
-            if sd.enabled {
-                let tilt = s.point.tilt_x.hypot(s.point.tilt_y).clamp(0.0, 90.0);
-                if sd.brush_projection {
-                    angle += s.point.rotation;
-                    if tilt > 0.0 {
-                        proj_angle = (-s.point.tilt_y).atan2(s.point.tilt_x);
-                        proj_scale = tilt.to_radians().cos().max(0.05);
-                    }
-                }
+            let (proj_angle, proj_scale) = pen_projection(b, &s.point, diameter);
+            if sd.enabled && sd.brush_projection {
+                angle += s.point.rotation;
             }
             // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
             // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
