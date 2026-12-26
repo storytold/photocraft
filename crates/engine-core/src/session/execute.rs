@@ -215,6 +215,10 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
         }
+        // Migrate Presets without a file fails; it must not do so after dropping a floating selection (#30854).
+        if id == "edit.presets.migratePresets" {
+            crate::migrate_cmds::require_path(params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
