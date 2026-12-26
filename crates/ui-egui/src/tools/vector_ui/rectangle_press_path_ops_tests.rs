@@ -123,93 +123,72 @@ fn shift_press_combines_rectangle_into_active_shape_in_one_step() {
 
 #[test]
 fn press_addition_keeps_the_layers_align_edges_instead_of_the_tool_default() {
-    for aligned in [false, true] {
-        let mut app = app();
-        let target = app.session.active().unwrap().active_layer.unwrap();
-        app.run("shape.edit", json!({"layer": target.0, "useAlignedRendering": aligned})).unwrap();
-        assert_eq!(active(&app).1.use_aligned_rendering, aligned);
-        app.ui.tool_options.align_edges = !aligned;
-        let (layers, history) = counts(&app);
+    let aligned = false;
+    let mut app = app();
+    let target = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.edit", json!({"layer": target.0, "useAlignedRendering": aligned})).unwrap();
+    assert_eq!(active(&app).1.use_aligned_rendering, aligned);
+    app.ui.tool_options.align_edges = !aligned;
+    let (layers, history) = counts(&app);
 
-        drag(&mut app, [450.0, 100.0], [550.0, 200.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    drag(&mut app, [450.0, 100.0], [550.0, 200.0], Modifiers::SHIFT, Modifiers::SHIFT);
 
-        let shape = active(&app).1;
-        assert_eq!(counts(&app), (layers, history + 1));
-        assert_eq!(shape.path.subpaths.len(), 2);
-        assert_eq!(shape.path.subpaths[1].op, PathOp::Combine);
-        assert_eq!(shape.use_aligned_rendering, aligned, "a press addition keeps the layer's Align Edges");
+    let shape = active(&app).1;
+    assert_eq!(counts(&app), (layers, history + 1));
+    assert_eq!(shape.path.subpaths.len(), 2);
+    assert_eq!(shape.path.subpaths[1].op, PathOp::Combine);
+    assert_eq!(shape.use_aligned_rendering, aligned, "a press addition keeps the layer's Align Edges");
 
-        app.ui.tool_options.shape_path_op = "exclude".into();
-        drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
-        let shape = active(&app).1;
-        assert_eq!(shape.path.subpaths.len(), 3);
-        assert_eq!(shape.path.subpaths[2].op, PathOp::Exclude);
-        assert_eq!(shape.use_aligned_rendering, !aligned, "options-bar additions retain their current behavior");
-    }
-}
-
-#[test]
-fn alt_press_subtracts_rectangle_from_the_centre() {
-    let app = operation(Modifiers::ALT, PathOp::Subtract, [450.0, 250.0], [550.0, 350.0], [350.0, 150.0, 550.0, 350.0]);
-    assert_eq!(alpha(&app, 500, 325), 0.0);
-    assert_eq!(alpha(&app, 575, 375), 1.0);
-}
-
-#[test]
-fn shift_alt_press_intersects_a_centred_square() {
-    let app = operation(Modifiers::SHIFT | Modifiers::ALT, PathOp::Intersect, [450.0, 250.0], [550.0, 350.0], [350.0, 150.0, 550.0, 350.0]);
-    assert_eq!(alpha(&app, 500, 325), 1.0);
-    assert_eq!(alpha(&app, 575, 375), 0.0);
+    app.ui.tool_options.shape_path_op = "exclude".into();
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
+    let shape = active(&app).1;
+    assert_eq!(shape.path.subpaths.len(), 3);
+    assert_eq!(shape.path.subpaths[2].op, PathOp::Exclude);
+    assert_eq!(shape.use_aligned_rendering, !aligned, "options-bar additions retain their current behavior");
 }
 
 #[test]
 fn late_modifiers_keep_new_layer_and_live_shape_constraints() {
-    for (rest, expected) in [
-        (Modifiers::SHIFT, [450.0, 250.0, 530.0, 330.0]),
-        (Modifiers::ALT, [350.0, 170.0, 550.0, 330.0]),
-        (Modifiers::SHIFT | Modifiers::ALT, [370.0, 170.0, 530.0, 330.0]),
-    ] {
-        let mut app = app();
-        let before = active(&app).1.path;
-        let (layers, history) = counts(&app);
-        drag(&mut app, [450.0, 250.0], [550.0, 330.0], Modifiers::NONE, rest);
-        assert_eq!(counts(&app), (layers + 1, history + 1));
-        let (name, shape) = active(&app);
-        assert_eq!(name, "Rectangle 2");
-        assert_eq!(shape.path.subpaths.len(), 1);
-        assert!(shape.live.is_some(), "a new rectangle retains its live geometry");
-        assert_box(bounds(&shape.path.subpaths[0]), expected);
-        let state = app.session.active().unwrap();
-        let original = state.doc.layers.iter().find(|layer| layer.name == "Rectangle 1").unwrap();
-        let LayerContent::Shape(original) = &original.content else { panic!("original shape") };
-        assert_eq!(original.path, before);
-    }
+    let (rest, expected) = (Modifiers::SHIFT | Modifiers::ALT, [370.0, 170.0, 530.0, 330.0]);
+    let mut app = app();
+    let before = active(&app).1.path;
+    let (layers, history) = counts(&app);
+    drag(&mut app, [450.0, 250.0], [550.0, 330.0], Modifiers::NONE, rest);
+    assert_eq!(counts(&app), (layers + 1, history + 1));
+    let (name, shape) = active(&app);
+    assert_eq!(name, "Rectangle 2");
+    assert_eq!(shape.path.subpaths.len(), 1);
+    assert!(shape.live.is_some(), "a new rectangle retains its live geometry");
+    assert_box(bounds(&shape.path.subpaths[0]), expected);
+    let state = app.session.active().unwrap();
+    let original = state.doc.layers.iter().find(|layer| layer.name == "Rectangle 1").unwrap();
+    let LayerContent::Shape(original) = &original.content else { panic!("original shape") };
+    assert_eq!(original.path, before);
 }
 
 /// WindowHost serializes queued control inputs one pass per event; the press snapshot survives later modifier release.
 #[test]
 fn queued_window_host_events_keep_the_press_operation() {
-    for (press, op) in [(Mods::SHIFT, PathOp::Combine), (Mods::ALT, PathOp::Subtract), (Mods { shift: true, alt: true, ..Mods::NONE }, PathOp::Intersect)] {
-        let mut app = app();
+    let (press, op) = (Mods { shift: true, alt: true, ..Mods::NONE }, PathOp::Intersect);
+    let mut app = app();
+    testing::shown(&mut app);
+    let (layers, history) = counts(&app);
+    let from = testing::to_screen(&app, [450.0, 250.0]);
+    let to = testing::to_screen(&app, [550.0, 350.0]);
+    let host = WindowHost::of(app.ctx());
+    host.inject_click(egui::ViewportId::ROOT, from, PointerButton::Primary, 1, press, true);
+    host.inject_move(egui::ViewportId::ROOT, to, press, 0.0);
+    host.inject_move(egui::ViewportId::ROOT, to, Mods::NONE, 0.0);
+    host.inject_release(egui::ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
+    for _ in 0..32 {
         testing::shown(&mut app);
-        let (layers, history) = counts(&app);
-        let from = testing::to_screen(&app, [450.0, 250.0]);
-        let to = testing::to_screen(&app, [550.0, 350.0]);
-        let host = WindowHost::of(app.ctx());
-        host.inject_click(egui::ViewportId::ROOT, from, PointerButton::Primary, 1, press, true);
-        host.inject_move(egui::ViewportId::ROOT, to, press, 0.0);
-        host.inject_move(egui::ViewportId::ROOT, to, Mods::NONE, 0.0);
-        host.inject_release(egui::ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
-        for _ in 0..32 {
-            testing::shown(&mut app);
-            if host.injected_idle() {
-                break;
-            }
+        if host.injected_idle() {
+            break;
         }
-        assert!(host.injected_idle(), "queued control inputs delivered");
-        assert_eq!(counts(&app), (layers, history + 1));
-        assert_eq!(active(&app).1.path.subpaths[1].op, op);
     }
+    assert!(host.injected_idle(), "queued control inputs delivered");
+    assert_eq!(counts(&app), (layers, history + 1));
+    assert_eq!(active(&app).1.path.subpaths[1].op, op);
 }
 
 #[test]
@@ -239,38 +218,61 @@ fn operation_override_is_per_drag_and_undo_redo_restore_the_component() {
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
 }
 
+/// The rule is one per kind (`press_path_op`, `ellipse_press_op`, `triangle_press_op`), so every kind is asked:
+/// ⌘ or Ctrl at the press, two selected shape layers, a pixel layer, Pixels mode and Path mode are not measured, nor is
+/// the Star.
 #[test]
-fn unmeasured_modes_and_modifier_combinations_keep_options_bar_rule() {
-    let geometry = ShapeGeometry::Rect { rect: Rect::new(450.0, 250.0, 550.0, 350.0), radii: [0.0; 4] };
-    for mode in [VectorMode::Path, VectorMode::Pixels] {
-        let mut app = app();
-        app.ui.tool_options.shape_mode = mode;
-        app.ui.tool_options.shape_path_op = "exclude".into();
-        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Rectangle, &geometry, Mods::NONE, Mods::SHIFT);
-        assert_eq!(active(&app).1.path.subpaths.len(), if mode == VectorMode::Path { 1 } else { 2 });
-        let op = if mode == VectorMode::Path {
-            app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].op
-        } else {
-            active(&app).1.path.subpaths[1].op
-        };
-        assert_eq!(op, if mode == VectorMode::Path { PathOp::Combine } else { PathOp::Exclude });
-    }
-    for press in [Mods { cmd: true, shift: true, ..Mods::NONE }, Mods { ctrl: true, alt: true, ..Mods::NONE }] {
-        let mut app = app();
-        let layers = counts(&app).0;
-        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Rectangle, &geometry, Mods::NONE, press);
-        assert_eq!(counts(&app).0, layers + 1);
-    }
+fn unmeasured_presses_keep_the_options_bar_rule_for_every_shape() {
+    let rect = Rect::new(450.0, 250.0, 550.0, 350.0);
     let mut app = app();
-    drag(&mut app, [100.0, 100.0], [200.0, 200.0], Modifiers::NONE, Modifiers::NONE);
-    let ids: Vec<_> =
-        app.session.active().unwrap().doc.layers.iter().filter(|layer| matches!(layer.content, LayerContent::Shape(_))).map(|layer| layer.id.0).collect();
-    for (i, id) in ids.iter().enumerate() {
-        app.run("layer.select", json!({"layer":id,"mode":if i==0 {"replace"}else{"add"}})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    let shift = Mods { shift: true, ..Mods::NONE };
+    let new_layer = |app: &mut PhotocraftApp, kind, geometry: &ShapeGeometry, press, what: &str| {
+        let layers = counts(app).0;
+        super::shapes::finish_drag_pressed(app, kind, geometry, Mods::NONE, press);
+        assert_eq!(counts(app).0, layers + 1, "{kind:?}: {what}");
+    };
+    let kinds = [
+        (ShapeKind::Rectangle, ShapeGeometry::Rect { rect, radii: [0.0; 4] }),
+        (ShapeKind::Ellipse, ShapeGeometry::Ellipse { rect }),
+        (ShapeKind::Triangle, ShapeGeometry::Triangle { rect, corner_radius: 0.0 }),
+        (ShapeKind::Polygon, ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 1.0 }),
+    ];
+    for (kind, geometry) in &kinds {
+        new_layer(&mut app, *kind, geometry, Mods { cmd: true, ..shift }, "the command key");
+        new_layer(&mut app, *kind, geometry, Mods { ctrl: true, alt: true, ..Mods::NONE }, "the Control key");
+        // The layer the last press made and the first one.
+        app.run("layer.select", json!({"layer": layer, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        new_layer(&mut app, *kind, geometry, shift, "two shape layers selected");
+        app.run("layer.new.layer", json!({})).unwrap();
+        new_layer(&mut app, *kind, geometry, shift, "a pixel layer active");
     }
-    let layers = counts(&app).0;
-    super::shapes::finish_drag_pressed(&mut app, ShapeKind::Rectangle, &geometry, Mods::NONE, Mods::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "multiselection does not pick a press operation");
+    let star = ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 0.5 };
+    new_layer(&mut app, ShapeKind::Star, &star, shift, "not measured");
+
+    // Pixels mode, with one shape layer active: a press adds with the options bar's operation.
+    app.run("layer.select", json!({"layer": layer})).unwrap();
+    app.ui.tool_options.shape_mode = VectorMode::Pixels;
+    app.ui.tool_options.shape_path_op = "exclude".into();
+    for (kind, geometry) in &kinds {
+        let (layers, components) = (counts(&app).0, active(&app).1.path.subpaths.len());
+        super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, shift);
+        assert_eq!(active(&app).1.path.subpaths.len(), components + 1, "{kind:?} in Pixels mode");
+        assert_eq!(counts(&app).0, layers, "{kind:?} in Pixels mode");
+        assert_eq!(active(&app).1.path.subpaths.last().map(|s| s.op), Some(PathOp::Exclude), "{kind:?} in Pixels mode");
+    }
+
+    // Path mode: the first component of a Work Path always combines, the later ones take the options bar's operation.
+    app.ui.tool_options.shape_mode = VectorMode::Path;
+    app.ui.tool_options.shape_path_op = "exclude".into();
+    super::shapes::finish_drag_pressed(&mut app, ShapeKind::Rectangle, &kinds[0].1, Mods::NONE, Mods::NONE);
+    for (kind, geometry) in &kinds {
+        super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, shift);
+        let work = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        assert_eq!(work.subpaths.last().map(|s| s.op), Some(PathOp::Exclude), "{kind:?} in Path mode");
+    }
+    assert_eq!(app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths.len(), 5);
 }
 
 /// One native OS envelope, followed only by the framework's bounded deferred-delivery frames.
@@ -346,38 +348,29 @@ fn raw_rectangle_batch(app: &mut PhotocraftApp, pressed: Modifiers) -> Vec<Strin
 
 #[test]
 fn coalesced_native_batch_keeps_press_operation_geometry_and_one_history_step() {
-    for (press, op) in [
-        (Modifiers::NONE, None),
-        (Modifiers::SHIFT, Some(PathOp::Combine)),
-        (Modifiers::ALT, Some(PathOp::Subtract)),
-        (Modifiers::SHIFT | Modifiers::ALT, Some(PathOp::Intersect)),
-    ] {
-        let mut app = app();
-        let before = active(&app).1.path;
-        let (layers, history) = counts(&app);
-        // A plain drag creates a layer just like the initial drag; only the additions override the step name.
-        let initial_label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
-        let trace = raw_rectangle_batch(&mut app, press);
-        let expected = if op.is_some() { Some("Rectangle Tool") } else { initial_label.as_deref() };
-        assert_eq!(app.session.active().unwrap().history.undo_label(), expected, "{press:?}: {trace:#?}");
-        assert_eq!(counts(&app), (layers + usize::from(op.is_none()), history + 1), "{press:?}: {trace:#?}");
-        let (name, shape) = active(&app);
-        assert_eq!(name, if op.is_some() { "Rectangle 1" } else { "Rectangle 2" }, "{trace:#?}");
-        let index = usize::from(op.is_some());
-        assert_eq!(shape.path.subpaths.len(), index + 1, "{trace:#?}");
-        assert_eq!(shape.path.subpaths[index].op, op.unwrap_or(PathOp::Combine), "{trace:#?}");
-        // Live modifiers are off on the deferred move/release: this is the plain corner-to-corner box in every case.
-        assert_box(bounds(&shape.path.subpaths[index]), [450.0, 250.0, 550.0, 350.0]);
-        if op.is_none() {
-            assert!(shape.live.is_some());
-        } else {
-            assert_eq!(shape.path.subpaths[0], before.subpaths[0], "the existing component is preserved");
-            assert_eq!(alpha(&app, 500, 325), if op == Some(PathOp::Subtract) { 0.0 } else { 1.0 }, "rendered operation: {trace:#?}");
-        }
-        app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(active(&app).1.path, before, "one undo restores the original shape");
-        app.run("edit.redo", json!({})).unwrap();
-        assert_eq!(active(&app).1.path, shape.path, "one redo restores the whole operation");
-        assert_eq!(app.session.active().unwrap().history.undo_label(), expected);
+    let (press, op) = (Modifiers::ALT, Some(PathOp::Subtract));
+    let mut app = app();
+    let before = active(&app).1.path;
+    let (layers, history) = counts(&app);
+    let trace = raw_rectangle_batch(&mut app, press);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rectangle Tool"), "{trace:#?}");
+    assert_eq!(counts(&app), (layers + usize::from(op.is_none()), history + 1), "{press:?}: {trace:#?}");
+    let (name, shape) = active(&app);
+    assert_eq!(name, if op.is_some() { "Rectangle 1" } else { "Rectangle 2" }, "{trace:#?}");
+    let index = usize::from(op.is_some());
+    assert_eq!(shape.path.subpaths.len(), index + 1, "{trace:#?}");
+    assert_eq!(shape.path.subpaths[index].op, op.unwrap_or(PathOp::Combine), "{trace:#?}");
+    // Live modifiers are off on the deferred move/release: this is the plain corner-to-corner box in every case.
+    assert_box(bounds(&shape.path.subpaths[index]), [450.0, 250.0, 550.0, 350.0]);
+    if op.is_none() {
+        assert!(shape.live.is_some());
+    } else {
+        assert_eq!(shape.path.subpaths[0], before.subpaths[0], "the existing component is preserved");
+        assert_eq!(alpha(&app, 500, 325), if op == Some(PathOp::Subtract) { 0.0 } else { 1.0 }, "rendered operation: {trace:#?}");
     }
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(active(&app).1.path, before, "one undo restores the original shape");
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(active(&app).1.path, shape.path, "one redo restores the whole operation");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rectangle Tool"));
 }

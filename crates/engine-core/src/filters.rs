@@ -49,6 +49,22 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// Maximum with Squareness works on whole pixels, so a new radius below 1 is taken as 1 rather than
+/// doing nothing (#30774). This is for params about to run or be stored, not for [`params_for`]: a
+/// stored record (`old`) that keeps its radius and Squareness renders as it did.
+pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option<&Value>) {
+    if id != "filter.other.maximum" || preserve(params) != Preserve::Squareness {
+        return;
+    }
+    let radius = f(params, "radius", 1.0);
+    if radius >= 1.0 || old.is_some_and(|old| preserve(old) == Preserve::Squareness && f(old, "radius", 1.0) == radius) {
+        return;
+    }
+    if let Some(value) = params.get_mut("radius") {
+        *value = json!(1.0);
+    }
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -253,7 +269,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // WebAssembly plug-in smart filters (plugin_cmds).
     if id == crate::plugin_cmds::RUN {
-        return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
+        return crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas, ctx);
     }
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
@@ -475,10 +491,10 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
 }
 
-/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
@@ -548,9 +564,11 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         prepared = crate::filters_ext::displace_request(&prepared);
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
+    floor_new_maximum_radius(id, &mut prepared, None);
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
+    crate::filters_ext::displace_map_refusal(&fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
@@ -684,7 +702,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
+                // the targeted a or b, as in a mode that has no lightness channel (#27284).
+                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
+                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
+                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
@@ -703,6 +729,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// The samples of `surf` as they are, under another colour mode with as many channels. Nothing is
+/// converted and the tiles are shared.
+fn with_mode(surf: &photocraft_raster::Surface, mode: photocraft_color::ColorMode) -> photocraft_raster::Surface {
+    let format = photocraft_color::PixelFormat { mode, ..surf.format() };
+    let mut out = photocraft_raster::Surface::with_default(format, &surf.default_pixel());
+    out.put_tiles(surf.tiles().map(|(at, tile)| (*at, tile.clone())));
+    out
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
@@ -846,13 +881,17 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                let last = last_filter(s);
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
                     crate::lens_cmds::raw_mode(s)?;
                 }
-                has_filterable_layer(s)?;
-                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;

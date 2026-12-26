@@ -178,6 +178,8 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
+        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
+        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
