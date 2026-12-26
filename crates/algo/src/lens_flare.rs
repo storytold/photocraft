@@ -14,8 +14,8 @@
 //! Sizes are in units of 1/800 of the image width: Photoshop sizes a flare by the width alone, the
 //! same in landscape, square and portrait images. Brightness changes the shape of the elements, not
 //! just their light (the core grows, the glows widen, at 300 % most lenses wash out to white), so
-//! each lens is measured at several brightnesses; between two the flare blends them. The light is
-//! screened onto the pixels.
+//! each lens is measured at several brightnesses; between two the flare blends them, and between the
+//! last two it grows as [`flood`] says. The light is screened onto the pixels.
 
 use photocraft_geom::Rect;
 
@@ -85,6 +85,26 @@ fn bracket(levels: &[Level], brightness: f32) -> Option<(&Level, &Level, f32)> {
     let Some(lo) = i.checked_sub(1).and_then(|j| levels.get(j)) else { return Some((hi, hi, 0.0)) };
     let span = hi.brightness - lo.brightness;
     Some((lo, hi, if span > 0.0 { (brightness - lo.brightness) / span } else { 0.0 }))
+}
+
+/// The light of a channel between the last two levels, 200 and 300 %, at `t` from 0 to 1 of the way, from its light at the level
+/// `before` the two and at the two. It goes on growing as it does up to 200 %, and faster and faster: half of the picture is
+/// white long before 300 %. Fitted to the image measured at 230 % (#30723). It never passes its light at 300 %, so the mean
+/// doesn't fall again close to there.
+fn flood(t: f32, before: f32, second: f32, last: f32) -> f32 {
+    if ![before, second, last].iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return last;
+    }
+    let steps = 2.0 * t + 8.2 * t * t;
+    let grown = second + steps * (second - before);
+    // More light than white doesn't show.
+    let (second, last) = (second.min(1.0), last.min(1.0));
+    let step = last - second;
+    // Where the 300 % image has less light, as beyond the edge of its largest disc, it fades evenly.
+    if step >= 0.0 { grown.max(second + t.powi(6) * step).min(last) } else { second + t * step }
 }
 
 /// The profile at distance `d`; `None` outside it.
@@ -229,10 +249,25 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
     let g = Geometry { centre: c, axis, normal, unit: (bw / 800.0).max(1e-6), origin: (out.x0 as f32, out.y0 as f32), size: (w, h) };
 
     let mut light = vec![[0.0f32; 3]; w * h];
-    if let Some((lo, hi, f)) = bracket(levels(lens), brightness.clamp(10.0, 300.0)) {
-        add_level(lo, 1.0 - f, &g, &mut light);
-        if !std::ptr::eq(lo, hi) {
-            add_level(hi, f, &g, &mut light);
+    let levels = levels(lens);
+    if let Some((lo, hi, f)) = bracket(levels, brightness.clamp(10.0, 300.0)) {
+        match levels {
+            [.., before, second, last] if std::ptr::eq(lo, second) && std::ptr::eq(hi, last) => {
+                let [before, second, last] = [before, second, last].map(|level| {
+                    let mut light = vec![[0.0f32; 3]; w * h];
+                    add_level(level, 1.0, &g, &mut light);
+                    light
+                });
+                for (((px, before), second), last) in light.iter_mut().zip(before).zip(second).zip(last) {
+                    *px = std::array::from_fn(|k| flood(f, before[k], second[k], last[k]));
+                }
+            }
+            _ => {
+                add_level(lo, 1.0 - f, &g, &mut light);
+                if !std::ptr::eq(lo, hi) {
+                    add_level(hi, f, &g, &mut light);
+                }
+            }
         }
     }
 
