@@ -34,6 +34,47 @@ pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
     resolve_path(s, name)
 }
 
+/// The paths a command's `"paths"` list names, each once: `"work"` or a saved path's name, where "layer" is a saved
+/// path called that. The work path's other spellings, such as "Work Path", stand for it only where no saved path has
+/// exactly that name, as an imported one may. `None` without the list. Every named path must be there, and the params
+/// must not name one path too.
+fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>> {
+    let Some(list) = p.get("paths") else { return Ok(None) };
+    if let Some(key) = ["name", "saved", "layer", "vectorMask", "anchors"].into_iter().find(|key| p.get(*key).is_some()) {
+        return Err(bad(cmd, format!("pass either `paths` or `{key}`")));
+    }
+    let Some(list) = list.as_array().filter(|list| !list.is_empty()) else {
+        return Err(bad(cmd, "`paths` must list path names"));
+    };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for name in list {
+        let name = name.as_str().ok_or_else(|| bad(cmd, "`paths` must list path names"))?;
+        let name = if is_work(Some(name)) && !doc.paths.iter().any(|q| q.name == name) { "work" } else { name };
+        listed_path(doc, name)?;
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+/// The path a name of [`listed_paths`] stands for.
+fn listed_path<'a>(doc: &'a Document, name: &str) -> Result<&'a Path> {
+    if name == "work" {
+        return doc.work_path.as_ref().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter().find(|q| q.name == name).map(|q| &q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
+/// [`listed_path`], to change it.
+fn listed_path_mut<'a>(doc: &'a mut Document, name: &str) -> Result<&'a mut Path> {
+    if name == "work" {
+        return doc.work_path.as_mut().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter_mut().find(|q| q.name == name).map(|q| &mut q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
 fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
@@ -136,9 +177,10 @@ const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle To
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -148,6 +190,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -163,7 +206,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -208,14 +251,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    end_lost_symmetry(q);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -230,6 +266,24 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(names) = listed_paths("path.delete", s, p)? {
+        let symmetry = names.iter().find_map(|name| crate::symmetry_cmds::symmetry_before_path_delete(s, name));
+        s.edit(if names.len() > 1 { "Delete Path Set" } else { "Delete Path" }, |doc, _| {
+            for name in &names {
+                if name == "work" {
+                    doc.work_path = None;
+                    continue;
+                }
+                doc.paths.retain(|q| q.name != *name);
+                if doc.clipping_path.as_ref().is_some_and(|c| c.name == *name) {
+                    doc.clipping_path = None;
+                }
+            }
+            Ok(())
+        })?;
+        crate::symmetry_cmds::path_deleted(s, symmetry);
+        return Ok(Value::Null);
+    }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
     // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
@@ -435,8 +489,38 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
     Ok(out)
 }
 
+/// A symmetry path edited into one that gives no symmetry is no longer the active one, whether or not
+/// its symmetry is in force: it has none to give.
+fn end_lost_symmetry(named: &mut NamedPath) {
+    if named.symmetry.as_ref().is_some_and(|sym| sym.active)
+        && !crate::symmetry_cmds::gives_symmetry(named)
+        && let Some(sym) = named.symmetry.as_mut()
+    {
+        sym.active = false;
+    }
+}
+
+/// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
+/// named Rotate (#29734).
+fn transform_step_name(p: &Value) -> Result<&'static str> {
+    let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
+    match p.get("stepName") {
+        None | Some(Value::Null) if anchors => Ok("Transform Points"),
+        None | Some(Value::Null) => Ok("Transform Path"),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+    }
+}
+
+/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+}
+
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
+    // Several paths move together, framed by the bounds of them all (#28380).
+    let several = listed_paths(CMD, s, p)?;
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
     let layer_id = if names_layer(p) { Some(layer_id(s, p)?) } else { None };
     let vector_mask = match p.get("vectorMask") {
@@ -453,17 +537,26 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // its groups. Pixel-only locks still allow mask edits; shape content checks them below.
         crate::commands::check_all_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     }
+    let target = |s: &Session| -> Result<Path> {
+        let Some(names) = &several else { return transform_target(s, p, layer_id, vector_mask) };
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let mut all = Path::default();
+        for name in names {
+            all.subpaths.extend(listed_path(doc, name)?.subpaths.iter().cloned());
+        }
+        Ok(all)
+    };
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
     if let Some(anchors) = &anchors {
-        acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
+        acted_on_bounds(CMD, &target(s)?, Some(anchors))?;
     }
     // The box Distort, Perspective and Warp frame: `rect`, else the bounds of what is transformed.
     let frame = |s: &Session| -> Result<[f64; 4]> {
         let r = match coords(p, "rect", 4)? {
             Some(r) => [r[0], r[1], r[2], r[3]],
-            None => acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, anchors.as_deref())?,
+            None => acted_on_bounds(CMD, &target(s)?, anchors.as_deref())?,
         };
         if r[2] - r[0] <= 0.0 || r[3] - r[1] <= 0.0 {
             return Err(bad(CMD, "`rect` must have a positive width and height (a straight path needs a `rect`)"));
@@ -517,7 +610,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
         // `anchors` pivots on the bounds of the anchors it names.
-        let path = transform_target(s, p, layer_id, vector_mask)?;
+        let path = target(s)?;
         let [x0, y0, x1, y1] = acted_on_bounds(CMD, &path, anchors.as_deref())?;
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         PathMap::Affine(
@@ -527,12 +620,16 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 .then(&Affine::translate(cx + tx, cy + ty)),
         )
     };
-    let out = match &map {
-        PathMap::Affine(a) => json!({ "name": name, "matrix": a.m }),
-        PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
-        PathMap::Warp(_) => json!({ "name": name, "warp": true }),
+    let mut out = match &map {
+        PathMap::Affine(a) => json!({ "matrix": a.m }),
+        PathMap::Projective(h) => json!({ "homography": h.0 }),
+        PathMap::Warp(_) => json!({ "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    match &several {
+        Some(names) => out["paths"] = json!(names),
+        None => out["name"] = json!(name),
+    }
+    let label = transform_step_name(p)?;
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
@@ -555,18 +652,34 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    let listed = several.is_some();
+    let names = several.unwrap_or_else(|| vec![name]);
+    // The painting symmetry taken from a path moves with it, as with `path.set`. A layer's path does
+    // not: `paint.transformSymmetry` moves that one.
+    let sources: Vec<&str> = if layer_id.is_some() { Vec::new() } else { names.iter().map(|n| if is_work(Some(n)) { "work" } else { n.as_str() }).collect() };
+    let follows: Vec<&str> = sources.iter().copied().filter(|source| crate::symmetry_cmds::follows_path(s, source)).collect();
     s.edit(label, |doc, _| {
-        let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
-            Some(anchors) => map_selected_points(path, anchors, &map)?,
-            None => match &map {
-                PathMap::Affine(a) => path.transform(a),
-                PathMap::Projective(h) => map_path(path, Some(h), None)?,
-                PathMap::Warp(w) => map_path(path, None, Some(w))?,
-            },
-        };
+        for name in &names {
+            let path = if listed { listed_path_mut(doc, name)? } else { path_mut(doc, name, layer_id)? };
+            *path = match &anchors {
+                Some(anchors) => map_selected_points(path, anchors, &map)?,
+                None => match &map {
+                    PathMap::Affine(a) => path.transform(a),
+                    PathMap::Projective(h) => map_path(path, Some(h), None)?,
+                    PathMap::Warp(w) => map_path(path, None, Some(w))?,
+                },
+            };
+            if layer_id.is_none()
+                && let Some(named) = doc.paths.iter_mut().find(|q| q.name == *name)
+            {
+                end_lost_symmetry(named);
+            }
+        }
         Ok(())
     })?;
+    for source in follows {
+        crate::symmetry_cmds::follow_path_edit(s, source);
+    }
     Ok(out)
 }
 
@@ -622,13 +735,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -651,6 +765,8 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
     let selected = s.edit("Make Selection", |doc, _| {
+        // With nothing selected there is nothing to combine with: every mode selects the path.
+        let mode = if doc.selection.is_none() { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
         Ok(doc.selection.is_some())
     })?;
@@ -675,7 +791,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
+    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {

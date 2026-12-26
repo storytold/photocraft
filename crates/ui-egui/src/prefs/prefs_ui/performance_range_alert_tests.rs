@@ -1,5 +1,5 @@
 //! #25960: Preferences › Performance. A whole number typed past the range of History States (1 … 1000), Cache Levels
-//! (1 … 8) or the memory field (256 … 1048576 MB) keeps the closest end and says so once, in the reference
+//! (1 … 8) or the memory field (96 MB … the reachable memory) keeps the closest end and says so once, in the reference
 //! application's "Preferences" alert with the error icon and OK. A value in range raises none.
 
 use egui::accesskit::Role;
@@ -96,19 +96,21 @@ fn counts_typed_past_their_range_keep_the_closest_end_and_alert_once() {
 
 #[test]
 fn the_memory_field_alerts_past_its_range() {
-    let label = "Per-document RAM limit (MB)";
-    for (typed, end) in [("10", 256), ("9999999", 1_048_576)] {
+    let Some(ram) = photocraft_engine::memory::reachable_memory().map(|ram| ram >> 20).filter(|ram| *ram > 96) else { return };
+    let label = "Let PhotoCraft Use";
+    let shown = |h: &H| field(h, label).accesskit_node().numeric_value();
+    for (typed, end) in [("10", 96), ("999999999", ram)] {
         let mut h = window();
         type_into(&mut h, label, typed);
-        assert_eq!(alerts(&h), ["An integer between 256 and 1048576 is required. Closest value inserted."], "{typed}");
-        assert_eq!(drafted(&h, "memoryUsageMb"), end, "{typed}: the closest end is kept");
+        assert_eq!(alerts(&h), [format!("An integer between 96 and {ram} is required. Closest value inserted.")], "{typed}");
+        assert_eq!(shown(&h), Some(end as f64), "{typed}: the closest end is kept");
         ok_on_the_alert(&mut h);
         assert!(alerts(&h).is_empty());
     }
     let mut h = window();
-    type_into(&mut h, label, "4096");
-    assert!(alerts(&h).is_empty(), "4096 is in range: {:?}", alerts(&h));
-    assert_eq!(drafted(&h, "memoryUsageMb"), 4096);
+    type_into(&mut h, label, "1000");
+    assert!(alerts(&h).is_empty(), "1000 is in range: {:?}", alerts(&h));
+    assert_eq!(shown(&h), Some(1000.0));
 }
 
 #[test]

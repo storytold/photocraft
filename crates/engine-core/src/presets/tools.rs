@@ -909,6 +909,9 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     }
     if let Some(p) = pattern {
         out.texture.pattern = p;
+    } else if !touches(&["texture", "patternId"]) {
+        // The patch's own pattern is not the library's any more, as in `merge_brush`.
+        out.texture.pattern_id = None;
     }
     let dual_size_set = patch.get("dualBrush").is_some_and(|d| !d.is_object() || d.get("size").is_some());
     if patch.get("size").is_some() && !dual_size_set {
@@ -972,6 +975,7 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
         tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]),
         color,
         pattern: None,
+        eraser_mode: None,
     };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
