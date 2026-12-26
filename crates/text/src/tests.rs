@@ -2992,6 +2992,23 @@ fn word_and_line_navigation() {
 }
 
 #[test]
+fn word_navigation_keeps_indic_conjuncts_together() {
+    use crate::layout::word_boundary;
+    // Indic conjuncts stay in their word: the halant in हिन्दी (ह ि न ् द ी) and the nukta
+    // in क़िला are not alphanumeric, unlike the vowel signs around them.
+    assert_eq!(word_boundary("हिन्दी", 0, true), 6);
+    assert_eq!(word_boundary("हिन्दी", 6, false), 0);
+    assert_eq!(word_boundary("क़िला", 0, true), 5);
+    // A word-final virama joins too: தமிழ் ends in the Tamil pulli.
+    assert_eq!(word_boundary("தமிழ்", 0, true), 5);
+    // The same conjunct shape in the other major Indic scripts: Bengali শক্তি,
+    // Malayalam ശക്തി, Kannada ಕನ್ನಡ, Gujarati શક્તિ, Gurmukhi ਪ੍ਰੇਮ.
+    for word in ["শক্তি", "ശക്തി", "ಕನ್ನಡ", "શક્તિ", "ਪ੍ਰੇਮ"] {
+        assert_eq!(word_boundary(word, 0, true), 5, "{word}");
+    }
+}
+
+#[test]
 fn line_navigation_reaches_adjacent_line_with_large_leading() {
     use crate::layout::{byte_index, line_step};
 
