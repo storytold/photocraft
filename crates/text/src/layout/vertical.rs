@@ -103,7 +103,6 @@ impl<'a> VMetrics<'a> {
     }
 
     fn vertical_origin(&self, gid: u32) -> Option<f32> {
-        use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
         let f = self.font.as_ref()?;
         let g = skrifa::GlyphId::new(gid);
@@ -111,25 +110,43 @@ impl<'a> VMetrics<'a> {
             return Some(f32::from(vorg.vertical_origin_y(g)) * self.scale);
         }
         let tsb = f.vmtx().ok()?.side_bearing(g)?;
-        // Top of the outline (font units), from the outline itself (glyf and CFF alike).
-        let outline = f.outline_glyphs().get(g)?;
-        let mut pen = YMax(None);
+        Some((self.outline_y(gid)?.1 + f32::from(tsb)) * self.scale)
+    }
+
+    /// The lowest and highest y (font units) of a glyph, from the outline itself (glyf and CFF
+    /// alike).
+    fn outline_y(&self, gid: u32) -> Option<(f32, f32)> {
+        use skrifa::MetadataProvider;
+        let outline = self.font.as_ref()?.outline_glyphs().get(skrifa::GlyphId::new(gid))?;
+        let mut pen = YExtent(None);
         let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&self.coords));
         outline.draw(settings, &mut pen).ok()?;
-        Some((pen.0? + f32::from(tsb)) * self.scale)
+        pen.0
+    }
+
+    /// Height of the middle of a glyph's ink above its baseline (px).
+    pub(super) fn ink_middle(&self, gid: u32) -> Option<f32> {
+        self.outline_y(gid).map(|(low, high)| (low + high) * 0.5 * self.scale)
+    }
+
+    /// A glyph's own horizontal advance (px), without letter spacing.
+    pub(super) fn advance_width(&self, gid: u32) -> Option<f32> {
+        use skrifa::MetadataProvider;
+        let metrics = self.font.as_ref()?.glyph_metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&self.coords));
+        metrics.advance_width(skrifa::GlyphId::new(gid)).map(|a| a * self.scale)
     }
 }
 
-/// Outline pen recording the largest y.
-struct YMax(Option<f32>);
+/// Outline pen recording the smallest and largest y.
+struct YExtent(Option<(f32, f32)>);
 
-impl YMax {
+impl YExtent {
     fn add(&mut self, y: f32) {
-        self.0 = Some(self.0.map_or(y, |m| m.max(y)));
+        self.0 = Some(self.0.map_or((y, y), |(low, high)| (low.min(y), high.max(y))));
     }
 }
 
-impl skrifa::outline::OutlinePen for YMax {
+impl skrifa::outline::OutlinePen for YExtent {
     fn move_to(&mut self, _x: f32, y: f32) {
         self.add(y);
     }
