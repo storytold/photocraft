@@ -40,7 +40,8 @@ pub enum Limits {
     /// Matching pixels connected to the brush centre.
     #[default]
     Contiguous,
-    /// Contiguous, and stop at edges (no soft tolerance falloff).
+    /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
+    /// only with Anti-alias on).
     FindEdges,
 }
 
@@ -94,6 +95,9 @@ impl Default for ReplaceSettings {
     }
 }
 
+#[path = "replace_find_edges.rs"]
+mod find_edges;
+
 #[cfg(test)]
 #[path = "replace_tolerance_falloff_tests.rs"]
 mod replace_tolerance_falloff_tests;
@@ -124,7 +128,7 @@ pub fn apply_color_replacement(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) -> Result<Rect, StrokeTooLarge> {
-    let effect = color_replacement_effect(target.clone(), rs.clone());
+    let effect = color_replacement_effect(target.clone(), rs.clone(), selection.cloned());
     // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
     // route pays the second rasterising pass that builds it.
     apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
@@ -132,8 +136,9 @@ pub fn apply_color_replacement(
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
 /// the stroke). Shared by [`apply_color_replacement`] and live previews that run the dabs as they
-/// come, so both recolour the same pixels.
-pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut(&mut Region, &Footprint) {
+/// come, so both recolour the same pixels. `selection` only decides whether a dab of a connected
+/// Limits runs at all (#33306); the caller still mixes the result back through it.
+pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings, selection: Option<Surface>) -> impl FnMut(&mut Region, &Footprint) {
     let fmt = pre.format();
     let n = fmt.channels();
     // The CMYK profile of the document being recoloured, in scope where this effect is built (the
@@ -169,7 +174,10 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
     // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
     let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
-    let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
+    let soft = rs.anti_alias;
+    // Find Edges grades by its own curve and by the steps on the way (#33286). With Anti-alias off
+    // it wasn't measured and stays like Contiguous.
+    let by_edges = soft && rs.limits == Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
     // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
     // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
@@ -181,6 +189,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     let match_w = move |d: f32, tol: f32| -> f32 {
         if d > tol {
             0.0
+        } else if by_edges {
+            find_edges::strength(d, tol)
         } else if soft && tol > 0.0 {
             // Soft across the whole tolerance, as the reference measures (#11916): each dab
             // replaces less the further a colour is from the sample. The exponent is fitted to
@@ -208,6 +218,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
             }),
             Sampling::BackgroundSwatch => [rs.background[0], rs.background[1], rs.background[2]],
         };
+        // Contiguous and Find Edges grow from the pixel under the pointer, so with that pixel outside
+        // the selection the dab replaces nothing, as the reference measures (#33306). The selection
+        // doesn't cut the connected area: from a selected pixel it reaches other selected parts
+        // through unselected ones. A partly selected centre (not measured) counts as selected.
+        if rs.limits != Limits::Discontiguous && selection.as_ref().is_some_and(|s| s.sample_channel(cx, cy, 0) <= 0.0) {
+            return;
+        }
         let r = fp.rect.intersect(&work.rect);
         if r.is_empty() {
             return;
@@ -232,11 +249,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled), tol);
             }
         }
-        if rs.limits != Limits::Discontiguous {
+        let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
+        let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
+        if by_edges {
+            find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
+        } else if rs.limits != Limits::Discontiguous {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
-            let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
-            let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
             if weight[si] > 0.0 {
                 let mut stack = vec![si];
                 keep[si] = true;

@@ -107,8 +107,8 @@ fn the_character_flyouts_greyed_submenus_stay_listed_and_hideable() {
     assert_eq!(hidden, 1, "the hidden submenu row is marked hidden, the other is not");
 }
 
-/// Under another interface language, the two greyed submenu rows keep their English label, as every Menus tab row does:
-/// the tab's search finds them by their English name as well as by the name it shows.
+/// Under another interface language, the two greyed submenu rows carry their English name beside the label they show: the
+/// tab's search finds them by both.
 #[test]
 fn the_character_flyouts_greyed_submenus_are_found_by_their_english_name() {
     const CATALOG: &str = "\tMiddle Eastern Features\tNahoestliche Funktionen\n\tCharacter Alignment\tZeichenausrichtung\n";
@@ -122,6 +122,32 @@ fn the_character_flyouts_greyed_submenus_are_found_by_their_english_name() {
     for text in ["Middle Eastern Features", "Nahoestliche Funktionen"] {
         let search = super::shortcuts::MenusSearch { text: text.to_string(), match_case: false };
         assert!(search.finds(row), "searching {text:?} finds the row labelled {:?}", row.label);
+    }
+}
+
+/// A panel's name and its items follow the Turkish I in Turkish, and their English names are found too.
+#[test]
+fn panel_rows_are_found_by_the_rules_of_their_language_and_in_english() {
+    const CATALOG: &str = "\tInfo\tBilgi\n\tCharacter Alignment\tKarakter Hizası\n";
+    let app = app();
+    let ctx = app.ctx().clone();
+    let _turkish = crate::i18n::language_scope(crate::i18n::fixture_lang("tr", CATALOG));
+    let rows = super::shortcuts::panel_menu_rows(&app, &ctx);
+    let panel = first_item(&app, "info");
+    let item = MenuCustomization::panel_item_id("character", "characterMenu.characterAlignment");
+    let cases = [
+        (&panel, "BİLGİ", true),
+        (&panel, "bilgi", true),
+        (&panel, "INFO", true),
+        (&panel, "BILGI", false),
+        (&item, "HİZASI", true),
+        (&item, "ALIGNMENT", true),
+        (&item, "HIZASI", false),
+    ];
+    for (id, text, listed) in cases {
+        let row = rows.iter().find(|row| row.command.id == *id).expect("the row is listed");
+        let search = super::shortcuts::MenusSearch { text: text.to_string(), match_case: false };
+        assert_eq!(search.finds(row), listed, "searching {text:?}");
     }
 }
 
