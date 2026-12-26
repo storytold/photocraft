@@ -49,6 +49,22 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// Maximum with Squareness works on whole pixels, so a new radius below 1 is taken as 1 rather than
+/// doing nothing (#30774). This is for params about to run or be stored, not for [`params_for`]: a
+/// stored record (`old`) that keeps its radius and Squareness renders as it did.
+pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option<&Value>) {
+    if id != "filter.other.maximum" || preserve(params) != Preserve::Squareness {
+        return;
+    }
+    let radius = f(params, "radius", 1.0);
+    if radius >= 1.0 || old.is_some_and(|old| preserve(old) == Preserve::Squareness && f(old, "radius", 1.0) == radius) {
+        return;
+    }
+    if let Some(value) = params.get_mut("radius") {
+        *value = json!(1.0);
+    }
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -384,7 +400,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     }
     // A read-only catalogue query has nothing to rasterize for.
     let lists = id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true);
-    let command = if rasterize && !lists { rasterize_command(s, &params) } else { None };
+    // A Filter Gallery that the document's mode or depth refuses (or a Last Filter that repeats it)
+    // rasterizes nothing: the dispatch below gives that reason, also for a locked layer.
+    let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
+    let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
@@ -472,10 +491,10 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
 }
 
-/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
@@ -545,6 +564,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         prepared = crate::filters_ext::displace_request(&prepared);
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
+    floor_new_maximum_radius(id, &mut prepared, None);
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
@@ -594,7 +614,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
-            // Fibers place and size their pattern by the canvas either way; the selection masks them.
+            // Fibers place and size their pattern by the canvas either way, and Offset moves the
+            // whole canvas; the selection masks them.
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
@@ -842,13 +863,17 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                let last = last_filter(s);
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
                     crate::lens_cmds::raw_mode(s)?;
                 }
-                has_filterable_layer(s)?;
-                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
