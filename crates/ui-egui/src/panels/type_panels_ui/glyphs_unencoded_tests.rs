@@ -12,6 +12,9 @@ fn an_unencoded_glyph_is_listed_drawn_and_refused_aloud() {
     let cells = PhotoGlyphs.cells(family, style, CATEGORIES[0]);
     let ids: Vec<u32> = cells.iter().filter_map(|c| if let GlyphCell::Glyph(id) = c { Some(*id) } else { None }).collect();
     assert!(!ids.is_empty() && !ids.contains(&0));
+    // The spaces with a glyph of their own can be inserted, and only the entire font has them.
+    assert!(cells.contains(&GlyphCell::Char('\u{2003}')));
+    assert!(!PhotoGlyphs.cells(family, style, "Punctuation").contains(&GlyphCell::Char('\u{2003}')));
     assert!(PhotoGlyphs.cells(family, style, "Latin").iter().all(|c| matches!(c, GlyphCell::Char(_))));
     let inked = |id: u32| PhotoGlyphs.glyph(family, style, GlyphCell::Glyph(id), 32).is_some_and(|image| image.pixels.iter().any(|p| p.a() > 0));
     assert!(ids.iter().take(20).any(|id| inked(*id)));
@@ -40,11 +43,10 @@ fn an_unencoded_glyph_is_listed_drawn_and_refused_aloud() {
     h.run_steps(4);
     let last = ids.last().unwrap();
     h.get_by_label(&format!("{last}, glyph {last}"));
-    let before = h.state().ui.status.clone();
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     let app = h.state();
-    assert_ne!(app.ui.status, before, "the refusal is shown");
+    assert_eq!(app.ui.status, tl!("This glyph has no character that can be inserted into text"));
     let photocraft_doc::LayerContent::Text(text) = &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().content else {
         panic!("not text")
     };

@@ -34,8 +34,8 @@ fn in_category(c: char, category: &str) -> bool {
 }
 
 impl GlyphSource for PhotoGlyphs {
-    /// The face's mapped characters in the category. The entire font also has every other glyph but glyph 0: the wider
-    /// and narrower spaces as characters, then the glyphs without a character by id (#30302).
+    /// The face's mapped characters in the category. The entire font also has every other glyph but glyph 0: the
+    /// spaces with a glyph of their own as characters, then the glyphs text has no character for, by id (#30302).
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
         let st = char_style_for(family, style);
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
@@ -136,8 +136,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(GlyphCell::Char(c)) if !insert(app, &c.to_string()) => {
             app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
         }
-        // Text is stored as characters, so there is nothing to store for a glyph without one.
-        Some(GlyphCell::Glyph(_)) => app.ui.status = tl!("This glyph has no character, so it cannot be inserted into text").into(),
+        // An insertion takes a character, and this glyph has none that text can hold.
+        Some(GlyphCell::Glyph(_)) => {
+            app.ui.status_error = true;
+            app.ui.status = tl!("This glyph has no character that can be inserted into text").into();
+        }
         _ => {}
     }
 }

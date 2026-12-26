@@ -1,8 +1,9 @@
-//! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
+//! Glyphs panel support: the characters a face maps (its `cmap`) and its other glyphs, the "Show" categories,
 //! and small glyph previews.
 
 use std::collections::{HashMap, HashSet};
 
+use parley::FontData;
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
@@ -14,6 +15,7 @@ use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionLookup, SubstitutionSub
 use skrifa::{GlyphId, MetadataProvider};
 
 use crate::FontDb;
+use crate::layout::GlyphFace;
 
 /// The Glyphs panel's "Show" categories, in menu order.
 pub const CATEGORIES: &[&str] = &[
@@ -83,26 +85,31 @@ impl FontDb {
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
-        self.with_face(family, weight, italic, |font| {
-            let mut out: Vec<char> = mapped_chars(font).map(|(c, _)| c).filter(|c| is_listed(*c)).collect();
-            out.sort_unstable();
-            out.dedup();
-            out
-        })
-        .unwrap_or_default()
+        let Some(face) = self.nearest_face(family, weight, italic) else {
+            return Vec::new();
+        };
+        let Some(font) = font_ref(&face) else {
+            return Vec::new();
+        };
+        let mut out: Vec<char> = mapped_chars(&font).map(|(c, _)| c).filter(|c| is_listed(*c)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
-    /// `read` on the face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable face.
-    fn with_face<T>(&mut self, family: &str, weight: u16, italic: bool, read: impl FnOnce(&skrifa::FontRef<'_>) -> T) -> Option<T> {
+    /// The face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable file.
+    fn nearest_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData> {
         let info = self.family_info(family)?;
         let font = info.fonts().iter().min_by_key(|f| {
             let it = !matches!(f.style(), FontStyle::Normal);
             (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
         })?;
-        let blob = font.load(Some(&mut self.fcx.source_cache))?;
-        let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
-        Some(read(&font))
+        Some(FontData::new(font.load(Some(&mut self.fcx.source_cache))?, font.index()))
     }
+}
+
+fn font_ref(face: &FontData) -> Option<skrifa::FontRef<'_>> {
+    skrifa::FontRef::from_index(face.data.as_ref(), face.index).ok()
 }
 
 /// The characters `font` maps to a glyph other than glyph 0, with that glyph's id.
@@ -120,17 +127,21 @@ fn is_variation_selector(c: char) -> bool {
 }
 
 /// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
-/// glyph order and without glyph 0. Each has the first character that can stand in text for it, which is a wider or
-/// narrower space, or `None`: the glyph has no character, or only a control character, a line break or a variation
+/// glyph order and without glyph 0. Each has the first character that can stand in text for it, which is a space other
+/// than U+0020, or `None`: the glyph has no character, or only a control character, a line break or a variation
 /// selector. Empty for an unknown family.
 pub fn unlisted_glyphs(engine: &mut crate::TextEngine, style: &CharStyle) -> Vec<(u32, Option<char>)> {
-    let Some((layout, _)) = probe_layout(engine, style, 16.0) else { return Vec::new() };
-    let Some(font) = layout.faces.first().and_then(|face| skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).ok()) else {
+    let mut named = style.clone();
+    engine.fonts.select_named_face(&mut named);
+    let Some(face) = engine.fonts.nearest_face(&named.font_family, named.weight, named.italic) else {
+        return Vec::new();
+    };
+    let Some(font) = font_ref(&face) else {
         return Vec::new();
     };
     let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
     let mut listed = HashSet::new();
-    let mut spaces = HashMap::new();
+    let mut spaces: HashMap<u32, char> = HashMap::new();
     for (c, glyph) in mapped_chars(&font) {
         if is_listed(c) {
             listed.insert(glyph);
@@ -289,36 +300,34 @@ pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u
 /// has no such glyph or cannot be read.
 pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32, px: u32) -> Option<(u32, Vec<u8>)> {
     let px = px.clamp(4, 512);
-    // The face as shaping sets it up (variations, synthetic bold and slant), with the glyph in the probe's place.
-    let (mut layout, mut glyph) = probe_layout(engine, style, px as f32)?;
-    let face = layout.faces.first()?;
-    let font = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).ok()?;
+    let mut named = style.clone();
+    engine.fonts.select_named_face(&mut named);
+    let listed = engine.fonts.nearest_face(&named.font_family, named.weight, named.italic)?;
+    let font = font_ref(&listed)?;
+    if id >= u32::from(font.maxp().ok()?.num_glyphs()) {
+        return None;
+    }
+    // A laid-out character sets the face up (variations, synthetic bold and slant); the glyph then takes its place.
+    let charmap = font.charmap();
+    let mapped = |c: &char| charmap.map(*c).is_some_and(|g| g.to_u32() != 0);
+    let probe = ['A', 'a', '0'].into_iter().find(mapped).or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|c| c.is_alphanumeric())).unwrap_or('A');
+    let mut layout = char_layout(engine, style, probe, px as f32);
+    let mut glyph = *layout.glyphs.first()?;
+    let mut face = layout.faces.get(glyph.face as usize)?.clone();
+    let same_file = face.font.data.id() == listed.data.id() || face.font.data.as_ref() == listed.data.as_ref();
+    if !(same_file && face.font.index == listed.index) {
+        // The character came from another face, whose glyph ids mean other glyphs.
+        face = GlyphFace { font: listed.clone(), coords: Vec::new(), embolden: false, skew_deg: 0.0, ..face };
+    }
     let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
-    let advance = font.glyph_metrics(Size::new(face.size_px), LocationRef::new(&coords)).advance_width(GlyphId::new(id))?;
+    let advance = font.glyph_metrics(Size::new(face.size_px), LocationRef::new(&coords)).advance_width(GlyphId::new(id)).unwrap_or(0.0);
+    (glyph.face, glyph.id, glyph.x) = (0, id, 0.0);
     let line = layout.lines.first_mut()?;
-    (glyph.id, glyph.x) = (id, 0.0);
     (line.x0, line.x1) = (0.0, advance);
+    layout.faces = vec![face];
     layout.glyphs = vec![glyph];
     layout.glyph_ranges.truncate(1);
     Some(draw(&layout, px))
-}
-
-/// One character of the face `style` selects, laid out at `px` pixels per em, and the glyph it became. That glyph's
-/// face is the layout's first. `None` for an unknown family or a face that maps no visible character.
-fn probe_layout(engine: &mut crate::TextEngine, style: &CharStyle, px: f32) -> Option<(crate::TextLayout, crate::layout::PlacedGlyph)> {
-    let mut named = style.clone();
-    engine.fonts.select_named_face(&mut named);
-    let probe = engine.fonts.with_face(&named.font_family, named.weight, named.italic, |font| {
-        // A letter where there is one: shaping can send symbols to another font.
-        let charmap = font.charmap();
-        let letter = ['A', 'a', '0'].into_iter().find(|c| charmap.map(*c).is_some_and(|g| g.to_u32() != 0));
-        letter.or_else(|| mapped_chars(font).map(|(c, _)| c).find(|c| *c != ' ' && is_listed(*c)))
-    })??;
-    let mut layout = char_layout(engine, style, probe, px);
-    let mut glyph = *layout.glyphs.first()?;
-    layout.faces = vec![layout.faces.get(glyph.face as usize)?.clone()];
-    glyph.face = 0;
-    Some((layout, glyph))
 }
 
 /// `c` alone in `style`, upright and undecorated, at `px` pixels per em.
@@ -399,8 +408,19 @@ mod tests {
         let mut eng = crate::TextEngine::new();
         // A weight off the variable face's default, so the coordinates count too (#30302).
         let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), weight: 700, ..Default::default() };
-        let id = eng.fonts.with_face(crate::fonts::DEFAULT_FAMILY, 700, false, |font| font.charmap().map('W').unwrap().to_u32()).unwrap();
+        let face = eng.fonts.nearest_face(crate::fonts::DEFAULT_FAMILY, 700, false).unwrap();
+        let font = font_ref(&face).unwrap();
+        let id = font.charmap().map('W').unwrap().to_u32();
         assert_eq!(preview_glyph(&mut eng, &st, id, 32), Some(preview(&mut eng, &st, 'W', 32)));
         assert_eq!(preview_glyph(&mut eng, &st, u32::MAX, 32), None);
+
+        // The listed characters' glyphs and the unlisted ones are the whole font.
+        let unlisted = unlisted_glyphs(&mut eng, &st);
+        assert!(unlisted.iter().any(|(_, c)| *c == Some('\u{2003}')));
+        let mut all: Vec<u32> = eng.fonts.charmap_for_style(&st).into_iter().filter_map(|c| font.charmap().map(c)).map(|g| g.to_u32()).collect();
+        all.extend(unlisted.iter().map(|(id, _)| *id));
+        all.sort_unstable();
+        all.dedup();
+        assert!(all.into_iter().eq(1..u32::from(font.maxp().unwrap().num_glyphs())));
     }
 }
