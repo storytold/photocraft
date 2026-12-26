@@ -786,7 +786,8 @@ pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Optio
 pub fn warped_paragraph_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
     let photocraft_doc::text::TextShape::Box { x, y, width, height } = layer.shape else { return None };
     let b = [x, y, x + width, y + height];
-    let measured = !layout.vertical && layer.dynamic.is_none() && !layout.overflows(layer.text.trim_end());
+    let visible = layer.text.trim_end_matches(|c: char| c.is_whitespace() || c == crate::layout::FORCED_LINE_BREAK);
+    let measured = !layout.vertical && layer.dynamic.is_none() && !layout.overflows(visible);
     (measured && width > 0.0 && height > 0.0 && b.iter().all(|v| v.is_finite())).then_some(b)
 }
 

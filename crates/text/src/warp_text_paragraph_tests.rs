@@ -32,6 +32,7 @@ fn arc_bends_the_paragraph_box_not_the_letters() {
     assert!((flat.y0 - arced.y0 - 20).abs() <= 6 && (arced.y1 - flat.y1 - 17).abs() <= 6, "{flat:?} -> {arced:?}");
     // Empty lines that no longer fit hide nothing: the letters stay.
     assert_eq!(inks("abc\n\n\n", 100.0)[1], arced);
+    assert_eq!(inks("abc\u{3}\u{3}\u{3}", 100.0)[1], arced);
     // Text that overflows its box was not measured: it still bends over its lines, centred on them.
     let [flat, arced] = inks("abc\ndef", 50.0);
     assert!((flat.x0 + flat.x1 - arced.x0 - arced.x1).abs() <= 6, "overflowing: {flat:?} -> {arced:?}");

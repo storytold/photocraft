@@ -3435,6 +3435,25 @@ fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
     assert_eq!(pv.texture_rect, Some(texture), "back in the box, the letters outside it are shown again");
 }
 
+/// #32424: Warp edits a paragraph over texels without its Warp Text; leaving Warp shows the warped letters again.
+#[test]
+fn leaving_warp_shows_a_paragraphs_warp_text_again() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"text": "\n\n      abc", "size": 30, "x": 100, "y": 130, "box": [100, 100, 300, 200]})).unwrap();
+    app.run("type.warpText", json!({"style": "arc", "bend": 10})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().texture_rect.is_none(), "the bent letters stay inside the box");
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    enter_warp(&mut app, &ctx).unwrap();
+    assert!(texels(&app) != of_box, "Warp edits the letters without their Warp Text");
+    leave_warp(&mut app);
+    assert!(texels(&app) == of_box, "back on the box's texels");
+}
+
 /// An emptied paragraph keeps its text box but has nothing Free Transform can move: the Move
 /// tool shows no controls for it, as `begin` refuses it.
 #[test]

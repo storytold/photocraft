@@ -1552,13 +1552,14 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let mut plain = without_type_warp(&doc, id);
     // The committed Warp Text bends a paragraph's text box, or the laid-out lines' bounds where it takes
     // those (the text crate's `warp_box`): the mesh and its texels cover the same bounds, so the preview
-    // keeps the shape the commit gives. The box `begin` framed stays the session's outside Warp.
+    // keeps the shape the commit gives (but for a rotated or skewed paragraph, previewed over its upright
+    // bounds). The box `begin` framed stays the session's outside Warp.
     let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
-    let paragraph = matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) && {
+    let paragraph = text.dynamic.is_none() && matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) && {
         let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(text, doc.resolution_dpi);
         photocraft_text::render::warped_paragraph_box(&layout, text).is_some()
     };
@@ -1600,8 +1601,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
-    // A paragraph's box that is not the warp's bounds: the session takes them as its frame while in Warp
-    // and gives the box back on leaving it, as for a smart object's stored warp.
+    // A paragraph, and other type whose box is not the warp's bounds: the session takes those as its frame
+    // while in Warp and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);
     report_warp(app, if reframed { warp.stored() } else { warp }, None);
     Ok(())
