@@ -137,7 +137,7 @@ pub struct CanvasToolMenu {
     /// row (#19575). `None` for other menus.
     #[serde(default)]
     pub edit_shape: Option<TypeShape>,
-    /// What a type layer or crop menu was opened on (#13057): its rows act on that target only, so
+    /// What a layer, type layer or crop menu was opened on (#13057): its rows act on that target only, so
     /// the menu closes once it changes, as `point` expires with its document revision. `None`
     /// (other menus, or saved UI state from before this field) checks nothing.
     #[serde(default)]
@@ -205,6 +205,9 @@ pub enum MenuTarget {
     /// The pending crop frame (its rect `x0, y0, x1, y1` and angle): the menu closes once another
     /// frame replaces it.
     CropFrame([f64; 5]),
+    /// The layer the layer menu ([`COUNT_MENU`]) was opened on: its rows act on the active layer, so
+    /// the menu closes once another layer is active (#10835).
+    ActiveLayer(Option<u64>),
 }
 
 /// A misspelled word in the type layer being edited (`edit.checkSpelling`'s `list` entry).
@@ -1484,8 +1487,8 @@ pub(crate) fn opened_here(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     menu.doc.is_none_or(|doc| app.session.active().is_some_and(|st| st.doc.id == doc))
 }
 
-/// Is the target `menu` was opened on still there (#13057): its type layer still the active
-/// layer, its crop frame not replaced by another? A menu without a target checks nothing.
+/// Is the target `menu` was opened on still there (#13057): its layer still the active layer, its
+/// crop frame not replaced by another? A menu without a target checks nothing.
 pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     if menu.direct_points.as_ref().is_some_and(|owner| !owner.current(app, menu)) {
         return false;
@@ -1497,7 +1500,13 @@ pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool
             st.active_layer == Some(id) && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
         }),
         Some(target @ MenuTarget::CropFrame(_)) => crop_target(app) == Some(target),
+        Some(target @ MenuTarget::ActiveLayer(_)) => active_layer_target(app) == Some(target),
     }
+}
+
+/// The active layer, which the layer menu is bound to.
+fn active_layer_target(app: &PhotocraftApp) -> Option<MenuTarget> {
+    app.session.active().map(|st| MenuTarget::ActiveLayer(st.active_layer.map(|id| id.0)))
 }
 
 /// The crop frame the crop menu is bound to: the current frame's rect and angle.
@@ -2537,6 +2546,9 @@ fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, d
             }
             let point = point.or_else(|| freeform_pen_hit(app, tool, at));
             capture(app, &mut menu, doc, point);
+            if rows(&menu) == COUNT_MENU {
+                menu.target = active_layer_target(app);
+            }
             // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
             // Size, whatever its Sample setting (#11747). Picking a row later copies this colour.
             if tool == Tool::Eyedropper {

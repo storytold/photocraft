@@ -135,6 +135,28 @@ fn the_marquee_lasso_and_patch_tools_open_the_layer_menu_over_a_pixel_layer_with
     }
 }
 
+/// The layer menu's rows act on the active layer: once another layer is active, a row still on
+/// screen must not run on it, and the menu closes.
+#[test]
+fn the_layer_menu_does_not_act_on_a_layer_made_active_after_it_opened() {
+    let mut app = pixel_layer(&[]);
+    let clicked = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layer": clicked.0})).unwrap();
+    app.ui.tool = Tool::RectMarquee;
+    assert!(open_here(&mut app, Tool::RectMarquee, [10.0, 10.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(super::available(&app, &menu, "layer.delete"));
+    super::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_some(), "the menu stays open over its own layer");
+
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    assert!(!super::available(&app, &menu, "layer.delete"));
+    super::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_none());
+}
+
 /// CodeRabbit on #14668: the issue did not measure the no-selection menu over a Background, type
 /// or shape layer, so those keep the menu they had (Select All, Reselect, Color Range…, Load
 /// Selection…); only a pixel layer gets the layer menu.
