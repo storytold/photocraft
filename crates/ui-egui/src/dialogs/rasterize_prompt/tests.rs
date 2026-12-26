@@ -465,6 +465,8 @@ fn last_filter_repeating_a_drawing_filter_offers_no_smart_object() {
 #[test]
 fn last_filter_repeating_a_drawing_filter_on_a_targeted_mask_asks_nothing() {
     let mut app = app_with(Kind::Type);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
     app.run("filter.render.flame", json!({})).unwrap();
     let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
     app.run("layer.select", json!({"layer": text.0})).unwrap();

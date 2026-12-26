@@ -825,6 +825,10 @@ fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Re
     }
     drawing_target_refusal(&crate::channel_cmds::inject_target(s, id, params.clone()))?;
     let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
+    // Measured for Picture Frame. The other two keep drawing on a hidden layer, as they do from their own menu entries.
+    if id == "filter.render.pictureFrame" && s.active().is_some_and(|state| !crate::hidden_target::shown(&state.doc, layer)) {
+        return Err(crate::hidden_target::HIDDEN.into());
+    }
     match s.active().and_then(|state| state.doc.layer(layer)) {
         Some(layer) if matches!(layer.content, LayerContent::Raster(_)) && layer.generative.is_none() => Ok(()),
         _ => Err("this filter draws on a pixel layer only".into()),

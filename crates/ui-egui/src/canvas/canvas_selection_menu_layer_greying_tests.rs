@@ -163,6 +163,19 @@ fn the_selection_menu_greys_rows_by_the_active_layer() {
     assert!(wrong.is_empty(), "rows greyed unlike the measured menu:\n{}", wrong.join("\n"));
 }
 
+/// #30312: Flame draws on a new layer above a smart object or a group, but repeated it would need pixels there.
+#[test]
+fn last_filter_after_flame_is_greyed_on_a_smart_object_and_a_group() {
+    for convert in ["layer.smartObjects.convertToSmartObject", "layer.groupLayers"] {
+        let mut app = document();
+        app.run("filter.render.flame", json!({})).unwrap();
+        assert!(!greyed(&mut app, Tool::RectMarquee).contains(&"filter.lastFilter"), "the pixel layer");
+        app.run("select.deselect", json!({})).unwrap();
+        app.run(convert, json!({})).unwrap();
+        assert!(greyed(&mut app, Tool::RectMarquee).contains(&"filter.lastFilter"), "{convert}");
+    }
+}
+
 /// Last Filter runs as the filter it repeats, so on a Levels layer, where the menu now offers it, it
 /// filters the targeted mask instead of refusing.
 #[test]

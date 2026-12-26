@@ -114,6 +114,21 @@ fn a_layer_without_pixels_and_a_locked_one_refuse_it() {
     }
 }
 
+/// #31609 measured it for Picture Frame only.
+#[test]
+fn a_hidden_layer_takes_no_repeated_picture_frame() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute(id, params).unwrap();
+        s.execute("layer.setProps", json!({"visible": false})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let refused = id == "filter.render.pictureFrame";
+        assert_eq!(s.is_enabled(LAST), !refused, "{id}");
+        assert_eq!(s.execute(LAST, json!({})).is_err(), refused, "{id}");
+        assert_eq!(Arc::ptr_eq(&s.active().unwrap().doc, &doc), refused, "{id}");
+    }
+}
+
 #[test]
 fn an_action_holds_the_filter_with_its_values_and_a_later_filter_takes_its_place() {
     for (id, params) in filters() {

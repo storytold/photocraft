@@ -2136,7 +2136,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if command == "filter.lastFilter"
             && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
         {
-            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+            // Flame, Picture Frame and Tree draw on a new layer where they find no pixels, and a repeat of them is refused there.
+            let repeats = !photocraft_engine::filters::is_drawing_filter(&filter) || crate::menus::is_enabled(app, command);
+            return repeats && crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
         }
         if crate::enable_rules::selection_menu_layer_blocks(app, command) {
             return false;
