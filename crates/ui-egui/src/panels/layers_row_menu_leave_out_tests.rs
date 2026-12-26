@@ -116,9 +116,11 @@ fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (rows, colors) = menu(&app, &target(background));
     assert_eq!(rows.first().and_then(Entry::value).map(String::as_str), Some("layer.new.layerFromBackground"));
     assert_eq!(entry(&rows, "layer.new.layerFromBackground"), Some(true));
-    for id in [BLENDING, "layer.mergeDown", "layer.layerMask.revealAll", "layer.createClippingMask", FRAME] {
+    for id in [BLENDING, "layer.mergeDown", "layer.createClippingMask", FRAME] {
         assert_eq!(entry(&rows, id), None, "{id} does not apply to the Background");
     }
+    // The Background takes a layer mask (#30511): the command turns it into Layer 0 with the mask.
+    assert_eq!(entry(&rows, "layer.layerMask.revealAll"), Some(true), "Reveal All applies to the Background");
     assert_eq!(entry(&rows, "layer.duplicate"), Some(true));
     assert!(!colors, "the Background name menu has no label color submenu");
     let main_menu = crate::menus::menu_rows(&app);
