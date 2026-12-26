@@ -663,8 +663,10 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     let source = source_of(&app);
     let plane = |app: &PhotocraftApp| crate::distort_ui::component_tests::plane(app, &target).read_region(source.canvas);
     let before = plane(&app);
+    let layers = app.session.active().unwrap().doc.layers.clone();
     assert_eq!(source.src.read_region(source.canvas), before, "the gallery shows the channel");
     ui(&mut app, json!({"commit": true})).unwrap();
     take(&mut app, &ctx);
     assert_ne!(plane(&app), before);
+    assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
 }
