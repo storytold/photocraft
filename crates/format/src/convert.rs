@@ -309,6 +309,7 @@ fn restore_legacy_lab_notes(doc: &mut Document) {
             || note.popup != [f64::from(t.popup[1]), f64::from(t.popup[0]), f64::from(t.popup[3]), f64::from(t.popup[2])]
             || !note.author.chars().eq(t.author.iter().copied().map(char::from))
             || !note.modified.chars().eq(t.modified.iter().copied().map(char::from))
+            || note.text != photocraft_doc::Note::decode_psd_text(t.data)
         {
             continue;
         }

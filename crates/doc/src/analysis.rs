@@ -112,6 +112,20 @@ pub struct Note {
     pub modified: String,
 }
 
+impl Note {
+    /// Decode PSD annotation text the same way for import and for identifying a retained
+    /// annotation in an older native document.
+    pub fn decode_psd_text(data: &[u8]) -> String {
+        let s = if data.len() >= 2 && data[0] == 0xFE && data[1] == 0xFF {
+            let units: Vec<u16> = data[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&units)
+        } else {
+            data.iter().map(|&c| c as char).collect()
+        };
+        s.trim_end_matches('\0').replace("\r\n", "\n").replace('\r', "\n")
+    }
+}
+
 impl Default for Note {
     fn default() -> Self {
         // Photoshop's default note colour (pale yellow).
