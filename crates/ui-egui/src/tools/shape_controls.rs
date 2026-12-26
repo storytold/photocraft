@@ -127,9 +127,14 @@ impl AddedComponent {
     }
 }
 
-/// Selecting another layer ends the added component's box: back on its layer the box goes round the whole path.
+/// Selecting another layer ends the added component's box: back on its layer the box goes round the whole path. So
+/// does an undo or edit that takes its subpaths away, or a later component could pass for it.
 fn forget_left_component(app: &mut PhotocraftApp) {
-    let left = |c: &AddedComponent| app.session.active().is_some_and(|st| st.doc.id == c.doc && st.selected_layers() != [c.layer]);
+    let count = |c: &AddedComponent| path_of(app, &PathRef::Layer(c.layer.0)).map(|path| path.subpaths.len());
+    let left = |c: &AddedComponent| {
+        let here = app.session.active().filter(|st| st.doc.id == c.doc);
+        here.is_some_and(|st| st.selected_layers() != [c.layer] || count(c) != Some(c.subpaths.end))
+    };
     if app.ui.added_component.as_ref().is_some_and(left) {
         app.ui.added_component = None;
     }
@@ -138,12 +143,14 @@ fn forget_left_component(app: &mut PhotocraftApp) {
 /// The subpaths of `path`, the path of layer `id`, that the shape tools' box goes round instead of the whole path. An
 /// undo of the drag that added them, or an edit that adds or removes subpaths, gives the whole path its box back. A
 /// component with no width or height (a level line without weight) has no box to scale, so the whole path keeps its own.
+/// So does a layer with its position locked: `edit.transform` refuses that drag, `path.transform` would not.
 fn boxed_component(app: &PhotocraftApp, id: LayerId, path: &Path) -> Option<Range<usize>> {
     let st = app.session.active()?;
     let added = app.ui.added_component.as_ref()?;
     let holds = crate::vector_ui::is_shape_tool(app.ui.tool)
         && (st.doc.id, st.selected_layers()) == (added.doc, &[id][..])
         && added.layer == id
+        && !st.doc.effective_locks(id).position
         && added.subpaths.end == path.subpaths.len();
     let (x0, y0, x1, y1) = component_bounds(path, added.subpaths.clone()).filter(|_| holds)?;
     (x1 > x0 && y1 > y0).then(|| added.subpaths.clone())
