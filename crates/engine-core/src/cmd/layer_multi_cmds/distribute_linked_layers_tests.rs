@@ -49,20 +49,26 @@ fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds().y0, 95);
     select(&mut s, &[b, d]);
     assert!(!s.is_enabled("layer.distribute.leftEdges"), "neither has a linked layer");
-    s.edit("Lock", |doc, _| {
-        doc.layer_mut(ids[2]).unwrap().locks.position = true;
-        Ok(())
-    })
-    .unwrap();
+    // C, linked to A, is locked. It is the fixed end, so only the check before the moves refuses it.
     select(&mut s, &[a, b]);
-    assert!(!s.is_enabled("layer.distribute.leftEdges"), "C, linked to A, is position-locked");
+    for lock_all in [true, false] {
+        s.edit("Lock", |doc, _| {
+            let locks = &mut doc.layer_mut(ids[2]).unwrap().locks;
+            (locks.all, locks.position) = (lock_all, !lock_all);
+            Ok(())
+        })
+        .unwrap();
+        let refusal = s.execute("layer.distribute.leftEdges", json!({})).unwrap_err().to_string();
+        assert!(refusal.contains("position-locked"), "{refusal}");
+    }
+    assert!(!s.is_enabled("layer.distribute.leftEdges"));
 
     let (mut s, ids @ [.., d]) = document([0, 2]);
     let background = s.active().unwrap().doc.background().unwrap().id;
     select(&mut s, &[background, d]);
     s.execute("layer.linkLayers", json!({})).unwrap();
     select(&mut s, &ids);
-    assert!(!s.is_enabled("layer.distribute.leftEdges"), "D is linked to the Background");
+    assert!(s.disabled_reason("layer.distribute.leftEdges").unwrap().contains("Background"));
 
     // The linked layer moves by itself, whether it is selected as well or not.
     for with_c in [false, true] {
@@ -105,4 +111,18 @@ fn a_pixel_selection_or_a_link_into_a_group_keeps_linked_layers_following() {
         select(&mut s, &[a, b, c]);
         assert_eq!(left_edges(&mut s, ids), [20, 135, 250, 315], "grouped: {grouped}");
     }
+}
+
+#[test]
+fn a_linked_group_around_selected_layers_does_not_join() {
+    let (mut s, [a, b, c, d]) = document([1, 2]);
+    select(&mut s, &[b, c]);
+    s.execute("layer.linkLayers", json!({"linked": false})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[a, group]);
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    select(&mut s, &[a, b]);
+    assert!(!s.is_enabled("layer.distribute.leftEdges"), "the group is not a third layer");
+    select(&mut s, &[b, c, d]);
+    assert_eq!(left_edges(&mut s, [a, b, c, d]), [20, 150, 240, 330]);
 }

@@ -50,7 +50,7 @@ fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> 
     layers.into_iter().filter_map(|id| Some((id, align_bounds_with(doc.layer(id)?, doc, &paints, doc.pixel_format().sample)?))).collect()
 }
 
-/// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
+/// The refusal for a selected or joining linked layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
 /// the command refuses it, while its menu state was not measured. The Background is locked in place by construction
 /// and still takes part. A locked layer together with a pixel selection was not measured either: there only
 /// `move_layers` refuses, when the layer would have to move.
@@ -80,6 +80,18 @@ pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> 
         return Vec::new();
     }
     with_links(doc, sel).into_iter().filter(|id| !sel.contains(id)).collect()
+}
+
+/// [`joining_partners`] for a distribution. A group around a selected layer does not join: its selected child keeps its
+/// own place in the row (#30479).
+pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+    let mut partners = joining_partners(doc, sel);
+    if !partners.is_empty() {
+        let tree = doc.layers.index();
+        let around: Vec<LayerId> = sel.iter().flat_map(|id| std::iter::successors(tree.parent(*id), |p| tree.parent(*p))).collect();
+        partners.retain(|id| !around.contains(id));
+    }
+    partners
 }
 
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -223,7 +235,7 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     // Where links join (see `links_join`), linked layers are distributed as if they were selected, each by its own
     // move, and a position-locked one is refused before anything moves (#30479).
     let linked_join = links_join(&before, &sel);
-    let partners = joining_partners(&before, &sel);
+    let partners = distribute_partners(&before, &sel);
     if let Some(refusal) = position_locked(&before, &partners, true) {
         return Err(EngineError::Other(refusal));
     }
