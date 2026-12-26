@@ -67,6 +67,39 @@ enum GesturePick {
     Selected,
 }
 
+/// A document (its id) and the canvas that shows it.
+type ShownOn = (u64, CanvasHost);
+
+/// Whether `a` and `b` are the same canvas of the same document: the document, window and view. The document's index
+/// is no part of it, as closing an earlier document moves it.
+fn same_canvas(a: ShownOn, b: ShownOn) -> bool {
+    a.0 == b.0 && a.1.window == b.1.window && a.1.view == b.1.view
+}
+
+/// Ends the Hand's glide and forgets its canvas once that canvas (the view that took the last press) is off screen, so
+/// the glide does not go on when it is shown again. `main_hidden`: the main document area shows no canvas at all.
+fn retire_hand_glide(app: &PhotocraftApp, tools: &mut CanvasTools, main_hidden: bool) {
+    let gone = tools.hand_on.is_some_and(|(doc, on)| {
+        (on.window.is_none() && main_hidden) || !crate::canvas::document_area::canvas_view_is_shown(app, photocraft_doc::DocId(doc), on.window, on.view)
+    });
+    if gone {
+        tools.hand.stop_glide();
+        tools.hand_on = None;
+    }
+}
+
+/// [`retire_hand_glide`] for the pass's app work, which runs also when no canvas does: the Home screen, a Batch
+/// preview or an opening file's card in place of the documents, or only a floating document open.
+pub(crate) fn each_pass_retire_hand_glide(app: &mut PhotocraftApp) {
+    if app.canvas_tools.hand_on.is_none() {
+        return;
+    }
+    let main_hidden = app.home_screen_up() || crate::jobs_ui::batch_preview_key(app).is_some() || app.jobs.focus.is_some();
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    retire_hand_glide(app, &mut tools, main_hidden);
+    app.canvas_tools = tools;
+}
+
 /// Every canvas family's state between passes. `run` takes it out of the app for a pass (`std::mem::take`), so a family
 /// reads its own state through the tool it is given, and readers outside a pass read the fields through the app.
 // PLAN: each family module's `tool(scope, state, host)` / `drain(app, state, response)` path and state type follow cw.P1's
@@ -121,6 +154,11 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The document and canvas of the selected Hand's last press: every canvas runs the one Hand, and only this one
+    /// takes the glide of its flick (#32983).
+    hand_on: Option<ShownOn>,
+    /// Where a zoom step of the running press starts from, for Zoom All Windows.
+    zoom_origin: Option<zoom_all_windows::StepOrigin>,
     /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
     /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
     /// control channel refuses what would change the document or drive the pointer (#17589).
@@ -174,6 +212,8 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            hand_on: None,
+            zoom_origin: None,
             stroke_origin: None,
             inactive_eyedropper_from: None,
             activating_press: None,
@@ -413,7 +453,7 @@ impl<'a> ToolScope<'a> {
 
 /// Why a press with `tool` must not start: it would paint on or move a hidden target layer (the engine refuses the
 /// command; refusing the press keeps the live stroke from drawing first). `alt`: ⌥ is held, which flips the Eraser's
-/// Erase to History and makes Burn dodge.
+/// Erase to History and swaps Dodge and Burn.
 fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static str> {
     // A plain Eraser stroke may paint a mask inside a hidden group (#28515), so the check gets its flag and its target,
     // which a filter mask targeted in the Layers panel has in the app only. Erase to History keeps the general check.
@@ -421,10 +461,11 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static 
         let params = serde_json::json!({"erase": true, "target": super::paint_target(app)});
         return photocraft_engine::hidden_target::refusal(&app.session, "paint.stroke", &params);
     }
-    // Burn has its own rule for a pixel layer in a hidden group (#33248), not for its mask.
-    if tool == Tool::Burn && !alt {
+    // Dodge and Burn have their own rule for a pixel layer in a hidden group (#33248, #33523), not for its mask.
+    if let (Tool::Dodge | Tool::Burn, false) = (tool, alt) {
+        let cmd = if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" };
         let params = serde_json::json!({"target": super::paint_target(app)});
-        return photocraft_engine::hidden_target::refusal(&app.session, "paint.burn", &params);
+        return photocraft_engine::hidden_target::refusal(&app.session, cmd, &params);
     }
     let cmd = match tool {
         Tool::Move => "layer.translate",
@@ -530,10 +571,17 @@ struct Preflight<'a, 'x> {
     /// Set while Warp mode is open: an arrow no control of the grid took moves the warp (#27831), never the layer or
     /// selection behind it. The pass holds the session, so the move (document units) is left here and applied after it.
     warp_nudge: Option<&'a Cell<Option<Vec2>>>,
+    /// Set while the selected Hand runs the pass: where its last press was (`CanvasTools::hand_on`), and this canvas
+    /// with the document it shows.
+    hand: Option<(&'a mut Option<ShownOn>, ShownOn)>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        // The Hand's pass only steps its glide, which belongs to the canvas that was flicked.
+        if self.hand.as_ref().is_some_and(|(pressed, here)| pressed.is_some_and(|on| !same_canvas(on, *here))) {
+            return;
+        }
         self.inner.each_pass(cx);
     }
 
@@ -575,11 +623,14 @@ impl CanvasTool for Preflight<'_, '_> {
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }
-            // The Adjustment Brush's ⌥-click with "Choose an object" on samples; the tool answers the press itself,
-            // while the ⌥ stand-in only lends its pointer (#20043).
+            // The Adjustment Brush's ⌥-click samples; the tool answers the press itself, while the ⌥ stand-in only
+            // lends its pointer (#20043, #31615).
             if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
                 return ToolAction::Done;
             }
+        }
+        if let Some((pressed, here)) = &mut self.hand {
+            **pressed = Some(*here);
         }
         self.inner.press(pointer, cx)
     }
@@ -662,13 +713,13 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
-    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
-    /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in, so ⌥ shows the
+    /// eyedropper (#20043, #31615); a dialog's canvas pick keeps its own ⌥.
     /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || (self.own_tool && self.alt_stand_in && super::cursor_policy::adjustment_brush_alt_samples(self.tool, cx.mods))
                 || self.shape_lends(cx))
     }
 
@@ -726,10 +777,11 @@ impl Preflight<'_, '_> {
             if tool == Tool::AdjustmentBrush {
                 return crate::adjustment_brush::press_refused(app);
             }
-            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
+            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
+            // the selection picks nothing while a layer is active (#27053); with none, it picks.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
             let flip = mods.cmd && app.ui.tool == Tool::Move;
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
+            let picks = tool == Tool::Move && !crate::move_ui::press_inside_selection(app, at) && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -818,7 +870,7 @@ fn with_rig<R>(
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
     let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || command_stand_in_now(app));
-    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
+    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || tool == Tool::AdjustmentBrush);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
     let CanvasTools {
@@ -842,8 +894,10 @@ fn with_rig<R>(
         retouch,
         perspective,
         outline_fill,
+        hand_on,
         ..
     } = tools;
+    let shown_doc = app.session.documents().get(host.idx).map(|state| state.doc.id.0);
     let outline_open = selection.outline_open() || outline_fill.outline_open();
     // A press that ended without reaching the Eyedropper leaves its ring; drop it in the first pass after the press,
     // under any selected tool, so no later gesture of another tool inherits it (#27175).
@@ -950,6 +1004,7 @@ fn with_rig<R>(
         let perspective_stand_in = perspective_idle && command_t.is_some();
         // The Color Sampler keeps a plain ⌘ press that lands on one of its points (its own `takes`).
         let analysis_stand_in = fam == Family::Analysis && command_t.is_some() && tool != Tool::ColorSampler;
+        let own_tool = !dialog_picked && !transform_picked && !symmetry_picked;
         let mut pre = Preflight {
             scope: &scope,
             inner: selected,
@@ -963,8 +1018,9 @@ fn with_rig<R>(
             idle_rotation_document,
             perspective_stand_in,
             analysis_stand_in,
-            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            own_tool,
             warp_nudge: warping.then_some(&warp_nudge),
+            hand: shown_doc.filter(|_| fam == Family::Hand && own_tool).map(|doc| (hand_on, (doc, host))),
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -1054,6 +1110,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         }
         tools.outline_fill.retain_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
+    // A glide ends once its canvas is off screen, so it does not go on when its tab is shown again.
+    retire_hand_glide(app, &mut tools, false);
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();
@@ -1110,6 +1168,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         // The left button may have come up first: the press that ended the drag is over once the right one is up too.
         crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
     }
+    // In any canvas, unlike `in_gesture`: a New Window's Zoom click leads the other views too.
+    let in_canvas_gesture = ToolHost::in_gesture(&ctx, host.canvas_id());
     let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
@@ -1175,7 +1235,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         }
         _ => {}
     }
-    after_run(app, &mut tools, host, &response);
+    let pressed = in_canvas_gesture || response.gesture.is_some();
+    let zoomed_from = out.space.as_ref().filter(|_| pressed).map(|space| {
+        if !in_canvas_gesture {
+            tools.zoom_origin = None;
+        }
+        let origin = tools.zoom_origin.get_or_insert_with(|| zoom_all_windows::StepOrigin::press(space));
+        // Only a click of the selected tool reports `zoom_step`; the Hand's lent Zoom does not.
+        let click = response.zoom_step.is_some() || matches!(out.press.phase, craft::behavior::PressPhase::Release { click: true, .. });
+        origin.pass(space, click)
+    });
+    after_run(app, &mut tools, host, &response, zoomed_from);
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
@@ -1227,8 +1297,9 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
 /// first, so a fed stroke shows in the pass's picture), and a pan or a zoom follows into the other views when
-/// Scroll All Windows or Zoom All Windows asks.
-pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
+/// Scroll All Windows or Zoom All Windows asks. `zoomed_from` is the zoom a step of the Zoom tool released in the pass
+/// started from (`zoom_all_windows::StepOrigin`); `None` when no press ran in it.
+pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse, zoomed_from: Option<f64>) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
     tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
@@ -1257,7 +1328,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     }
     // Shift chooses it for the Hand's Ctrl and Alt only: with the Zoom tool it zooms the pressed view alone.
     let zoom_all = app.ui.tool_options.zoom_all_windows || tools.hand_zooms_all;
-    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response, zoom_all);
+    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response, zoomed_from, zoom_all);
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }

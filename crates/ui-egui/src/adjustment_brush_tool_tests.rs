@@ -129,7 +129,9 @@ fn the_options_bar_shows_its_controls_in_order() {
 
 #[test]
 fn subtract_and_add_swap_the_colours_and_the_paint() {
-    let mut h = bar(app());
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    let mut h = bar(app);
     h.get_by_label("Subtract from mask areas to remove adjustment from areas of the image").click();
     h.run_steps(2);
     let app = h.state();
@@ -140,6 +142,38 @@ fn subtract_and_add_swap_the_colours_and_the_paint() {
     let app = h.state();
     assert!(!app.ui.tool_options.adjustment_brush_subtract);
     assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
+}
+
+/// Subtract acts on an existing adjustment layer only: with a pixel layer active the click leaves Add on, and the
+/// first stroke shows the adjustment. Subtract left on from another layer's mask doesn't carry over either.
+#[test]
+fn a_stroke_that_makes_a_layer_adds_whatever_the_mask_mode_was() {
+    let app = app();
+    let pixels = active(&app).id.0;
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let mut h = bar(app);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    assert!(!app.ui.tool_options.adjustment_brush_subtract, "Add stays on");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches);
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) > 0.98 && mask_at(app, 100, 10) == 0.0);
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
+
+    h.run_steps(2);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) < 0.02, "Subtract paints the existing mask black");
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    app.sync_views();
+    let n = layers(app);
+    stroke(app, 100.0);
+    assert_eq!(layers(app), n + 1, "{}", app.ui.status);
+    assert!(mask_at(app, 100, 100) > 0.98, "the next new layer is painted white");
+    assert!(!app.ui.tool_options.adjustment_brush_subtract);
 }
 
 #[test]
@@ -359,4 +393,38 @@ fn a_click_on_either_mask_mode_replaces_a_grey_foreground() {
         let painted = mask_at(h.state(), 100, y as i32);
         assert!((painted - value).abs() < 0.02, "{label}: {painted}");
     }
+}
+
+/// On a mask the colours hold the mode, so Reset Tool and tool presets go by them; with a pixel layer active the tool
+/// reports Add before any options bar has followed the selection.
+#[test]
+fn reset_tool_and_tool_presets_go_by_the_mode_the_stroke_takes() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let pixels = active(&app).id.0;
+    stroke(&mut app, 100.0);
+    let adjustment = active(&app).id.0;
+
+    // Black by X, not the button: the preset still saves Subtract.
+    app.run("tools.swapColors", json!({})).unwrap();
+    let params = crate::panels::preset_panels::tool_presets::new_params(&app, Tool::AdjustmentBrush);
+    let name = app.run("tool.presets.new", params).unwrap()["name"].as_str().unwrap().to_string();
+
+    for reset in [crate::tool_reset::RESET, crate::tool_reset::RESET_ALL] {
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, reset, json!({"confirmed": true})).unwrap();
+        assert!(!crate::adjustment_brush::subtracts(&app), "{reset}");
+        assert_eq!(app.session.tools.foreground, [1.0, 1.0, 1.0, 1.0], "{reset}");
+    }
+
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, &name));
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the preset subtracts");
+    stroke(&mut app, 100.0);
+    assert!(mask_at(&app, 100, 100) < 0.02);
+
+    crate::adjustment_brush::set_subtract(&mut app, true);
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    assert!(!crate::adjustment_brush::subtracts(&app), "the next stroke makes a layer, so it adds");
+    app.run("layer.select", json!({"layer": adjustment})).unwrap();
+    assert!(crate::adjustment_brush::subtracts(&app));
 }

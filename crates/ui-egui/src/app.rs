@@ -152,6 +152,8 @@ impl PhotocraftApp {
             adjust_session: None,
             properties_hidden: 0,
             properties_transform_rect: None,
+            properties_callout: false,
+            properties_callout_announced: false,
             properties_transform_holds_enter: false,
             warp_apply_waits: None,
             dialog_dropper: None,
@@ -330,6 +332,7 @@ impl PhotocraftApp {
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
         photocraft_engine::automate_cmds::fire_event(&mut app.session, "startApplication");
+        app.apply_picked_preset_captures();
         Box::new(app)
     }
 
@@ -413,8 +416,14 @@ impl eframe::App for PhotocraftApp {
         if !shortcuts::measuring(self) {
             shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         }
+        // After a click on a control the open text edit gets the keys back, before this frame's keys (#33033).
+        crate::type_tool::return_keyboard(self, ctx);
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
+        // Ctrl+Shift+Backspace and Ctrl+Shift+Delete do nothing while text is edited (#28596).
+        if self.ui.text_edit.is_some() && !self.dialog_open() {
+            crate::type_tool::drop_ctrl_shift_deletes(ctx, raw_input);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).

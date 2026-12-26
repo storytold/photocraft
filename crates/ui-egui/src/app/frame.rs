@@ -112,6 +112,7 @@ impl PhotocraftApp {
         }
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
+        type_tool::follow_anti_alias(self);
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
@@ -174,6 +175,8 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
+        type_tool::note_text_edit_open(self, &ctx);
         crate::canvas::paint_tool::note_press(&ctx);
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
@@ -311,7 +314,14 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    crate::panel_docking::show(app, ui, panels_hidden);
+                    // Edit › Search takes the end edge at full height, and the dock lays out in what it leaves (#26535).
+                    let room = crate::palette::dock(app, ui);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
+                }
+                // The callout points at a panel that shows. Where the panel does not draw, nothing runs the callout's
+                // dismissal, so it ends here and does not wait for the panel to come back (#17451).
+                if home || !cx.shell().is_some_and(|shell| crate::panel_docking::draws(app, &shell, "properties")) {
+                    app.properties_callout = false;
                 }
                 transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);

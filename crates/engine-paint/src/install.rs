@@ -66,6 +66,7 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
+    hooks.check_params.push(crate::adjustment_brush_cmds::check_params);
     // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
     // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
     hooks.admit.push(|s, id, params| {
@@ -79,6 +80,10 @@ pub fn register(install: &mut Install) {
         // layers), likewise (#12574).
         if id == "paint.redEye" {
             return crate::redeye_cmds::target_refusal(s, params);
+        }
+        // Adjustment Brush's Add new adjustment, for a kind the document can't take, likewise.
+        if id == crate::adjustment_brush_cmds::ADD_LAYER {
+            return crate::adjustment_brush_cmds::add_layer_admit(s, id, params);
         }
         let refusal = match id {
             // After the mode and target refusals, a locked layer before a generative one, as the commands do.
@@ -95,10 +100,13 @@ pub fn register(install: &mut Install) {
                 None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
             },
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
+            "paint.bucket" => return crate::paint_cmds::bucket_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            // The Remove tool's Indexed Color refusal (#32973), here so a floating selection stays; planning keeps its own.
+            "paint.remove" => return crate::retouch_cmds::remove_indexed_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             _ => None,
         };
         refusal.map_or(Ok(()), |why| Err(crate::EngineError::Other(why.into())))

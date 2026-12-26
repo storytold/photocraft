@@ -3,7 +3,7 @@
 //! The kinds it offers, which of them a document's colour mode and bit depth grey out, and the
 //! starting values a new layer gets, as measured in the reference application.
 
-use photocraft_doc::{Adjustment, ColorMode, Layer, LayerContent, LayerMask, SampleType};
+use photocraft_doc::{Adjustment, ColorMode, Document, Layer, LayerContent, LayerMask, SampleType};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -12,6 +12,9 @@ use crate::commands::{mask_at_depth, selection_mask};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "paint.adjustmentBrush";
+
+/// The task bar's "Add new adjustment": a new layer of an entry's kind, with nothing painted yet.
+pub const ADD_LAYER: &str = "paint.adjustmentBrush.addLayer";
 
 /// The history state of a stroke that makes the layer.
 pub const NEW_LAYER_LABEL: &str = "New Adjustment Layer";
@@ -238,6 +241,10 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     if p.get("subtract").is_some_and(|v| !v.is_null()) {
         return Err(bad("`color` and `subtract` can't be used together"));
     }
+    // An object is painted full white or black, so a named colour would be dropped.
+    if ["point", "rect"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(bad("`color` can't be used with `point` or `rect`"));
+    }
     let rgb = match v {
         Value::String(hex) => crate::commands::parse_hex(hex).map(|[r, g, b, _]| [r, g, b]),
         Value::Array(a) => {
@@ -247,6 +254,11 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     };
     let [r, g, b] = rgb.ok_or_else(|| bad("`color` must be \"#rrggbb\" or [r, g, b]"))?;
     Ok(Some([r, g, b, 1.0]))
+}
+
+/// The `check_params` hook: an unusable `"color"` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == CMD { mask_color_param(p).map(|_| ()) } else { Ok(()) }
 }
 
 /// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
@@ -393,6 +405,72 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
     Ok(json!({"layer": id.0, "created": !into_active, "object": true, "damage": [damage.x0, damage.y0, damage.width(), damage.height()]}))
 }
 
+/// The mask a new layer starts with, and where it reveals the adjustment: the selection, which goes away, else all
+/// black.
+fn take_starting_mask(doc: &mut Document) -> Result<(LayerMask, photocraft_geom::Rect)> {
+    Ok(match selection_mask(doc)? {
+        Some(mask) => (mask, doc.selection.take().map_or(photocraft_geom::Rect::EMPTY, |sel| sel.content_bounds())),
+        None => (mask_at_depth(LayerMask::hide_all(), doc.depth)?, photocraft_geom::Rect::EMPTY),
+    })
+}
+
+/// `paint.adjustmentBrush.addLayer`: a layer of the entry's kind above the active one, also when that one is of the
+/// same kind, with its mask targeted. The colours stay, so a tool set to Subtract keeps subtracting.
+fn run_add_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let (kind, entry) = add_layer_refusal(s, p)?;
+    let (mode, depth) = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        (st.doc.mode, st.doc.depth)
+    };
+    let label = format!("New {} Layer", starting_adjustment(kind, mode, depth)?.layer_label());
+    let (id, revealed) = s.edit(&label, |doc, active| {
+        let (mask, revealed) = take_starting_mask(doc)?;
+        let mut l = Layer::new(doc.next_layer_name(entry.label), LayerContent::Adjustment(new_adjustment(kind, mode, depth)?));
+        l.mask = Some(mask);
+        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
+        *active = Some(id);
+        Ok((id, revealed.intersect(&doc.bounds())))
+    })?;
+    s.hint_damage(revealed);
+    // Targeting the mask swaps in the mask's own pair, so the tool's colours (Subtract's black and white) are put back.
+    let (fg, bg) = (s.tools.foreground, s.tools.background);
+    crate::commands::channel_cmds::target_layer_mask(s);
+    s.tools.foreground = fg;
+    s.tools.background = bg;
+    Ok(json!({"layer": id.0}))
+}
+
+/// Why `paint.adjustmentBrush.addLayer` with `p` can't make its layer, else the entry's kind and the entry. Also run
+/// before a floating selection is dropped (`Session::admit`), so a refusal leaves the piece floating.
+fn add_layer_refusal<'a>(s: &Session, p: &'a Value) -> Result<(&'a str, &'static Entry)> {
+    let bad = |msg: String| EngineError::BadParams { cmd: ADD_LAYER.into(), msg };
+    let (mode, depth) = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        (st.doc.mode, st.doc.depth)
+    };
+    if mode == ColorMode::Indexed {
+        return Err(EngineError::Other(INDEXED_ALERT.into()));
+    }
+    let kind = p.get("kind").and_then(Value::as_str).ok_or_else(|| bad("`kind` must be an adjustment id".into()))?;
+    let entry = entry_of(kind).ok_or_else(|| bad(format!("unknown adjustment `{kind}`")))?;
+    if not_available_yet(kind, mode, depth) {
+        return Err(bad(format!("`{kind}` is not available yet")));
+    }
+    if !enabled_in(kind, mode, depth) {
+        return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
+    }
+    starting_adjustment(kind, mode, depth)?;
+    Ok((kind, entry))
+}
+
+/// The refusals of `paint.adjustmentBrush.addLayer` for `Session::admit`, run before a floating selection drops.
+pub(crate) fn add_layer_admit(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != ADD_LAYER {
+        return Ok(());
+    }
+    add_layer_refusal(s, p).map(|_| ())
+}
+
 /// `paint.adjustmentBrush`.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !p.is_object() {
@@ -413,20 +491,19 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !offered {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
-    let subtract = subtract_param(p)?;
+    // Subtract acts on an existing layer's mask only: in a new layer's black mask it would show nothing.
+    let into_active = paints_active(s, kind);
+    let subtract = subtract_param(p)? && into_active;
     let mask_color = mask_color_param(p)?;
     // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
     // behaviour without the UI.
     match (point_param(p)?, rect_param(p)?) {
         (Some(_), Some(_)) => return Err(bad("`point` and `rect` can't be used together")),
-        // An object is painted full white or black, so a named colour would be dropped.
-        (Some(_), None) | (None, Some(_)) if mask_color.is_some() => return Err(bad("`color` can't be used with `point` or `rect`")),
         (Some((x, y)), None) => return run_on_object(s, kind, subtract, Pick::Point(x, y)),
         (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
         (None, None) => {}
     }
-    // A new layer's mask is always painted by Add or Subtract; only an existing one takes `color`.
-    let into_active = paints_active(s, kind);
+    // A new layer's mask is always painted white; only an existing one takes `color`.
     let mask_color = mask_color.filter(|_| into_active);
     let (fg, bg) = paint_colors(subtract);
     let paint = mask_color.unwrap_or(fg);
@@ -466,14 +543,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         let label = entry_of(kind).map_or(kind, |e| e.label);
         let (id, damage) = s.edit(NEW_LAYER_LABEL, |doc, active| {
-            // The selection becomes the mask and goes away; the stroke adds to it unclipped.
-            let (mut mask, revealed) = match selection_mask(doc)? {
-                Some(mask) => {
-                    let revealed = doc.selection.take().map_or(photocraft_geom::Rect::EMPTY, |sel| sel.content_bounds());
-                    (mask, revealed)
-                }
-                None => (mask_at_depth(LayerMask::hide_all(), doc.depth)?, photocraft_geom::Rect::EMPTY),
-            };
+            // The stroke adds to the selection's mask unclipped.
+            let (mut mask, revealed) = take_starting_mask(doc)?;
             let clip = doc.bounds().union(&mask.surface.tile_bounds());
             let painted = photocraft_paint::render_stroke_clipped(&mut mask.surface, &brush, &pts, None, false, zoom, Some(clip));
             // Made after the mask steps, so their failure takes no Grain seed. An edit refused as it is applied leaves a gap.
@@ -505,14 +576,26 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![CommandSpec {
-        id: CMD,
-        label: "Adjustment Brush",
-        menu: &[],
-        shortcut: None,
-        params: r##"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="light","subtract":bool=false (paint black: remove the adjustment),"color":"#rrggbb"|[r,g,b]? (instead of "subtract", and not with "point" or "rect": the colour a stroke paints into the active adjustment layer's mask, as its grey; such a stroke changes no foreground or background colour, though it targets the mask, which shows the mask's own pair; a new layer's stroke is white whatever it says, and sets the mask's pair as Add does),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" makes a Light layer in 8 and 16 bit RGB and a Brightness/Contrast layer in 32 bit RGB, Grayscale, CMYK and Lab, and paints into an active layer of either kind; "clarityDehaze" and "grain" work in 8 and 16 bit RGB only)"##,
-        enabled,
-        run,
-        journal: true,
-    }]
+    vec![
+        CommandSpec {
+            id: CMD,
+            label: "Adjustment Brush",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="light","subtract":bool=false (paint black: remove the adjustment),"color":"#rrggbb"|[r,g,b]? (instead of "subtract", and not with "point" or "rect": the colour a stroke paints into the active adjustment layer's mask, as its grey; such a stroke changes no foreground or background colour, though it targets the mask, which shows the mask's own pair; a new layer's stroke is white whatever it says, and sets the mask's pair as Add does),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" makes a Light layer in 8 and 16 bit RGB and a Brightness/Contrast layer in 32 bit RGB, Grayscale, CMYK and Lab, and paints into an active layer of either kind; "clarityDehaze" and "grain" work in 8 and 16 bit RGB only)"##,
+            enabled,
+            run,
+            journal: true,
+        },
+        CommandSpec {
+            id: ADD_LAYER,
+            label: "Add new adjustment",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"} → {"layer"} (a new layer with the Adjustment Brush's starting values above the active one, its mask the selection, else black, and targeted for the next stroke; the kinds a document takes are paint.adjustmentBrush's)"#,
+            enabled,
+            run: run_add_layer,
+            journal: true,
+        },
+    ]
 }

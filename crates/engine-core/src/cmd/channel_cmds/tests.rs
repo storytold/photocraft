@@ -449,7 +449,8 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
-                if depth == 8 && default == 0.0 {
+                assert_eq!(doc(&s).selection.is_some(), command == "channel.new", "a spot channel takes the place of the selection");
+                if depth == 8 && default == 0.0 && command == "channel.new" {
                     // Mutating the new channel must not change the selection it was made from.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
@@ -806,6 +807,8 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
 
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    // One ink has its own colour pair (#28469).
+    s.tools.background = [replacement, replacement, replacement, 1.0];
     s.execute("edit.clear", json!({})).unwrap();
     assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
 }

@@ -17,8 +17,9 @@
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
-//! others), keeping the colours. Tools without options (Ruler, Note, …) have
-//! nothing to reset.
+//! others), keeping the colours. The one exception: on an adjustment layer's mask the Adjustment Brush's
+//! mode is the colours, so resetting it there, as the current tool, sets Add's. Tools without options
+//! (Ruler, Note, …) have nothing to reset.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -96,6 +97,9 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
+    if tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
     // Resize Windows to Fit is Preferences › Zoom Resizes Windows, not a ToolOptions field; Reset
     // Tool on Zoom turns it off as in the reference (#18192). Other tools leave it alone.
     if tool == Tool::Zoom {
@@ -124,6 +128,21 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
+        // The Brush's texture starts with the first pattern of the library (#27447); an empty library leaves the
+        // generated one.
+        // The reset is noted, so a first library pattern picked later on a never-reset Brush is not taken for it.
+        if tool == Tool::Brush {
+            app.ui.brush_reset_pattern = None;
+            if let Some(first) = app.session.patterns.items.first() {
+                let tile = photocraft_engine::pattern_cmds::library_brush_tile(&app.session, first);
+                let id = first.id.clone();
+                let texture = &mut app.session.tools.brush.texture;
+                texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
+                texture.pattern_id = Some(id.clone());
+                app.ui.brush_reset_pattern = Some(id);
+                app.session.tools.brush_changed();
+            }
+        }
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
             brush.pressure_size = size.unwrap_or(brush.pressure_size);
@@ -143,6 +162,10 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    // Under another tool the colours are that tool's, and stay.
+    if app.ui.tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -154,6 +177,8 @@ fn reset_all(app: &mut PhotocraftApp) {
         app.session.prefs.remember(|p| p.group_tools = json!([]));
     }
     reset_session_brush(app);
+    // Reset All Tools keeps the generated pattern, so no library pattern is the one a reset gave.
+    app.ui.brush_reset_pattern = None;
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
@@ -241,6 +266,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     // size unit, which Reset Tool never touched: relative position and interpolation go back
     // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
+    // The round trip clears what serde skips. Path Selection keeps the Adjustment Brush's followed
+    // adjustment, as it did while Reset Tool rebuilt none of its options (#13272).
+    let followed = o.adjustment_brush_followed;
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
             cur.insert((*k).to_string(), v.clone());
@@ -248,6 +276,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if tool == Tool::PathSelection {
+        o.adjustment_brush_followed = followed;
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;
@@ -510,7 +541,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
-        Tool::PathSelection => reset!(path_select_all_layers),
+        Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
@@ -729,6 +760,10 @@ mod art_history_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "pencil_reset_keeps_pressure_tests.rs"]
 mod pencil_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_settings_section_defaults_tests.rs"]
+mod brush_settings_section_defaults_tests;
 
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
