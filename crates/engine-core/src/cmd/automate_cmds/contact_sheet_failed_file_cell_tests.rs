@@ -139,4 +139,17 @@ fn a_folder_of_only_unreadable_files_keeps_its_own_white_sheet_when_grouped_by_f
     let failed: Vec<&str> = r["errors"].as_array().unwrap().iter().map(|e| e["file"].as_str().unwrap()).collect();
     assert_eq!(failed.len(), 2, "{r}");
     assert!(failed.iter().all(|f| f.contains("b_folder")), "{r}");
+    // The placed image is on the first sheet; the folder of unreadable files has a blank white sheet.
+    let docs = r["documents"].as_array().unwrap();
+    let names = |d: &photocraft_doc::Document| d.layers.iter().filter(|l| !d.is_background(l.id)).map(|l| l.name.clone()).collect::<Vec<_>>();
+    let first = &s.documents()[docs[0].as_u64().unwrap() as usize].doc;
+    let second = &s.documents()[docs[1].as_u64().unwrap() as usize].doc;
+    assert_eq!(names(first), ["a_good"], "{r}");
+    assert!(names(second).is_empty(), "{r}");
+    let background = second.background().expect("the blank sheet keeps its Background");
+    let surface = background.surface().unwrap();
+    for (x, y) in [(0, 0), (100, 100), (200, 200), (399, 399)] {
+        let px = surface.pixel(x, y);
+        assert!(px.iter().all(|v| *v > 0.999), "({x}, {y}) is not white: {px:?}");
+    }
 }

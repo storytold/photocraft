@@ -1188,11 +1188,13 @@ pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 /// Contact Sheet II's caption size in points (#13690).
 pub const CONTACT_SHEET_FONT_PT: std::ops::RangeInclusive<f64> = 4.0..=72.0;
 
-/// A Contact Sheet II sheet's thumbnail profile and pixel format.
-type SheetSpace = (std::sync::Arc<craft_cms::Profile>, photocraft_color::PixelFormat);
+/// A Contact Sheet II sheet's thumbnail profile, pixel format and conversion options.
+type SheetSpace = (std::sync::Arc<craft_cms::Profile>, photocraft_color::PixelFormat, craft_cms::TransformOptions);
 
 /// Starts Contact Sheet II's sheet number `page`: a white document of `size` pixels at `res` ppi, active.
-/// Returns the profile the thumbnails are converted into and the sheet's pixel format.
+/// Returns the profile the thumbnails are converted into, the sheet's pixel format and the colour
+/// intent and black point compensation read once the sheet exists (a New Document script event may
+/// change them while it is made).
 fn contact_sheet_new(s: &mut Session, page: usize, size: [u32; 2], mode: &str, depth: i64, res: f64) -> Result<SheetSpace> {
     let name = format!("ContactSheet-{page:03}");
     s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name}))?;
@@ -1204,7 +1206,8 @@ fn contact_sheet_new(s: &mut Session, page: usize, size: [u32; 2], mode: &str, d
     // Thumbnails go into the profile the sheet is read in (#13703).
     s.color().await_untagged(sheet);
     let to = s.color().document_profile(sheet);
-    Ok((to, fmt))
+    let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
+    Ok((to, fmt, opts))
 }
 
 /// Ends the active Contact Sheet II sheet: with `flatten`, flattens it into one normal layer.
@@ -1283,8 +1286,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut placed = 0usize;
     let mut errors = Vec::new();
     let mut caption_warnings = Vec::new();
-    let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
-    // The open sheet's document, pixel format and profile, and how many images it holds. A file that
+    // The open sheet's profile, pixel format and conversion options, and how many images it holds. A file that
     // cannot be read uses up no cell: the sheet and the cell are taken only once a file has been read, so
     // the next image takes the cell and unreadable files alone never start a sheet. A full sheet
     // continues on the next one; with `groupByFolder` each folder also starts one.
@@ -1317,7 +1319,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
                 on_sheet = 0;
             }
-            let Some((to, fmt)) = open.clone() else { return Err(EngineError::NoDocument) };
+            let Some((to, fmt, opts)) = open.clone() else { return Err(EngineError::NoDocument) };
             let k = on_sheet as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
