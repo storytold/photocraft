@@ -314,11 +314,15 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
             return;
         }
         let first = hist.iter().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+        let last = hist.iter().rev().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+        // Stretch the distance between the centres of the first and last occupied bins.
+        let span = total - (first + last) / 2.0;
         let mut lut = [0f32; 256];
         let mut acc = 0.0;
         for (i, h) in hist.iter().enumerate() {
+            let midpoint = acc + h / 2.0;
+            lut[i] = if span > 0.0 { ((midpoint - first / 2.0) / span).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
             acc += h;
-            lut[i] = if total > first { ((acc - first) / (total - first)).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
         }
         // Same 256 bins as the histogram, at every depth (like Photoshop).
         let map = |v: f32| lut[(v.clamp(0.0, 1.0) * 255.0).round() as usize];
@@ -1784,3 +1788,7 @@ mod layer_from_background_greyed_mode_tests;
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]
 mod paste_style_resolution_tests;
+
+#[cfg(test)]
+#[path = "equalize_formula_tests.rs"]
+mod equalize_formula_tests;
