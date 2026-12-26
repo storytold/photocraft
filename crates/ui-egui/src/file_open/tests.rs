@@ -982,6 +982,22 @@ fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn dropped_bytes_past_the_job_limit_queue_instead_of_failing() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let before = app.session.documents().len();
+    let bytes = png_bytes(800, 800);
+    let files: Vec<OsFile> = (0..20).map(|i| dropped(format!("b{i:02}.png"), Ok(bytes.clone()))).collect();
+    app.open_dropped(&ctx, files, DropTo::Window);
+    assert!(!app.jobs.pending_opens.is_empty(), "excess dropped byte files must wait in pending_opens");
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), before + 20, "every queued dropped byte file opened");
+    let messages = open_error_messages(&app);
+    assert!(messages.is_empty(), "no dropped byte file should report an open failure: {messages:?}");
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {
@@ -1662,6 +1678,72 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &late, &json!({"document": index, "docId": id.0})).unwrap();
     assert_eq!(doc_names(&app), ["dropped.psd", "existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd", "late.psd"]);
+}
+
+/// A second drop started while the first drop still has files waiting in `pending_opens` must
+/// remain after all of the first drop's files, and keep its own order even when its members
+/// finish out of order before the first drop's queued files finish.
+#[test]
+fn subsequent_drop_after_queued_opens_stays_after_first_drop() {
+    use crate::jobs_ui::{self, OpenOrder, OpenTab, PendingOpen, PendingOpenSource};
+    use photocraft_engine::jobs::JobId;
+    let (mut app, _) = app_with(Vec::new());
+    let tab = |job: u64, name: String, order: OpenOrder| OpenTab { job: JobId(job), name, path: None, error_source: None, slot: None, order: Some(order) };
+    let finish = |app: &mut PhotocraftApp, batch: u64, seq: usize| {
+        let i = app.jobs.opens.iter().position(|o| o.order == Some(OpenOrder { batch, seq })).unwrap();
+        let tab = app.jobs.opens.remove(i);
+        let index = app.session.add_document(Document::new(&tab.name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
+        let id = app.session.documents()[index].doc.id;
+        jobs_ui::finish_open_tab(app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
+    };
+
+    // First drop (a00..a19): 16 in flight, 4 queued behind the job limit.
+    let batch_a = jobs_ui::begin_batch(&mut app);
+    for seq in 0..16usize {
+        app.jobs.opens.push(tab(100 + seq as u64, format!("a{seq:02}.png"), OpenOrder { batch: batch_a, seq }));
+    }
+    for seq in 16..20usize {
+        app.jobs.pending_opens.push_back(PendingOpen::path(format!("/tmp/a{seq:02}.png"), None, Some(OpenOrder { batch: batch_a, seq })));
+    }
+    jobs_ui::end_batch(&mut app);
+
+    // Second drop (b0, b1) begins while a16..a19 are still queued in pending_opens.
+    let batch_b = jobs_ui::begin_batch(&mut app);
+    for seq in 0..2usize {
+        app.jobs.pending_opens.push_back(PendingOpen::path(format!("/tmp/b{seq}.png"), None, Some(OpenOrder { batch: batch_b, seq })));
+    }
+    jobs_ui::end_batch(&mut app);
+
+    // Complete a00..a15.
+    for seq in 0..16usize {
+        finish(&mut app, batch_a, seq);
+    }
+
+    // Move queued a16..a19 and b0..b1 into active opens.
+    let mut next_job = 200u64;
+    while let Some(pending) = app.jobs.pending_opens.pop_front() {
+        let path = match pending.source {
+            PendingOpenSource::Path(path) => Some(path),
+            PendingOpenSource::Bytes { .. } => None,
+        }
+        .unwrap();
+        app.jobs.opens.push(tab(next_job, super::display_name(&path), pending.order.unwrap()));
+        next_job += 1;
+    }
+
+    // Complete a16, then b1 and b0 out of order BEFORE a17..a19.
+    finish(&mut app, batch_a, 16);
+    finish(&mut app, batch_b, 1);
+    finish(&mut app, batch_b, 0);
+    for seq in 17..20usize {
+        finish(&mut app, batch_a, seq);
+    }
+
+    let mut expected: Vec<String> = (0..20).map(|seq| format!("a{seq:02}.png")).collect();
+    expected.push("b0.png".into());
+    expected.push("b1.png".into());
+    assert_eq!(doc_names(&app), expected);
+    assert!(app.jobs.batches.is_empty(), "all batches forgotten once every member opened");
 }
 
 /// #12806: files dropped together open in name order, not the order the OS lists them in.

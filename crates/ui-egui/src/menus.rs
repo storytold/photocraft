@@ -107,6 +107,12 @@ pub(crate) fn search_allowed(app: &PhotocraftApp) -> bool {
 /// carry PhotoCraft's ids (`edit.cut`), so while a dialog is open they pass too: the runtime gives them to the
 /// focused text field, whose own selection and clipboard enable them, or refuses them (#18268).
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
+    if app.splash.is_some() {
+        let ctx = app.ctx();
+        if app.splash_shortcuts_blocked(ctx, ctx.input(|i| i.time)) {
+            return CommandGate::new((), |_, _| false);
+        }
+    }
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));

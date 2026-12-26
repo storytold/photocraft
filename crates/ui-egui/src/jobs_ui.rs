@@ -82,8 +82,9 @@ struct OpenMember {
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
     id: u64,
-    /// The tab position of the set's first document: after the documents and opens there when it
-    /// started.
+    /// The current tab position of the set's first document: starts after existing documents and
+    /// unbatched tail opens, and shifts right as earlier batches or preceding explicit-slot opens
+    /// attach.
     base: usize,
     /// Every member whose document is in place.
     opened: Vec<OpenMember>,
@@ -92,12 +93,32 @@ pub(crate) struct OpenBatch {
     failures: Vec<String>,
 }
 
+/// The source of a queued background open waiting for a job slot (#23908).
+#[derive(Clone, Debug)]
+pub(crate) enum PendingOpenSource {
+    Path(String),
+    Bytes { name: String, bytes: std::sync::Arc<[u8]> },
+}
+
 /// A file whose background open was refused at the job limit, waiting for a slot: started by
 /// [`PhotocraftApp::drain_pending_opens`] as running jobs end, in the order given (#23908).
 #[derive(Clone, Debug)]
 pub(crate) struct PendingOpen {
-    pub(crate) path: String,
+    pub(crate) source: PendingOpenSource,
+    pub(crate) slot: Option<usize>,
     pub(crate) order: Option<OpenOrder>,
+}
+
+impl PendingOpen {
+    /// Queues a filesystem path to open when a background job slot frees.
+    pub(crate) fn path(path: String, slot: Option<usize>, order: Option<OpenOrder>) -> Self {
+        Self { source: PendingOpenSource::Path(path), slot, order }
+    }
+
+    /// Queues in-memory dropped file bytes to open when a background job slot frees.
+    pub(crate) fn bytes(name: String, bytes: std::sync::Arc<[u8]>, slot: Option<usize>, order: Option<OpenOrder>) -> Self {
+        Self { source: PendingOpenSource::Bytes { name, bytes }, slot, order }
+    }
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
@@ -463,7 +484,9 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
 pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
-    let base = app.session.documents().len() + app.jobs.opens.len();
+    let unbatched_tail = app.jobs.opens.iter().filter(|o| o.order.is_none() && o.slot.is_none()).count()
+        + app.jobs.pending_opens.iter().filter(|p| p.order.is_none() && p.slot.is_none()).count();
+    let base = app.session.documents().len() + unbatched_tail;
     app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
     id
 }
@@ -481,8 +504,11 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 #[cfg(test)]
 pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
-    if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(OpenMember { seq: order.seq, document, opening });
+    if let Some(idx) = app.jobs.batches.iter().position(|b| b.id == order.batch) {
+        app.jobs.batches[idx].opened.push(OpenMember { seq: order.seq, document, opening });
+        for later in &mut app.jobs.batches[idx + 1..] {
+            later.base += 1;
+        }
     }
 }
 
@@ -507,16 +533,22 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 /// have opened, so the set reads in order whichever order the opens finish in. The session's
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
-    let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|m| m.seq < order.seq).count();
+    let idx = app.jobs.batches.iter().position(|b| b.id == order.batch)?;
+    let slot = app.jobs.batches[idx].base + app.jobs.batches[idx].opened.iter().filter(|m| m.seq < order.seq).count();
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =
         app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().filter_map(|(at, id)| Some((*openings.get(id)?, at))).collect();
-    let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
-    let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
-    let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
-    batch.opened.push(OpenMember { seq: order.seq, document, opening: openings.get(&document).copied() });
+    let place = {
+        let batch = &app.jobs.batches[idx];
+        let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
+        let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
+        before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
+    };
+    app.jobs.batches[idx].opened.push(OpenMember { seq: order.seq, document, opening: openings.get(&document).copied() });
+    for later in &mut app.jobs.batches[idx + 1..] {
+        later.base += 1;
+    }
     if let Some(place) = place {
         app.session.move_in_opening_order(document, place);
     }
@@ -538,8 +570,15 @@ pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, docume
 /// Where a finished open puts the tab of its `document`: an explicit slot (a file dropped on the tabs) wins;
 /// otherwise its place in a set opened together, if that set is still tracked.
 pub(crate) fn tab_slot(app: &mut PhotocraftApp, document: DocId, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
-    let in_set = order.and_then(|o| batch_slot(app, document, o));
-    slot.or(in_set)
+    if let Some(slot) = slot {
+        for batch in &mut app.jobs.batches {
+            if slot <= batch.base {
+                batch.base += 1;
+            }
+        }
+        return Some(slot);
+    }
+    order.and_then(|o| batch_slot(app, document, o))
 }
 
 /// A background open's result (`{document, warnings, color}`) for `tab`, already taken out of
@@ -818,9 +857,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Esc in the running window cancels `job`, the one that window shows or whose document it shows. Once per frame: Escape is taken from the frame's input, so a second
-/// pass finds none. While the Batch question is open Escape is its prompt's (it answers Stop), so it is left in the input.
+/// pass finds none. While the Batch question is open Escape is its prompt's (it answers Stop), so it is left in the input. While the startup splash is rendered,
+/// Escape must not cancel background jobs.
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context, job: Option<JobInfo>) {
-    if let Some(job) = job
+    if !app.splash_shortcuts_blocked(ctx, ctx.input(|i| i.time))
+        && let Some(job) = job
         && !craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|r| r.stop.text)
         && !(job.command == "file.automate.batch" && app.session.batch_interrupt_waiting(job.id))
         && crate::window_keys::take_escape(ctx)

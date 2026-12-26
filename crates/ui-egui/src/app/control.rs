@@ -93,6 +93,11 @@ impl PhotocraftApp {
         captures.any_unissued()
     }
 
+    /// Whether any screenshot capture is pending or waiting to be issued.
+    pub(crate) fn captures_pending(&self) -> bool {
+        self.control.as_ref().is_some_and(|channel| channel.captures.any_pending() || channel.captures.any_unissued())
+    }
+
     /// Reply to finished screenshots; a PNG with a path goes through the automation write
     /// authority.
     fn finish_captures(&mut self, finished: Vec<Finished>, failure_code: Option<AutomationErrorCode>) {

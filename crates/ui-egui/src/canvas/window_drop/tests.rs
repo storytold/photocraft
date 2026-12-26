@@ -216,6 +216,109 @@ fn a_file_dropped_where_the_canvas_was_during_a_batch_preview_opens() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_file_dropped_while_splash_is_shown_opens_once_when_workspace_appears() {
+    let (dir, file) = png_file("splash");
+    let mut h = harness(0);
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    assert!(h.state().splash.is_some(), "splash must be active and visible");
+    assert!(doc_names(&h).is_empty(), "no document open initially");
+
+    let middle = h.ctx.content_rect().center();
+    drop_at(&mut h, &file, middle);
+    assert!(h.state().splash.is_some(), "dropping a file must keep splash until system is ready");
+    assert!(doc_names(&h).is_empty(), "dropped file waits until the workspace appears");
+
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(4);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert_eq!(doc_names(&h), vec!["photo.png".to_string()], "dropped file opens once when workspace appears");
+
+    h.run_steps(3);
+    assert_eq!(doc_names(&h), vec!["photo.png".to_string()], "dropped file must not open more than once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn separate_drops_during_splash_past_the_background_job_limit_queue_and_open_all() {
+    let dir = std::env::temp_dir().join(format!("photocraft-window-drop-splash-limit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 800, "height": 800, "background": "white"})).unwrap();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "p.png", &Default::default()).unwrap().bytes;
+    let paths: Vec<std::path::PathBuf> = (0..20)
+        .map(|i| {
+            let path = dir.join(format!("img{i:02}.png"));
+            std::fs::write(&path, &bytes).unwrap();
+            path
+        })
+        .collect();
+
+    let mut h = harness(0);
+    h.state_mut().background_jobs = true;
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    assert!(h.state().splash.is_some(), "splash must be active and visible");
+    let middle = h.ctx.content_rect().center();
+    for batch in [&paths[..10], &paths[10..]] {
+        h.event(egui::Event::PointerMoved(middle));
+        h.input_mut().hovered_files = batch.iter().map(|p| egui::HoveredFile { path: Some(p.clone()), mime: "image/png".into() }).collect();
+        h.step();
+        h.input_mut().hovered_files.clear();
+        for p in batch {
+            h.input_mut().dropped_files.push(Arc::new(DroppedPath(p.clone())));
+        }
+        h.run_steps(2);
+    }
+
+    assert!(h.state().splash.is_some(), "dropping files must keep splash until system is ready");
+    assert!(doc_names(&h).is_empty(), "dropped files wait until the workspace appears");
+
+    h.state_mut().system_ready_override = Some(true);
+    step_until(&mut h, |h| h.state().splash.is_none() && h.state().jobs.pending_opens.is_empty() && h.state().jobs.opens.is_empty());
+
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert_eq!(h.state().session.documents().len(), 20, "every queued drop must open");
+    assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "no open failure alerts should appear");
+    assert!(!h.state().ui.status_error, "status must not report an error: {}", h.state().ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_dropped_while_splash_is_shown_over_a_document_opens_instead_of_placing() {
+    let (dir, file) = png_file("splash-over-doc");
+    let mut h = harness(1);
+    let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+    let layers = h.state().session.active().unwrap().doc.layers.len();
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    drop_at(&mut h, &file, canvas.center());
+    assert!(doc_names(&h) == vec!["doc-1.png".to_string()], "dropped file waits until the workspace appears");
+
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(4);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "splash drop opens as a document instead of placing onto the canvas");
+    assert_eq!(h.state().session.documents()[0].doc.layers.len(), layers, "existing document must not receive a placed layer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A one-document window whose document is in Indexed Color.
 fn indexed_harness() -> H {
     let mut h = harness(1);

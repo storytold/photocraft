@@ -213,6 +213,14 @@ fn dropped_name(f: &OsFile) -> String {
     if f.name.is_empty() { "dropped".into() } else { f.name.clone() }
 }
 
+/// Converts a dropped file refused at the background job limit into a queued open source.
+fn pending_open_from_drop(f: OsFile, name: String, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Option<crate::jobs_ui::PendingOpen> {
+    if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
+        return path_text(path, false).ok().map(|p| crate::jobs_ui::PendingOpen::path(p, slot, order));
+    }
+    f.bytes.map(|bytes| crate::jobs_ui::PendingOpen::bytes(name, bytes, slot, order))
+}
+
 /// `path` as the `String` file paths are carried in, or what to tell the user when its name isn't
 /// valid Unicode (#6601): non-UTF-8 bytes on Linux, an unpaired surrogate on Windows. A lossy copy
 /// would name another file, so Open would fail with "No such file" and Save would write a second,
@@ -444,7 +452,7 @@ impl PhotocraftApp {
                 // At the background job limit the file waits its turn instead of failing: queued
                 // batch opens start as running jobs end (#23908).
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen::path(abs.clone(), None, Some(order)));
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
@@ -536,32 +544,35 @@ impl PhotocraftApp {
         self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
     }
 
-    /// Start queued batch opens while job slots are free, in the order given: a refusal at the
+    /// Start queued opens while job slots are free, in the order given: a refusal at the
     /// limit keeps the file queued for the next freed slot, any other failure is reported with
     /// its set (#23908).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
-        while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order) {
+        while let Some(next) = self.jobs.pending_opens.pop_front() {
+            let result = match &next.source {
+                crate::jobs_ui::PendingOpenSource::Path(path) => self.open_path_placed(path, next.slot, next.order),
+                crate::jobs_ui::PendingOpenSource::Bytes { name, bytes } => self.open_bytes_placed(name, bytes, None, next.slot, next.order),
+            };
+            match result {
                 Ok(_) => {
-                    self.jobs.pending_opens.pop_front();
                     // An open that finished without a job leaves no later event to end the batch.
                     crate::jobs_ui::end_batch(self);
                 }
-                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => break,
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                    self.jobs.pending_opens.push_front(next);
+                    break;
+                }
                 Err(e) => {
-                    self.jobs.pending_opens.pop_front();
-                    self.open_failed_in_batch(&path, &e, order);
+                    let source = match &next.source {
+                        crate::jobs_ui::PendingOpenSource::Path(path) => path.as_str(),
+                        crate::jobs_ui::PendingOpenSource::Bytes { name, .. } => name.as_str(),
+                    };
+                    self.open_failed_in_batch(source, &e, next.order);
                     crate::jobs_ui::end_batch(self);
                 }
             }
         }
     }
-
-    /// Queued opens only exist where paths open in the background; elsewhere the queue is empty.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn drain_pending_opens(&mut self) {}
 
     /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
     pub fn place_failed(&mut self, name: &str, err: &str) {
@@ -640,6 +651,14 @@ impl PhotocraftApp {
             match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                    if let Some(pending) = pending_open_from_drop(f, name, slot, order) {
+                        self.jobs.pending_opens.push_back(pending);
+                        slot = slot.map(|s| s + 1);
+                    } else {
+                        self.open_failed(&source, &e);
+                    }
+                }
                 Err(e) => self.open_failed(&source, &e),
             }
         }
