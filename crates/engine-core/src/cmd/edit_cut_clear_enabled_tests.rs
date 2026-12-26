@@ -58,8 +58,10 @@ fn a_targeted_mask_or_channel_and_the_whole_layer_need_no_selection() {
             s.tools.background = [0.0, 0.0, 0.0, 1.0];
             s.execute(setup, setup_params.clone()).unwrap();
             assert!(s.is_enabled_with(command, &params), "{case}");
+            let before = s.active().unwrap().doc.clone();
             s.execute(command, params.clone()).unwrap_or_else(|e| panic!("{case}: {e}"));
             let st = s.active().unwrap();
+            assert!(st.doc != before, "{case}: the target changes");
             let got = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(8, 8);
             assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{case}: {got:?}");
         }

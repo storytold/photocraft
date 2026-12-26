@@ -126,7 +126,12 @@ impl PhotocraftApp {
     /// mask is targeted: there both run without a selection, which the engine refuses otherwise (#29608). Only a call
     /// it would refuse gets it, so a recorded Cut of a selection or a channel stays as it is.
     fn with_whole_layer(&self, id: &str, params: Value) -> Value {
-        if !(self.path_selected() || self.vector_mask_targeted()) || !photocraft_engine::cmd::needs_selection(&self.session, id, &params) {
+        if !matches!(id, "edit.cut" | "edit.clear") || params.get("wholeLayer").is_some() {
+            return params;
+        }
+        // The targeted vector mask is the active layer's, so it says nothing about a layer the call names.
+        let live = self.path_selected() || self.vector_mask_targeted() && params.get("layer").is_none();
+        if !live || !photocraft_engine::cmd::needs_selection(&self.session, id, &params) {
             return params;
         }
         match params {

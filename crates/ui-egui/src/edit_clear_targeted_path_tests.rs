@@ -87,6 +87,13 @@ fn cut_and_clear_are_greyed_without_a_selection_until_a_path_is_selected() {
         assert!(crate::menus::is_enabled(&app, "edit.cut"), "{path}");
         assert_ne!(crate::menus::facts::key(&app), unselected, "{path}");
     }
+    // What the shell adds is for a call that needs it: not for a channel, nor over the caller's own answer.
+    let whole_layer = |app: &PhotocraftApp, params| app.with_mask_target("edit.cut", params).get("wholeLayer").cloned();
+    assert_eq!(whole_layer(&app, json!({"wholeLayer": false})), Some(json!(false)));
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    assert_eq!(whole_layer(&app, json!({})), None);
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.ui.selected_path = Some("work".into());
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).unwrap();
     assert_eq!(alpha(&app), 0.0, "Cut takes the layer's pixels as before");
@@ -94,6 +101,13 @@ fn cut_and_clear_are_greyed_without_a_selection_until_a_path_is_selected() {
     app.run("path.delete", json!({"name": "work"})).unwrap();
     app.ui.selected_path = Some("work".into());
     assert!(!crate::menus::is_enabled(&app, "edit.cut"));
+    // A targeted vector mask keeps both entries live too (not measured).
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    app.ui.selected_path = None;
+    for (targeted, id) in [(true, "edit.cut"), (true, "edit.clear"), (false, "edit.cut"), (false, "edit.clear")] {
+        app.ui.vector_mask_target = targeted;
+        assert_eq!(crate::menus::is_enabled(&app, id), targeted, "{id}");
+    }
 }
 
 #[test]
