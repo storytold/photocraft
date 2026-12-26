@@ -41,4 +41,9 @@ fn an_idle_right_click_opens_the_layer_selection_or_type_layer_menu() {
     right_click(&mut app, 30.0, 2.0);
     let menu = app.ui.canvas_tool_menu.take().expect("the selection menu opens");
     assert_eq!(labels(rows(&menu)), labels(MEASURED_SELECTION_MENU));
+
+    // With a selection, on the letters: the type layer menu still comes first.
+    right_click(&mut app, 16.0, 16.0);
+    let menu = app.ui.canvas_tool_menu.take().expect("the type layer menu opens");
+    assert!(matches!(menu.kind, MenuKind::TypeLayer { .. }), "{:?}", menu.kind);
 }

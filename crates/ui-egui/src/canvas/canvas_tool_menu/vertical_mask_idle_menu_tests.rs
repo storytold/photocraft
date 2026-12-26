@@ -5,7 +5,7 @@
 //! none. The same rows, the same enablement and the same commands as those tools show today: no new
 //! table and no menu-local rule, which entries are greyed was not measured. The right-click starts
 //! no mask and journals nothing; while a mask is being edited its own menu stays (#12084). The
-//! Vertical Type tool was not measured and keeps opening nothing.
+//! Vertical Type tool was not measured away from text and keeps opening nothing there.
 
 use egui::Modifiers;
 use photocraft_doc::LayerContent;
@@ -232,7 +232,7 @@ fn over_committed_type_the_mask_still_opens_the_layer_menu() {
     assert!(matches!(menu.kind, MenuKind::Tool), "the generic layer menu, got {:?}", menu.kind);
     assert_eq!(labels(rows(&menu)), labels(COUNT_MENU), "the layer menu, same as away from the glyphs");
     let listed = listed(&mut app, &ctx);
-    assert!(!listed.iter().any(|id| id == "type.editText"), "no type layer rows for a mask tool: {listed:?}");
+    assert!(!listed.iter().any(|id| id == "type.editText"), "no type layer rows for the Vertical Type Mask tool: {listed:?}");
 }
 
 #[test]

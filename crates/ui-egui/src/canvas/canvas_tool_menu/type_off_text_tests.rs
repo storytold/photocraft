@@ -3,8 +3,8 @@
 //! the Layers panel menu enables through the main menus). With an active selection it opens the
 //! selection menu the Red Eye and Object Selection tools open, inside the selection and outside
 //! it. Over committed type the #7324 type layer menu stays, with or without a selection; while
-//! editing, the type edit menu stays. The Vertical Type tool is not measured: it keeps
-//! today's no menu. The Type Mask tools' idle right-clicks are #12091 and #34023.
+//! editing, the type edit menu stays. The Vertical Type tool is not measured away from text: it
+//! keeps today's no menu there. The Type Mask tools' idle right-clicks are #12091 and #34023.
 
 use egui_kittest::kittest::{NodeT, Queryable as _};
 use serde_json::json;
