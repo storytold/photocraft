@@ -1,5 +1,5 @@
 //! Web slices: the Slice tool (`slice.new`, Slices From Guides), the Slice Select tool (`slice.set`
-//! = Slice Options, promote, divide, delete), Layer › New Layer Based Slice, View › Lock Slices and
+//! = Slice Options, promote, divide, delete, arrange), Layer › New Layer Based Slice, View › Lock Slices and
 //! View › Clear Slices.
 //!
 //! The document stores user and layer-based slices (`Document::slices`); auto slices are derived
@@ -356,8 +356,12 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
         && sl.rect != after
     {
         if sl.rect.size() == after.size() { "Drag Slice" } else { "Resize Slices" }
-    } else {
+    } else if geometry_only {
         "Slice Options"
+    } else {
+        // OK in Slice Options sends option fields: one step named as in the reference, for a user slice and for an
+        // auto slice it promotes (#29410).
+        "Edit Slice Options"
     };
     // Promoting an auto slice and its options are one user action (one history step), and
     // nothing is committed unless every option is valid and the slice stays on the canvas.
@@ -373,6 +377,83 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     stored_json(&d.doc, id, &slices::resolve(&d.doc)).ok_or_else(|| bad(cmd, "slice vanished"))
+}
+
+/// Bring to Front, Bring Forward, Send Backward and Send to Back with Slice Select (#26575): moves the user slice
+/// addressed by `p` in the stacking order of the user slices (the later slice wins where slices overlap), by
+/// `"direction"`. Slice numbers follow the canvas, not the order: they stay while the slices are apart, but where two
+/// slices overlap, a change of which is on top changes the pieces that are numbered, so a number from before may then
+/// address the other slice (address the slice by `"slice"`, or read the numbers again, after arranging overlapping
+/// ones). A slice already at that end changes nothing.
+fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
+    let Arrangement { label, id, moves } = arrangement(s, p)?;
+    let Some((from, into)) = moves else {
+        return Ok(json!({"slice": id, "moved": false}));
+    };
+    s.edit(label, |doc, _| {
+        // Taken out and put back at the other slice's place: above it going up, below it going down.
+        let slice = doc.slices.list.remove(from);
+        doc.slices.list.insert(into, slice);
+        Ok(())
+    })?;
+    Ok(json!({"slice": id, "moved": true}))
+}
+
+/// What Arrange Slice does for a call: its history name, the slice, and the positions of the stored list it moves the
+/// slice from and into (`None` when the slice is already at that end).
+struct Arrangement {
+    label: &'static str,
+    id: u32,
+    moves: Option<(usize, usize)>,
+}
+
+/// Judges an Arrange Slice call on the active document without changing anything: an unknown direction, a missing,
+/// auto or layer-based slice is an error. [`arrange`], its enabled check and the floating-selection check before
+/// dispatch share it, so each sees a refusal and an endpoint no-op alike.
+fn arrangement(s: &Session, p: &Value) -> Result<Arrangement> {
+    let cmd = "slice.arrange";
+    let direction = p.get("direction").and_then(Value::as_str).ok_or_else(|| bad(cmd, "give \"direction\": front|forward|backward|back"))?;
+    let label = match direction {
+        "front" => "Bring Slice to Front",
+        "forward" => "Bring Slice Forward",
+        "backward" => "Send Slice Backward",
+        "back" => "Send Slice to Back",
+        other => return Err(bad(cmd, format!("unknown direction `{other}` (front|forward|backward|back)"))),
+    };
+    let id = stored(s, p, cmd)?;
+    let list = &s.active().ok_or(EngineError::NoDocument)?.doc.slices.list;
+    // The list positions of the user slices, bottom of the stacking order first.
+    let users: Vec<usize> = list.iter().enumerate().filter(|(_, sl)| sl.origin == SliceOrigin::User).map(|(i, _)| i).collect();
+    let at = users.iter().position(|&i| list[i].id == id).ok_or_else(|| bad(cmd, "only a user slice changes its stacking order"))?;
+    let top = users.len() - 1;
+    let to = match direction {
+        "front" => top,
+        "forward" => (at + 1).min(top),
+        "backward" => at.saturating_sub(1),
+        _ => 0,
+    };
+    Ok(Arrangement { label, id, moves: (to != at).then(|| (users[at], users[to])) })
+}
+
+/// Arrange Slice asked about the call it would run (`p` an object): greyed with the reason when the call is refused,
+/// so the check before dispatch drops a floating selection refuses it first and leaves the piece floating. `None`
+/// for other commands and for the menu-wide query (no params), which `has_slices` judges.
+pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "slice.arrange" || !p.is_object() {
+        return None;
+    }
+    Some(unlocked(s).and_then(|()| {
+        arrangement(s, p).map(|_| ()).map_err(|e| match e {
+            EngineError::BadParams { msg, .. } => msg,
+            other => other.to_string(),
+        })
+    }))
+}
+
+/// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
+/// selection floating for it, as the call neither edits the document nor adds a History step.
+pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -420,6 +501,83 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": n}))
 }
 
+fn has_slices_to_combine(s: &Session) -> std::result::Result<(), String> {
+    unlocked(s)?;
+    let users = s.active().map_or(0, |d| d.doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::User).count());
+    if users >= 2 { Ok(()) } else { Err("Combine Slices needs two user slices".into()) }
+}
+
+/// What Combine Slices makes of the slices `ids`: the id of the lower of two user slices in the
+/// stacking order, which keeps its id and place, and the bounding box of both (#26579). Layer-based
+/// slices and three or more slices weren't measured, so they're refused and change nothing. So is
+/// a list of more than two ids or one that names a slice twice, whichever slices it resolves to.
+fn combined(doc: &Document, ids: &[u32]) -> std::result::Result<(u32, Rect), String> {
+    if ids.len() > 2 {
+        return Err("Combine Slices combines two slices at a time".into());
+    }
+    let mut picked: Vec<usize> = Vec::new();
+    for &id in ids {
+        let at = doc.slices.list.iter().position(|sl| sl.id == id).ok_or_else(|| format!("no slice with id {id}"))?;
+        if doc.slices.list[at].origin != SliceOrigin::User {
+            return Err(format!("slice {id} is not a user slice; only user slices combine"));
+        }
+        if picked.contains(&at) {
+            return Err(format!("slice {id} is given twice; Combine Slices needs two different user slices"));
+        }
+        picked.push(at);
+    }
+    picked.sort_unstable();
+    match picked[..] {
+        [lower, upper] => {
+            let (lower, upper) = (&doc.slices.list[lower], &doc.slices.list[upper]);
+            Ok((lower.id, lower.rect.union(&upper.rect)))
+        }
+        [] | [_] => Err("Combine Slices needs two user slices".into()),
+        _ => Err("Combine Slices combines two slices at a time".into()),
+    }
+}
+
+/// Combine Slices asked about the slices it would combine (`"slices"`, the selected ones): greyed
+/// unless they are two user slices, so the right-click entry is greyed with one slice selected.
+/// A call without them is refused here too, before dispatch drops a floating piece. `None` for
+/// other commands and for the menu-wide query (no params), which [`has_slices_to_combine`] judges.
+pub(crate) fn combine_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "slice.combine" || !p.is_object() {
+        return None;
+    }
+    Some((|| {
+        unlocked(s)?;
+        let ids = p.get("slices").and_then(Value::as_array).ok_or("give \"slices\":[id, id]")?;
+        let ids: Vec<u32> = ids
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`slices` = {v} is not a slice id")))
+            .collect::<std::result::Result<_, _>>()?;
+        combined(&s.active().ok_or("no document open")?.doc, &ids).map(|_| ())
+    })())
+}
+
+/// Combine Slices without its `"slices"` is refused with the params, before dispatch drops a
+/// floating piece: a call with no params passes the menu-wide check in [`combine_enabled`].
+pub(crate) fn precheck_combine(p: &Value) -> Result<()> {
+    if p.get("slices").is_some_and(Value::is_array) { Ok(()) } else { Err(bad("slice.combine", "give \"slices\":[id, id]")) }
+}
+
+fn combine(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "slice.combine";
+    let ids = p.get("slices").and_then(Value::as_array).ok_or_else(|| bad(cmd, "give \"slices\":[id, id]"))?;
+    let ids: Vec<u32> = ids.iter().map(|v| crate::commands::u32_id(cmd, "slices", v)).collect::<Result<_>>()?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, rect) = combined(&d.doc, &ids).map_err(|e| bad(cmd, e))?;
+    s.edit("Combine Slices", |doc, _| {
+        doc.slices.list.retain(|sl| sl.id == id || !ids.contains(&sl.id));
+        doc.slices.get_mut(id).ok_or_else(|| bad(cmd, "slice vanished"))?.rect = rect;
+        Ok(())
+    })?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let number = slices::resolve(doc).iter().find(|r| r.id == Some(id)).map(|r| r.number);
+    Ok(json!({"slice": id, "number": number}))
+}
+
 /// The most parts one Divide Slice makes. Resolving the slice list is quadratic in the slice count
 /// (`slices::resolve`), so a 1000 x 1000 division, a million slices, left every later list or
 /// export with ~5e11 steps of work (#1020).
@@ -457,7 +615,8 @@ impl Cut {
         let (from, len) = (i64::from(from), i64::from(len));
         match self {
             // Products can exceed i32 even when every interpolated edge fits the rect.
-            Cut::Count(n) => (0..=i64::from(n)).map(|k| (from + len * k / i64::from(n)) as i32).collect(),
+            // Each edge goes to the nearest pixel, and one exactly on half a pixel rounds down.
+            Cut::Count(n) => (0..=i64::from(n)).map(|k| (from + (2 * len * k + i64::from(n) - 1) / (2 * i64::from(n))) as i32).collect(),
             Cut::Size(size) => {
                 // Sizes and lengths are positive; signed div_ceil is unstable.
                 let size_l = i64::from(size);
@@ -565,20 +724,39 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
     if rect.is_empty() {
         return Err(EngineError::Other("Could not create a layer based slice because the layer is empty".into()));
     }
-    let id = s.edit("New Layer Based Slice", |doc, _| {
-        let id = doc.slices.next_id().ok_or_else(exhausted_id)?;
+    // Keep the active slice first so the returned id and bounds still describe it.
+    let mut bounds = vec![(layer, rect)];
+    for other in crate::layer_multi_cmds::targets(s, p)? {
+        if other == layer {
+            continue;
+        }
+        let l = d.doc.layer(other).ok_or(EngineError::NoLayer(other))?;
+        let r = layer_bounds(l);
+        // Mixed selections with an ineligible layer retain the single-layer behaviour.
+        if r.is_empty() || d.doc.is_background(other) || d.doc.slices.list.iter().any(|sl| sl.layer == Some(other)) {
+            bounds.truncate(1);
+            break;
+        }
+        bounds.push((other, r));
+    }
+    let label = if bounds.len() > 1 { "New Slices From Layers" } else { "New Slice From Layer" };
+    let id = s.edit(label, |doc, _| {
+        let first = doc.slices.next_id().ok_or_else(exhausted_id)?;
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        doc.slices.list.push(Slice {
-            id,
-            origin: SliceOrigin::Layer,
-            layer: Some(layer),
-            rect,
-            name: text("name"),
-            url: text("url"),
-            alt: text("alt"),
-            ..Default::default()
-        });
-        Ok(id)
+        let mut ids = first..=u32::MAX;
+        for (layer, rect) in bounds {
+            doc.slices.list.push(Slice {
+                id: ids.next().ok_or_else(exhausted_id)?,
+                origin: SliceOrigin::Layer,
+                layer: Some(layer),
+                rect,
+                name: text("name"),
+                url: text("url"),
+                alt: text("alt"),
+                ..Default::default()
+            });
+        }
+        Ok(first)
     })?;
     Ok(json!({"slice": id, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
@@ -651,12 +829,28 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("slice.delete", "Delete Slice", &[], r##"{"slice":id | "number":n | "slices":[id…]} → {deleted}"##, has_slices, delete),
         spec!(
+            "slice.combine",
+            "Combine Slices",
+            &[],
+            r##"{"slices":[id,id]} (two user slices become one of their bounding box, with the lower one's id and place) → {slice, number}"##,
+            has_slices_to_combine,
+            combine
+        ),
+        spec!(
             "slice.divide",
             "Divide Slice…",
             &[],
             r##"{"slice":id? or "number":n? (positive resolved slice number),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give a slice ID or number; use either count or size per axis; the last sized part takes the rest; at most 10000 parts) → {slices,count}"##,
             unlocked,
             divide
+        ),
+        spec!(
+            "slice.arrange",
+            "Arrange Slice",
+            &[],
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"direction":"front|forward|backward|back"} (moves a user slice in the stacking order of the user slices; the slice on top wins where slices overlap; numbers follow the canvas, so they stay for slices that don't overlap, and for overlapping ones address the slice by id or read the numbers again after arranging) → {slice, moved}"##,
+            has_slices,
+            arrange
         ),
         CommandSpec {
             id: "slice.list",
@@ -686,9 +880,29 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "slice_cmds/divide_rounding_tests.rs"]
+mod divide_rounding_tests;
+
+#[cfg(test)]
 #[path = "slice_cmds/history_name_tests.rs"]
 mod history_name_tests;
 
 #[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]
 mod select_history_names_tests;
+
+#[cfg(test)]
+#[path = "slices_from_layers_tests.rs"]
+mod slices_from_layers_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/options_history_name_tests.rs"]
+mod options_history_name_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/combine_tests.rs"]
+mod combine_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/arrange_tests.rs"]
+mod arrange_tests;

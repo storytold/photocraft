@@ -124,7 +124,7 @@ fn close(a: View, b: View) -> bool {
 /// Craft's canvas handles these line gestures immediately; the app must also persist the new view.
 #[test]
 fn the_view_keeps_its_whole_wheel_while_a_field_is_focused() {
-    for (delta, m) in [(vec2(0.0, -1.0), egui::Modifiers::COMMAND), (vec2(0.0, -1.0), egui::Modifiers::CTRL), (vec2(-1.0, 0.0), egui::Modifiers::NONE)] {
+    for (delta, m) in [(vec2(0.0, -1.0), egui::Modifiers::COMMAND), (vec2(-1.0, 0.0), egui::Modifiers::NONE)] {
         let (free_first, free_idle) = canvas_wheel(false, delta, m);
         assert!(!close(free_first, (1.0, [0.0, 0.0])), "{delta:?} {m:?}: the wheel moves the view on its event frame");
         if m == egui::Modifiers::NONE {

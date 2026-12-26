@@ -106,6 +106,10 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .hover_tint(tint)
         // Tab in the name field selects the layer it moves to and passes hidden ones (#28444).
         .rename_tab_selects(true)
+        // Shift+Enter and Ctrl+Enter do nothing in the name field, as in the reference application (#28443).
+        .rename_plain_enter(true)
+        // The Down arrow does nothing in the name field, as in the reference application (#28445).
+        .rename_ignores_down(true)
         .blend_controls_enabled(!hold.blend)
         .fill_enabled(!hold.fill)
         .filter_controls_enabled(!hold.filter)
@@ -479,8 +483,20 @@ mod shape_transform_greyed_tests;
 mod transform_greyed_after_change_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_shift_enter_tests.rs"]
+mod rename_shift_enter_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_arrow_tests.rs"]
+mod rename_arrow_tests;
+
+#[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
 mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_spaces_tests.rs"]
+mod rename_spaces_tests;
 
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
@@ -493,3 +509,7 @@ mod remove_wait_paint_tests;
 #[cfg(test)]
 #[path = "layers_rename_tab_order_tests.rs"]
 mod rename_tab_order_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_collapsed_group_tests.rs"]
+mod rename_collapsed_group_tests;

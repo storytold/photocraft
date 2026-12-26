@@ -254,6 +254,8 @@ fn all_filters() -> Vec<FilterParams> {
         FilterParams::Offset { horizontal: 7, vertical: -3, undefined: UndefinedAreas::Wrap },
         FilterParams::Mosaic { cell_size: 6.0 },
         FilterParams::Emboss { angle: 135.0, height: 2.0, amount: 100.0 },
+        FilterParams::Blur { transparency_locked: false },
+        FilterParams::Blur { transparency_locked: true },
         FilterParams::FindEdges,
         FilterParams::Solarize,
         FilterParams::Invert,
@@ -496,7 +498,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
             assert_eq!(px[0], px[1]);
             assert_eq!(px[1], px[2]);
             if matches!(distribution, Distribution::Uniform) {
-                assert!((px[0] - 0.5).abs() <= 0.25 + 1e-6);
+                assert!((px[0] - 0.5).abs() <= 0.5 + 1e-6);
             }
             assert_eq!(px[3], 1.0);
             mean += px[0];
@@ -508,7 +510,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
     }
 }
 
-/// RGB8 goldens from 799e1296's original Add Noise, before monochrome sampling was hoisted.
+/// RGB8 goldens of the per-channel sampling that monochrome sampling was hoisted out of, at #27279's strength.
 #[test]
 fn monochrome_noise_matches_original_rgb8_bytes() {
     let area = Rect::new(0, 0, 3, 2);
@@ -516,8 +518,8 @@ fn monochrome_noise_matches_original_rgb8_bytes() {
     source.fill_rect(area, &[0.5, 0.5, 0.5]);
     let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
     let cases: [(Distribution, [u8; 18]); 2] = [
-        (Distribution::Uniform, [65, 65, 65, 96, 96, 96, 134, 134, 134, 67, 67, 67, 86, 86, 86, 118, 118, 118]),
-        (Distribution::Gaussian, [105, 105, 105, 104, 104, 104, 117, 117, 117, 103, 103, 103, 167, 167, 167, 136, 136, 136]),
+        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 6, 6, 6, 44, 44, 44, 108, 108, 108]),
+        (Distribution::Gaussian, [34, 34, 34, 33, 33, 33, 86, 86, 86, 30, 30, 30, 255, 255, 255, 161, 161, 161]),
     ];
     for (distribution, expected) in cases {
         let monochrome = apply(&source, &FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: true, seed: 1 }, area, area, None);
