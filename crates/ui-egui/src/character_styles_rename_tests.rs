@@ -12,13 +12,13 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const RENAME: &str = "Rename Style";
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own, and the style "Quiet" next to it.
-fn harness(panel: &str, document: bool) -> AppHarness {
+pub(crate) fn harness(panel: &str, document: bool) -> AppHarness {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     if document {
@@ -46,12 +46,12 @@ fn harness(panel: &str, document: bool) -> AppHarness {
 }
 
 /// The styles panel the harness opened.
-fn panel(h: &AppHarness) -> Node<'_> {
+pub(crate) fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
 /// Clicks the row `name` `times` times, too late to go on with an earlier double click.
-fn click_row(h: &mut AppHarness, name: &str, times: usize) {
+pub(crate) fn click_row(h: &mut AppHarness, name: &str, times: usize) {
     h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
     h.step();
     h.input_mut().time = None;
@@ -62,13 +62,13 @@ fn click_row(h: &mut AppHarness, name: &str, times: usize) {
     h.run_steps(6);
 }
 
-fn open_menu(h: &mut AppHarness) {
+pub(crate) fn open_menu(h: &mut AppHarness) {
     panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
 }
 
 /// Whether the panel menu offers Rename Style.
-fn offered(h: &mut AppHarness) -> bool {
+pub(crate) fn offered(h: &mut AppHarness) -> bool {
     open_menu(h);
     let enabled = !h.get_by_role_and_label(Role::MenuItem, RENAME).accesskit_node().is_disabled();
     h.key_press(Key::Escape);
@@ -77,14 +77,14 @@ fn offered(h: &mut AppHarness) -> bool {
 }
 
 /// Picks Rename Style in the panel menu.
-fn rename(h: &mut AppHarness) {
+pub(crate) fn rename(h: &mut AppHarness) {
     open_menu(h);
     h.get_by_role_and_label(Role::MenuItem, RENAME).click();
     h.run_steps(12);
 }
 
 /// The name field open in a row: its accessible name and its text. Style Options below the list has a "Style name" field.
-fn field(h: &AppHarness) -> Option<(String, String)> {
+pub(crate) fn field(h: &AppHarness) -> Option<(String, String)> {
     panel(h).query_all_by_role(Role::TextInput).map(|field| field.accesskit_node()).find_map(|node| {
         let label = node.label().unwrap_or_default();
         if node.is_hidden() || label == "Style name" {
@@ -96,7 +96,7 @@ fn field(h: &AppHarness) -> Option<(String, String)> {
 }
 
 /// Types `text` over the selection, or erases it when `text` is empty, then presses Enter.
-fn enter(h: &mut AppHarness, text: &str) {
+pub(crate) fn enter(h: &mut AppHarness, text: &str) {
     if text.is_empty() {
         h.key_press(Key::Backspace);
     } else {
@@ -111,7 +111,7 @@ fn names(h: &AppHarness) -> Vec<String> {
     h.state().session.active().unwrap().doc.text_styles.character.iter().map(|style| style.name.clone()).collect()
 }
 
-fn history(h: &AppHarness) -> usize {
+pub(crate) fn history(h: &AppHarness) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
 
@@ -212,13 +212,4 @@ fn a_double_click_opens_style_options_and_no_name_field() {
     click_row(&mut h, "Quiet", 2);
     assert!(h.state().ui.type_panels.options.is_some());
     assert_eq!(field(&h), None);
-}
-
-#[test]
-fn the_paragraph_styles_menu_has_no_rename_style() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness("paragraphStyles", true);
-    open_menu(&mut h);
-    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete Style").is_some(), "the panel menu is open");
-    assert!(h.query_by_role_and_label(Role::MenuItem, RENAME).is_none());
 }

@@ -21,18 +21,8 @@ const LOAD: &str = "Load Default Type Styles";
 const SAVE: &str = "Save Default Type Styles";
 const LOAD_FILE: &str = "Load Character Styles…";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 10] = [
-    "New Character Style",
-    "Style Options…",
-    "Duplicate Style",
-    "Delete Style",
-    "Rename Style",
-    "Redefine Style",
-    LOAD_FILE,
-    "Clear Override",
-    LOAD,
-    SAVE,
-];
+const ENTRIES: [&str; 10] =
+    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Rename Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own.
@@ -177,5 +167,8 @@ fn the_paragraph_styles_menu_keeps_its_entries() {
     let mut h = harness("paragraphStyles", true);
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, "Clear Override").into_iter().map(|(label, _)| label).collect();
-    assert_eq!(shown[..7], ["Clear Override", "Redefine Style", "New Style", "Duplicate Style", "Delete Style", "Style Options…", "Select All Unused"]);
+    assert_eq!(
+        shown[..8],
+        ["Clear Override", "Redefine Style", "New Style", "Rename Style", "Duplicate Style", "Delete Style", "Style Options…", "Select All Unused"]
+    );
 }

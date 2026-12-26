@@ -49,9 +49,13 @@ pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -
     })
 }
 
-/// The Paragraph Styles panel menu's rows.
+/// The Paragraph Styles panel menu's rows: the shared ones, with Rename Style before Duplicate Style (#31499).
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
-    TextStylesPanel::panel_rows()
+    let mut rows = TextStylesPanel::panel_rows();
+    let duplicate = CommandRef::from(TextStyleCommand::Duplicate);
+    let at = rows.iter().position(|row| matches!(row, PanelRow::Command(command) if *command == duplicate)).unwrap_or(rows.len());
+    rows.insert(at, PanelRow::Command(TextStyleCommand::Rename.into()));
+    rows
 }
 
 /// The panel's commands come back to it as actions, scoped to the focused panel.
@@ -94,8 +98,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
 
     // A frame can run the panel again and drop what its first pass did, so the whole frame counts as the switch.
     let (document, frame) = (app.session.active().map(|s| s.doc.id), ui.ctx().cumulative_frame_nr());
-    let shown = &mut app.ui.type_panels.character_styles_document;
-    if !paragraph && shown.0 != document {
+    let shown = &mut app.ui.type_panels.styles_document[kind_index];
+    if shown.0 != document {
         *shown = (document, frame);
     }
     let same_document = shown.1 != frame;
@@ -108,7 +112,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .target(has_target)
         .text_selected(text_selected)
         // Type that uses several styles has no current one, and the row clicked before is not its style.
-        .renamable(!paragraph && same_document && (!has_target || cur_id.is_some()))
+        .renamable(same_document && (!has_target || cur_id.is_some()))
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
