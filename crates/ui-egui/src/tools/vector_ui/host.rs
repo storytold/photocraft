@@ -51,9 +51,38 @@ impl Default for VectorTools {
     }
 }
 
+impl VectorTools {
+    /// Whether the selected shape, pen or anchor tool lends Path Selection in this pass
+    /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
+    /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
+    /// drawing was not measured, #25463).
+    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+        let tool = app.ui.tool;
+        if !crate::direct_select::lender(tool) {
+            return false;
+        }
+        if self.path_selection.drag().is_some_and(|drag| drag.tool == tool) {
+            return true;
+        }
+        let frame = craft::ui::runtime::pointer::frame(ctx);
+        let mods = match (&frame.press, frame.press_mods) {
+            (Some(_), Some(pressed)) => pressed,
+            (None, _) if !frame.buttons.is_empty() || frame.release.is_some() => return false,
+            _ => frame.mods,
+        };
+        let drawing = || {
+            app.ui.direct_selection.editing.is_some()
+                || app.ui.pen.as_ref().is_some_and(|pen| !pen.draft.knots.is_empty())
+                || self.freeform.draft.is_open()
+                || self.freeform.closed.is_some()
+        };
+        crate::direct_select::lends_path_selection(tool, mods) && (super::shapes::is_shape_tool(tool) || !drawing())
+    }
+}
+
 /// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
-/// and centres (#16864) or the canvas edges (#19816), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds);
+/// and centres (#16864), the canvas edges (#19816) or the selection (#32891), as in the reference application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,26 +95,10 @@ enum Which {
     PathSelection,
 }
 
-/// Whether the pass runs Path Selection in place of the selected shape tool (#25464). The modifiers of the press decide
-/// it for the whole gesture; between presses the ones held now do.
-fn path_selection_lent(app: &PhotocraftApp, state: &VectorTools, host: CanvasHost) -> bool {
-    if !super::shapes::is_shape_tool(app.ui.tool) {
-        return false;
-    }
-    if ToolHost::in_gesture(app.ctx(), host.canvas_id()) {
-        return state.path_selection.drag_lent();
-    }
-    let frame = craft::ui::runtime::pointer::frame(app.ctx());
-    crate::direct_select::lends_path_selection(app.ui.tool, frame.press_mods.unwrap_or(frame.mods))
-}
-
 /// Configures the tool the app has selected from the app's options and returns which one it is.
-fn configure(app: &PhotocraftApp, state: &mut VectorTools, host: CanvasHost) -> Which {
+fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
     let tool = app.ui.tool;
     let o = &app.ui.tool_options;
-    if path_selection_lent(app, state, host) {
-        return Which::PathSelection;
-    }
     if super::shapes::is_shape_tool(tool) {
         let (sides, ratio) = match tool {
             Tool::Triangle => (3, 1.0),
@@ -150,7 +163,10 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools, host: CanvasHost) -> 
 
 /// The Vector family's tool for one pass: the selected tool, configured from the app.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, host: CanvasHost) -> FamilyTool<'a> {
-    let which = scope.with_app(|app| configure(app, state, host));
+    scope.with_app(|app| state.path_selection.end_for_other_tool(app.ui.tool));
+    // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
+    let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
+    let which = scope.with_app(|app| if !others_gesture && state.path_selection_lent(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
@@ -407,14 +423,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // the shape: the press and the drag act on it, not on the saved path (#13270).
                 let tol = crate::path_components::press_tolerance(app);
                 // Any shape counts here, whatever Select: says: the press leaves the saved path alone. Which shape
-                // the press selects is `path_selection_finish_snapped`'s (#13272).
-                if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
-                    crate::path_components::untarget_saved_path_off(app, at, tol);
-                }
-                let lent = super::shapes::is_shape_tool(app.ui.tool);
+                // the press selects is `path_selection_finish_snapped`'s (#13272). A lent press does so for a shape
+                // that can be edited only, and not in a hole of its fill: a locked shape has nothing to take over and
+                // a hole is no shape pressed, so both keep the saved path.
+                let lent = crate::direct_select::lender(app.ui.tool);
+                let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
                 if lent {
+                    let inked = |app: &PhotocraftApp, id| app.session.active().is_some_and(|st| super::path_ops::shape_inked_at_point(&st.doc, id, at, tol));
+                    if hit.is_some_and(|id| crate::direct_select::writable(app, &PathRef::Layer(id.0)) && inked(app, id)) {
+                        crate::path_components::untarget_saved_path_off(app, at, tol);
+                    }
                     super::path_ops::target_pressed_shape(app, at, tol);
-                    state.path_selection.lend_drag();
+                } else if hit.is_some() {
+                    crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
                 // The release would move another path than the pressed one (a Type Path's component): it moves nothing.
@@ -432,20 +453,17 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
             PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
-                    super::shapes::is_shape_tool(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
+                    crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
                 }
             }
         }
     }
-    // A tool picked during a lent drag takes the release, so the drag ends here: left behind, it would take over the next
-    // shape drag.
-    if state.path_selection.drag_lent() && !super::shapes::is_shape_tool(app.ui.tool) {
-        state.path_selection.drop_drag();
-    }
-    // The Path Selection a shape tool lent ends with its press, released or cancelled: the shape tool has no component
-    // selection of its own (#25464).
+    state.path_selection.end_for_other_tool(app.ui.tool);
+    // The Path Selection another tool lent ends with its press, released or cancelled: that tool has no component
+    // selection of its own (#25464), and a pen's ⌘ (Direct Selection) moves the anchor pressed, not the component it was
+    // in (#25463).
     if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
         crate::path_components::deselect_components(app);
     }
@@ -645,6 +663,7 @@ fn set_draft(app: &mut PhotocraftApp, value: EditSubpath) {
         let ds = &mut app.ui.direct_selection;
         if grew {
             ds.anchors.clear();
+            ds.segment = None;
         } else {
             ds.anchors.retain(|a| a[1] < n);
             ds.segment = ds.segment.filter(|s| s[1] + 1 < n);
