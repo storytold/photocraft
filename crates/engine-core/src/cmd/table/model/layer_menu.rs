@@ -196,7 +196,7 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    let by_key = p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
+    let by_key = !group_only && p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
     s.edit(if is_group && !by_key { "Delete Group" } else { "Delete Layer" }, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
@@ -245,7 +245,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete a group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does)"##,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete one group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does; no effect on several layers or with groupOnly)"##,
             has_layer,
             delete_layer
         ),
