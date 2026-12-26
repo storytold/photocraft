@@ -961,8 +961,27 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
     Ok(json!({"deleted": n}))
 }
 
+/// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
+/// show either (#30499). A clipped layer with Lock All stays, and `delete_where` releases it.
 fn hidden_layers(doc: &Document) -> Vec<LayerId> {
-    doc.walk().into_iter().filter(|(_, _, l)| !l.visible).map(|(_, _, l)| l.id).collect()
+    fn rec(ls: &[Layer], locked: bool, out: &mut Vec<LayerId>) {
+        let mut base_hidden = false;
+        for l in ls {
+            if !l.clipped {
+                base_hidden = !l.visible;
+            }
+            let locked = locked || l.locks.all;
+            if !l.visible || (l.clipped && base_hidden && !locked) {
+                out.push(l.id);
+            }
+            if let Some(children) = l.children() {
+                rec(children, locked, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(&doc.layers, false, &mut out);
+    out
 }
 
 /// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
@@ -1777,6 +1796,10 @@ mod layer_show_only_history_name_tests;
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "../layer_delete_hidden_clipped_tests.rs"]
+mod layer_delete_hidden_clipped_tests;
 
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]

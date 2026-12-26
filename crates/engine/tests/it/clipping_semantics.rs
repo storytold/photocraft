@@ -67,8 +67,12 @@ fn merging_clipped_layers_keeps_the_result_clipped() {
 }
 
 #[test]
-fn deleting_a_hidden_base_releases_its_clipped_layers() {
+fn deleting_a_hidden_base_releases_its_locked_clipped_layers() {
     let (mut s, [b, c1, c2]) = stack();
+    // Without Lock All they go with the base (#30499).
+    for layer in [c1, c2] {
+        s.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
+    }
     s.execute("layer.setProps", json!({"layer": b, "visible": false})).unwrap();
     s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
     assert!(!clipped(&s, c1) && !clipped(&s, c2), "they don't clip to the layer below the deleted base");
