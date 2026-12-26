@@ -470,24 +470,62 @@ struct StrokeAuthority {
 impl StrokeAuthority {
     fn capture(app: &PhotocraftApp, stroke: &PaintStroke) -> Self {
         let automated = stroke.automated || app.automation_input;
-        Self { automation_generation: automated.then_some(app.services.automation_generation), authorize: app.session.authorize }
+        let service = if automated { app.services.automation_authorize } else { None };
+        Self { automation_generation: automated.then_some(app.services.automation_generation), authorize: app.session.authorize.or(service) }
     }
 
     fn run(self, app: &mut PhotocraftApp, cmd: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
-        if self.automation_generation.is_some_and(|generation| generation != app.services.automation_generation) {
+        let input = app.automation_input;
+        let authorize = app.session.authorize;
+        let automated = input || self.automation_generation.is_some();
+        let service = if automated { app.services.automation_authorize } else { None };
+        // Nested commands can carry one gate. A continuation cannot replace any distinct policy.
+        let mut gates = [authorize, service, self.authorize].into_iter().flatten();
+        let gate = gates.next();
+        if self.automation_generation.is_some_and(|generation| generation != app.services.automation_generation)
+            || gate.is_some_and(|gate| gates.any(|other| !std::ptr::fn_addr_eq(gate, other)))
+        {
             let error = tl!("Automation permissions changed before the stroke committed.").to_string();
             app.ui.status = error.clone();
             app.ui.status_error = true;
             return Err(error);
         }
-        let input = app.automation_input;
-        let authorize = app.session.authorize;
-        app.automation_input |= self.automation_generation.is_some();
-        app.session.authorize = self.authorize.or(authorize);
+        app.automation_input = automated;
+        app.session.authorize = gate;
         let result = app.run(cmd, params);
         app.session.authorize = authorize;
         app.automation_input = input;
         result
+    }
+}
+
+#[cfg(test)]
+mod stroke_authority_tests {
+    use super::*;
+    use crate::services::AutomationAuthorizeFn;
+
+    #[test]
+    fn a_stroke_refuses_conflicting_policy_contexts() {
+        fn captured(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+            panic!("the captured gate must not be called when policies conflict");
+        }
+        fn current(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+            panic!("the current gate must not be called when policies conflict");
+        }
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let authority = StrokeAuthority { automation_generation: Some(app.services.automation_generation), authorize: Some(captured) };
+        let current = current as AutomationAuthorizeFn;
+        for (session, service) in [(Some(current), None), (None, Some(current)), (Some(captured as AutomationAuthorizeFn), Some(current))] {
+            app.session.authorize = session;
+            app.services.automation_authorize = service;
+            let error = authority.run(&mut app, "test.stroke", json!({})).unwrap_err();
+            assert_eq!(error, tl!("Automation permissions changed before the stroke committed."));
+            assert!(!app.automation_input);
+            assert_eq!(app.session.authorize.is_some(), session.is_some());
+            assert!(session.is_none_or(|gate| app.session.authorize.is_some_and(|saved| std::ptr::fn_addr_eq(saved, gate))));
+            assert!(service.is_none_or(|gate| app.services.automation_authorize.is_some_and(|saved| std::ptr::fn_addr_eq(saved, gate))));
+        }
     }
 }
 
