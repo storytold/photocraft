@@ -424,15 +424,16 @@ mod panel_defaults {
         assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::Default));
     }
 
-    /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
-    /// vertical scale kept for new type.
+    /// #12463, #10942: what the Character panel gives a selected type layer, the kerning too, is new
+    /// type's. A 0 % vertical scale the engine ignores on the layer does not replace the one kept.
     #[test]
     fn a_zero_vertical_scale_on_a_type_layer_keeps_the_scale_kept_for_new_type() {
         let mut app = new_app();
         let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
         app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
-        defaults_apply(&mut app, json!({"verticalScale": 120}));
+        defaults_apply(&mut app, json!({"verticalScale": 120, "kerning": "optical"}));
         defaults_apply(&mut app, json!({"verticalScale": 0}));
+        assert_eq!(next_style(&app).kerning, photocraft_doc::text::Kerning::Optical);
         assert_eq!(app.ui.tool_options.type_style_defaults.get("verticalScale"), Some(&json!(120)));
         assert_eq!(text(&app, id).char_runs()[0].style.vertical_scale, 1.2, "the layer keeps its scale");
     }
@@ -1408,69 +1409,63 @@ fn click_inside_the_paragraph_box_off_the_glyphs_moves_the_caret() {
 
 #[test]
 fn temporary_type_transform_noop_cancel_and_stale_capture() {
-    let (app, id) = transform_app(false, false, Affine::translate(400.0, 350.0));
-    let mut h = harness(1.0, app);
-    // The deleted layer comes back with an undo, and closing the document ends the test.
-    for stop in ["noop", "escape", "focus", "document", "tool", "undo", "delete", "close"] {
-        if h.state().ui.text_edit.is_none() {
-            let app = h.state_mut();
-            app.ui.tool = crate::state::Tool::Type;
-            app.session.select_layer(id).unwrap();
-            begin_edit(app).unwrap();
-        }
-        let original = text(h.state(), id).transform;
-        let f = frame_of(h.state_mut()).unwrap();
-        let a = f.quad[2];
-        let count = history_len(&h);
-        tool_event(h.state_mut(), ToolEvent::Down { x: a[0], y: a[1], pressure: 1.0 }, type_command());
-        tool_event(h.state_mut(), ToolEvent::Move { x: a[0] + 50.0, y: a[1] + 20.0, pressure: 1.0 }, type_command());
-        let preview = {
-            let (shown, _) = crate::type_transform::display_doc(h.state_mut(), 0).unwrap_or_else(|| panic!("{stop}: a preview"));
-            std::sync::Arc::downgrade(&shown)
-        };
-        assert_eq!(text(h.state(), id).transform, original);
-        match stop {
-            "noop" => {
-                tool_event(h.state_mut(), ToolEvent::Up { x: a[0], y: a[1] }, Modifiers::NONE);
-            }
-            "escape" => {
-                h.key_press(egui::Key::Escape);
-                h.run_steps(2);
-            }
-            "focus" => {
-                h.input_mut().focused = false;
-                h.run_steps(2);
-            }
-            "tool" => {
-                h.state_mut().ui.tool = crate::state::Tool::Brush;
-                h.state_mut().sync_views();
-                crate::canvas::testing::frame(h.state_mut());
-            }
-            "undo" => {
-                h.state_mut().run("edit.undo", json!({})).unwrap();
-            }
-            "delete" => {
-                h.state_mut().run("layer.delete", json!({"layer": id.0})).unwrap();
-            }
-            "close" => {
-                h.state_mut().run("file.close", json!({})).unwrap();
-            }
-            _ => {
-                h.state_mut().run("file.new", json!({"width": 20, "height": 20})).unwrap();
-            }
-        }
-        assert!(h.state().ui.type_transform.is_none(), "{stop}");
-        assert!(preview.upgrade().is_none(), "{stop}: release rendered preview without waiting for another frame");
-        if ["noop", "escape", "focus", "tool"].contains(&stop) {
+    // The first three leave the edit open, so one app takes them; the others end it or change the document.
+    for stops in [&["noop", "escape", "focus", "document"][..], &["tool"], &["undo"], &["delete"], &["close"]] {
+        let (app, id) = transform_app(false, false, Affine::translate(400.0, 350.0));
+        let mut h = harness(1.0, app);
+        for &stop in stops {
+            let original = text(h.state(), id).transform;
+            let f = frame_of(h.state_mut()).unwrap();
+            let a = f.quad[2];
+            let count = history_len(&h);
+            tool_event(h.state_mut(), ToolEvent::Down { x: a[0], y: a[1], pressure: 1.0 }, type_command());
+            tool_event(h.state_mut(), ToolEvent::Move { x: a[0] + 50.0, y: a[1] + 20.0, pressure: 1.0 }, type_command());
+            let preview = {
+                let (shown, _) = crate::type_transform::display_doc(h.state_mut(), 0).unwrap_or_else(|| panic!("{stop}: a preview"));
+                std::sync::Arc::downgrade(&shown)
+            };
             assert_eq!(text(h.state(), id).transform, original);
-            assert_eq!(history_len(&h), count);
-        }
-        match stop {
-            "escape" => assert!(h.state().ui.text_edit.is_some()),
-            "focus" => h.input_mut().focused = true,
-            "document" => drop(h.state_mut().run("file.close", json!({})).unwrap()),
-            "delete" => drop(h.state_mut().run("edit.undo", json!({})).unwrap()),
-            _ => {}
+            match stop {
+                "noop" => {
+                    tool_event(h.state_mut(), ToolEvent::Up { x: a[0], y: a[1] }, Modifiers::NONE);
+                }
+                "escape" => {
+                    h.key_press(egui::Key::Escape);
+                    h.run_steps(2);
+                }
+                "focus" => {
+                    h.input_mut().focused = false;
+                    h.run_steps(2);
+                }
+                "tool" => {
+                    h.state_mut().ui.tool = crate::state::Tool::Brush;
+                    h.state_mut().sync_views();
+                    crate::canvas::testing::frame(h.state_mut());
+                }
+                "undo" => {
+                    h.state_mut().run("edit.undo", json!({})).unwrap();
+                }
+                "delete" => {
+                    h.state_mut().run("layer.delete", json!({"layer": id.0})).unwrap();
+                }
+                "close" => {
+                    h.state_mut().run("file.close", json!({})).unwrap();
+                }
+                _ => {
+                    h.state_mut().run("file.new", json!({"width": 20, "height": 20})).unwrap();
+                }
+            }
+            assert!(h.state().ui.type_transform.is_none(), "{stop}");
+            assert!(preview.upgrade().is_none(), "{stop}: release rendered preview without waiting for another frame");
+            if ["noop", "escape", "focus", "tool"].contains(&stop) {
+                assert_eq!(text(h.state(), id).transform, original);
+                assert_eq!(history_len(&h), count);
+            }
+            match stop {
+                "escape" => assert!(h.state().ui.text_edit.is_some()),
+                "focus" => h.input_mut().focused = true,
+                _ => {}
+            }
         }
     }
 }
@@ -2251,6 +2246,14 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+
+    // #12073: ⌥ held at the commit does not subtract from the selection there is.
+    app.ui.tool = Tool::HorizontalTypeMask;
+    app.ui.extras.snap = false; // the text would snap to the selected edge
+    drag_create(&mut app, [200.0, 300.0], [200.0, 300.0]);
+    type_text(&mut app, "I");
+    super::commit_with(&mut app, Modifiers::ALT);
+    assert_eq!(selection_bounds(&app), Some(glyphs));
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.
@@ -2494,6 +2497,7 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
     cancel_edit(&mut app);
 
     app.ui.tool = crate::state::Tool::Type;
+    assert!(path_target(&app, 1200.0, 700.0).is_none(), "outside the shape a click makes point text");
     assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
