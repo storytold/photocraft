@@ -1,6 +1,6 @@
 //! Mosaic, Emboss, Find Edges, Solarize/Invert (per pixel), Desaturate.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba, to_rgba};
 
@@ -195,6 +195,32 @@ pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
             let gy = (g(-1, 1) + 2.0 * g(0, 1) + g(1, 1)) - (g(-1, -1) + 2.0 * g(0, -1) + g(1, -1));
             let e = (gx * gx + gy * gy).sqrt().clamp(0.0, 1.0);
             *v = if sub { e } else { 1.0 - e };
+        }
+    }
+    res
+}
+
+/// Find Edges in an 8-bit surface (#30262). RGB and Grayscale work in whole levels, as the reference
+/// application was measured to: the Sobel gradient of the levels, its length cut to a whole level
+/// (not rounded), and 255 minus that. The samples are turned back into levels first, so a sum of
+/// fractions just below a whole level can't lose one. CMYK and Lab keep [`find_edges`], and so do
+/// Bitmap and Duotone documents (the tile loop doesn't call this for them).
+pub(crate) fn find_edges_8bit(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    if !matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        return find_edges(src, out, ctx);
+    }
+    let n = src.ch;
+    let cc = if ctx.alpha { n.saturating_sub(1) } else { n };
+    let mut res = src.crop(out);
+    let w = out.width() as usize;
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
+        for (c, v) in px.iter_mut().enumerate().take(cc) {
+            let g = |dx: i32, dy: i32| f64::from((src.get(x + dx, y + dy, c).clamp(0.0, 1.0) * 255.0).round());
+            let gx = (g(1, -1) + 2.0 * g(1, 0) + g(1, 1)) - (g(-1, -1) + 2.0 * g(-1, 0) + g(-1, 1));
+            let gy = (g(-1, 1) + 2.0 * g(0, 1) + g(1, 1)) - (g(-1, -1) + 2.0 * g(0, -1) + g(1, -1));
+            let cut = (gx * gx + gy * gy).sqrt().floor().min(255.0);
+            *v = ((255.0 - cut) / 255.0) as f32;
         }
     }
     res

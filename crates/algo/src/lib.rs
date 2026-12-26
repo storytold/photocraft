@@ -1512,6 +1512,7 @@ fn apply_tiled_with_impl(
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let bitmap_or_duotone_document = paint::in_bitmap_or_duotone_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1673,6 +1674,10 @@ fn apply_tiled_with_impl(
                     let fast = preview_scale
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                }
+                // Bitmap and Duotone layers are Grayscale surfaces but were not measured: they keep `kernel`.
+                FilterParams::FindEdges if fmt.sample == photocraft_color::SampleType::U8 && !bitmap_or_duotone_document => {
+                    Some(stylize::find_edges_8bit(src, *t, &ctx))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
@@ -2018,6 +2023,8 @@ mod filter_gallery_grain_strength_tests;
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod find_edges_rounding_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
