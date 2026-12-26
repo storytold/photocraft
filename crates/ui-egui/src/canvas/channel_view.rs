@@ -14,8 +14,8 @@
 //! source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
-use photocraft_color::PixelFormat;
-use photocraft_doc::{AlphaChannel, ColorMode, Document};
+use photocraft_color::{PixelFormat, SampleType};
+use photocraft_doc::{AlphaChannel, ColorIndicates, ColorMode, Document};
 use photocraft_engine::channel_cmds::{ChannelTarget, ChannelView, color_count};
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::mask_view_cmds::MaskViewMode;
@@ -257,6 +257,26 @@ fn composite_at(doc: &Document, r: Rect, factor: u32, inked: &[usize]) -> Vec<[f
 fn prints_inks(doc: &Document, v: &ChannelView) -> bool {
     let colors = color_count(doc);
     v.visible_colors(colors) == colors && (0..doc.channels.len()).any(|i| v.alpha_shown(i) && photocraft_compose::multichannel::is_overprint_spot(doc, i))
+}
+
+/// Whether `v` lays the Quick Mask of `doc` over its picture in linear light (#31903): only the case the reference
+/// application was measured in, the default Quick Mask Options (red at 50 %, Masked Areas) over an opaque RGB 8 bit
+/// picture with every colour channel shown and no saved channel, spot channel or layer mask shown with it. Every
+/// other case keeps the tint mixed in display values.
+fn mixes_quick_mask_in_linear_light(doc: &Document, v: &ChannelView) -> bool {
+    let colors = color_count(doc);
+    let defaults = |q: &AlphaChannel| {
+        q.spot.is_none() && q.color.to_rgb() == AlphaChannel::DEFAULT_COLOR.to_rgb() && q.opacity == 0.5 && q.indicates == ColorIndicates::MaskedAreas
+    };
+    let opaque = doc.background().is_some_and(|b| b.visible && b.opacity >= 1.0);
+    let shown = !v.quick_mask_hidden && doc.quick_mask.as_ref().is_some_and(defaults);
+    shown
+        && opaque
+        && doc.mode == ColorMode::Rgb
+        && doc.depth == SampleType::U8
+        && v.visible_colors(colors) == colors
+        && v.shown_layer_mask(doc).is_none()
+        && !(0..doc.channels.len()).any(|i| v.alpha_shown(i))
 }
 
 /// Whether a proxy composite picks the full composite's pixels: no layer effects or vector masks
@@ -523,6 +543,37 @@ fn render_with_source(
         let [cr, cg, cb] = mask_rgb;
         tint(sample(m, r, factor), photocraft_color::Color::rgb(cr, cg, cb), mask_opacity, &|x| 1.0 - x);
     }
+    // #31903: in the measured case the fully masked pixels show the Quick Mask colour mixed with the picture in
+    // linear light, opaque, through the canvas display transform as printed spot inks are. Partly masked pixels keep
+    // the tint above (not measured).
+    if let Some(quick) = doc.quick_mask.as_ref().filter(|_| mixes_quick_mask_in_linear_light(doc, v)) {
+        let masked: Vec<usize> = sample(&quick.surface, r, factor)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, x)| quick.overlay_coverage(x.clamp(0.0, 1.0)) >= 1.0)
+            .map(|(k, _)| k)
+            .collect();
+        let mut mixed = composite_at(doc, r, factor, &masked);
+        if !masked.is_empty() && mixed.len() == masked.len() {
+            // A linear composite is in linear light already; any other is sRGB encoded on its way to the screen.
+            let linear = source.screen.encode_srgb;
+            let decode = |x: f32| if linear { x } else { photocraft_color::convert::srgb_to_linear(x.clamp(0.0, 1.0)) };
+            let encode = |x: f32| if linear { x } else { photocraft_color::convert::linear_to_srgb(x.clamp(0.0, 1.0)) };
+            let (c, a) = (quick.color.to_rgb(), quick.opacity);
+            for p in &mut mixed {
+                for (x, cj) in p[..3].iter_mut().zip(c) {
+                    *x = encode(decode(cj) * a + decode(*x) * (1.0 - a));
+                }
+                p[3] = 1.0;
+            }
+            source.screen.apply(&mut mixed);
+            for (&k, p) in masked.iter().zip(mixed) {
+                if let Some(o) = out.get_mut(k) {
+                    *o = p;
+                }
+            }
+        }
+    }
     Some(out.into_iter().map(|p| Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect())
 }
 
@@ -638,7 +689,7 @@ impl Overlay {
             return None;
         }
         let look = Look::of(&app.session, st);
-        let inks = prints_inks(doc, &view);
+        let inks = prints_inks(doc, &view) || mixes_quick_mask_in_linear_light(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         // The last ink left turns grayscale, whatever the view was before.
         let key = view_key(&view, look) ^ screen_key.rotate_left(17) ^ u64::from(lone_ink(doc).is_some()).rotate_left(63);
@@ -662,3 +713,7 @@ mod tests;
 #[cfg(test)]
 #[path = "channel_view_lone_ink_tests.rs"]
 mod lone_ink_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_overlay_colour_tests.rs"]
+mod quick_mask_overlay_colour_tests;

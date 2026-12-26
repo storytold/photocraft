@@ -348,7 +348,8 @@ fn a_channel_view_draws_its_own_picture() {
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
     let px = read(&OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app), PixelRect::new(0, 0, 8, 1), 1).pixels;
     assert_eq!(Color32::WHITE.blend(px[0]), Color32::WHITE, "selected: nothing over the composite");
-    assert_eq!(px[6], Color32::from_rgba_premultiplied(128, 0, 0, 128), "masked: the rubylith");
+    // #31903: the default rubylith mixed with the white picture in linear light, opaque.
+    assert_eq!(px[6], Color32::from_rgb(255, 188, 188), "masked: the rubylith");
     let composite = read(&CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app), PixelRect::new(0, 0, 8, 1), 1).pixels;
     assert_eq!(composite[6], Color32::WHITE, "the composite stays the document's");
 }
