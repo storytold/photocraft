@@ -1061,8 +1061,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             // The engine centres on an active selection first. Without one, a copy from this document
             // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
             // part of it, such a copy keeps its origin while that is visible. What is not visible, or
-            // comes from another application, is centred in the view, and a copy from another open
-            // document whose old place is in view on the canvas.
+            // comes from another application, is centred in the view. A copy from another open
+            // document whose old place is in view is centred on the canvas.
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external

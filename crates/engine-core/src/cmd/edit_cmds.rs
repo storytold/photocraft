@@ -849,7 +849,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 /// pixels go onto the centre of the active selection, also when they come from another document
 /// (#29308). An explicit `center`, Paste in Place and a copied whole layer are placed without it.
 pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_place: bool) -> (i32, i32) {
-    let selection = if p.get("center").is_none() && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if !given(p, "center") && clip.layers.is_none() && clip.svg.is_none() {
         doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -1793,7 +1793,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection, content larger than the canvas and a paste in a document with artboards keep the original position when it fits),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection and a paste in a document with artboards keep the original position when it fits; content larger than the canvas is not centred),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),

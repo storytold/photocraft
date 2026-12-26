@@ -35,7 +35,7 @@ fn a_copied_layer_pastes_on_the_canvas_centre_only_while_the_whole_canvas_shows(
         match middle {
             Some([x, y]) => {
                 let off = [pasted.x0 + pasted.x1 - 2 * x, pasted.y0 + pasted.y1 - 2 * y];
-                assert!(off.iter().all(|d| d.abs() <= 2), "zoom {zoom}, turned {rotation}: {pasted:?}, {r}");
+                assert!(off.iter().all(|d| d.abs() <= 1), "zoom {zoom}, turned {rotation}: {pasted:?}, {r}");
             }
             None => assert_eq!(pasted, copied, "zoom {zoom}, centre {centre:?}: {r}"),
         }
