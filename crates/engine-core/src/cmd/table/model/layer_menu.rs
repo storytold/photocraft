@@ -585,7 +585,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
-    let label = props_label(p);
+    let label = props_label(p, ids.len());
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
     let record = label != "Layer Visibility" || s.visibility_undoable();
@@ -668,7 +668,10 @@ fn unit_prop(p: &Value, key: &str) -> Result<Option<f32>> {
 }
 
 /// Photoshop's History names for a single kind of change; a mix is "Layer Properties".
-fn props_label(p: &Value) -> &'static str {
+/// #31122: a single layer's lock button names its state "Lock Layer" when it turns a lock on and
+/// "Unlock Layer" when it turns Lock All off. A single partial lock turned off, several locks in one
+/// call, several layers, or locks mixed with other properties keep "Layer Properties".
+fn props_label(p: &Value, targets: usize) -> &'static str {
     let changed: Vec<&str> =
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
@@ -677,6 +680,16 @@ fn props_label(p: &Value) -> &'static str {
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",
+        ["locks"] if targets == 1 => match p.get("locks").and_then(Value::as_object) {
+            Some(m) if m.len() == 1 => match m.iter().next() {
+                Some((key, Value::Bool(true))) if matches!(key.as_str(), "all" | "transparency" | "pixels" | "position" | "artboard") => "Lock Layer",
+                Some((key, Value::Bool(false))) if key == "all" => "Unlock Layer",
+                _ => "Layer Properties",
+            },
+            // A click on the lock at the right of a layer row, several selected layers or a mix
+            // with other properties keep today's name (the issue leaves them not measured).
+            _ => "Layer Properties",
+        },
         _ => "Layer Properties",
     }
 }
@@ -758,6 +771,10 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "lock_history_name_tests.rs"]
+mod lock_history_name_tests;
 
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
