@@ -21,6 +21,22 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
     app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone()
 }
 
+/// #31136: an editor of Mosaic opens with the size that is drawn, also where the step or the smart filter has none.
+#[test]
+fn a_mosaic_opens_with_the_size_that_is_drawn() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    let size = |app: &PhotocraftApp, id| command_params(MOSAIC, &fields_of(app, id))["cellSize"].as_f64();
+    let step = crate::panels::actions::open_recorded_editor(&mut app, MOSAIC, &json!({})).unwrap();
+    assert_eq!(size(&app, step), Some(2.0));
+    cancel(&mut app, step);
+    for (saved, drawn) in [(json!({}), 2.0), (json!({"cellSize": 2.99999999}), 3.0), (json!({"cellSize": 8.6}), 8.0)] {
+        let filter = open_smart_edit(&mut app, MOSAIC, saved.as_object().unwrap(), Value::Null).unwrap();
+        assert_eq!(size(&app, filter), Some(drawn), "{saved}");
+        cancel(&mut app, filter);
+    }
+}
+
 #[test]
 fn recorded_radial_blur_dialogs_keep_the_saved_center() {
     let mut app = new_app();

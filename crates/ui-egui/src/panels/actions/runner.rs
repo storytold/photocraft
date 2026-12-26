@@ -195,6 +195,10 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         // Private keys belong to the dialog, not the recorded Action step.
         object.retain(|key, _| !key.starts_with("__"));
+        // The command runs a step without a size with 2 px, and the dialog opens with 10 the first time (#31136).
+        if id == crate::filter_dialog::MOSAIC {
+            object.entry("cellSize").or_insert(json!(2));
+        }
     }
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here

@@ -48,7 +48,7 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
-const MOSAIC: &str = "filter.pixelate.mosaic";
+pub(crate) const MOSAIC: &str = "filter.pixelate.mosaic";
 /// The Cell Size Mosaic's dialog opens at the first time, in px.
 const MOSAIC_CELL_SIZE: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -1502,7 +1502,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     // A Mosaic filter recorded without a size renders with the 2 px of the command, and one from a file with a size past the
     // range with the closest allowed one.
     if command == MOSAIC {
-        opening.set("cellSize", recorded.get("cellSize").and_then(Value::as_f64).map_or(2.0, |size| size.trunc().clamp(2.0, 200.0)));
+        // In 32 bits, as the filter has it: 2.99999999 is 3 there.
+        opening.set("cellSize", recorded.get("cellSize").and_then(Value::as_f64).map_or(2.0, |size| f64::from((size as f32).trunc().clamp(2.0, 200.0))));
     }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
