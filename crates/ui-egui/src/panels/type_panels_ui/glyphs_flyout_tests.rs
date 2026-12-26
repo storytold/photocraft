@@ -66,15 +66,18 @@ fn shown(h: &AppHarness) -> Vec<u32> {
 #[test]
 fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    drop(photocraft_text::shared());
+    let _ = photocraft_text::shared();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    panel_docking::show_panel(&mut app, "glyphs", Some(true)).unwrap();
     app.run("window.panel.move", json!({"panel": "glyphs", "anchor": "layers", "zone": "tab"})).unwrap();
     panel_docking::show_panel(&mut app, "glyphs", Some(true)).unwrap();
     let mut h = app_harness(app);
     h.run_steps(8);
 
     let row = |label: &str, checked, greyed| (label.to_string(), checked, greyed);
+    // The dock puts Tab Group first in every panel's menu (#19814).
+    let tab_group = [row("Tab Group", false, false)];
     let closing = [row("Close", false, false), row("Close Tab Group", false, false)];
     let by_id = shown(&h);
     assert!(by_id.len() > 8, "the grid shows glyphs: {by_id:?}");
@@ -84,7 +87,7 @@ fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     assert!(ids.is_sorted(), "by glyph id: {ids:?}");
     assert!(!by_id.is_sorted(), "which is not the bundled face's code point order: {by_id:?}");
     open_menu(&mut h);
-    let expected = [&[row(BY_ID, true, false), row(BY_UNICODE, false, false), row(CLEAR, false, true)][..], &closing].concat();
+    let expected = [&tab_group[..], &[row(BY_ID, true, false), row(BY_UNICODE, false, false), row(CLEAR, false, true)], &closing].concat();
     assert_eq!(rows(&h), expected);
 
     pick(&mut h, BY_UNICODE);
@@ -105,7 +108,7 @@ fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     assert!(!shown(&h).is_sorted(), "the recent glyphs show above the grid");
     let history = h.state().session.active().unwrap().history.past_len();
     open_menu(&mut h);
-    let expected = [&[row(BY_ID, false, false), row(BY_UNICODE, true, false), row(CLEAR, false, false)][..], &closing].concat();
+    let expected = [&tab_group[..], &[row(BY_ID, false, false), row(BY_UNICODE, true, false), row(CLEAR, false, false)], &closing].concat();
     assert_eq!(rows(&h), expected);
     pick(&mut h, CLEAR);
     assert_eq!(shown(&h).first(), Some(&0x20), "the recent row is empty");
