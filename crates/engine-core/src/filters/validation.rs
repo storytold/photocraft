@@ -30,6 +30,9 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337). An exact
+    // half, and any radius outside the range on a smart object, keep the range.
+    ("filter.pixelate.colorHalftone", "maxRadius"),
     // A scripted Crystallize takes the closest whole size from 3 to 300 (#27718).
     ("filter.pixelate.crystallize", "cellSize"),
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
@@ -68,7 +71,13 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
             (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
             (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
-            (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
+            (Some(p), _)
+                if DIALOG_RANGES.contains(&(id, key.as_str()))
+                    // Color Halftone's radius at exactly one half was not measured (#27337).
+                    && !(id == "filter.pixelate.colorHalftone" && value.as_f64().is_some_and(crate::filters_ext::is_half)) =>
+            {
+                (value.is_number() || (value.is_null() && p.optional()), "a number".into())
+            }
             (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
                 let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);
                 let (min, max) = crate::adjust_params::hue_saturation_bounds(colorize);
