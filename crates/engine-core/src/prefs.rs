@@ -1012,7 +1012,8 @@ pub struct FileHandling {
     /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
     pub ignore_rotation_metadata: bool,
     /// Open a JPEG with one normal, unlocked layer named after the file instead of a Background layer (#31680).
-    /// Placed files, smart object sources, Revert, Load Files into Stack, Batch and Photomerge don't read it.
+    /// Placed files, smart object sources, Revert (also the one a file changed on disk gets), Load Files into Stack,
+    /// Batch, droplets and Photomerge don't read it.
     pub open_jpeg_without_background: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,

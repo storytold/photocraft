@@ -978,7 +978,8 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
-/// The group of PhotoCraft's own File Handling rows, under the reference rows (#25903).
+/// The group of PhotoCraft's own File Handling rows, under the reference rows (#25903), and of Open JPEG without
+/// Background layer, which the reference application has on another page (#31680).
 const FILE_HANDLING_OWN_GROUP: &str = "More Options";
 
 /// The group of the Tools page's reference rows (#18997).
