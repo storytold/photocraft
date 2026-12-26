@@ -69,12 +69,213 @@ pub fn is_spot_target(doc: &Document, p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
 }
 
+/// The grey a colour paints on the inks of a Multichannel document (#17479, #19721, #28466): in the working Gray space
+/// of Color Settings (RGB 200,30,30 gives 82 with the default Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot
+/// working space plays no part). A failed conversion keeps the colour.
+pub fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    let dst = s.color().working(ColorMode::Grayscale);
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// Whether `p` targets an ink of a Multichannel document, where a colour paints its [`multichannel_grey`].
+pub fn is_multichannel_ink(doc: &Document, p: &Value) -> bool {
+    doc.mode == ColorMode::Multichannel && is_spot_target(doc, p)
+}
+
 /// Inverts `r` of a channel surface (ink to tone and back).
 pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     s.try_write_region(r, &v)?;
     Ok(())
+}
+
+/// A spot channel or Multichannel ink while a tool paints it (#28466): the channel stores ink (1 = solid), the tools
+/// work on its tone (black = full ink), so they paint this copy and [`store`](Self::store) turns the result back.
+/// Tiles are turned over as the tool gets to them ([`reach`](Self::reach)): a stroke costs what it covers, not the channel.
+pub struct InkTone {
+    ink: Surface,
+    before: Surface,
+    /// The tone the tool paints on.
+    pub painted: Surface,
+    turned: TurnedTiles,
+}
+
+impl InkTone {
+    /// The tone of `ink` with no tile turned over yet: the tool must [`reach`](Self::reach) what it reads or writes first,
+    /// as every other stored tile reads as blank paper here.
+    pub fn lazy(ink: &Surface) -> Result<Self> {
+        crate::allocation::checkpoint("painting an ink channel")?;
+        let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+        let before = Surface::with_default(ink.format(), &blank);
+        Ok(Self { ink: ink.clone(), painted: before.clone(), before, turned: TurnedTiles::default() })
+    }
+
+    /// The tone of the whole channel, for a tool that can read any of it.
+    pub fn of(ink: &Surface) -> Result<Self> {
+        Self::within(ink, ink.tile_bounds())
+    }
+
+    /// The tone of the tiles of `area` only, for a tool that reads and writes nothing outside it.
+    /// [`store`](Self::store) must then be given `area` or a part of it.
+    pub fn within(ink: &Surface, area: Rect) -> Result<Self> {
+        let mut tone = Self::lazy(ink)?;
+        tone.reach([area])?;
+        Ok(tone)
+    }
+
+    /// Turns over the stored tiles under `areas` that are not yet. A tile that can't be read back or allocated is an
+    /// error, not invented pixels; the tiles before it stay turned over, and the call can be repeated.
+    pub fn reach(&mut self, areas: impl IntoIterator<Item = Rect>) -> Result<()> {
+        for area in areas {
+            // The smaller of the two: the tiles of `area`, or the stored ones it reaches.
+            let coords: Vec<_> = if area.tile_count() <= self.ink.tile_count() as u64 {
+                area.tiles().collect()
+            } else {
+                self.ink.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+            };
+            for c in coords {
+                if let (Some(tile), None) = (self.ink.tile(c), self.before.tile(c)) {
+                    let tile = self.turned.of(&self.before, tile)?;
+                    self.before.put_tiles([(c, tile.clone())]);
+                    self.painted.put_tiles([(c, tile)]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The tone before the tool painted, and the tone it paints on.
+    pub fn split(&mut self) -> (&Surface, &mut Surface) {
+        (&self.before, &mut self.painted)
+    }
+
+    /// An error when the tone the tool started from could not be read back over `area` since `generation`
+    /// ([`read_error_generation`](photocraft_raster::spill::read_error_generation)): the tool then painted over
+    /// placeholder pixels, so what it painted must be dropped.
+    pub fn check_read(&self, area: Rect, generation: u64) -> Result<()> {
+        photocraft_raster::spill::check_since(generation)
+            .and_then(|()| self.before.region_health(area))
+            .map_err(|e| photocraft_raster::AllocationError::ScratchRead(e).into())
+    }
+
+    /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
+    /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
+    /// rounding step.
+    pub fn store(&self, to: &mut Surface, area: Rect) -> Result<()> {
+        // Only tiles of `area`: its own tiles when it holds fewer than the channel stores, else the stored ones it reaches,
+        // so the cost of a push follows the smaller of the two.
+        let stored = self.painted.tile_count() + self.before.tile_count();
+        let coords: std::collections::BTreeSet<_> = if area.tile_count() <= stored as u64 {
+            area.tiles().collect()
+        } else {
+            self.painted.tiles().chain(self.before.tiles()).map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+        };
+        let mut turned = TurnedTiles::default();
+        for c in coords {
+            let r = c.rect().intersect(&area);
+            let (now, was) = (self.painted.tile(c), self.before.tile(c));
+            if r.is_empty() || now.map(std::sync::Arc::as_ptr) == was.map(std::sync::Arc::as_ptr) {
+                continue;
+            }
+            if to.format().sample == photocraft_color::SampleType::F32 {
+                let (mut out, tone, ink) = (self.painted.try_read_region(r)?, self.before.try_read_region(r)?, self.ink.try_read_region(r)?);
+                for ((now, tone), ink) in out.iter_mut().zip(&tone).zip(&ink) {
+                    *now = if *now == *tone { *ink } else { 1.0 - *now };
+                }
+                to.try_write_region(r, &out)?;
+            } else if let Some(now) = now {
+                to.put_tiles([(c, turned.of(to, now)?)]);
+            } else {
+                // The tool dropped the tile: it is blank paper, which the channel doesn't store.
+                to.take_tiles(c.rect());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `s` with the samples of its tiles that reach `area` turned over (ink to tone and back), what its missing tiles read as
+/// included. The other tiles are left out, so they read as blank paper: the caller reads nothing outside `area`. A failed
+/// read or allocation is an error.
+pub fn turned_over_within(s: &Surface, area: Rect) -> Result<Surface> {
+    Ok(InkTone::within(s, area)?.before)
+}
+
+/// The tone of `area` of an ink channel as straight RGBA8, for a tool that has to look at the canvas before it knows
+/// which tiles it paints (the Paint Bucket's flood). Each tile is turned over, read and let go, so no tone tile is kept
+/// and only one is held at a time; a tile that can't be read back or allocated is an error, not invented pixels.
+pub fn tone_rgba8(ink: &Surface, area: Rect) -> Result<Vec<[u8; 4]>> {
+    crate::allocation::checkpoint("painting an ink channel")?;
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut img = vec![[0u8; 4]; w.saturating_mul(h)];
+    let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+    let paper = Surface::with_default(ink.format(), &blank);
+    let mut turned = TurnedTiles::default();
+    let mut part = Vec::new();
+    for c in area.tiles() {
+        let r = c.rect().intersect(&area);
+        if r.is_empty() {
+            continue;
+        }
+        // A missing tile reads as the blank paper's default, which is the turned default of the ink.
+        let mut one = paper.clone();
+        if let Some(tile) = ink.tile(c) {
+            turned.0.retain(|k, _| *k == std::sync::Arc::as_ptr(tile) as usize);
+            one.put_tiles([(c, turned.of(&paper, tile)?)]);
+        }
+        let rw = r.width() as usize;
+        part.clear();
+        part.resize(rw * r.height() as usize, [0u8; 4]);
+        one.read_rgba8_into(r, &mut part);
+        for (row, from) in part.chunks_exact(rw).enumerate() {
+            let at = (r.y0 - area.y0) as usize + row;
+            let o = at * w + (r.x0 - area.x0) as usize;
+            img[o..o + rw].copy_from_slice(from);
+        }
+    }
+    Ok(img)
+}
+
+/// Tiles turned over once each: coordinates that share a tile keep sharing it. The sources outlive the map, so an
+/// address (a number, so that a live stroke can move to its thread) stands for one tile.
+#[derive(Default)]
+struct TurnedTiles(std::collections::HashMap<usize, std::sync::Arc<photocraft_raster::Tile>>);
+
+impl TurnedTiles {
+    /// `tile` turned over, for a surface of the format of `like`; an error when `tile` can't be read back from
+    /// the scratch disk (its placeholder pixels must not become real ones) or the new tile can't be allocated.
+    fn of(&mut self, like: &Surface, tile: &std::sync::Arc<photocraft_raster::Tile>) -> Result<std::sync::Arc<photocraft_raster::Tile>> {
+        let key = std::sync::Arc::as_ptr(tile) as usize;
+        if let Some(done) = self.0.get(&key) {
+            return Ok(done.clone());
+        }
+        let from = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        let float = like.format().sample == photocraft_color::SampleType::F32;
+        let turn = |out: &mut [u8]| {
+            if float {
+                for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                    *o = (1.0 - f32::from_ne_bytes(*v)).to_ne_bytes();
+                }
+            } else {
+                // 255 - v and 65535 - v are the bits turned over.
+                for (o, v) in out.iter_mut().zip(from.iter()) {
+                    *o = !*v;
+                }
+            }
+        };
+        let done = like.try_filled_tile(turn)?;
+        self.0.insert(key, done.clone());
+        Ok(done)
+    }
 }
 
 /// The surface a pixel command writes to and whether the layer's transparency is locked.
@@ -675,7 +876,8 @@ pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
 
 /// Clear (Delete) with an alpha channel or the Quick Mask targeted (`target` from
 /// [`targeted_channel`]): fill the selected area (or the canvas) of it with the background colour,
-/// as gray, as Photoshop does. Partly selected pixels blend.
+/// as gray, as Photoshop does. Partly selected pixels blend. A spot channel or ink takes it as tone:
+/// black clears to full ink (#28466).
 pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32; 4]) -> Result<()> {
     let canvas = doc.bounds();
     let sel = doc.selection.clone();
@@ -683,8 +885,10 @@ pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32
     if area.is_empty() {
         return Ok(());
     }
+    let [r, g, b, _] = background;
+    let color = if is_spot_target(doc, target) { [1.0 - r, 1.0 - g, 1.0 - b, 1.0] } else { [r, g, b, 1.0] };
     let (surf, _) = target_surface(doc, None, target)?;
-    crate::pixel_fill::fill_color(surf, area, [background[0], background[1], background[2], 1.0], sel.as_ref())
+    crate::pixel_fill::fill_color(surf, area, color, sel.as_ref())
 }
 
 /// Whether a filter would edit a mask or channel instead of the layer's pixels: a targeted layer

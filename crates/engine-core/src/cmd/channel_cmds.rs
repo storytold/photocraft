@@ -246,13 +246,13 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
+pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
-pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
 pub(crate) use view::{

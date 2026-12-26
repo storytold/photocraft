@@ -96,7 +96,7 @@ fn spot_channel_thumbnails_read_ink_dark_in_every_mode() {
         // `channel.newSpot` starts with no ink; store solid ink on the left half only.
         app.run("channel.target", json!({"channel": "Spot"})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
-        app.run("edit.fill", json!({"contents": "white"})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
         let i = app.session.active().unwrap().doc.channels.iter().position(|c| c.name == "Spot").unwrap();
         let (ink, paper) = (level_at(&app, Row::Alpha(i), 0.2), level_at(&app, Row::Alpha(i), 0.8));
         assert!(ink < paper, "{mode}: the spot ink ({ink}) reads darker than the paper ({paper})");
