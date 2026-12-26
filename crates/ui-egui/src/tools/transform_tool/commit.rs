@@ -597,7 +597,11 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     app.properties_transform_holds_enter = false;
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
-    finish(app, Some(document), LayerId(t.layer), t.made, landed);
+    // An untouched warp adds no step to fold a copy into, as inline: folding would drop the step before the copy.
+    let unchanged = matches!(&e.outcome, JobOutcome::Done(v) if v.get("changed") == Some(&json!(false)));
+    if !unchanged {
+        finish(app, Some(document), LayerId(t.layer), t.made, landed);
+    }
     let ctx = app.ctx().clone();
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
     let Some((id, params)) = after.filter(|_| landed) else { return };
