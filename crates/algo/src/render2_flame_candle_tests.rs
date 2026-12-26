@@ -20,11 +20,29 @@ fn candle_tapers_along_the_path_and_uses_width_instead_of_length() {
     assert!(candle == draw(&FlameSpec { length: 10.0, ..spec.clone() }));
     assert!(width(&draw(&FlameSpec { width: 80.0, ..spec.clone() }), 70) > width(&candle, 70));
 
+    let peak = |s: &Surface, x| (200..300).map(|y| s.rgba(x, y)[3]).fold(0.0f32, f32::max);
+    assert!(peak(&candle, 300) < 0.5 * peak(&candle, 80));
+
     let ordinary = draw(&FlameSpec { flame_type: FlameType::OneFlameAlongPath, ..spec });
-    let changes = |s: &Surface| {
-        (60..340).map(|x| width(s, x).abs_diff(width(s, x + 1))).sum::<usize>()
-    };
+    let changes = |s: &Surface| (60..340).map(|x| width(s, x).abs_diff(width(s, x + 1))).sum::<usize>();
     assert!(changes(&candle) < changes(&ordinary));
+}
+
+#[test]
+fn candle_keeps_the_corners_of_a_long_path() {
+    let spec = FlameSpec { flame_type: FlameType::CandleLight, width: 4.0, turbulent: 0.0, ..Default::default() };
+    let path = vec![(0.0, 100.0), (1006.0, 100.0), (1006.0, 1100.0)];
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    composite(&mut surface, &flame(&spec, &[path]), Rect::new(1000, 90, 1020, 110), None);
+    assert!(surface.rgba(1006, 99)[3] > 0.0);
+}
+
+#[test]
+fn candle_follows_the_flame_style() {
+    let spec = FlameSpec { flame_type: FlameType::CandleLight, ..Default::default() };
+    let normal = draw(&spec);
+    assert!(normal != draw(&FlameSpec { flame_style: FlameStyle::Violent, ..spec.clone() }));
+    assert!(normal != draw(&FlameSpec { flame_style: FlameStyle::Flat, ..spec }));
 }
 
 #[test]

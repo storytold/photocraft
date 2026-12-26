@@ -610,11 +610,34 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                 };
                 let steps = ((spine.len() / 6.0).ceil() as usize).clamp(8, 160);
                 let opacity = spec.opacity.clamp(0.0, 100.0) / 100.0;
-                let sway = width * 0.1 * spec.turbulent.clamp(0.0, 100.0) / 100.0;
+                let turb = spec.turbulent.clamp(0.0, 100.0) / 100.0;
+                let turb = match spec.flame_style {
+                    FlameStyle::Violent => (turb * 1.8 + 0.2).min(2.0),
+                    FlameStyle::Flat => turb * 0.35,
+                    FlameStyle::Normal => turb,
+                };
+                let sway = width * 0.1 * turb;
                 let phase = rng.f() * std::f32::consts::TAU;
-                let sample = |i: usize| {
-                    let u = i as f32 / steps as f32;
-                    let ((x, y), (dx, dy)) = spine.at(u * spine.len());
+                // Evenly spaced samples, plus every noticeable bend of the path so the
+                // capsules joining them cannot cut across a corner.
+                let len = spine.len();
+                let corners: Vec<f32> = (1..spine.pts.len().saturating_sub(1))
+                    .filter(|&k| {
+                        let (a, b, c) = (spine.pts[k - 1], spine.pts[k], spine.pts[k + 1]);
+                        let (v, w) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                        let (lv, lw) = ((v.0 * v.0 + v.1 * v.1).sqrt(), (w.0 * w.0 + w.1 * w.1).sqrt());
+                        lv > 1e-3 && lw > 1e-3 && (v.0 * w.0 + v.1 * w.1) / (lv * lw) < 0.99 && spine.cum[k] > 0.5 && spine.cum[k] < len - 0.5
+                    })
+                    .map(|k| spine.cum[k] / len)
+                    .collect();
+                let mut us: Vec<f32> = (0..=steps)
+                    .map(|i| i as f32 / steps as f32)
+                    .filter(|u| *u == 0.0 || *u == 1.0 || corners.iter().all(|c| ((c - u) * len).abs() >= 0.5))
+                    .chain(corners.iter().copied())
+                    .collect();
+                us.sort_by(f32::total_cmp);
+                let sample = |u: f32| {
+                    let ((x, y), (dx, dy)) = spine.at(u * len);
                     let offset = sway * u * (phase + u * std::f32::consts::TAU * 2.0).sin();
                     let radius = width * 0.5 * (1.0 - u);
                     let mut color = flame_colour(u, spec.color);
@@ -622,9 +645,9 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     ((x - dy * offset, y + dx * offset), radius, color)
                 };
                 // A single continuous taper, with no overlapping tongues or bright joints.
-                let (mut a, mut ra, mut ca) = sample(0);
-                for i in 1..=steps {
-                    let (b, rb, cb) = sample(i);
+                let (mut a, mut ra, mut ca) = sample(us[0]);
+                for &u in &us[1..] {
+                    let (b, rb, cb) = sample(u);
                     out.push(Prim::capsule(a, b, ra, rb, ca, cb).with_soft(width * 0.15).lighten());
                     (a, ra, ca) = (b, rb, cb);
                 }
