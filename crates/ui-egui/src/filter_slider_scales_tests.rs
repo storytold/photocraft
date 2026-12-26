@@ -56,7 +56,8 @@ fn values_sit_at_the_measured_places() {
             let got = scale.position(&range, value);
             assert!((got - place).abs() < 0.02, "{command}: {value} is at {got}, not {place}");
             let back = scale.value_at(&range, place);
-            assert!((scale.position(&range, back) - place).abs() < 0.02, "{command}: {place} gives {back}, which is not near {value}");
+            let again = scale.position(&range, back);
+            assert!((again - place).abs() < 0.02, "{command}: place {place} gives {back}, which sits at {again}");
         }
         let steps: Vec<f64> = (0..=200).map(|i| scale.value_at(&range, f64::from(i) / 200.0)).collect();
         assert!(steps.is_sorted() && steps.first() == Some(range.start()) && steps.last() == Some(range.end()), "{command}: {steps:?}");
