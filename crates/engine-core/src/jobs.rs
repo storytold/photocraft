@@ -2343,7 +2343,7 @@ impl Session {
             st.channel_view.all_inks = false;
             others = std::mem::take(&mut st.channel_view.other_alphas);
         }
-        let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        let result = self.run_on_inks(id, &params, inks, !others.is_empty(), &key, &mut last);
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
@@ -2365,10 +2365,10 @@ impl Session {
         }
     }
 
-    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
+    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], several: bool, key: &str, last: &mut Value) -> Result<()> {
         for &ink in inks {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
-            each["target"] = json!({ "channel": ink });
+            each["target"] = if several { crate::channel_cmds::one_of_channels(inks, ink) } else { json!({ "channel": ink }) };
             each["coalesce"] = json!(key);
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,

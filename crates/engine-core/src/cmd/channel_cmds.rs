@@ -191,7 +191,6 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
@@ -206,6 +205,7 @@ pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled,
     routed, targeted_channel,
 };
+pub use targeting::{ink_fan_out, one_of_channels, takes_spot_grey};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
 pub(crate) use view::{
@@ -287,7 +287,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Channel",
             [],
             None,
-            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel; or one alpha channel, while the Background of an RGB or Lab document is active, or one spot channel, in a flat RGB or CMYK document, together with the composite or colour channels, listed as jointAlpha; or an alpha channel, spot channel or ink together with others, listed as selectedAlphas; all components select the composite)"##,
+            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel; or one alpha channel, while the Background of an RGB or Lab document is active, or one spot channel, in a flat RGB or CMYK document, together with the composite or colour channels, listed as jointAlpha; or an alpha channel, spot channel or ink together with others, outside Quick Mask, listed as selectedAlphas (a paint command or edit.fill whose target is the first of them runs on all of them); all components select the composite)"##,
             has_doc,
             target_cmd
         ),

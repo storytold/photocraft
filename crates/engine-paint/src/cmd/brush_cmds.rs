@@ -316,7 +316,7 @@ fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
 /// the colour stays, on other targets and on the spot channels of other modes, which were not measured.
 pub(crate) fn ink_grey(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
-    if !crate::channel_cmds::is_spot_target(doc, p) {
+    if !crate::channel_cmds::takes_spot_grey(doc, p) {
         return None;
     }
     match doc.mode {
@@ -340,7 +340,7 @@ fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
         ColorMode::Rgb => Some(TargetColor::new(mask_rgb_gray_deep)),
         ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc),
         ColorMode::Cmyk | ColorMode::Lab if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc),
-        // Only an ink: a Quick Mask or alpha channel of a Multichannel document keeps its colour.
+        // Only an ink, or a channel painted with one: a Quick Mask or lone alpha channel of a Multichannel document keeps its colour.
         ColorMode::Multichannel if st.doc.depth != SampleType::F32 && crate::channel_cmds::is_multichannel_ink(&st.doc, p) => {
             pencil_managed_mask_gray(s, &st.doc)
         }
@@ -1294,7 +1294,7 @@ const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = photocraft_engine_core::ToolState
 /// Run `paint` for the stroke or fill `p`, then once more on the alpha or spot channel targeted together with the colour
 /// channels, if there is one. Both are one history step; when the second fails the first is taken back.
 /// The alpha channel always takes the several-channels pair, so the stroke's own `color` is left out of
-/// its pass. A `fill` paints the colour channels only.
+/// its pass. A stroke with the `fill` param paints the colour channels only.
 pub(crate) fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
     let joint = crate::channel_cmds::joint_alpha_of_stroke(s, p).filter(|_| !flag(p, "fill", false));
     let Some(alpha) = joint else { return paint(s, p) };
@@ -1315,7 +1315,7 @@ pub(crate) fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut S
         // A panic here would leave the colour pass committed and the swapped pair set: it is caught so
         // both are put back below, and the stroke fails as one.
         let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(s, &on_alpha))).unwrap_or_else(|_| {
-            Err(EngineError::Other("the stroke on the alpha channel failed with an internal error (logged); the document is unchanged".into()))
+            Err(EngineError::Other("painting the alpha or spot channel failed with an internal error (logged); the document is unchanged".into()))
         });
         ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]) = shown;
         second?;
@@ -1557,8 +1557,13 @@ impl LiveStroke {
     /// Start a live stroke of `cmd`: `paint.stroke` (the Brush and Eraser) or `paint.pencil`.
     /// Committing `cmd` with the same params and `"seed": live.seed` gives the same pixels.
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
-        let mut live = Self::begin_plate(s, cmd, p)?;
-        live.plates = Self::other_plates(s, cmd, &live.params, live.seed)?;
+        let channels = crate::channel_cmds::ink_fan_out(s, cmd, p).filter(|_| p.is_object()).unwrap_or_default();
+        let several = s.active().is_some_and(|st| st.channel_view.several_alphas().is_some());
+        let mut live = match channels.first() {
+            Some(first) if several => Self::begin_plate(s, cmd, &Self::on_plate(p, &channels, *first, several))?,
+            _ => Self::begin_plate(s, cmd, p)?,
+        };
+        live.plates = Self::other_plates(s, cmd, &live, &channels, several)?;
         live.show_plates();
         Ok(live)
     }
@@ -1684,16 +1689,22 @@ impl LiveStroke {
         Ok(live)
     }
 
-    /// The strokes the commit's fan-out paints on the other inks (#27178) or targeted channels (#28470); none for one target.
-    fn other_plates(s: &Session, cmd: &str, p: &Value, seed: u64) -> Result<Vec<(usize, Self)>> {
-        let first = crate::channel_cmds::target_of(p);
-        let channels = crate::channel_cmds::ink_fan_out(s, cmd, p).unwrap_or_default();
-        let others = channels.into_iter().filter(|i| crate::channel_cmds::Target::Alpha(*i) != first);
+    /// `p` on channel `i` alone, one of the `channels` the commit's fan-out paints.
+    fn on_plate(p: &Value, channels: &[usize], i: usize, several: bool) -> Value {
+        let mut plate = p.clone();
+        plate["target"] = if several { crate::channel_cmds::one_of_channels(channels, i) } else { json!({ "channel": i }) };
+        plate
+    }
+
+    /// The strokes the commit's fan-out paints on the other inks (#27178) or targeted channels (#28470) than `first`'s;
+    /// none for one target.
+    fn other_plates(s: &Session, cmd: &str, first: &Self, channels: &[usize], several: bool) -> Result<Vec<(usize, Self)>> {
+        let drawn = crate::channel_cmds::target_of(&first.params);
+        let others = channels.iter().filter(|i| crate::channel_cmds::Target::Alpha(**i) != drawn);
         others
-            .map(|i| {
-                let mut plate = p.clone();
-                plate["target"] = json!({ "channel": i });
-                plate["seed"] = json!(seed);
+            .map(|&i| {
+                let mut plate = Self::on_plate(&first.params, channels, i, several);
+                plate["seed"] = json!(first.seed);
                 Ok((i, Self::begin_plate(s, cmd, &plate)?))
             })
             .collect()

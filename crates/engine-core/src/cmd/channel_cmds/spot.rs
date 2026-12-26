@@ -13,8 +13,10 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
         None => {
             let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
             view.refuse_all_inks(cmd)?;
+            let joint = s.active().and_then(super::joint_alpha).filter(|i| doc.channels[*i].spot.is_some());
             match view.target {
                 ChannelTarget::Alpha(i) => i,
+                _ if let Some(i) = joint => i,
                 _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
             }
         }

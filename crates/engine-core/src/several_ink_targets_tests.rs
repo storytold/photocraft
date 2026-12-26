@@ -87,10 +87,17 @@ fn the_set_follows_its_channels() {
     assert_eq!(several(&mut s), Value::Null);
     run(&mut s, "select.editInQuickMaskMode", json!({"on": false}));
     assert_eq!(several(&mut s), json!([1, 3]), "back after Quick Mask");
-    run(&mut s, "channel.target", json!({"channel": {"alpha": 0}, "extend": true}));
-    run(&mut s, "channel.delete", json!({"channel": 1}));
-    assert_eq!(several(&mut s), json!([0, 2]), "Magenta and Cyan");
     assert!(s.execute("channel.delete", json!({})).is_err(), "no single channel is named");
+    // Yellow and Cyan are every ink once Magenta is gone.
+    run(&mut s, "channel.delete", json!({"channel": 0}));
+    assert!(s.active().unwrap().channel_view.all_inks);
+
+    let mut s = new_document();
+    run(&mut s, "channel.newSpot", json!({"name": "Ink"}));
+    run(&mut s, "channel.new", json!({"name": "Alpha 1"}));
+    extend(&mut s, &json!({"alpha": 0}), &json!({"alpha": 1})).unwrap();
+    run(&mut s, "image.mode.cmyk", json!({}));
+    assert_eq!(several(&mut s), json!([0, 1]), "another colour mode keeps the channels");
 }
 
 /// A command that would change only the first of the channels says so instead.

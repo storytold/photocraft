@@ -139,7 +139,15 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill. A spot or alpha channel targeted together with the colour channels takes the plain colours too
 /// (#28470); the other contents were not measured there and fill the colour channels only.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
-    if matches!(contents(p)?, "foreground" | "background" | "black" | "white" | "gray") {
+    let plain = match contents(p)? {
+        "foreground" | "background" | "black" | "white" | "gray" => true,
+        // No contents and no colour is the foreground too.
+        "color" => ["color", "colorCmyk"].iter().all(|k| p.get(k).is_none_or(Value::is_null)),
+        _ => false,
+    };
+    // A channel can't take the colour-only modes: they fill the colour channels only.
+    let on_channel = mode(p, s.active().map(|st| st.doc.mode)).is_ok_and(|(mode, _)| !is_color_only(mode));
+    if plain && on_channel {
         return crate::brush_cmds::with_joint_alpha(s, p, fill_on_target);
     }
     fill_on_target(s, p)
@@ -651,9 +659,13 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
 
 /// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
 /// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
+fn is_color_only(mode: BlendMode) -> bool {
+    use BlendMode::*;
+    matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor)
+}
+
 fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
     use crate::channel_cmds::Target;
-    use BlendMode::*;
     let place = match target {
         Target::Pixels => return Ok(()),
         Target::Mask => "a layer mask",
@@ -661,7 +673,7 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
         Target::Alpha(_) => "a channel",
         Target::QuickMask => "the Quick Mask",
     };
-    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
+    if is_color_only(mode) {
         return Err(bad(format!("{} is not available on {place}", mode.label())));
     }
     if preserve {

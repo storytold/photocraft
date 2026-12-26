@@ -76,9 +76,31 @@ fn a_fill_writes_the_colour_channels_and_the_spot_channel() {
     }
     target(&mut s, json!({"alpha": 0}), json!("red"));
     s.execute("edit.fill", json!({"contents": "white"})).unwrap();
+    assert_eq!((image(&s), levels(&s)), ([255.0, 0.0, 0.0], vec![255.0, 255.0]), "red only");
     s.execute("edit.fill", json!({"contents": "black"})).unwrap();
     assert_eq!((image(&s), levels(&s)), ([0.0, 0.0, 0.0], vec![0.0, 255.0]));
     target(&mut s, json!({"alpha": 0}), json!({"alpha": 1}));
     s.execute("edit.fill", json!({"contents": "gray"})).unwrap();
     assert_eq!((image(&s), levels(&s)), ([0.0, 0.0, 0.0], vec![128.0, 128.0]));
+}
+
+/// An ink and an alpha channel get the same level of a colour, and each pass is journaled as one channel: played back
+/// with both targeted, it does not paint both again.
+#[test]
+fn a_translucent_colour_gives_equal_levels_and_plays_back_the_same() {
+    let mut s = document();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    target(&mut s, json!({"alpha": 3}), json!({"alpha": 4}));
+    let from = s.journal.len();
+    s.execute("paint.stroke", json!({"points": [[4, 4]], "size": 6, "hardness": 1.0, "opacity": 0.5, "color": "#dc1e1e"})).unwrap();
+    let painted = levels(&s);
+    assert_eq!(painted[3], painted[4]);
+    assert!(painted[3] > 0.0 && painted[3] < 255.0);
+    let steps = s.journal[from..].to_vec();
+    s.execute("edit.undo", json!({})).unwrap();
+    for (id, params) in steps {
+        s.execute(&id, params).unwrap();
+    }
+    assert_eq!(levels(&s), painted);
 }

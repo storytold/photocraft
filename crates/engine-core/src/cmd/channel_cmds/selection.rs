@@ -416,6 +416,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
             v.all_inks_before_quick_mask = ink && v.all_inks;
+            v.other_alphas_before_quick_mask = std::mem::take(&mut v.other_alphas);
             v.all_inks = false;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
@@ -435,7 +436,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // Taken before the edit: `fix_view` drops it once Quick Mask is off.
         let (ink, every_ink, others) = s.active_mut().map_or((None, false, Vec::new()), |st| {
             let v = &mut st.channel_view;
-            (v.before_quick_mask.take(), std::mem::take(&mut v.all_inks_before_quick_mask), v.other_alphas.clone())
+            (v.before_quick_mask.take(), std::mem::take(&mut v.all_inks_before_quick_mask), std::mem::take(&mut v.other_alphas_before_quick_mask))
         });
         // A Multichannel document's only channel shows again, also when its eye was turned off in
         // Quick Mask (#28415). Set before the edit: with nothing left to show, `fix_view` would
@@ -456,7 +457,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
                     st.channel_view.all_inks_before_quick_mask = every_ink;
-                    st.channel_view.other_alphas = others;
+                    st.channel_view.other_alphas_before_quick_mask = others;
                     if only_channel_hidden {
                         st.channel_view.set_alpha_visible(0, false);
                     }

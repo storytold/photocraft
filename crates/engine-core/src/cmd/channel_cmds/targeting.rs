@@ -85,9 +85,23 @@ pub fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
+/// Whether a colour paints on the target of `p` the grey a spot channel takes: it is one, or an alpha channel painted
+/// together with one ([`one_of_channels`]), which gets the same level (#28470).
+pub fn takes_spot_grey(doc: &Document, p: &Value) -> bool {
+    let spot = |i: u64| usize::try_from(i).ok().and_then(|i| doc.channels.get(i)).is_some_and(|c| c.spot.is_some());
+    is_spot_target(doc, p)
+        || p.get("target").and_then(|t| t.get("of")).and_then(Value::as_array).is_some_and(|of| of.iter().filter_map(Value::as_u64).any(spot))
+}
+
+/// The target of the pass over channel `i` of the several targeted `channels` (#28470). `of` says that the pass is one
+/// of them, so that it is not taken for the panel's target and run on each, also when an action plays it back.
+pub fn one_of_channels(channels: &[usize], i: usize) -> Value {
+    json!({ "channel": i, "of": channels })
+}
+
 /// Whether `p` targets an ink of a Multichannel document, where a colour paints its [`multichannel_grey`].
 pub fn is_multichannel_ink(doc: &Document, p: &Value) -> bool {
-    doc.mode == ColorMode::Multichannel && is_spot_target(doc, p)
+    doc.mode == ColorMode::Multichannel && takes_spot_grey(doc, p)
 }
 
 /// Inverts `r` of a channel surface (ink to tone and back).
@@ -649,30 +663,38 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
-/// Whether `params` name no target, or the first one of the targeted channels, as the panels and the canvas do.
+/// Whether `params` name no target, or the first one of the targeted channels, as the panels and the canvas do. A
+/// target with `of` ([`one_of_channels`]) means that channel alone.
 fn follows_panel_channel(view: &ChannelView, params: &Value) -> bool {
     let ChannelTarget::Alpha(first) = view.target else { return false };
-    params.get("target").is_none_or(|t| t.is_null() || t.get("channel").and_then(Value::as_u64) == Some(first as u64))
+    params.get("target").is_none_or(|t| t.is_null() || t.get("of").is_none() && t.get("channel").and_then(Value::as_u64) == Some(first as u64))
 }
 
 /// Whether `id` runs on each of several targeted channels ([`ChannelView::several_alphas`]): the paint tools and Fill
-/// (#28470). The Art History Brush paints one channel at a time (#18510).
+/// (#28470). The Art History Brush paints one channel at a time (#18510), and Patch and Content-Aware Move take the
+/// selection along, so a second channel would get another area.
 fn fans_out_over_alphas(id: &str) -> bool {
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" || id == "edit.fill" || FILL_KEY_IDS.contains(&id)
+    PAINT_IDS.contains(&id) && !matches!(id, "paint.artHistoryBrush" | "paint.patch" | "paint.contentAwareMove")
+        || id == "edit.fill"
+        || FILL_KEY_IDS.contains(&id)
 }
 
 /// Whether `id` would edit only one of several targeted channels: what it does with several was not measured, so it is
 /// refused instead of leaving the others out (#28470).
 fn refuses_several_alphas(s: &Session, id: &str, params: &Value) -> bool {
+    let unnamed = |k| matches!(params.get(k), None | Some(Value::Null));
     let edits_target = match id {
-        "edit.transform" | "edit.transform.again" | "edit.transform.againCopy" | "edit.freeTransform" => {
-            ["layer", "layers"].iter().all(|k| params.get(k).is_none())
-        }
+        "edit.transform" | "edit.transform.again" | "edit.transform.againCopy" | "edit.freeTransform" => unnamed("layer") && unnamed("layers"),
+        // The Rotate and Flip presets turn a named layer itself, and smart filters belong to the layer.
+        _ if follows_vector_mask_target(id) => routed(id) && unnamed("layer"),
+        "filter.convertForSmartFilters" => false,
         // A new layer above takes the fill, whatever is targeted.
         "paint.outlineFill" => false,
         _ => (routed(id) || id == "select.float") && !fans_out_over_alphas(id),
     };
-    edits_target && s.active().is_some_and(|st| st.channel_view.several_alphas().is_some() && follows_panel_channel(&st.channel_view, params))
+    edits_target
+        && params.get("list").and_then(Value::as_bool) != Some(true)
+        && s.active().is_some_and(|st| st.channel_view.several_alphas().is_some() && follows_panel_channel(&st.channel_view, params))
 }
 
 /// The channels a pixel command runs on, one after the other: every ink of a Multichannel document while all are
@@ -876,10 +898,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.joint_alpha = None;
-        // The Quick Mask row leaves the channels targeted before Quick Mask alone.
-        if !(quick && t == ChannelTarget::Composite) {
-            v.other_alphas.clear();
-        }
+        v.other_alphas.clear();
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -955,7 +974,7 @@ fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Valu
     if !can_extend_target(st, t) {
         return Err(bad(
             "channel.target",
-            "these channels cannot be targeted together: only one alpha channel joins the colour channels, while the Background of an RGB or Lab document is active, or one spot channel in a flat RGB or CMYK document",
+            "these channels cannot be targeted together: only one alpha channel joins the colour channels, while the Background of an RGB or Lab document is active, or one spot channel in a flat RGB or CMYK document; and alpha and spot channels are not targeted together in Quick Mask",
         ));
     }
     let view = &st.channel_view;

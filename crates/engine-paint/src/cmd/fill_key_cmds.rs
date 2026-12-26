@@ -52,7 +52,9 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 fn foreground_enabled(s: &Session) -> std::result::Result<(), String> {
     use crate::channel_cmds::ChannelTarget;
     let locked = s.active().filter(|st| st.doc.mode != photocraft_doc::ColorMode::Multichannel).is_some_and(|st| {
-        let spot = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
+        let first = if let ChannelTarget::Alpha(i) = st.channel_view.target { Some(i) } else { None };
+        let mut targeted = first.into_iter().chain(st.channel_view.several_alphas().unwrap_or_default());
+        let spot = targeted.any(|i| st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
         let locks = st.active_layer.map(|id| st.doc.effective_locks(id)).unwrap_or_default();
         spot && (locks.all || locks.pixels)
     });

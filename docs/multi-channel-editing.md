@@ -21,11 +21,14 @@ and Fill with the foreground, the background, black, white or 50% gray also pain
 channel, in the same undo step. That channel does not take the colours the swatches
 show, nor a `color` the command names: it takes the pair kept for several targeted
 channels, black over white. The live preview shows the colour channels; the other channel
-follows on release. Every other command, and a `paint.stroke` with `fill`, edits the
+follows on release. Fill in a mode that needs colour (Hue, Saturation, Color, Luminosity,
+Darker Color, Lighter Color) leaves that channel out. Every other command, and a `paint.stroke` with `fill`, edits the
 colour channels only.
 With several alpha channels, spot channels or inks targeted and no colour channel, the paint
 tools and Fill write each of them, in one undo step. Commands that would edit only one of them
-(filters, adjustments, Clear, Copy, Paste, transforms) are refused: target one channel first.
+(filters, adjustments, Clear, Copy, Paste, transforms, Patch, Content-Aware Move, the Magic and
+Background Eraser, Color Replacement, the Art History Brush, Fill Path and Stroke Path) are
+refused: target one channel first.
 Each committed operation records one undo step. Live drawing previews protect the
 same components as the committed edit.
 

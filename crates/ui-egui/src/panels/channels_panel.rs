@@ -420,7 +420,15 @@ fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperati
 /// A footer click. `rows` is the targeted row's key (empty without rows). Alt on New and on Save Selection asks for
 /// the channel's options first; Shift and Alt on Load Selection add, subtract and intersect, as on a row's thumbnail.
 fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFooterButton, rows: &[Row], mods: Mods) {
+    let several = app.session.active().is_some_and(|st| st.channel_view.several_alphas().is_some());
     match button {
+        // Several channels are targeted: the engine says that it needs one, instead of taking the first (#28470).
+        ChannelsFooterButton::LoadSelection if several => {
+            let _ = app.run("select.loadSelection", json!({ "channel": "targeted" }));
+        }
+        ChannelsFooterButton::Delete if several => {
+            let _ = app.run("channel.delete", json!({}));
+        }
         ChannelsFooterButton::New if mods.alt => {
             let asked = crate::menus::invoke(app, ctx, "channel.new", json!({}));
             report(app, asked)
