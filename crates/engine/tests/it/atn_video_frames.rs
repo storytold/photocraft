@@ -138,10 +138,11 @@ fn playback_edits_the_current_frame_and_original_stack_with_undo_redo_at_each_de
             assert_eq!(pixels(&s, id, false), expected(&before), "{depth}/{event}");
             assert_eq!(pixels(&s, id, true), expected(&originals), "original {depth}/{event}");
             let t = s.active().unwrap().doc.timeline.as_ref().unwrap();
-            assert_eq!((t.current, t.work_start, t.work_end), (1, 1, 2));
+            let current = if event == "deleteFrame" { 1 } else { 2 };
+            assert_eq!((t.current, t.work_start, t.work_end), (current, 1, 2));
             assert_eq!(t.duration, if event == "deleteFrame" { 3 } else { 4 });
             let LayerContent::Raster(display) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("video display") };
-            assert_eq!(display.pixel(0, 0), expected(&before)[1]);
+            assert_eq!(display.pixel(0, 0), expected(&before)[current]);
             s.execute("history.undo", json!({})).unwrap();
             assert_eq!(pixels(&s, id, false), before);
             assert_eq!(pixels(&s, id, true), originals);
