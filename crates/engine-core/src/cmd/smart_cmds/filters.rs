@@ -211,7 +211,10 @@ pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
         "image.adjustments.vibrance" => "Color and vibrance",
         command => crate::commands::find(command).map(|spec| spec.label).unwrap_or_else(|| f.params["name"].as_str().unwrap_or(command)),
     };
-    let label = format!("{verb} Filter Effect ( {} )", name.trim_end_matches('…').trim_end_matches("..."));
+    let name = name.trim_end_matches('…').trim_end_matches("...");
+    // A PSD filter stored without `Nm  ` is imported with an empty name.
+    let name = if name.trim().is_empty() { "Smart filter" } else { name };
+    let label = format!("{verb} Filter Effect ( {name} )");
     edit_filters(s, p, &label, |sm| {
         sm.smart_filters[i].visible = visible;
         Ok(())
