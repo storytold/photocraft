@@ -22,7 +22,7 @@ pub(crate) mod radial;
 
 /// Normalized Gaussian kernel with standard deviation `sigma` (radius 3σ).
 pub(crate) fn gaussian_kernel(sigma: f32) -> Vec<f32> {
-    if sigma < 0.05 {
+    if sigma.is_nan() || sigma < 0.05 {
         return vec![1.0];
     }
     let r = (sigma * 3.0).ceil() as i32;
@@ -179,14 +179,21 @@ fn boxes_for_gauss(sigma: f32, n: usize) -> Vec<usize> {
 /// Largest box-blur radius run (far beyond any real use).
 const MAX_BOX_RADIUS: f32 = 16384.0;
 
+/// Largest Gaussian radius run: the documented maximum for Gaussian Blur and High Pass.
+const MAX_GAUSSIAN_RADIUS: f32 = 1000.0;
+
 /// The box widths (odd) a blur runs as running-sum passes along each axis, or `None` when it uses a
 /// direct kernel (small radii, where the kernel is quicker).
 pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     match *params {
         // High Pass uses the same wide Gaussian approximation as Gaussian Blur.
-        // Keep its existing direct kernel for ordinary sharpening radii.
-        FilterParams::HighPass { radius } if (64.0..=1000.0).contains(&radius) => Some(boxes_for_gauss(radius, 3)),
-        FilterParams::GaussianBlur { radius } if radius > 4.0 => Some(boxes_for_gauss(radius, 3)),
+        // Keep its existing direct kernel for ordinary sharpening radii. Both are capped at
+        // the documented maximum: uncapped, `boxes_for_gauss` overflows its `i32` widths and
+        // the line scratch grows with the radius (and High Pass past the cap fell back to a
+        // direct kernel of `6 * radius` taps), so a stored or direct radius far past the
+        // dialog range could hang or exhaust memory instead of blurring at the maximum.
+        FilterParams::HighPass { radius } if radius >= 64.0 => Some(boxes_for_gauss(radius.min(MAX_GAUSSIAN_RADIUS), 3)),
+        FilterParams::GaussianBlur { radius } if radius > 4.0 => Some(boxes_for_gauss(radius.min(MAX_GAUSSIAN_RADIUS), 3)),
         FilterParams::BoxBlur { radius } => {
             // Capped: the line scratch grows with the radius, and `2 * r + 1` must not overflow
             // (Photoshop's largest Box Blur radius is 999).

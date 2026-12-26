@@ -941,7 +941,7 @@ fn blur_halos_follow_the_clamped_radius_and_never_overflow() {
     assert_eq!(smart(1e9).halo(), Halo::Radius(101));
     assert_eq!(smart(f32::INFINITY).halo(), Halo::Radius(101));
     let gaussian = FilterParams::GaussianBlur { radius: f32::INFINITY };
-    assert_eq!(gaussian.halo(), Halo::Radius(i32::MAX));
+    assert_eq!(gaussian.halo(), Halo::Radius(3001));
 }
 
 /// Radial Blur reads past the frame as its edge pixels, as Photoshop does (#10542): a Spin arc

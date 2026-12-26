@@ -3,6 +3,14 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
 #[test]
+fn gaussian_kernel_non_finite_or_negative_sigma_is_identity() {
+    for sigma in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0] {
+        assert_eq!(gaussian_kernel(sigma), vec![1.0], "sigma={sigma}");
+        assert_eq!(gaussian_blur_kernel(sigma), vec![1.0], "sigma={sigma}");
+    }
+}
+
+#[test]
 fn convolution_rows_match_explicit_zero_padding() {
     let out = Rect::new(-5, 2, 8, 11);
     let inner = Rect::new(-3, 4, 6, 9);
@@ -43,6 +51,34 @@ fn small_gaussian_radii_soften_a_rendered_edge() {
         assert!(got >= 1.0 / 255.0 && got > last, "radius {radius}: {got} after {last}");
         last = got;
     }
+}
+
+/// Radii past the documented 1000 px maximum (a stored or directly supplied
+/// `FilterParams`, not the dialog) run as the maximum instead of overflowing
+/// `boxes_for_gauss`'s widths or, for High Pass, building an unbounded direct kernel.
+#[test]
+fn gaussian_and_high_pass_radii_are_capped_at_the_documented_maximum() {
+    for radius in [1001.0f32, 1e6, 1e9, f32::INFINITY] {
+        assert_eq!(
+            box_widths(&FilterParams::GaussianBlur { radius }),
+            box_widths(&FilterParams::GaussianBlur { radius: 1000.0 }),
+            "Gaussian Blur radius {radius}"
+        );
+        assert_eq!(box_widths(&FilterParams::HighPass { radius }), box_widths(&FilterParams::HighPass { radius: 1000.0 }), "High Pass radius {radius}");
+        // The halo is capped with the widths, so output areas aren't sized by the raw radius.
+        assert_eq!(FilterParams::GaussianBlur { radius }.halo(), FilterParams::GaussianBlur { radius: 1000.0 }.halo(), "Gaussian Blur halo {radius}");
+        assert_eq!(FilterParams::HighPass { radius }.halo(), FilterParams::HighPass { radius: 1000.0 }.halo(), "High Pass halo {radius}");
+    }
+    // The guarded cap leaves a NaN radius's halo as it was (not the maximum's).
+    assert_eq!(FilterParams::GaussianBlur { radius: f32::NAN }.halo(), FilterParams::GaussianBlur { radius: 0.0 }.halo());
+    // And the capped blur itself renders exactly as the maximum does.
+    let canvas = Rect::new(0, 0, 20, 4);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(canvas, &[0.0, 0.0, 0.0, 1.0]);
+    s.fill_rect(Rect::new(10, 0, 20, 4), &[1.0, 1.0, 1.0, 1.0]);
+    let capped = crate::apply(&s, &FilterParams::GaussianBlur { radius: f32::INFINITY }, canvas, canvas, None);
+    let maximum = crate::apply(&s, &FilterParams::GaussianBlur { radius: 1000.0 }, canvas, canvas, None);
+    assert_eq!(capped.read_region(canvas), maximum.read_region(canvas));
 }
 
 /// #8544: Gaussian Blur spreads a hard edge for every radius from 0.1, growing smoothly

@@ -652,7 +652,9 @@ impl FilterParams {
             // Small Gaussian radii use the calibrated seven-tap kernel as well: its reach is
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
-            FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
+            // Capped at the same 1000 maximum `box_widths` runs, so `output_area`/`working_bytes`
+            // don't size windows from a hostile radius. Guarded, not `min`, so NaN keeps its halo.
+            FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(if *radius > 1000.0 { 1000.0 } else { *radius }),
             FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
