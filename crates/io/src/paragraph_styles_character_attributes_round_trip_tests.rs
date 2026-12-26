@@ -77,6 +77,13 @@ fn a_paragraph_style_gains_and_loses_no_attribute() {
     // "plain " has no swashes, though its paragraph style sets them.
     assert_eq!(looks(&mut first), looks(&mut doc));
     assert_eq!(text(&mut first).paragraphs, text(&mut doc).paragraphs);
+    // For other readers the paragraph names the same character sheet as its style, not the normal one.
+    let engine = read_engine_data(&parse_tysh(text(&mut first).psd_raw.as_ref().unwrap()).unwrap().text).unwrap();
+    let default_sheet = |sheet: &E| sheet.get("DefaultStyleSheet").and_then(E::as_i64).unwrap();
+    let run = &engine.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap()[0];
+    let style = &engine.path(&["ResourceDict", "ParagraphSheetSet"]).and_then(E::as_array).unwrap()[1];
+    assert_eq!(default_sheet(run.get("ParagraphSheet").unwrap()), default_sheet(style));
+    assert_ne!(default_sheet(style), 0);
     let mut second = reopened(&first);
     assert_same_styles(&second.text_styles, &doc.text_styles, "saved twice");
     assert_eq!(text(&mut second).runs, text(&mut first).runs);

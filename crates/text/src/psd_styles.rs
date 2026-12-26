@@ -16,7 +16,7 @@
 //! How the reference application writes them was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
-use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, char_attrs, para_attrs};
+use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, char_attrs, diff_attrs, para_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
@@ -173,7 +173,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
 
 /// The named sheet of the paragraph style `def`, whose resolved paragraph attributes are `style` and
 /// whose character attributes are in the character sheet `char_sheet`.
-fn named_para_sheet(def: &ParagraphStyleDef, basic: &ParagraphStyleDef, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
+fn named_para_sheet(def: &ParagraphStyleDef, basic: &ParagraphStyle, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
     let props = paragraph_properties(style, k);
     let read = para_attrs(&para_style(&[], &props, k));
     let held = |attr: &str| {
@@ -184,8 +184,8 @@ fn named_para_sheet(def: &ParagraphStyleDef, basic: &ParagraphStyleDef, style: &
     };
     // Basic Paragraph is not in the file (#31482): what the style takes from it stays with the style.
     // A value it would have without Basic Paragraph needs no entry.
-    let default = para_attrs(&ParagraphStyle::default());
-    let inherited = basic.para_attrs.iter().filter(|(attr, v)| !def.para_attrs.contains_key(*attr) && default.get(*attr) != Some(*v)).map(|(attr, _)| attr);
+    let changed = diff_attrs(basic, &ParagraphStyle::default());
+    let inherited = changed.keys().filter(|attr| !def.para_attrs.contains_key(*attr));
     let set = def.para_attrs.iter().filter(|(attr, v)| held(attr) || read.get(*attr) == Some(*v)).map(|(attr, _)| attr);
     let set = set.chain(inherited.filter(|attr| held(attr))).map(|attr| E::String(attr.clone())).collect();
     E::Dict(vec![
@@ -268,7 +268,8 @@ pub fn has_named_sheets(tysh: &[u8]) -> bool {
 }
 
 /// Rewrites the style sheets of a `TySh` block from the document's styles and the layer's run
-/// references. The normal sheets are kept; other sheets are replaced by `styles`.
+/// references. The normal sheets are kept at index 0; other sheets are replaced by `styles`, and
+/// each paragraph's `DefaultStyleSheet` names the character sheet of its style.
 pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, dpi: f32) -> Option<Vec<u8>> {
     let mut t = parse_tysh(tysh)?;
     let mut e = engine_data(&t.text)?;
@@ -290,7 +291,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             let st = styles.resolve_char(None, Some(d.id), crate::fonts::DEFAULT_FAMILY);
             sset.push(named_char_sheet(&d.name, &d.attrs, st, &mut fonts, k));
         }
-        let mut pset: Vec<E> = keep_p.into_iter().collect();
+        let mut pset: Vec<E> = vec![keep_p.unwrap_or_else(E::dict)];
         if let Some(normal) = pset.first_mut().filter(|p| p.get("DefaultStyleSheet").is_some()) {
             normal.set("DefaultStyleSheet", E::Int(0));
         }
@@ -306,7 +307,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 sset.push(sheet);
             }
             para_char_sheets.push(char_sheet);
-            pset.push(named_para_sheet(d, &styles.basic, &p, char_sheet, k));
+            pset.push(named_para_sheet(d, &styles.resolve_para(None), &p, char_sheet, k));
         }
         for (key, _) in crate::psd::OPENTYPE_KEYS {
             let on = |s: &E| s.get("StyleSheetData").and_then(|d| d.get(key)).and_then(E::as_bool) == Some(true);
@@ -391,7 +392,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
 mod tests {
     use super::*;
     use photocraft_doc::text::{TextAlign, TextRun};
-    use photocraft_doc::text_styles::{CharacterStyleDef, diff_attrs};
+    use photocraft_doc::text_styles::CharacterStyleDef;
 
     #[test]
     fn a_negative_sheet_index_is_not_a_slot_and_infinite_dpi_uses_72() {
