@@ -71,6 +71,15 @@ pub(super) fn enums_from(d: &Descriptor, id: &str, keys: &[EnumKey]) -> Mapped {
     step(id, Value::Object(p))
 }
 
+/// HSB/HSL (`HsbP`): a step with neither `Inpt` nor `Otpt` leaves the image unchanged, so it
+/// loads as RGB to RGB. A step with one or both keys is read by `enums_from` as before.
+pub(super) fn hsb_hsl_from(d: &Descriptor) -> Mapped {
+    if d.items.is_empty() {
+        return step("filter.other.hsbHsl", json!({"inputMode": "rgb", "rowOrder": "rgb"}));
+    }
+    enums_from(d, "filter.other.hsbHsl", HSB_HSL)
+}
+
 /// Every key in recorded order; a value left out is the command's default, which is
 /// Photoshop's for these two filters.
 pub(super) fn enums_to(p: &Value, keys: &[EnumKey]) -> Option<Descriptor> {
