@@ -311,8 +311,23 @@ fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
     point_type_guides(&st.doc, st.doc.layer(*id)?)
 }
 
-/// The press at `p` on the canvas showing `view`: Auto-Select's pick, the refusals, then the kind of drag it starts.
-fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
+/// The zoom of the canvas `cx` is in this pass, as the app keeps a view's zoom (`1.0` is 100 %): the view that was
+/// pressed, which is not the front view until the pass ends.
+fn pressed_zoom(cx: &ToolContext<'_>) -> f32 {
+    let Some(space) = cx.space() else { return 1.0 };
+    let ppp = if space.pixels_per_point.is_finite() && space.pixels_per_point > 0.0 { space.pixels_per_point } else { 1.0 };
+    (space.view.zoom * f64::from(ppp)) as f32
+}
+
+/// The press at `p` on the canvas showing `view` at `zoom`: Auto-Select's pick, the refusals, then the kind of drag it starts.
+fn press_at(
+    app: &mut PhotocraftApp,
+    view: &craft::behavior::CanvasView,
+    p: [f64; 2],
+    zoom: f32,
+    mods: Mods,
+    style: ConstrainStyle,
+) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
     let standing_in = app.ui.tool != Tool::Move;
     // A selection tool's ⌘ press that moves the layer is refused on a locked layer before any pick or marquee
@@ -324,8 +339,7 @@ fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64
         return (ToolAction::Claimed, Some(run));
     }
     let marquee = |app: &mut PhotocraftApp, add: bool, auto: bool, clear: bool| {
-        // PLAN: assumed `move_box::begin(app, p, add, move_auto_select, clear_on_empty)` as today.
-        crate::move_box::begin(app, p, add, auto, clear);
+        crate::move_box::begin(app, p, zoom, add, auto, clear);
         (ToolAction::Claimed, Some(Run::plain(Kind::Marquee, p)))
     };
     // A press inside the selection keeps the active layer and drags its selected pixels. One outside it is an ordinary
@@ -576,11 +590,11 @@ enum OtherLines<'a> {
 }
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
-/// the box `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
-/// layer against no other target (#27204). Where another smart guide is drawn at the same place, its line stands alone; a
-/// canvas edge or grid line there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag
-/// runs on (not the main view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other
-/// guides the drag draws.
+/// the box `start` the drag started from, or for groups and several layers on the boxes their layers started from (#28346).
+/// These lines only mark an exact match (#28344), so a layer's start holds it against no other target (#27204); with
+/// Snap on a group is pulled to its layers' starts by the snap targets. Where another smart guide is drawn at the same place, its line stands alone; a canvas edge or grid line
+/// there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag runs on (not the main
+/// view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other guides the drag draws.
 fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, zoom: f32, other: OtherLines<'_>) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
@@ -589,7 +603,7 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
         return Vec::new();
     }
     let Some(marks) = snap_ui::start_marks(app, start, options.on, zoom) else { return Vec::new() };
-    let mut lines = marks.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+    let mut lines = marks.targets.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
     if !lines.is_empty() {
         let (others, rounded) = match other {
             OtherLines::Drawn(lines) => (lines.to_vec(), kurbo::Vec2::ZERO),
@@ -606,6 +620,10 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
             at_point(line)
                 || !(drawn(line.along) && others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT))
         });
+    }
+    if !marks.own_box {
+        // Each line reaches to the box of the layer it lines up with, not to the union `start`.
+        return lines;
     }
     let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
     lines.into_iter().map(|line| between_boxes(line, moved, start)).collect()
@@ -891,10 +909,11 @@ impl CanvasTool for MoveRun<'_> {
                 return ToolAction::Done;
             }
         }
+        let zoom = pressed_zoom(cx);
         let (action, run) = self.scope.with_app(|app| {
             // Asked before the press: Auto-Select's marquee clears the layer selection.
             let background = lone_background(app, [at.x, at.y], pointer.mods);
-            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], pointer.mods, style);
+            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], zoom, pointer.mods, style);
             // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
             let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
@@ -914,7 +933,8 @@ impl CanvasTool for MoveRun<'_> {
         let Some(space) = cx.space() else { return };
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
-            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, mods, style));
+            let zoom = pressed_zoom(cx);
+            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, zoom, mods, style));
             self.state.run = run;
             self.refresh_snap = true;
         }

@@ -237,10 +237,13 @@ pub fn params(f: &DialogFields, channel: &Value) -> Value {
     if !channel.is_null() {
         p.insert("channel".into(), channel.clone());
     }
-    for key in ["name", "indicates"] {
-        if let Some(v) = f.text(key) {
-            p.insert(key.into(), json!(v));
-        }
+    // A new channel with an "Alpha N" name takes the automatic one, whatever the number (#31187).
+    let automatic = |name: &str| channel.is_null() && name.strip_prefix("Alpha ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(name) = f.text("name").filter(|name| !automatic(name)) {
+        p.insert("name".into(), json!(name));
+    }
+    if let Some(v) = f.text("indicates") {
+        p.insert("indicates".into(), json!(v));
     }
     if let Some(c) = f.color("color") {
         p.insert("color".into(), json!(hex(c)));
