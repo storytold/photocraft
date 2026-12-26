@@ -66,12 +66,13 @@ fn a_path_being_drawn_with_the_pen_counts() {
     app.ui.tool = crate::state::Tool::Pen;
     app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Path;
     assert!(greyed(&app));
-    for at in [[5.0, 5.0], [30.0, 5.0], [30.0, 30.0]] {
+    // Clear of the old Work Path, which is still drawn: a press on its edge would edit it.
+    for at in [[30.0, 30.0], [50.0, 30.0], [50.0, 5.0]] {
         click(&mut app, at, egui::Modifiers::NONE);
     }
     assert!(app.ui.pen.is_some() && app.ui.selected_path.is_none(), "still drawing");
     assert!(!greyed(&app));
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, ID, json!({})).unwrap();
-    assert_eq!(mask_x(&app), 5.0);
+    assert_eq!(mask_x(&app), 30.0);
 }

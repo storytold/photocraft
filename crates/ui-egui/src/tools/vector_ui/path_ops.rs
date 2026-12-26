@@ -61,9 +61,10 @@ pub(crate) fn current_path_params(app: &PhotocraftApp) -> Option<Value> {
     selected.or_else(drawn)
 }
 
-/// `params` with the path of [`current_path_params`], unless the caller names one or gives a path.
-pub(crate) fn with_current_path(app: &PhotocraftApp, params: Value) -> Value {
-    if params.get("path").is_some() || params.get("name").is_some_and(|name| !name.is_null()) {
+/// The `params` of the command `id`: Current Path gets the path of [`current_path_params`], unless the caller names one
+/// or gives a path; every other command keeps its own.
+pub(crate) fn with_current_path(app: &PhotocraftApp, id: &str, params: Value) -> Value {
+    if id != "layer.vectorMask.currentPath" || params.get("path").is_some() || params.get("name").is_some_and(|name| !name.is_null()) {
         return params;
     }
     let Some(Value::Object(named)) = current_path_params(app) else { return params };
