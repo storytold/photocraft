@@ -66,7 +66,7 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
         return src.crop(out);
     }
     let square = threshold.is_some();
-    let mut res = if r >= 2 { median_ranked(src, out, r, square) } else { median_direct(src, out, r, square) };
+    let mut res = if r >= 2 { median_ranked(src, out, r, square, false) } else { median_direct(src, out, r, square, false) };
     if let Some((t, ctx)) = threshold {
         let joint = if ctx.mode == ColorMode::Multichannel { 0 } else { src.ch - usize::from(ctx.alpha) };
         // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
@@ -76,6 +76,15 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
         apply_threshold(&mut res, &src.crop(out), src.ch, joint, t);
     }
     res
+}
+
+/// On locked transparency, only visible samples vote and the original alpha stays in place.
+pub(crate) fn median_locked(src: &Image, out: Rect, radius: f32, alpha: bool) -> Vec<f32> {
+    let r = radius.max(0.0).round() as i32;
+    if r == 0 {
+        return src.crop(out);
+    }
+    if r >= 2 { median_ranked(src, out, r, false, alpha) } else { median_direct(src, out, r, false, alpha) }
 }
 
 /// Puts `original` values back over the medians in `res` (`n` channels per pixel) where they are
@@ -120,21 +129,20 @@ fn disc_rows(r: i32) -> Vec<i32> {
 /// a block at a time. A pixel costs O(radius) instead of a selection over O(radius^2) samples, and
 /// the value picked is the sample the selection picks (ranks follow `total_cmp`), so the output is
 /// identical.
-fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
+fn median_ranked(src: &Image, out: Rect, r: i32, square: bool, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let win = out.inflate(r);
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     // Half-width of the window on each row; both shapes are symmetric in x and y.
     let rows = if square { vec![r; 2 * r as usize + 1] } else { disc_rows(r) };
     let count: usize = rows.iter().map(|&hw| (2 * hw + 1) as usize).sum();
-    let mid = count / 2;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let ru = r as usize;
-    let mut res = vec![0.0f32; ow * oh * n];
+    let mut res = if locked { src.crop(out) } else { vec![0.0f32; ow * oh * n] };
     let mut plane = vec![0u32; ww * wh];
     let mut values = Vec::new();
     let (mut hist, mut blocks) = (Vec::new(), Vec::new());
-    for c in 0..n {
+    for c in 0..n - usize::from(locked) {
         // Window samples of this channel; outside the source reads as 0, as `Image::get` does.
         values.clear();
         values.extend((win.y0..win.y1).flat_map(|y| (win.x0..win.x1).map(move |x| (x, y))).map(|(x, y)| src.get(x, y, c)));
@@ -156,7 +164,20 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
             }
             sorted
         };
-        let k = levels.len();
+        // A final bin holds empty pixels. It participates in the sliding updates,
+        // but the median rank is computed only from the preceding bins.
+        let empty = levels.len();
+        if locked {
+            for (i, rank) in plane.iter_mut().enumerate() {
+                let x = win.x0 + (i % ww) as i32;
+                let y = win.y0 + (i / ww) as i32;
+                let alpha = src.get(x, y, n - 1);
+                if alpha <= 0.0 || alpha.is_nan() {
+                    *rank = empty as u32;
+                }
+            }
+        }
+        let k = empty + usize::from(locked);
         // Block size: about sqrt(k) bins, a power of two.
         let shift = (usize::BITS - k.isqrt().max(1).leading_zeros()) as usize;
         let bs = 1usize << shift;
@@ -210,6 +231,10 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
                         below += usize::from(new < m);
                     }
                 }
+                if locked && plane[cy * ww + cx] as usize == empty {
+                    continue;
+                }
+                let mid = if locked { (count - hist[empty] as usize) / 2 } else { count / 2 };
                 while below > mid {
                     if m & (bs - 1) == 0 && below - blocks[(m >> shift) - 1] as usize > mid {
                         below -= blocks[(m >> shift) - 1] as usize;
@@ -238,7 +263,7 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
 }
 
 /// [`median`] by selecting the middle of every window's samples.
-fn median_direct(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
+fn median_direct(src: &Image, out: Rect, r: i32, square: bool, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
     let mut vals = Vec::with_capacity(offs.len());
@@ -246,8 +271,12 @@ fn median_direct(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             for c in 0..n {
+                if locked && (c == n - 1 || src.get(x, y, n - 1) <= 0.0 || src.get(x, y, n - 1).is_nan()) {
+                    res.push(src.get(x, y, c));
+                    continue;
+                }
                 vals.clear();
-                vals.extend(offs.iter().map(|(dx, dy)| src.get(x + dx, y + dy, c)));
+                vals.extend(offs.iter().filter(|(dx, dy)| !locked || src.get(x + dx, y + dy, n - 1) > 0.0).map(|(dx, dy)| src.get(x + dx, y + dy, c)));
                 let mid = vals.len() / 2;
                 let (_, m, _) = vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
                 res.push(*m);
@@ -292,8 +321,8 @@ mod tests {
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
             for (r, square) in [2, 3, 7, 16].into_iter().flat_map(|r| [(r, false), (r, true)]) {
-                let expected: Vec<_> = median_direct(&img, out, r, square).into_iter().map(f32::to_bits).collect();
-                let fast: Vec<_> = median_ranked(&img, out, r, square).into_iter().map(f32::to_bits).collect();
+                let expected: Vec<_> = median_direct(&img, out, r, square, false).into_iter().map(f32::to_bits).collect();
+                let fast: Vec<_> = median_ranked(&img, out, r, square, false).into_iter().map(f32::to_bits).collect();
                 assert_eq!(fast, expected, "kind {kind} r {r} square {square}");
             }
         }
