@@ -185,7 +185,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902), Add or Delete Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).

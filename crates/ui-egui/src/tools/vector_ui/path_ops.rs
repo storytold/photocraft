@@ -417,7 +417,7 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection or Add Anchor Point's selected anchors): the path the
+/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection, or the anchors selected with Add or Delete Anchor Point): the path the
 /// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
@@ -426,8 +426,8 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
-/// selection keep today's whole-path transform. The Add Anchor Point tool transforms the anchors it has
-/// selected the same way (#33087); without any, its ⌘T stays on the layer.
+/// selection keep today's whole-path transform. The Add and Delete Anchor Point tools transform the anchors
+/// they have selected the same way (#33087, #33464); without any, their ⌘T stays on the layer.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !free_transform_points(app) {
         return None;
@@ -441,9 +441,10 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
-/// The tools whose selected anchors Free Transform Points transforms: Direct Selection and Add Anchor Point (#33087).
+/// The tools whose selected anchors Free Transform Points transforms: Direct Selection, Add Anchor Point (#33087) and
+/// Delete Anchor Point (#33464).
 fn transforms_points(tool: Tool) -> bool {
-    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint)
+    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
 }
 
 /// Whether ⌘T would open Free Transform Points (#16902): the tool ([`transforms_points`]) has anchors selected that

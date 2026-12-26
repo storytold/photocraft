@@ -1432,8 +1432,8 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902), else the work path
-    // selected in the Paths panel (#29734).
+    // Edit › Transform Points' Rotate and Flip turn only the anchors selected with Direct Selection (#16902), Add or
+    // Delete Anchor Point, else the work path selected in the Paths panel (#29734).
     if params.as_object().is_none_or(|object| object.is_empty())
         && let Some(r) = crate::transform_tool::points_preset(app, id).or_else(|| crate::transform_tool::work_path_preset(app, id))
     {

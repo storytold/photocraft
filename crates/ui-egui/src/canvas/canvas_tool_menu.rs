@@ -1274,7 +1274,8 @@ fn own_shape_path(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
 /// Photoshop (#12913): the points of the path being drawn, or nothing when the document has no
 /// path at all. A path that exists but isn't active, and the Path Selection and Direct Selection
-/// menus, keep the table's label. The Add Anchor Point menu names the selected anchors (#12710).
+/// menus, keep the table's label. The Add Anchor Point menu names the selected anchors (#12710), the
+/// Delete Anchor Point menu in its transform row only (#33464).
 /// The layer rows that act on every selected layer (Duplicate, Delete, Rasterize) read in the
 /// plural with several layers selected, as in the Layers panel menu (#12358).
 pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
@@ -1296,6 +1297,9 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     }
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
+    }
+    if command == "path.transform" && menu.tool == Tool::DeleteAnchorPoint && crate::vector_ui::free_transform_points(app) {
+        return "Free Transform Points";
     }
     if matches!(command, "path.fill" | "path.stroke" | "path.transform") && direct_menu_subpath(menu).is_some() {
         return match command {
@@ -3072,8 +3076,8 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 const NO_PATH: &str = "No path is available for this action";
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
-    let added_points = menu.tool == Tool::AddAnchorPoint && crate::vector_ui::free_transform_points(app);
-    if command == "path.transform" && (added_points || direct_menu_subpath(menu).is_some()) {
+    let tool_points = matches!(menu.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint) && crate::vector_ui::free_transform_points(app);
+    if command == "path.transform" && (tool_points || direct_menu_subpath(menu).is_some()) {
         // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
         // whole-path numeric transform dialog.
         return crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ());

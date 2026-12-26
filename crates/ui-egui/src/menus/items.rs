@@ -539,7 +539,7 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
-    // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
+    // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
     // After Edit › Menus is applied, which names the submenu by its catalogue title.
     if crate::vector_ui::free_transform_points(app) {
