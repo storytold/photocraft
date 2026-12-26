@@ -745,6 +745,15 @@ fn a_cancelled_dialog_writes_no_set_file() {
     assert!(!menu_sets::folder(tmp.path()).exists(), "and it did not make the menu-sets folder either");
     let p = h.state().session.prefs();
     assert_eq!(p.menu_sets["Painting"].hidden, ["file.new"], "the set is exactly as it was saved");
+    // The same Save, pressed through OK, is what puts the file there.
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    ok(&mut h);
+    let text = set_file(tmp.path(), "Painting").expect("OK wrote the file the row asked for");
+    assert_eq!(text.matches("<command").count(), 1, "one row for the one changed item left: {text}");
+    assert_eq!(h.state().session.prefs().menu_sets["Painting"].hidden, [] as [String; 0], "and the preferences agree with the file");
 }
 
 /// A set's file speaks for the items it numbers and for nothing else: the copy the preferences hold

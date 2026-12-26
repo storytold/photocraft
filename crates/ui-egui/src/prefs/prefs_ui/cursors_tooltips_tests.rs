@@ -84,8 +84,9 @@ fn every_control_has_its_own_tooltip_shown_on_hover_and_none_at_rest() {
         assert!(!seen.contains(&tip), "{at:?} has a tooltip of its own, not {tip:?}");
         seen.push(tip);
     }
-    // One control of the framework's rows and one the page draws itself.
-    for at in [CONTROLS[0], CONTROLS[9]] {
+    // One control of the framework's rows, one the page draws itself, and the Brush Tip Outline dropdown: a select
+    // describes its value when it has no tooltip, so only a hover shows that its tooltip is there.
+    for at in [CONTROLS[0], CONTROLS[9], CONTROLS[10]] {
         let (description, shown) = hover(&mut h, at);
         assert_eq!(shown.len(), 1, "{at:?} shows one tooltip: {shown:?}");
         assert_eq!(description.as_deref(), Some(shown[0].as_str()), "{at:?}: the tooltip is also the accessible description");
