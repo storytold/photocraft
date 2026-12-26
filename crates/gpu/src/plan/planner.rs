@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program_in, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, fill_placement, gradient_rows,
-    overlay_placement, placement, reads_neighbours, shapeless_blend, single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program_in, check_gradient_map_dither_lut, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu,
+    fill_placement, gradient_rows, overlay_placement, placement, reads_neighbours, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -1239,7 +1239,7 @@ impl<'a> Planner<'a> {
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
         if reads_neighbours(adj) {
-            return Err(Unsupported(format!("{} reads the pixels around each pixel or lays a veil (evaluated on the CPU)", adj.label())));
+            return Err(Unsupported(format!("{} reads other pixels or lays a veil (evaluated on the CPU)", adj.label())));
         }
         // The RAW Develop pipeline has no kernel here (#1755).
         if matches!(adj, Adjustment::RawDevelop { .. }) {
@@ -1256,8 +1256,11 @@ impl<'a> Planner<'a> {
         {
             return Err(Unsupported("Gradient Map in an 8/16-bit Grayscale document (evaluated on the CPU)".into()));
         }
-        if let Adjustment::GradientMap { stops, .. } = adj {
+        if let Adjustment::GradientMap { stops, dither, .. } = adj {
             check_gradient_stops(stops)?;
+            if *dither && self.cx.depth == photocraft_color::SampleType::U8 {
+                check_gradient_map_dither_lut(stops)?;
+            }
         }
         let mut p = Pass::new(Kernel::Adjust, 0);
         p.a = Some(src);
