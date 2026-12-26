@@ -50,6 +50,8 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
 const OTHER_PEN_MODES: [(VectorMode, bool); 2] = [(VectorMode::Path, true), (VectorMode::Shape, true)];
 const SHAPE_TOOL_MODES: [(VectorMode, bool); 2] = [(VectorMode::Shape, true), (VectorMode::Path, true)];
+/// While the Quick Mask or an alpha channel is edited there is no shape layer to draw (#33437).
+const CHANNEL_SHAPE_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, false), (VectorMode::Path, true), (VectorMode::Pixels, true)];
 const SHAPE_ONLY: [(VectorMode, bool); 1] = [(VectorMode::Shape, true)];
 
 /// Options bar for vector tools; false for other tools.
@@ -117,7 +119,17 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     if is_shape_tool(tool) {
         // Shape draws a shape layer, Path adds the outline to the work path (#9453).
-        VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        if photocraft_engine::channel_cmds::edits_channel(&app.session) {
+            let shown = drawing_mode(app);
+            let mut mode = shown;
+            VectorModeSelect::new(Bind::bound(&mut mode), &CHANNEL_SHAPE_MODES).show(ui);
+            // Pixels is what Shape mode means here, so Shape is what is kept: it is back once the layers are edited again.
+            if mode != shown {
+                app.ui.tool_options.shape_mode = if mode == VectorMode::Path { VectorMode::Path } else { VectorMode::Shape };
+            }
+        } else {
+            VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        }
         if draws_path(&app.ui.tool_options) {
             Divider::vertical().show(ui);
             make_buttons(app, ui);
@@ -130,13 +142,14 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
-    // geometry, the Line's arrowheads included, stays.
-    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options));
+    // geometry, the Line's arrowheads included, stays. A mask or channel takes the foreground colour instead.
+    let into_channel = shape_tool_paints_channel(app);
+    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options)) && !into_channel;
     crate::shape_options::options_bar(app, ui, tool, paint);
     if is_shape_tool(tool) {
         // Path operations, alignment and arrangement, in Shape and Path mode.
         Divider::vertical().show(ui);
-        path_operations_menu(app, ui);
+        ui.add_enabled_ui(!into_channel, |ui| path_operations_menu(app, ui));
         path_alignment_menu(app, ui);
         path_arrangement_menu(app, ui);
     }
@@ -375,6 +388,26 @@ fn make_mask(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Whether the Shape tools are in Path mode: a drag adds its outline to the work path.
 pub(crate) fn draws_path(o: &crate::state::ToolOptions) -> bool {
     o.shape_mode == VectorMode::Path
+}
+
+/// The mode a shape tool draws in now: its own, but Pixels instead of Shape while the Quick Mask or an alpha channel is
+/// edited, as the reference application switches it (#33437).
+pub(crate) fn drawing_mode(app: &PhotocraftApp) -> VectorMode {
+    match app.ui.tool_options.shape_mode {
+        VectorMode::Shape if photocraft_engine::channel_cmds::edits_channel(&app.session) => VectorMode::Pixels,
+        mode => mode,
+    }
+}
+
+/// Whether a shape tool's drag paints into the Quick Mask or the targeted alpha channel.
+pub(crate) fn paints_channel(app: &PhotocraftApp) -> bool {
+    !draws_path(&app.ui.tool_options) && photocraft_engine::channel_cmds::edits_channel(&app.session)
+}
+
+/// Whether the selected tool is a shape tool that paints a mask or channel ([`paints_channel`]): the selected shape
+/// layers' handles then neither show nor take the press.
+pub(crate) fn shape_tool_paints_channel(app: &PhotocraftApp) -> bool {
+    is_shape_tool(app.ui.tool) && paints_channel(app)
 }
 
 /// Whether the active layer supplies the selected-shape options.

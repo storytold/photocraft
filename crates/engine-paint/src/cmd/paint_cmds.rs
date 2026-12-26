@@ -265,6 +265,12 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
 /// target, which becomes active, in the same history step.
 fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";
+    if p.get("path").is_some_and(|v| !v.is_null()) {
+        return path_shape_fill(s, p);
+    }
+    if p.get("historyName").is_some_and(|v| !v.is_null()) {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "`historyName` goes only with `path`".into() });
+    }
     let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
     // A malformed entry refuses the outline rather than dropping out of it.
     let pair = |q: &Value| match q.as_array().map(Vec::as_slice) {
@@ -444,6 +450,72 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => json!({ "filled": true, "layer": id.0 }),
         None => json!({ "filled": true }),
     })
+}
+
+/// The History steps a shape tool's drag into a mask or channel takes, one per tool.
+const SHAPE_TOOL_STEPS: [&str; 7] = ["Rectangle Tool", "Ellipse Tool", "Triangle Tool", "Polygon Tool", "Star Tool", "Line Tool", "Custom Shape Tool"];
+
+/// The `path` form of `paint.outlineFill`, what a shape tool draws with while the Quick Mask or an alpha channel is
+/// edited (#33437): fills the area of a vector path, its holes left out, on the target as one History step named
+/// `historyName`. The selection clips the fill. On a mask or channel the colour paints as the grey the Pencil gives it.
+fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "paint.outlineFill";
+    // `coalesce` is every command's: the dispatcher reads it.
+    const TAKES: [&str; 7] = ["path", "antiAlias", "color", "historyName", "layer", "target", "coalesce"];
+    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+    let set = |(k, v): (&String, &Value)| (!v.is_null() && !k.starts_with("__") && !TAKES.contains(&k.as_str())).then(|| k.clone());
+    if let Some(key) = p.as_object().and_then(|o| o.iter().find_map(set)) {
+        return Err(bad(format!("`{key}` does not go with `path`")));
+    }
+    let step = match p.get("historyName") {
+        None | Some(Value::Null) => "Outline Fill",
+        Some(v) => SHAPE_TOOL_STEPS
+            .into_iter()
+            .find(|name| v.as_str() == Some(name))
+            .ok_or_else(|| bad(format!("`historyName` must be one of \"{}\"", SHAPE_TOOL_STEPS.join("\", \""))))?,
+    };
+    let path = crate::vector_cmds::parse_path(p.get("path").unwrap_or(&Value::Null)).map_err(&bad)?;
+    photocraft_vector::flatten::validate_shape(&path, None).map_err(|e| bad(e.into()))?;
+    outline_fill_mode_refusal(s, p)?;
+    let c = color(p.get("color"), s.tools.foreground);
+    if c.iter().any(|v| !v.is_finite()) {
+        return Err(bad("`color` must be finite".into()));
+    }
+    // A mask or channel holds the colour's grey, so inks matter on a layer's pixels only.
+    let on_pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) };
+    let inks = inks.filter(|_| on_pixels && c[3] >= 1.0);
+    let c = crate::brush_cmds::pencil_gray_on_target(s, p).map_or(c, |gray| gray.apply(c));
+    let layer =
+        if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
+    // An inverted path has no bounds of its own: it covers the canvas around its outline.
+    let canvas = doc.bounds();
+    let window = if shape.is_inverted() { canvas } else { shape.pixel_bounds().unwrap_or(Rect::EMPTY).intersect(&canvas) };
+    // The float coverage and the mask made of it.
+    crate::allocation::check_dense(window, 5, step)?;
+    let hard = !b(p, "antiAlias", true);
+    let level = |v: f32| if hard { if v >= 0.5 { 255 } else { 0 } } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let mask: Vec<u8> = if window.is_empty() { Vec::new() } else { shape.render(window).into_iter().map(level).collect() };
+    let region = Region { bbox: window, mask };
+    let selection = doc.selection.clone();
+    // As for a drawn outline: covering no canvas pixel, or none the selection takes in, adds no History step.
+    if c[3] <= 0.0 || region.mask.iter().all(|&v| v == 0) || selection.as_ref().is_some_and(|m| !overlaps(&region, m)) {
+        crate::channel_cmds::target_surface(&mut (**doc).clone(), layer, p)?;
+        return Ok(json!({ "filled": false }));
+    }
+    let doc_mode = Some(doc.mode);
+    photocraft_algo::paint::in_document_mode(doc_mode, || {
+        s.edit(step, |doc, _| {
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let mode = FillMode::Blend(photocraft_color::BlendMode::Normal);
+            bucket_fill_region_inks(surf, &region, 1.0, selection.as_ref(), lock, |_, _| c, inks, mode);
+            surf.prune();
+            Ok(())
+        })
+    })?;
+    Ok(json!({ "filled": true }))
 }
 
 /// Where the outline's stroke lies, as Edit › Stroke's Location.
@@ -1505,7 +1577,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Outline Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y],…] (document px, at least 3; the outline closes back to the first),"erase":bool=false (clears the enclosed area),"antiAlias":bool=true,"color":"#rrggbb"=foreground,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the enclosed area)"="normal","source":"foreground"|"average" (the mean colour inside the outline)="foreground","sampleLayer":"current"|"all"|…="current" (what Average reads),"style":"fill"|"stroke"|"fillStroke"="fill","strokeWidth":1..250=3,"strokeLocation":"inside"|"center"|"outside"="center","strokeColor":"#rrggbb"=the fill colour (Stroke) or background (Fill & Stroke),"feather":0..250 px=0,"newLayer":bool=false (paints a new layer above, made active; not with clear),"layer":id?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"points":[[x,y],…] (document px, at least 3; the outline closes back to the first),"path":{…}? (instead of points: fills a vector path as shape.create takes it, its holes left out; goes only with antiAlias, color, layer, target and historyName),"historyName":"Rectangle Tool|Ellipse Tool|Triangle Tool|Polygon Tool|Star Tool|Line Tool|Custom Shape Tool"? (with path),"erase":bool=false (clears the enclosed area),"antiAlias":bool=true,"color":"#rrggbb"=foreground,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the enclosed area)"="normal","source":"foreground"|"average" (the mean colour inside the outline)="foreground","sampleLayer":"current"|"all"|…="current" (what Average reads),"style":"fill"|"stroke"|"fillStroke"="fill","strokeWidth":1..250=3,"strokeLocation":"inside"|"center"|"outside"="center","strokeColor":"#rrggbb"=the fill colour (Stroke) or background (Fill & Stroke),"feather":0..250 px=0,"newLayer":bool=false (paints a new layer above, made active; not with clear),"layer":id?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             enabled: crate::cmd::has_paintable,
             run: outline_fill,
             journal: true,

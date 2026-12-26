@@ -318,7 +318,7 @@ fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
 /// RGB formula in an RGB document ([`mask_rgb_gray`] in 8 bit, else [`mask_rgb_gray_deep`]) and by colour
 /// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `None`, the colour stays, on other
 /// targets, in other modes, in 32-bit CMYK and Lab, which were not measured, and when the transform can't be built.
-fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
+pub(crate) fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
     use photocraft_color::{ColorMode, SampleType};
     let st = s.active().filter(|_| is_measured_mask_target(s, p))?;
     match st.doc.mode {
