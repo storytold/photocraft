@@ -733,6 +733,10 @@ pub struct BrushSettings {
     /// target (#28550). Set for the Pencil; the other tools were not measured.
     #[serde(skip)]
     pub lab8_levels: bool,
+    /// Multiply blends the stored values of a CMYK or Lab target instead of going through RGB (#28564). Set for the
+    /// Pencil on two or more targeted colour channels; the other cases were not measured.
+    #[serde(skip)]
+    pub native_multiply: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -795,6 +799,7 @@ impl Default for BrushSettings {
             threshold_opacity: false,
             threshold_selection: None,
             lab8_levels: false,
+            native_multiply: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
