@@ -6,6 +6,7 @@ use super::{
 };
 use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
+use crate::transform_cmds::TRANSFORM_PATH;
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -440,14 +441,15 @@ fn end_lost_symmetry(named: &mut NamedPath) {
 }
 
 /// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
-/// named Rotate (#29734).
+/// named Rotate (#29734), and the shape tools' box round one component, named by its anchors, Transform Path (#34018).
 fn transform_step_name(p: &Value) -> Result<&'static str> {
     let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
     match p.get("stepName") {
         None | Some(Value::Null) if anchors => Ok("Transform Points"),
-        None | Some(Value::Null) => Ok("Transform Path"),
+        None | Some(Value::Null) => Ok(TRANSFORM_PATH),
+        Some(name) if name.as_str() == Some(TRANSFORM_PATH) => Ok(TRANSFORM_PATH),
         Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
-        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
     }
 }
 
