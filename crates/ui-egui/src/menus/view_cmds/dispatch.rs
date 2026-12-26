@@ -516,11 +516,19 @@ fn name_new_type_face(fonts: &mut photocraft_text::FontDb, style: &mut photocraf
     }
     let name = style.font_style.to_lowercase();
     let italic = name.contains("italic") || name.contains("oblique");
-    let (weight, italic) = match fonts.named_style_instance(&style.font_family, &style.font_style, italic) {
-        Some(instance) => (instance.weight, instance.italic),
-        None => (photocraft_text::fonts::guess_from_postscript(&format!("X-{}", style.font_style.replace(' ', ""))).weight, italic),
-    };
-    (style.weight, style.italic, style.postscript_name) = (weight, italic, None);
+    style.postscript_name = None;
+    if let Some(instance) = fonts.named_style_instance(&style.font_family, &style.font_style, italic) {
+        (style.weight, style.italic) = (instance.weight, instance.italic);
+        // Its width and slant can select another face than the weight alone; the Type tool's own values win.
+        for (axis, value) in [("wdth", instance.width), ("slnt", instance.slant)] {
+            if let Some(value) = value.filter(|_| !style.variations.iter().any(|v| v.axis == axis)) {
+                style.variations.push(photocraft_doc::text::FontVariation { axis: axis.into(), value });
+            }
+        }
+    } else {
+        let guess = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", style.font_style.replace(' ', "")));
+        (style.weight, style.italic) = (guess.weight, italic);
+    }
 }
 
 /// What choosing the Type › OpenType row `id` gives with no document open, as the engine's reply on a type layer reads:

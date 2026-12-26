@@ -1927,6 +1927,11 @@ fn opentype_rows_without_a_document_set_new_type() {
     }
     assert!(menu(&mut app, &ctx, fractions, json!({"on": "false"})).is_err());
 
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": JAPANESE}));
+    assert!(enabled(&app, discretionary), "the other font has them");
+    assert!(held_menu_is_current(&mut app), "and for the new font");
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY}));
+    assert!(held_menu_is_current(&mut app), "and for the first font again");
     crate::type_tool::apply_defaults(&mut app, &json!({"fontStyle": "SemiBold"}));
     assert!(enabled(&app, discretionary), "the SemiBold face has them");
     assert!(held_menu_is_current(&mut app), "and for the new style");
@@ -1934,7 +1939,6 @@ fn opentype_rows_without_a_document_set_new_type() {
     // The Japanese rows also need the language, and the Character panel's buttons for them work like the rows.
     crate::type_tool::apply_defaults(&mut app, &json!({"font": JAPANESE, "fontStyle": "Regular"}));
     assert!(!enabled(&app, kana));
-    assert!(held_menu_is_current(&mut app), "and for the new font");
     crate::type_tool::apply_defaults(&mut app, &json!({"language": "ja"}));
     assert!(enabled(&app, kana));
     assert!(held_menu_is_current(&mut app), "and for the new language");
@@ -1943,8 +1947,10 @@ fn opentype_rows_without_a_document_set_new_type() {
         menu(&mut app, &ctx, id, json!({})).unwrap();
         assert_eq!((checked(&app, jp78), checked(&app, expert)), (Some(marks.0), Some(marks.1)), "one form at a time");
     }
+    (app.ui.status, app.ui.status_error) = ("refused".into(), true);
     crate::type_tool::toggle_opentype(&mut app, kana, false);
     assert_eq!(checked(&app, kana), Some(true));
+    assert!(!app.ui.status_error, "the choice clears an earlier failure");
 
     app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
     app.sync_views();
