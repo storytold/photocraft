@@ -176,7 +176,8 @@ fn attach_decode(raw: &mut RawOpen) {
     let file = match (&raw.bytes, &raw.path) {
         (Some(b), _) => Some(std::borrow::Cow::Borrowed(b.as_slice())),
         #[cfg(not(target_arch = "wasm32"))]
-        (None, Some(p)) => std::fs::read(p).ok().map(std::borrow::Cow::Owned),
+        // A regular file only, opened without blocking: the path may have become a pipe since the open.
+        (None, Some(p)) => photocraft_format::read_file(std::path::Path::new(p)).ok().map(std::borrow::Cow::Owned),
         _ => None,
     };
     if let Some(b) = file
