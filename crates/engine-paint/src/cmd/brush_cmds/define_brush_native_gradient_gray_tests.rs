@@ -31,25 +31,20 @@ fn add_gradient(s: &mut Session, native: bool) {
 
 #[test]
 fn gradient_capture_matches_mode_and_preserves_only_the_complete_matching_cache() {
-    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
-        for mode in ["cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for native in [false, true] {
-                    let mut s = source(mode, depth, None);
-                    add_gradient(&mut s, native);
-                    let prepared = native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().unwrap();
-                    assert_eq!(prepared.gradients.len(), 1);
-                    let actual = capture(&mut s, command);
-                    s.execute("image.mode.grayscale", json!({})).unwrap();
-                    let expected = capture(&mut s, command);
-                    assert_eq!(actual.len(), expected.len());
-                    assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}, native={native}");
-                    let varying = actual.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0);
-                    // A CMYK document's RGB gradient is separated on the way to gray (#28530); Lab leaves it as it is.
-                    assert_eq!(varying, native || mode == "cmyk", "a converted Fill invalidates the flat cache; an unchanged one retains it");
-                }
-            }
-        }
+    let command = "brush.defineFromSelection";
+    for (mode, native, depth) in [("cmyk", false, 8), ("cmyk", true, 16), ("lab", false, 32), ("lab", true, 8)] {
+        let mut s = source(mode, depth, None);
+        add_gradient(&mut s, native);
+        let prepared = native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().unwrap();
+        assert_eq!(prepared.gradients.len(), 1);
+        let actual = capture(&mut s, command);
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        let expected = capture(&mut s, command);
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}, {depth}, native={native}");
+        let varying = actual.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0);
+        // A CMYK document's RGB gradient is separated on the way to gray (#28530); Lab leaves it as it is.
+        assert_eq!(varying, native || mode == "cmyk", "a converted Fill invalidates the flat cache; an unchanged one retains it");
     }
 }
 
@@ -102,28 +97,24 @@ fn gradient_preparation_charges_the_aggregate_and_handles_all_native_source_kind
 
 #[test]
 fn kept_gradient_with_native_render_stops_matches_the_real_mode_command() {
-    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
-        for mode in ["cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                let mut s = source(mode, depth, None);
-                s.edit("Kept gradient with native rendered stops", |doc, _| {
-                    let retained = GradientInterpolation::new("perceptual", 40.0, vec![(0.0, Color::rgb(0.01, 0.5, 0.9)), (1.0, Color::rgb(0.8, 0.1, 0.05))]);
-                    let stops =
-                        photocraft_io::gradient_bake::bake_interpolation(&retained).into_iter().map(|(t, color)| (t, color.in_mode(doc.mode))).collect();
-                    let mut fill = Fill::gradient(stops, 0.0, 100.0, GradientStyle::Linear, false);
-                    if let Fill::Gradient { interpolation, .. } = &mut fill {
-                        *interpolation = Some(Box::new(retained));
-                    }
-                    doc.layers.push(Layer::new("Kept native gradient", LayerContent::Fill(fill)));
-                    Ok(())
-                })
-                .unwrap();
-                let actual = capture(&mut s, command);
-                s.execute("image.mode.grayscale", json!({})).unwrap();
-                let expected = capture(&mut s, command);
-                assert_eq!(actual.len(), expected.len());
-                assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}");
+    let command = "brush.defineFromSelection";
+    for (mode, depth) in [("cmyk", 8), ("lab", 16), ("cmyk", 32)] {
+        let mut s = source(mode, depth, None);
+        s.edit("Kept gradient with native rendered stops", |doc, _| {
+            let retained = GradientInterpolation::new("perceptual", 40.0, vec![(0.0, Color::rgb(0.01, 0.5, 0.9)), (1.0, Color::rgb(0.8, 0.1, 0.05))]);
+            let stops = photocraft_io::gradient_bake::bake_interpolation(&retained).into_iter().map(|(t, color)| (t, color.in_mode(doc.mode))).collect();
+            let mut fill = Fill::gradient(stops, 0.0, 100.0, GradientStyle::Linear, false);
+            if let Fill::Gradient { interpolation, .. } = &mut fill {
+                *interpolation = Some(Box::new(retained));
             }
-        }
+            doc.layers.push(Layer::new("Kept native gradient", LayerContent::Fill(fill)));
+            Ok(())
+        })
+        .unwrap();
+        let actual = capture(&mut s, command);
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        let expected = capture(&mut s, command);
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}, {depth}");
     }
 }

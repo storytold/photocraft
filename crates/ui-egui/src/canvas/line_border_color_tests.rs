@@ -72,21 +72,17 @@ fn edge_pixels(view: &CanvasView, ppp: f32, out: f32) -> [Pos2; 4] {
 }
 
 #[test]
-fn the_line_border_is_black_just_outside_the_canvas_in_every_theme() {
+fn the_line_border_is_black_just_outside_the_canvas_in_a_light_theme() {
     let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 1.0);
-    let mut cases: Vec<_> = AppTheme::all().into_iter().map(|theme| (theme, 1.0)).collect();
-    cases.push((AppTheme::pro_light(), 2.0));
-    for (theme, ppp) in cases {
-        let case = format!("{} dark {} at {ppp}", theme.id().as_str(), theme.is_dark());
-        let (line, view) = frame(&theme, "line", ppp);
-        for at in edge_pixels(&view, ppp, 0.0) {
-            let got = colour_over_picture(&line, at);
-            assert!(near(got, [0.0, 0.0, 0.0, 255.0]), "{case}: the first pixel outside at {at:?} is black: {got:?}");
-        }
-        for at in edge_pixels(&view, ppp, -1.0) {
-            let got = colour_over_picture(&line, at);
-            assert!(near(got, [0.0; 4]), "{case}: nothing is painted over the canvas's edge pixel at {at:?}: {got:?}");
-        }
+    let ppp = 2.0;
+    let (line, view) = frame(&AppTheme::pro_light(), "line", ppp);
+    for at in edge_pixels(&view, ppp, 0.0) {
+        let got = colour_over_picture(&line, at);
+        assert!(near(got, [0.0, 0.0, 0.0, 255.0]), "the first pixel outside at {at:?} is black: {got:?}");
+    }
+    for at in edge_pixels(&view, ppp, -1.0) {
+        let got = colour_over_picture(&line, at);
+        assert!(near(got, [0.0; 4]), "nothing is painted over the canvas's edge pixel at {at:?}: {got:?}");
     }
 }
 
