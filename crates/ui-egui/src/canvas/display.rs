@@ -362,7 +362,8 @@ const DISPLAY_LUT: usize = 33;
 /// Keep the GPU display LUT under `key` (the document's texture or a preview of it) in step with
 /// `doc`'s colour management: document → monitor profile and View › Proof Colors / Gamut
 /// Warning (the 32-bit preview is applied by the canvas shader, see [`hdr_preview`]). Returns the canvas `display` mode (0 none — the identity, e.g. sRGB on
-/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper).
+/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper, 4 as 2 mixed in linear light,
+/// see [`gamut_mode`]).
 pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, key: u64, display: Option<u32>) -> u8 {
     let Some(gpu) = app.gpu.clone() else { return 0 };
     let output = display.unwrap_or(0);
@@ -371,7 +372,7 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
     if let Some((s, mode)) = gpu.display_lut_signature(key, output)
         && s == sig
     {
-        return mode;
+        return gamut_mode(app, doc, display, mode);
     }
     // Keep the curve/matrix/curve stages separate: interpolating a finished display
     // transform on a 33³ lattice crushes shadows when the monitor curve is steep near zero.
@@ -398,7 +399,18 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
         }
     };
     gpu.cache_display_lut_signature(key, output, sig, mode);
-    mode
+    gamut_mode(app, doc, display, mode)
+}
+
+/// The gamut warning below 100 % opacity mixes with the picture in linear light (`display` mode 4) in an 8-bit RGB
+/// document on an sRGB monitor, the case measured in the reference application (#26000); other documents and monitors
+/// keep the mix of the encoded values (mode 2). Asked on every call: the LUT's signature leaves out the bit depth.
+fn gamut_mode(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>, mode: u8) -> u8 {
+    let measured = mode == 2
+        && doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.depth == photocraft_doc::SampleType::U8
+        && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb);
+    if measured { 4 } else { mode }
 }
 
 /// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active.
