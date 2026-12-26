@@ -318,7 +318,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 }
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
-/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
 /// they scale, instead of falling back to the full-size copy (#27718).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
@@ -358,14 +358,13 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
     }
     // A new Color Halftone call rounds its radius to a whole number (a fraction of exactly one half is left as given), so
     // 13 px at k = 3 (4.333) would run as 4 proxy px = 12 px. Take the largest factor that divides the rounded radius into
-    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size.
+    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size. Where full size is too
+    // slow (`exact_cells` false), a half or a radius with no such factor keeps an approximate reduced preview.
     if command == "filter.pixelate.colorHalftone" {
         let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
-        if r.fract().abs() == 0.5 {
-            return 1;
-        }
         let radius = r.round().clamp(4.0, 127.0) as u32;
-        return (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1);
+        let exact = if r.fract().abs() == 0.5 { 1 } else { (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1) };
+        return if exact > 1 || exact_cells { exact } else { k };
     }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
