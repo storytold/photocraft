@@ -258,6 +258,19 @@ mod panel_defaults {
         let mut h = panel_harness(new_app());
         let revision = h.state().session.active().unwrap().revision;
         let layers = h.state().session.active().unwrap().doc.walk().len();
+        // Without a type layer a preset pick sets the next layer's defaults, Auto leading included.
+        open_presets(&h, "Font size presets");
+        h.run();
+        reveal(&mut h, "72 pt");
+        h.run();
+        h.get_by_label("72 pt").click();
+        h.run();
+        assert_eq!(h.state().ui.tool_options.type_size, 72.0);
+        open_presets(&h, "Leading presets");
+        h.run();
+        h.get_by_label("Auto").click();
+        h.run();
+        assert_eq!(h.state().ui.tool_options.type_style_defaults.get("leading"), Some(&json!("auto")));
         number(&mut h, "Font size", "36");
         number(&mut h, "Tracking", "80");
         number(&mut h, "Leading", "44");
@@ -405,6 +418,10 @@ mod panel_defaults {
 
         let next = next_style(&app);
         assert!(feature_on(&next, "frac") && feature_on(&next, "ordn"), "both menu changes reach new type");
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let made = created(&app).char_runs()[0].style.clone();
+        assert!(feature_on(&made, "frac") && feature_on(&made, "ordn"), "and the layer made from them");
+        cancel_edit(&mut app);
 
         crate::menus::invoke(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
         let next = next_style(&app);
@@ -420,6 +437,9 @@ mod panel_defaults {
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.tabularLining", json!({})).unwrap();
         assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::TabularLining));
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        assert_eq!(numerals_style_of(&created(&app).char_runs()[0].style), Some(NumeralsStyle::TabularLining), "the layer made from it");
+        cancel_edit(&mut app);
         crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
         assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::Default));
     }
@@ -673,8 +693,11 @@ fn a_drag_on_type_not_being_edited_selects_in_one_gesture() {
     let slip = vec2(1.0, 0.0);
     for (from, to, moves, want) in [(left, right, 6, (1, 9)), (right, left, 6, (9, 1)), (middle - slip, middle + slip, 1, (2, 2))] {
         assert!(h.state().ui.text_edit.is_none(), "the type is not being edited");
+        let steps = history_len(&h);
         drag_in(&mut h, from, to, moves);
         assert_eq!(selection(&h), want, "a drag from {from:?} to {to:?}");
+        // A native layer shows our layout already: starting the edit records nothing.
+        assert_eq!(history_len(&h), steps, "starting the edit on native type is no history step");
         commit_edit(h.state_mut());
         h.run_steps(2);
     }
@@ -1954,8 +1977,8 @@ mod multi_layer_formatting {
         for properties in [true, false] {
             selected(&mut app, &ids[..1]);
             let before = ids.map(|id| text(&app, id).char_runs());
+            let steps = app.session.active().unwrap().history.entries().len();
             let mut h = controls(app, properties);
-            let steps = history_len(&h);
             for id in &ids[..2] {
                 selected(h.state_mut(), &[*id]);
                 h.run_steps(4);
@@ -2474,6 +2497,14 @@ fn the_overflow_handle_flags_a_box_that_cannot_hold_its_text() {
         assert!(h.state().ui.text_edit.is_some(), "{what}: still editing");
         assert_eq!(h.state().ui.type_box_overflow, overflows, "{what}");
     }
+    // `ui.inspect` reports the per-frame flag only while a session is open: a commit or cancel between frames leaves a
+    // stale `true` beside a null `textEdit`.
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.ui.type_box_overflow = true;
+    assert_eq!(crate::control::inspect(app, &ctx)["typeBoxOverflow"], json!(true), "an open session reports the flag");
+    app.ui.text_edit = None;
+    assert_eq!(crate::control::inspect(app, &ctx)["typeBoxOverflow"], json!(false), "no session, no overflow");
 }
 
 fn ellipse_layer(app: &mut PhotocraftApp) -> u64 {
@@ -2498,6 +2529,10 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
 
     app.ui.tool = crate::state::Tool::Type;
     assert!(path_target(&app, 1200.0, 700.0).is_none(), "outside the shape a click makes point text");
+    click_at(&mut app, 1200.0, 700.0);
+    let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
+    assert_eq!(text(&app, id).shape, TextShape::Point, "a click outside the shape makes point text");
+    cancel_edit(&mut app);
     assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
@@ -2556,6 +2591,7 @@ fn the_path_pointer_is_off_while_dragging_a_text_box_or_editing() {
         "the release made area type"
     );
     cancel_edit(&mut app);
+    assert!(matches!(path_target(&app, 300.0, 300.0), Some(PathClick::Area { .. })), "the shape is still the target the box drag starts in");
     tool_event(&mut app, ToolEvent::Down { x: 300.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
     let dragged = tool_event_response(&mut app, ToolEvent::Move { x: 400.0, y: 350.0, pressure: 1.0 }, Modifiers::NONE);
     assert!(crate::canvas::testing::in_gesture(&app), "dragging out a box from inside the shape");
