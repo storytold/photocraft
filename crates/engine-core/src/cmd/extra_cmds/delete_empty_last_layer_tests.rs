@@ -94,6 +94,22 @@ fn a_single_empty_layer_changes_nothing_and_adds_no_history_state() {
 }
 
 #[test]
+fn a_single_empty_layer_with_lock_all_changes_nothing_and_adds_no_history_state() {
+    let (mut s, ids) = transparent(&["only"]);
+    only(&mut s, ids[0]);
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(ids[0]).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    let before = past(&s);
+    let r = s.execute(DELETE_EMPTY, json!({})).unwrap();
+    assert_eq!(r["deleted"], 0);
+    assert!(has(&s, ids[0]));
+    assert_eq!(past(&s), before);
+}
+
+#[test]
 fn a_lone_background_changes_nothing_and_adds_no_history_state() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();

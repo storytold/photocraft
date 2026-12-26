@@ -960,7 +960,9 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
         let everything = !doc.layers.is_empty() && doc.layers.iter().all(|l| doomed.contains(&l.id));
         spare_last(doc, &mut doomed);
         let lone_background = matches!(doc.layers.as_slice(), [l] if doc.is_background(l.id));
-        if doomed.is_empty() && (everything || lone_background) {
+        // A lone layer or group with nothing in it that Lock All keeps: nothing goes either.
+        let lone_blank = matches!(doc.layers.as_slice(), [l] if has_nothing(l));
+        if doomed.is_empty() && (everything || lone_background || lone_blank) {
             return Ok(json!({"deleted": 0}));
         }
     }
@@ -1021,6 +1023,15 @@ fn empty_layers(doc: &Document) -> Vec<LayerId> {
     let mut out = Vec::new();
     rec(&doc.layers, &mut out);
     out
+}
+
+/// Nothing in the layer (or, for a group, in any layer inside it), whatever Lock All says.
+fn has_nothing(l: &Layer) -> bool {
+    match &l.content {
+        LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Group(g) => g.children.iter().all(has_nothing),
+        _ => false,
+    }
 }
 
 /// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
