@@ -154,10 +154,10 @@ fn reduce_glare(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A pixel layer or smart object in an RGB or Grayscale document.
 fn enabled(s: &Session) -> std::result::Result<(), String> {
-    crate::filters::has_filterable_layer(s)?;
     let d = s.active().ok_or("no document open")?;
+    // The mode first: rasterizing a type layer would not help in a document the filter can't edit.
     match d.doc.mode {
-        ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
+        ColorMode::Rgb | ColorMode::Grayscale => crate::filters::has_filterable_layer(s),
         m => Err(format!("Reduce Glare needs an RGB or Grayscale document (this one is {m:?})")),
     }
 }
