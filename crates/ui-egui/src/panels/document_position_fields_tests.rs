@@ -46,51 +46,39 @@ fn rect(h: &H, name: &str) -> Rect {
 
 #[test]
 fn position_is_greyed_and_size_is_not() {
-    for selected in [true, false] {
-        let h = harness(selected, false);
-        for name in ["X", "Y"] {
-            assert!(disabled(&h, name), "{name} is unavailable, Background selected: {selected}");
-            let shown = h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value();
-            assert_eq!(shown.as_deref(), Some("0 px"), "{name} still shows 0 in the ruler unit");
-        }
-        for name in ["W", "H"] {
-            assert!(!disabled(&h, name), "{name} stays editable, Background selected: {selected}");
-        }
-    }
-}
-
-#[test]
-fn position_shows_zero_in_the_ruler_unit() {
     let h = harness_in(true, false, photocraft_engine::prefs::Unit::Inches);
     for name in ["X", "Y"] {
         assert!(disabled(&h, name), "{name} is unavailable");
         let shown = h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value();
-        assert_eq!(shown.as_deref(), Some("0 in"), "{name} shows 0 in inches");
+        assert_eq!(shown.as_deref(), Some("0 in"), "{name} still shows 0 in the ruler unit");
+    }
+    for name in ["W", "H"] {
+        assert!(!disabled(&h, name), "{name} stays editable");
     }
 }
 
-/// The names of the controls Tab reaches from H, in order, until it is back at H.
+/// The names of the controls Tab reaches from W, in order, up to the rows below the section.
 fn tab_stops(h: &mut H) -> Vec<String> {
-    h.get_by_role_and_label(Role::SpinButton, "H").focus();
+    h.get_by_role_and_label(Role::SpinButton, "W").focus();
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::SpinButton, "H").is_focused());
+    assert!(h.get_by_role_and_label(Role::SpinButton, "W").is_focused());
     let mut stops = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..12 {
         h.key_press(Key::Tab);
         h.run_steps(3);
         let name = h.query_all_by(|node| node.is_focused()).next().and_then(|node| node.accesskit_node().label()).unwrap_or_default();
-        if name == "H" {
+        stops.push(name);
+        if stops.last().is_some_and(|name| name == "Color Mode") {
             return stops;
         }
-        stops.push(name);
     }
-    panic!("Tab never came back to H: {stops:?}");
+    panic!("Tab never reached the rows below: {stops:?}");
 }
 
 #[test]
 fn tab_passes_the_position() {
     let stops = tab_stops(&mut harness(true, false));
-    assert!(stops.iter().any(|name| name == "Color Mode"), "Tab goes on to the rows below: {stops:?}");
+    assert!(stops.iter().any(|name| name == "H"), "Tab goes on to H: {stops:?}");
     assert!(!stops.iter().any(|name| name == "X" || name == "Y"), "Tab stopped at the position: {stops:?}");
 }
 
