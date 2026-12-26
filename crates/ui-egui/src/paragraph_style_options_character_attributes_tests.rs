@@ -119,7 +119,7 @@ fn boxes_switched_back_store_nothing_and_kerning_is_stored_with_its_number() {
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0, "kerning": "Optical", "kern": 0.0}));
 
-    // A number over another number, and a list a command set, which an edit of another field leaves alone.
+    // A number over another number, and a list a command set, which edits of another field and box leave alone.
     let base = json!({"id": 0, "attrs": {"kerning": 50}});
     h.state_mut().run("type.paragraphStyle.set", base).unwrap();
     h.state_mut().run("type.paragraphStyle.set", json!({"id": style, "clear": ["kerning", "kern"]})).unwrap();
@@ -128,6 +128,10 @@ fn boxes_switched_back_store_nothing_and_kerning_is_stored_with_its_number() {
     let set = json!({"size_pt": 20.0, "features": [{"tag": "salt", "value": 2}, {"tag": "calt", "value": 1}]});
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "attrs", set.clone()).unwrap();
     h.run_steps(4);
+    page(&mut h, PAGES[2]);
+    click(&mut h, Role::CheckBox, "Fractions");
+    click(&mut h, Role::CheckBox, "Fractions");
+    page(&mut h, PAGES[0]);
     enter(&mut h, "Kerning", "60");
     click(&mut h, Role::Button, "OK");
     let stored = stored(&h);
