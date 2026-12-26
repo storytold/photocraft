@@ -3071,6 +3071,28 @@ fn preferences_replies_with_the_id_it_is_listed_under() {
     assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], true);
 }
 
+/// #29115: invoking the menu item without parameters must respect the same mode check as the command.
+#[test]
+fn color_range_menu_checks_the_document_mode_before_opening() {
+    for (mode, depth) in [("bitmap", 1), ("rgb", 8), ("grayscale", 8)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        if mode == "bitmap" {
+            let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.colorRange"}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|why| why.contains("Bitmap mode")), "{reply}");
+            assert!(dialogs(&mut app, &ctx).is_empty());
+        } else {
+            let id = invoked_dialog(&mut app, &ctx, "select.colorRange");
+            let dialog = top_dialog(&mut app, &ctx);
+            assert_eq!(dialog["key"], "select.colorRange", "{mode}");
+            assert_eq!(dialog["id"], id, "{mode}");
+        }
+    }
+}
+
 /// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.
 #[test]
 fn color_range_replies_with_the_bare_dialog_id() {
