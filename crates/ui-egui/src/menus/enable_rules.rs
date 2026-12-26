@@ -124,7 +124,8 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
     }
 }
 
-/// Commands Photoshop greys while the Background layer is the active layer.
+/// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
+/// exception for two of the Vector Mask entries.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
@@ -153,6 +154,18 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
             | "edit.puppetWarp"
             | "edit.perspectiveWarp"
     )
+}
+
+/// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in Bitmap
+/// and Indexed Color, which hold only a Background, with Lock All (the command refuses), or in Multichannel and Quick
+/// Mask (not measured).
+fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bool {
+    matches!(id, "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll")
+        && doc.is_background(layer.id)
+        && layer.vector_mask.is_none()
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        && !doc.effective_locks(layer.id).all
+        && doc.quick_mask.is_none()
 }
 
 /// Commands that only apply to some layer kinds.
@@ -240,6 +253,9 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     }
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
+    }
+    if active.is_some_and(|l| adds_vector_mask_to_background(doc, l, id)) {
+        return false;
     }
     if quick_mask_blocks(doc, id) {
         return true;
@@ -675,6 +691,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
+    // The Vector Mask entries that convert the Background work on it alone; several selected layers were not measured.
+    if st.selected_layers().len() > 1 && active.is_some_and(|l| adds_vector_mask_to_background(&st.doc, l, id)) {
+        return true;
+    }
     // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
     // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
     // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
@@ -1070,6 +1090,10 @@ mod transform_hidden_layer_enabled_tests;
 #[cfg(test)]
 #[path = "transform_locked_smart_object_enabled_tests.rs"]
 mod transform_locked_smart_object_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_background_tests.rs"]
+mod vector_mask_background_tests;
 
 #[cfg(test)]
 #[path = "transform_again_background_tests.rs"]
