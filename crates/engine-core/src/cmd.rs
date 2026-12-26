@@ -144,6 +144,8 @@ pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
+#[cfg(test)]
+mod new_document_unsaved_tests;
 mod ops;
 mod params;
 pub mod pattern_cmds;
@@ -222,6 +224,8 @@ mod type_match_font_dialog_tests;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
