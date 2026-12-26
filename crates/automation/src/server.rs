@@ -459,7 +459,7 @@ pub struct UiSetParams {
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
     /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
     /// ("grid" or "list", the Home screen's recent files), pathSelectLayers ("active" or "all", the Path
-    /// Selection tool's Select: choice) and toolPresetPicker (true opens the tool preset picker under
+    /// Selection and Direct Selection tools' Select: choice) and toolPresetPicker (true opens the tool preset picker under
     /// the options bar's tool icon, false closes it; `ui.inspect` reports it). true is refused while
     /// the options bar is off, the Home screen is up, a drawn or changed crop is pending, text is being
     /// typed or a transform box is open: commit or cancel that edit first. The edit is checked as it

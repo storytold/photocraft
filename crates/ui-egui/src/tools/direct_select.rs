@@ -228,10 +228,12 @@ impl Owner {
 
 /// Is `ds` still about the document, revision and target it was made on? Convert Point works on
 /// the handles selected with Direct Selection, so an idle selection crosses those two tools; a
-/// gesture keeps its own tool.
+/// gesture keeps its own tool. Anchors on a path the Select: choice leaves out do not hold (#33164).
 pub(crate) fn still_valid(app: &PhotocraftApp, ds: &DirectSelection) -> bool {
-    ds.owner.as_ref().is_some_and(|owner| owner.valid(app) || (ds.editing.is_none() && owns(owner.tool) && owns(app.ui.tool) && owner.valid_path(app)))
-        || component_selection_matches(app, ds)
+    let offered = ds.target.is_none_or(|target| select_mode_edits(app, &target));
+    offered
+        && (ds.owner.as_ref().is_some_and(|owner| owner.valid(app) || (ds.editing.is_none() && owns(owner.tool) && owns(app.ui.tool) && owner.valid_path(app)))
+            || component_selection_matches(app, ds))
 }
 
 /// The live path `target` addresses on the active document, if it still exists. Existing paths
@@ -479,7 +481,7 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         BezierTool::Direct if app.ui.tool != Tool::DirectSelection && drafted(app).is_some() => {
             candidates(app).into_iter().filter(|(r, _)| *r == PathRef::Pen).collect()
         }
-        BezierTool::Direct => candidates(app),
+        BezierTool::Direct => candidates(app).into_iter().filter(|(r, _)| select_mode_edits(app, r)).collect(),
         BezierTool::Convert => {
             // The tool's targets, and the Work Path behind them.
             let mut paths = targeted(app);
@@ -599,8 +601,8 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     out
 }
 
-/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, every
-/// visible shape layer, then the work path.
+/// The paths Direct Selection can edit, front first: the Pen path being drawn, the active paths, every
+/// visible shape layer, then the work path. [`edit_paths`] applies the Select: choice to them.
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
@@ -620,6 +622,16 @@ pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
         }
     }
     out
+}
+
+/// Whether the Select: choice lets Direct Selection edit `target`: with Active Layers a layer's path only while that
+/// layer is selected (#33164); every other path in both modes. The choice belongs to the Direct Selection and Path
+/// Selection bars, so the Direct Selection the pens lend under ⌘/Ctrl does not read it.
+fn select_mode_edits(app: &PhotocraftApp, target: &PathRef) -> bool {
+    let PathRef::Layer(id) = *target else { return true };
+    app.ui.tool_options.path_select_all_layers
+        || !matches!(app.ui.tool, Tool::DirectSelection | Tool::PathSelection)
+        || app.session.active().is_some_and(|st| st.is_layer_selected(LayerId(id)))
 }
 
 /// Can `target` be edited: a layer's path only while the layer is not locked.

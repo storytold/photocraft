@@ -73,9 +73,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
-    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
-    // does not read it, so its bar leaves it out.
-    if tool == Tool::PathSelection {
+    let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
+    let has_path = path_tool && !crate::direct_select::active_paths(app).is_empty();
+    // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
+    if path_tool {
         let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
         let picked = Field::new(tl!("Select:"))
             .show(ui, |ui, _| {
@@ -90,10 +91,13 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         if let Some(all) = picked {
             app.ui.tool_options.path_select_all_layers = all;
         }
-        Divider::vertical().show(ui);
+        // Direct Selection has no hint, so with no path to edit nothing follows on its bar.
+        if tool == Tool::PathSelection || has_path || target.is_some() {
+            Divider::vertical().show(ui);
+        }
     }
     // Direct Selection shares the Path Selection bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
+    if has_path {
         path_operations_menu(app, ui);
         Divider::vertical().show(ui);
     }
@@ -101,7 +105,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_selection_cells(app, ui, target, open);
         Divider::vertical().show(ui);
     }
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
+    if path_tool && target.is_none() {
         if tool == Tool::PathSelection {
             hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
         }

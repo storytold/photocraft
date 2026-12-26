@@ -76,22 +76,84 @@ fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
     assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");
 }
 
-/// With a saved path targeted both tools draw Path operations; Path Selection's bar has Select: (#13272) before it,
-/// which Direct Selection's picking does not read, so its bar leaves it out and Path operations comes first.
+/// With a saved path targeted both bars show Select: (#13272, #33164) and Path operations after it, at the same places.
 #[test]
 fn the_bar_matches_path_selection_without_a_shape_layer() {
     let bar_of = |tool: Tool| {
         let mut app = app();
         app.ui.tool = tool;
         let h = bar(app, tool);
-        let x = h.get_by_label("Path operations").rect().min.x;
-        let select = h.query_by_label("Select:").is_some();
-        (x, select)
+        (h.get_by_label("Select:").rect().min.x, h.get_by_label("Path operations").rect().min.x)
     };
-    let (direct_x, direct_select) = bar_of(Tool::DirectSelection);
-    let (path_x, path_select) = bar_of(Tool::PathSelection);
-    assert!(path_select && !direct_select, "only Path Selection's bar has Select:");
-    assert!(direct_x < path_x, "Path operations leads Direct Selection's bar: {direct_x} against {path_x}");
+    let direct = bar_of(Tool::DirectSelection);
+    assert!(direct.0 < direct.1, "Select: comes first: {direct:?}");
+    assert_eq!(direct, bar_of(Tool::PathSelection));
+}
+
+/// #33164: Select: Active Layers keeps the tool to the selected layers' shapes, drawn and pressed alike, and choosing it
+/// drops anchors selected on another layer's shape. All Layers takes any shape; the active one is edited in both.
+#[test]
+fn select_active_layers_edits_only_the_selected_layers_shapes() {
+    let mut app = app();
+    app.ui.selected_path = None;
+    let inactive = two_component_shape(&mut app, 20.0);
+    let active = two_component_shape(&mut app, 180.0);
+    let shown = |app: &PhotocraftApp| crate::direct_select::edit_paths(app, craft::draw::ui::pen::BezierTool::Direct).1;
+    let click = |app: &mut PhotocraftApp, y: f64| {
+        tool_event(app, ToolEvent::Down { x: 40.0, y, pressure: 1.0 }, egui::Modifiers::NONE);
+        tool_event(app, ToolEvent::Up { x: 40.0, y }, egui::Modifiers::NONE);
+        let ds = &app.ui.direct_selection;
+        ds.target.filter(|_| !ds.anchors.is_empty())
+    };
+    let layer = |id: u64| crate::direct_select::PathRef::Layer(id);
+
+    assert_eq!(click(&mut app, 180.0), Some(layer(active)), "All Layers: the active shape");
+    // A marquee, as a click would make the other layer the active one (#33489).
+    tool_event(&mut app, ToolEvent::Down { x: 25.0, y: 5.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    for (x, y) in [(40.0, 20.0), (55.0, 35.0)] {
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+    }
+    tool_event(&mut app, ToolEvent::Up { x: 55.0, y: 35.0 }, egui::Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(layer(inactive)), "All Layers: another layer's shape");
+    assert!(crate::direct_select::still_valid(&app, &app.ui.direct_selection), "its anchors are selected");
+
+    app.ui.tool_options.path_select_all_layers = false;
+    assert!(!crate::direct_select::still_valid(&app, &app.ui.direct_selection), "its anchors are not selected any more");
+    assert_eq!(shown(&app), [layer(active)], "only the active shape shows");
+    let before = shape_path(&app, inactive);
+    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 60.0, y: 40.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 60.0, y: 40.0 }, egui::Modifiers::NONE);
+    assert_eq!(shape_path(&app, inactive), before, "Active Layers: a drag leaves another layer's shape alone");
+    assert_eq!(click(&mut app, 20.0), None, "Active Layers: a click picks nothing on it");
+    assert_eq!(click(&mut app, 180.0), Some(layer(active)), "Active Layers: the active shape");
+    app.ui.tool = Tool::PathSelection;
+    assert_eq!(shown(&app), [layer(active)], "the choice holds for the Direct Selection Path Selection lends");
+    app.ui.tool = Tool::Pen;
+    assert_eq!(shown(&app).len(), 2, "the one the Pen lends has no Select: choice");
+    app.ui.tool = Tool::DirectSelection;
+
+    app.run("layer.select", json!({"layers": [inactive, active]})).unwrap();
+    assert_eq!(shown(&app).len(), 2, "every selected layer's shape shows");
+}
+
+/// #33164: a Path Selection component selection on another layer's shape is dropped too when Active Layers is chosen.
+#[test]
+fn select_active_layers_drops_a_component_selection_on_another_layers_shape() {
+    let mut app = app();
+    app.ui.selected_path = None;
+    let other = two_component_shape(&mut app, 20.0);
+    let selected = two_component_shape(&mut app, 180.0);
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [80.0, 220.0], false);
+    let ds = &app.ui.direct_selection;
+    assert_eq!(ds.target, Some(crate::direct_select::PathRef::Layer(selected)), "a component of the selected shape");
+    assert!(ds.signature.is_some(), "a component selection");
+    app.run("layer.select", json!({"layers": [other]})).unwrap();
+    assert!(crate::direct_select::still_valid(&app, &app.ui.direct_selection), "All Layers: it holds on a layer that is not selected");
+
+    app.ui.tool_options.path_select_all_layers = false;
+    assert!(!crate::direct_select::still_valid(&app, &app.ui.direct_selection), "Active Layers: it is not offered any more");
 }
 
 /// A shape layer of two squares at `y`, 80 px each, active; its id.
