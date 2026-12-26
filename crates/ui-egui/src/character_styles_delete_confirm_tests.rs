@@ -269,15 +269,16 @@ fn yes_deletes_while_a_timeline_plays() {
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }
 
-/// The panel keeps its picked row when another document comes to the front.
+/// The panel drops its picked rows when another document comes to the front (#27582), so this asks for the delete itself.
 #[test]
 fn a_picked_style_the_document_lacks_is_refused_without_a_question() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, _) = harness();
-    pick(&mut h, &["Plain"]);
+    let plain = u64::from(h.state().session.active().unwrap().doc.text_styles.character.iter().find(|d| d.name == "Plain").unwrap().id);
     h.state_mut().run("file.new", json!({"width": 8, "height": 8})).unwrap();
     h.run_steps(4);
-    trash(&mut h);
+    crate::dialogs::delete_character_styles_prompt::request(h.state_mut(), &[plain]);
+    h.run_steps(6);
     assert!(!h.state().dialog_open());
     assert!(h.state().ui.status_error, "the status bar says why");
     let counts: Vec<usize> = h.state().session.documents().iter().map(|st| st.doc.text_styles.character.len()).collect();
