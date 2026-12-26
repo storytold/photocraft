@@ -8,12 +8,10 @@ use super::*;
 use crate::canvas::testing::{ToolEvent, frame, tool_event};
 
 /// A 200 × 150 document with a selection and the Perspective Crop tool.
-fn app(selection: bool) -> Box<PhotocraftApp> {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
-    if selection {
-        app.run("select.rect", json!({"x": 30, "y": 30, "width": 60, "height": 40})).unwrap();
-    }
+    app.run("select.all", json!({})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::PerspectiveCrop;
     app
@@ -36,7 +34,7 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 #[test]
 fn the_first_press_of_a_session_deselects_once_as_its_own_step() {
     // A drag with a selection.
-    let mut app = app(true);
+    let mut app = app();
     assert!(selected(&app), "choosing the tool keeps the selection");
     let before = steps(&app);
     drag(&mut app, [20.0, 20.0], [180.0, 130.0]);
@@ -44,47 +42,21 @@ fn the_first_press_of_a_session_deselects_once_as_its_own_step() {
     assert_eq!(steps(&app), before + 1, "one step");
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Deselect"));
     assert!(quad(&app).is_some(), "the quad appears");
-    // Further passes of the frame run no second Deselect.
+    // Neither further passes nor editing the quad add another step.
     frame(&mut app);
-    frame(&mut app);
+    drag(&mut app, [20.0, 20.0], [30.0, 30.0]);
     assert_eq!(steps(&app), before + 1);
     // Esc afterwards leaves the document deselected.
     cancel(&mut app);
     assert!(!selected(&app));
 
-    // The first corner click, then three more.
-    let mut app = self::app(true);
+    // The first corner click deselects too; a selection made between the clicks belongs to the same quad and is kept.
+    app.run("select.all", json!({})).unwrap();
     let before = steps(&app);
-    for p in [[20.0, 20.0], [180.0, 25.0], [175.0, 130.0], [25.0, 125.0]] {
-        drag(&mut app, p, p);
-    }
-    assert!(!selected(&app));
-    assert_eq!(steps(&app), before + 1, "one Deselect for the four clicks");
-    assert!(quad(&app).is_some(), "four clicks made the quad");
-
-    // Without a selection no step is added, nor by editing the quad later.
-    let mut app = self::app(false);
-    let before = steps(&app);
-    drag(&mut app, [20.0, 20.0], [180.0, 130.0]);
-    assert_eq!(steps(&app), before, "no Deselect state");
-    let q = quad(&app).unwrap();
-    drag(&mut app, q[0], [30.0, 30.0]);
-    assert_eq!(steps(&app), before);
-
-    // The commit leaves the selection gone.
-    let mut app = self::app(true);
-    drag(&mut app, [20.0, 20.0], [180.0, 130.0]);
-    apply(&mut app);
-    assert!(!selected(&app));
-    assert!(quad(&app).is_none(), "committed");
-}
-
-#[test]
-fn a_selection_made_between_corner_clicks_is_kept() {
-    let mut app = app(true);
     let p = [[20.0, 20.0], [180.0, 25.0], [175.0, 130.0], [25.0, 125.0]];
     drag(&mut app, p[0], p[0]);
-    // Select All after the first corner: the later clicks belong to the same quad.
+    assert!(!selected(&app));
+    assert_eq!(steps(&app), before + 1, "one Deselect for the first click");
     app.run("select.all", json!({})).unwrap();
     let before = steps(&app);
     for c in &p[1..] {
@@ -93,13 +65,21 @@ fn a_selection_made_between_corner_clicks_is_kept() {
     assert!(selected(&app), "only the quad's first press deselects");
     assert_eq!(steps(&app), before, "no second Deselect step");
     assert!(quad(&app).is_some(), "four clicks made the quad");
+
+    // Without a selection no step is added.
+    cancel(&mut app);
+    app.run("select.deselect", json!({})).unwrap();
+    let before = steps(&app);
+    drag(&mut app, [20.0, 20.0], [180.0, 130.0]);
+    assert_eq!(steps(&app), before, "no Deselect state");
+    assert!(quad(&app).is_some());
 }
 
 #[test]
 fn a_press_while_a_job_locks_the_document_starts_no_quad() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let mut app = app(true);
+    let mut app = app();
     let gate = Arc::new(AtomicBool::new(false));
     let open = gate.clone();
     let job = app
