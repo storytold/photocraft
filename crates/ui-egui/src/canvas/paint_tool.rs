@@ -804,10 +804,13 @@ impl CanvasTool for PaintTool<'_> {
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
-            // An Art History Brush stroke is kept with a mouse and a pen (#31976).
+            // An Art History Brush stroke is kept with a mouse and a pen (#31976), a mouse Blur stroke as the Brush's
+            // (#33408), a mouse Clone Stamp stroke the same way (#33270); Blur has no Airbrush, so Build-up does not
+            // count, and it does nothing in the Clone Stamp. Sharpen with Alt also runs as Blur: not measured.
             // A mouse Pencil stroke is kept the same way as a Brush one (#33021); the Pencil has no Airbrush.
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
+            // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
             // A mouse Dodge stroke is kept as the Brush's (#33505); its Airbrush, and Burn turned to Dodge with Alt, were not
             // measured and keep the discard.
             let mouse = app.stylus.feed.get().is_none();
@@ -821,6 +824,9 @@ impl CanvasTool for PaintTool<'_> {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
                     mouse && !stroke.pen && (no_airbrush || !airbrush)
                 }
+                Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
+                Tool::CloneStamp => mouse && !stroke.pen,
+                Tool::ColorReplacement => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -830,8 +836,8 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser or Dodge ⇧-click already holds its connecting point in
-                // the stroke's points (`background_connection` is only the Background Eraser's), and the live stroke stays
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Dodge, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
+                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;

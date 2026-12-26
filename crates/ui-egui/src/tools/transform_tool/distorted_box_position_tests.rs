@@ -14,7 +14,7 @@ use crate::canvas::document_display::active_view;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 900 x 600 document with a filled layer at `rect` (x, y, width, height) and the transform `command` open on it.
-fn opened(rect: [i32; 4], command: &str) -> AppHarness {
+pub(super) fn opened(rect: [i32; 4], command: &str) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1400.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -36,7 +36,7 @@ fn opened(rect: [i32; 4], command: &str) -> AppHarness {
 }
 
 /// A mouse drag on the canvas between two document points.
-fn drag(h: &mut AppHarness, from: [f64; 2], to: [f64; 2]) {
+pub(super) fn drag(h: &mut AppHarness, from: [f64; 2], to: [f64; 2]) {
     let view = active_view(h.state()).unwrap();
     let [from, to] = [from, to].map(|[x, y]| view.to_screen(Point::new(x, y)));
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
