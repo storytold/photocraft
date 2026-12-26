@@ -1,6 +1,8 @@
 use craft::text::ui::editor::CharToggle;
 use craft::ui::runtime::focus::{self, FocusTarget};
 
+use crate::color_picker_ui::document_color;
+
 use super::layout::{hit_layer, is_vertical, offset_at, shows_own_layout};
 use super::{LayerId, MaskSelectionMode, PhotocraftApp, TextEdit, TextLayer, active_doc_id, byte_range, current_text, json, session_key, text_layer};
 
@@ -299,9 +301,9 @@ fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
 
 /// One `type.setStyle` change on the edited layer's `range`. It shares the typing session's one
 /// history state with the typing and the size keys, as in the reference application (#17904,
-/// #28582). `toggle`: a character or Hyphenate toggle, which names that state "Edit Type Layer" also
-/// when it opens it. In a Type Mask the toggles are not measured and stay a state per press
-/// ([`session_step_key`]).
+/// #28582). `toggle`: a character or Hyphenate toggle or a fill key's colour, which names that state
+/// "Edit Type Layer" also when it opens it. In a Type Mask the toggles are not measured and stay a
+/// state per press ([`session_step_key`]).
 fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, toggle: bool) {
     crate::type_transform::finish(app);
     p["layer"] = json!(ed.layer);
@@ -313,6 +315,22 @@ fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut 
     } else if toggle {
         name_edit_history(app);
     }
+}
+
+/// Ctrl+Delete (`background`), Alt+Backspace and Alt+Delete: gives the selected characters the background or foreground
+/// colour, in the session's one history state (#28595). `false` where the keys give no colour: in a Type Mask, which has
+/// none, and outside 8-bit RGB, which is not measured. A colour the engine refuses shows its message and is still `true`,
+/// so the key never falls back to deleting the text.
+pub(super) fn color_selected(app: &mut PhotocraftApp, background: bool) -> bool {
+    use photocraft_doc::{ColorMode, SampleType};
+    let Some(ed) = app.ui.text_edit.clone().filter(|ed| !ed.mask && ed.anchor != ed.caret) else { return false };
+    let Some(range) = format_range(app, &ed) else { return false };
+    let tools = &app.session.tools;
+    let color = if background { tools.background } else { tools.foreground };
+    let Some(st) = app.session.active().filter(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8) else { return false };
+    let color = document_color(Some(&*st.doc), color);
+    set_style(app, &ed, range, json!({ "color": color }), true);
+    true
 }
 
 /// The style name ⇧⌘B or ⇧⌘I switches a face named `style` to, as measured in the reference application (#28584): Italic
