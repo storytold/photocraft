@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -146,6 +146,27 @@ fn range_unit(command: &str, p: Param) -> Param {
     } else {
         p
     }
+}
+
+/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
+/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
+/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+pub(super) fn range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
+    if filter_of(command) != "filter.sharpen.smartSharpen" {
+        return alert;
+    }
+    let env = Env::of_root(ctx);
+    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
+    plain.whole = true;
+    let mut percent = plain.clone();
+    percent.unit_kind = Some(UnitKind::Percent);
+    let message = |alert: Alert<'static>| {
+        let fields = HostedAlert::new(alert).json_fields();
+        fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
+    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let raised = message(alert);
+    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
