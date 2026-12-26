@@ -546,9 +546,11 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
         let cap = u * len * (2.0 / 3.0);
         let mut axial = r.min(cap);
         // The glow is visible only inside its radius along the tangent. Where
-        // the full radii overlapped, widen a limited sample, within its cap,
-        // so that it still overlaps the previous sample by a tenth of a step.
+        // the cap shortened the previous sample and the full radii overlapped,
+        // widen this one, within its own cap, so that it still overlaps the
+        // previous sample by a tenth of a step.
         if let Some((prev_r, prev_axial)) = prev_glow
+            && prev_axial < prev_r
             && prev_r + r >= glow_step
         {
             axial = axial.max((glow_step * 1.1 - prev_axial).min(cap));
