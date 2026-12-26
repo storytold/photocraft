@@ -403,7 +403,7 @@ fn ui_works_without_craft_fonts() {
 fn system_fonts_cover_cjk_samples() {
     use photocraft_text::cjk::{self, CjkScript};
     #[cfg(target_os = "linux")]
-    assert!(wait_for_fontconfig_cjk_scan(), "Fontconfig CJK lookup did not finish within 10 seconds");
+    assert!(wait_for_fontconfig_cjk_scan(), "Fontconfig CJK lookup did not finish within 60 seconds");
     let available = |s: CjkScript| cjk::font_files(s).iter().any(|f| f.path.is_file());
     let samples =
         [("图层", CjkScript::SimplifiedChinese), ("圖層", CjkScript::TraditionalChinese), ("카드 배경", CjkScript::Korean), ("レイヤー", CjkScript::Japanese)];
