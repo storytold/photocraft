@@ -273,6 +273,22 @@ fn first_align(t: &TextLayer) -> TextAlign {
     t.paragraph_runs().first().map(|p| p.style.align).unwrap_or_default()
 }
 
+/// The widest line of `l` (the layout of `t` as it is) and its start indent (px), when a box sets
+/// that line from the right (#31461). Point text sets it from the left, so a conversion moves the
+/// text to keep this line where it is.
+fn widest_line_set_from_right(t: &TextLayer, l: &photocraft_text::TextLayout) -> Option<(usize, f32)> {
+    let (index, line) = l.lines.iter().enumerate().max_by(|(_, a), (_, b)| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)))?;
+    let start = photocraft_text::layout::split_paragraphs(&t.text).get(line.paragraph)?.start;
+    let mut end = 0usize;
+    let runs = t.paragraph_runs();
+    let run = runs.iter().find(|run| {
+        end = end.saturating_add(run.len);
+        start < end
+    });
+    let style = &run.or(runs.last())?.style;
+    style.set_from_right(l.vertical).then_some((index, style.start_indent_pt * l.px_per_pt))
+}
+
 fn char_index(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].chars().count()
 }
@@ -391,7 +407,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
-    let x = match ps.align {
+    let mut x = match ps.align {
         TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
         TextAlign::Right | TextAlign::JustifyRight => -width,
         _ => 0.0,
@@ -402,6 +418,12 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     // shift the box so that baseline stays at the point-text anchor (y = 0).
     let boxed = layout_at(dpi, &probe);
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+    if let Some((widest, _)) = widest_line_set_from_right(t, &l)
+        && l.lines.len() == boxed.lines.len()
+        && let (Some(point), Some(boxed)) = (l.lines.get(widest), boxed.lines.get(widest))
+    {
+        x += point.x0 - boxed.x0;
+    }
     let mut height = text_height;
     if t.text.is_empty() || l.lines.is_empty() {
         height = probe_height;
@@ -473,6 +495,8 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
             0
         };
         let l = layout_at(dpi, t);
+        // The lines of a drawn block are not those of this layout: it keeps the box's edge.
+        let from_right = if dynamic { None } else { widest_line_set_from_right(t, &l) };
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
@@ -481,6 +505,7 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let ax = match first_align(t) {
+            _ if let Some((widest, start_indent)) = from_right => l.lines.get(widest).map_or(x, |ln| ln.x0 - start_indent),
             TextAlign::Center | TextAlign::JustifyCenter => x + width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => x + width,
             _ => x,

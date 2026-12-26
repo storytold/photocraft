@@ -392,7 +392,7 @@ pub(super) struct Para<'a> {
     roman: Vec<(Range<usize>, f32, f32, usize)>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
-    indent_end: f32,
+    pub(super) indent_end: f32,
     pub(super) first_indent: f32,
     /// Box extent along the lines: where they start.
     pub(super) line_origin: f32,
@@ -922,7 +922,7 @@ impl<'a> Para<'a> {
         if !self.env.wraps {
             return Alignment::Left;
         }
-        match self.ps.align {
+        match self.ps.box_align(self.env.vertical) {
             TextAlign::Left => Alignment::Left,
             TextAlign::Center => Alignment::Center,
             TextAlign::Right => Alignment::Right,
