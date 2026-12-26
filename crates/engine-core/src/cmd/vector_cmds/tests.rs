@@ -1735,6 +1735,10 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         json!({"scaleLength": {"factor": 2.0, "keep": "start"}}),
         json!({"scaleLength": {"factor": 1e308, "keep": "from"}}),
         json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "to": [1, 1]}),
+        json!({"scaleThickness": {"factor": 0.0, "keep": "left"}}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "from"}}),
+        json!({"scaleThickness": {"factor": 1e308, "keep": "left"}}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "scaleLength": {"factor": 2.0, "keep": "from"}}),
     ] {
         let before = live(&s, other);
         assert!(s.execute("shape.edit", bad.clone()).is_err(), "{bad}");

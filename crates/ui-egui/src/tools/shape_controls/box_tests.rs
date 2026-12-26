@@ -282,3 +282,29 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     let Some(LiveShape::Line { from, to, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
     assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
 }
+
+/// #33981: a drag of a live line's side handle makes that line thicker, with one or with none of the arrowheads on, and
+/// draws no new line over it. Each drag is one "Transform Path" step.
+#[test]
+fn a_line_side_drag_makes_the_line_thicker() {
+    use photocraft_doc::vector::LiveShape;
+    for (arrow, handle, dragged_to, weight) in [(true, [487.0, 377.0], [473.0, 404.0], 30.1), (false, [495.5, 359.0], [486.5, 377.0], 40.1)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.run("shape.create", json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20, "arrowEnd": arrow, "arrowWidth": 60, "arrowLength": 40}))
+            .unwrap();
+        app.ui.tool = Tool::Line;
+        app.run("view.fitOnScreen", json!({})).unwrap();
+        testing::frame(&mut app);
+        let layers = app.session.active().unwrap().doc.layers.len();
+        let steps = past(&app);
+        drag(&mut app, handle, dragged_to);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), layers, "no new line");
+        let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+        let Some(LiveShape::ArrowLine { weight: got, width, length, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+        assert!((got - weight).abs() < 1.0, "weight {got}, expected about {weight}");
+        assert_eq!((width > 60.0, length), (arrow, 40.0), "only a shown arrowhead gets wider");
+        assert_eq!((past(&app), last_step(&app).as_deref()), (steps + 1, Some("Transform Path")));
+    }
+}

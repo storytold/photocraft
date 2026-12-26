@@ -20,7 +20,7 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`), and of a
-/// drag of a live line's end (`shape.edit` `stepName`).
+/// drag of a live line's end or side (`shape.edit` `stepName`).
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 

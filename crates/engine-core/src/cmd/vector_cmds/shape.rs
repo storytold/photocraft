@@ -401,6 +401,84 @@ pub fn line_end_dragged(live: &LiveShape, moves_to: bool, at: [f64; 2], centred:
     Some((line_length_scaled(live, factor, keep)?, json!({"factor": factor, "keep": keep})))
 }
 
+/// The thinnest a drag of a side or a `scaleThickness` makes a line, in pixels: as an arrowhead can be.
+const MIN_DRAGGED_THICKNESS: f64 = 0.1;
+
+/// A live line made `factor` times as thick across its own direction (`shape.edit` `scaleThickness`), with the side
+/// `keep` names staying, looking from the start to the end: "left", "right", or "middle" for the line itself. The weight
+/// scales, and with an arrowhead on its width; the lengths stay. A negative factor puts the line on the other side of the
+/// side that stays. It gets no thinner than 0.1 px, arrowhead or line, unless it is thinner already.
+///
+/// `None` for another live shape, a degenerate line, one with no thickness, a factor of 0, another `keep`, or a result
+/// that is not finite. Never panics.
+fn line_thickness_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<LiveShape> {
+    let LineFrame { n, thickness: old, .. } = line_frame(live)?;
+    if old <= 1e-12 || factor == 0.0 {
+        return None;
+    }
+    let thinnest = line_frame_min_size(live).map_or(0.0, |(_, min)| min).max(MIN_DRAGGED_THICKNESS).min(old);
+    let factor = factor.signum() * factor.abs().max(thinnest / old);
+    // Where the line goes across itself. `n` points to its right.
+    let across = match keep {
+        "left" => (factor - 1.0) * old / 2.0,
+        "right" => (1.0 - factor) * old / 2.0,
+        "middle" => 0.0,
+        _ => return None,
+    };
+    if !factor.is_finite() || !across.is_finite() {
+        return None;
+    }
+    let mut line = live.clone();
+    let point = |p: [f64; 2]| [p[0] + n[0] * across, p[1] + n[1] * across];
+    match &mut line {
+        LiveShape::Line { from, to, weight } => (*from, *to, *weight) = (point(*from), point(*to), *weight * factor.abs()),
+        LiveShape::ArrowLine { from, to, weight, start, end, width, .. } => {
+            (*from, *to, *weight) = (point(*from), point(*to), *weight * factor.abs());
+            if *start || *end {
+                *width *= factor.abs();
+            }
+        }
+        _ => return None,
+    }
+    line_frame(&line).map(|_| line)
+}
+
+/// Where a live line's side handles are: the middle of its left and of its right side, looking from the start to the end,
+/// an arrowhead's width included. `None` for another live shape, a degenerate line, or one with no thickness.
+pub fn line_sides(live: &LiveShape) -> Option<[[f64; 2]; 2]> {
+    let LineFrame { from, u, n, length, thickness } = line_frame(live)?;
+    let at = |across: f64| [from[0] + u[0] * length / 2.0 + n[0] * across, from[1] + u[1] * length / 2.0 + n[1] * across];
+    (thickness > 1e-12).then(|| [at(-thickness / 2.0), at(thickness / 2.0)])
+}
+
+/// A live line whose side handle (the right one, or the left when `right` is false) is dragged to `at` (#33981): it only
+/// gets thicker or thinner. The side goes to where `at` is across the line and the opposite side stays, or with `centred`
+/// (Alt) the line itself stays and both sides move. A drag past what stays makes the line thicker again on that side.
+///
+/// Gives the line as dragged and the `shape.edit` `scaleThickness` that makes it, relative as [`line_end_dragged`]'s.
+///
+/// `None` (no edit) for another live shape, a degenerate line, one with no thickness, a point that is not finite, or a
+/// side that does not move. Never panics.
+pub fn line_side_dragged(live: &LiveShape, right: bool, at: [f64; 2], centred: bool) -> Option<(LiveShape, Value)> {
+    let LineFrame { from, n, thickness: old, .. } = line_frame(live)?;
+    let across = (at[0] - from[0]) * n[0] + (at[1] - from[1]) * n[1];
+    // The dragged side's distance from the line, towards its own side.
+    let reach = if right { across } else { -across };
+    let factor = if centred { 2.0 * reach / old } else { reach / old + 0.5 };
+    // A drag onto what stays gives the thinnest line, not none.
+    let factor = if factor == 0.0 { f64::MIN_POSITIVE } else { factor };
+    if !factor.is_finite() || (factor - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let keep = match (centred, right) {
+        (true, _) => "middle",
+        (false, true) => "left",
+        (false, false) => "right",
+    };
+    let line = line_thickness_scaled(live, factor, keep)?;
+    (line != *live).then(|| (line, json!({"factor": factor, "keep": keep})))
+}
+
 /// Whether `m` scales a live line only along and across itself (a non-trivial [`line_frame_scale`]):
 /// its direction and normal map onto themselves with positive factors, not both 1, and
 /// [`transform_shape`] keeps the line live under it.
@@ -928,7 +1006,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
         // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
-        // The Line tool's end handles (#33235). A locked position refuses them, as it refuses the shape tools' box.
+        // The Line tool's end and side handles (#33235, #33981). A locked position refuses them, as it refuses the shape tools' box.
         Some(v) if v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => {
             if s.active().is_some_and(|st| st.doc.effective_locks(id).position) {
                 return Err(EngineError::Other("shape layer is locked".into()));
@@ -962,17 +1040,28 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             "fillsBox",
         ];
         let has_geometry = geom_keys.iter().any(|k| p.get(*k).is_some());
-        let next = if let Some(v) = p.get("scaleLength").filter(|v| !v.is_null()) {
-            if has_geometry || p.get("path").is_some() {
-                return Err(bad(CMD, "give `scaleLength` or the shape's geometry, not both"));
+        let scale = |key: &'static str| p.get(key).filter(|v| !v.is_null());
+        let next = if let Some(v) = scale("scaleLength").or_else(|| scale("scaleThickness")) {
+            let across = scale("scaleLength").is_none();
+            if has_geometry || p.get("path").is_some() || (!across && scale("scaleThickness").is_some()) {
+                return Err(bad(CMD, "give one of `scaleLength`, `scaleThickness` and the shape's geometry"));
             }
-            let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && *f > 0.0);
-            let keep = v.get("keep").and_then(Value::as_str).filter(|k| matches!(*k, "from" | "to" | "middle"));
+            let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && (*f > 0.0 || (across && *f < 0.0)));
+            let sides = if across { ["left", "right", "middle"] } else { ["from", "to", "middle"] };
+            let keep = v.get("keep").and_then(Value::as_str).filter(|k| sides.contains(k));
             let (Some(factor), Some(keep)) = (factor, keep) else {
-                return Err(bad(CMD, "`scaleLength` takes a `factor` above 0 and `keep`: \"from\", \"to\" or \"middle\""));
+                return Err(bad(
+                    CMD,
+                    if across {
+                        "`scaleThickness` takes a `factor` other than 0 and `keep`: \"left\", \"right\" or \"middle\""
+                    } else {
+                        "`scaleLength` takes a `factor` above 0 and `keep`: \"from\", \"to\" or \"middle\""
+                    },
+                ));
             };
-            let line = sh.live.as_ref().and_then(|live| line_length_scaled(live, factor, keep));
-            Some(line.ok_or_else(|| bad(CMD, "`scaleLength` needs a live line it can resize"))?)
+            let scaled = if across { line_thickness_scaled } else { line_length_scaled };
+            let line = sh.live.as_ref().and_then(|live| scaled(live, factor, keep));
+            Some(line.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?)
         } else if has_geometry {
             let kind = p.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| sh.live.as_ref().map(|l| live_kind(l).to_string()));
             let kind = kind.ok_or_else(|| bad(CMD, "this shape has no live-shape parameters; pass `kind` or `path`"))?;

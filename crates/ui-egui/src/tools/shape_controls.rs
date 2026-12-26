@@ -5,7 +5,7 @@
 //! bounds shows as a `TransformBox` (no rotate zone, no reference point, no inside move). A drag
 //! scales every selected shape with one `edit.transform`, which keeps live shapes live, as one
 //! History step named "Transform Path"; no Free Transform session opens. With the Line tool a live line that is
-//! the whole selection shows its two ends instead: a drag of one only makes the line longer or shorter. The `CornerWidgets` come
+//! the whole selection shows its two ends and two sides instead: a drag of an end only makes the line longer or shorter, one of a side thicker or thinner. The `CornerWidgets` come
 //! after the box in the canvas body, so a widget wins a press where both reach.
 //!
 //! Neither control keeps a drag in PhotoCraft: the box's id salt carries the document, its revision,
@@ -14,10 +14,10 @@
 
 use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft::behavior::geometry::{SNAP_PX, SnapLine};
-use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
+use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2};
 use craft::behavior::{Axis, EditEvent, GesturePhase};
 use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
-use craft::draw::ui::transform::{LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox};
+use craft::draw::ui::transform::{LineEnd, LineEnds, LineLook, LineSide, RotateZone, TransformBox};
 use craft::ui::canvas::ToolHost;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props, Show};
@@ -140,8 +140,8 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     Some((layers, r))
 }
 
-/// With the Line tool, the active layer's live line when it is the whole selection, and its look: its ends and, with
-/// an arrowhead, the corners of the box aligned with the segment.
+/// With the Line tool, the active layer's live line when it is the whole selection, and its look: its ends, its
+/// sides and, with an arrowhead, the corners of the box aligned with the segment.
 fn live_line(app: &PhotocraftApp) -> Option<(LineLook, LiveShape)> {
     if app.ui.tool != Tool::Line {
         return None;
@@ -176,6 +176,8 @@ fn live_line(app: &PhotocraftApp) -> Option<(LineLook, LiveShape)> {
     });
     // Free ends: a box handle would scale the upright box, and with it the line's thickness (#33235).
     let look = LineLook::new(Point::new(from[0], from[1]), Point::new(to[0], to[1])).with_outline(rotated).ends(LineEnds::Free);
+    let sides = photocraft_engine::vector_cmds::line_sides(live).map(|sides| sides.map(|p| Point::new(p[0], p[1])));
+    let look = look.with_sides(sides);
     Some((look, live.clone()))
 }
 
@@ -242,8 +244,17 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     let out = transform_box.show_at(ui, rect);
     if let Some((look, live)) = &line {
+        let along = look.to - look.from;
         if let Some(drag) = &out.line_end {
-            drag_line_end(app, ui, rect, layers[0], (look, live), drag, &out.snapped);
+            let at = on_track(app, look.from, along, drag.at, &out.snapped);
+            let dragged = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt);
+            drag_line(app, ui, rect, layers[0], drag.phase, "scaleLength", dragged);
+        }
+        if let Some(drag) = &out.line_side {
+            // A side moves square to the line, through its middle.
+            let at = on_track(app, look.from.midpoint(look.to), Vec2::new(-along.y, along.x), drag.at, &out.snapped);
+            let dragged = photocraft_engine::vector_cmds::line_side_dragged(live, drag.side == LineSide::Right, [at.x, at.y], drag.mods.alt);
+            drag_line(app, ui, rect, layers[0], drag.phase, "scaleThickness", dragged);
         }
         return;
     }
@@ -262,24 +273,24 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
-/// One pass of a drag of a live line's end: the outline it proposes, or on the release one "Transform Path" step. The
-/// end stays on the line's own direction; Alt keeps the midpoint in place.
-fn drag_line_end(
+/// One pass of a drag of a live line's end or side that makes it `dragged`, the line and the `scale` parameter of
+/// `shape.edit` for it: the outline it proposes, or on the release one "Transform Path" step.
+fn drag_line(
     app: &mut PhotocraftApp,
     ui: &mut egui::Ui,
     rect: egui::Rect,
     layer: u64,
-    (look, live): (&LineLook, &LiveShape),
-    drag: &LineEndDrag,
-    snapped: &[SnapLine],
+    phase: GesturePhase,
+    scale: &str,
+    dragged: Option<(LiveShape, serde_json::Value)>,
 ) {
-    let at = end_on_line(app, look, drag.at, snapped);
-    let Some((line, resize)) = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt) else { return };
-    match drag.phase {
+    let Some((line, resize)) = dragged else { return };
+    match phase {
         GesturePhase::Cancel => {}
         GesturePhase::Commit => {
-            // The change of length, not the new ends: a recorded drag resizes the line it plays on.
-            let params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH, "scaleLength": resize});
+            // The change of size, not the new line: a recorded drag resizes the line it plays on.
+            let mut params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH});
+            params[scale] = resize;
             run_or_report(app, "shape.edit", params);
         }
         _ => {
@@ -288,11 +299,10 @@ fn drag_line_end(
     }
 }
 
-/// `at` moved square onto the line `look` runs along, or where that line crosses one of the lines `at` snapped to when
-/// the crossing is within the snap reach of that place.
-fn end_on_line(app: &PhotocraftApp, look: &LineLook, at: Point, snapped: &[SnapLine]) -> Point {
-    let along = look.to - look.from;
-    let on_line = look.from + along * ((at - look.from).dot(along) / along.hypot2());
+/// `at` moved square onto the track a handle runs along, through `origin` in the direction `along`, or where that track
+/// crosses one of the lines `at` snapped to when the crossing is within the snap reach of that place.
+fn on_track(app: &PhotocraftApp, origin: Point, along: Vec2, at: Point, snapped: &[SnapLine]) -> Point {
+    let on_line = origin + along * ((at - origin).dot(along) / along.hypot2());
     let Some(view) = crate::canvas::active_view(app) else { return on_line };
     let away = |p: Point| f64::from(view.to_screen(on_line).distance(view.to_screen(p)));
     snapped
