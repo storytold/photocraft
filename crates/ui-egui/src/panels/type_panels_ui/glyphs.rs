@@ -25,8 +25,8 @@ fn char_style_for(family: &str, style: &str) -> photocraft_doc::text::CharStyle 
 /// What the id of an OpenType feature's category starts with; the feature's tag follows.
 const FEATURE: &str = "feature:";
 
-/// The shown name of the OpenType feature `tag`. `None` for one a shaper applies by itself (mark composition, localized
-/// and positional forms), which the list leaves out, and for a tag that is not a registered feature.
+/// The shown name of the OpenType feature `tag`. `None` for one the list leaves out, as the reference application does
+/// (contextual alternates, positional forms, unicase), and for a tag that is not a registered feature.
 fn feature_name(tag: &str) -> Option<String> {
     let numbered = |prefix: &str, last: u8| {
         tag.strip_prefix(prefix).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=last).contains(n))
@@ -42,13 +42,14 @@ fn feature_name(tag: &str) -> Option<String> {
         "afrc" => tl!("Alternative Fractions"),
         "c2pc" => tl!("Petite Capitals From Capitals"),
         "c2sc" => tl!("Small Capitals From Capitals"),
-        "calt" => tl!("Contextual Alternates"),
         "case" => tl!("Case-Sensitive Forms"),
+        "ccmp" => tl!("Glyph Composition/Decomposition"),
         "clig" => tl!("Contextual Ligatures"),
         "cswh" => tl!("Contextual Swash"),
         "dlig" => tl!("Discretionary Ligatures"),
         "dnom" => tl!("Denominators"),
         "expt" => tl!("Expert Forms"),
+        "falt" => tl!("Final Glyph on Line Alternates"),
         "frac" => tl!("Fractions"),
         "fwid" => tl!("Full Widths"),
         "hkna" => tl!("Horizontal Kana Alternates"),
@@ -64,6 +65,7 @@ fn feature_name(tag: &str) -> Option<String> {
         "jp04" => tl!("JIS2004 Forms"),
         "liga" => tl!("Standard Ligatures"),
         "lnum" => tl!("Lining Figures"),
+        "locl" => tl!("Localized Forms"),
         "mgrk" => tl!("Mathematical Greek"),
         "nalt" => tl!("Alternate Annotation Forms"),
         "nlck" => tl!("NLC Kanji Forms"),
@@ -90,7 +92,6 @@ fn feature_name(tag: &str) -> Option<String> {
         "tnum" => tl!("Tabular Figures"),
         "trad" => tl!("Traditional Forms"),
         "twid" => tl!("Third Widths"),
-        "unic" => tl!("Unicase"),
         "vert" => tl!("Vertical Alternates"),
         "vkna" => tl!("Vertical Kana Alternates"),
         "vrt2" => tl!("Vertical Alternates and Rotation"),
@@ -118,6 +119,13 @@ fn category_name(id: &str) -> &str {
         "Cyrillic" => tl!("Cyrillic"),
         "Arabic" => tl!("Arabic"),
         "Hebrew" => tl!("Hebrew"),
+        "Devanagari" => tl!("Devanagari"),
+        "Bengali" => tl!("Bengali"),
+        "Tamil" => tl!("Tamil"),
+        "Malayalam" => tl!("Malayalam"),
+        "Telugu" => tl!("Telugu"),
+        "Gujarati" => tl!("Gujarati"),
+        "Gurumukhi" => tl!("Gurumukhi"),
         other => other,
     }
 }

@@ -38,7 +38,7 @@ pub const CATEGORIES: &[&str] = &[
 ];
 
 /// The scripts the panel offers for a face that covers them, in menu order.
-pub const SCRIPTS: &[&str] = &["Greek", "Cyrillic", "Arabic", "Hebrew"];
+pub const SCRIPTS: &[&str] = &["Greek", "Cyrillic", "Arabic", "Hebrew", "Devanagari", "Bengali", "Tamil", "Malayalam", "Telugu", "Gujarati", "Gurumukhi"];
 
 /// Whether `c` belongs to a [`CATEGORIES`] or [`SCRIPTS`] entry (nothing belongs to an unknown name).
 pub fn in_category(c: char, category: &str) -> bool {
@@ -51,6 +51,13 @@ pub fn in_category(c: char, category: &str) -> bool {
         "Cyrillic" => matches!(u, 0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F),
         "Arabic" => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC),
         "Hebrew" => matches!(u, 0x590..=0x5FF | 0xFB1D..=0xFB4F),
+        "Devanagari" => (0x900..=0x97F).contains(&u) || (0xA8E0..=0xA8FF).contains(&u),
+        "Bengali" => (0x980..=0x9FF).contains(&u),
+        "Gurumukhi" => (0xA00..=0xA7F).contains(&u),
+        "Gujarati" => (0xA80..=0xAFF).contains(&u),
+        "Tamil" => (0xB80..=0xBFF).contains(&u),
+        "Telugu" => (0xC00..=0xC7F).contains(&u),
+        "Malayalam" => (0xD00..=0xD7F).contains(&u),
         "Open & Close Punctuation" => {
             matches!(general_category(c), GeneralCategory::OpenPunctuation | GeneralCategory::ClosePunctuation) && !is_bracket_quote(c)
         }

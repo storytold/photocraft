@@ -21,7 +21,8 @@ const MAX_STEPS: usize = 1 << 20;
 pub struct FaceCategories {
     /// The [`SCRIPTS`] the face covers, in that order.
     pub scripts: Vec<&'static str>,
-    /// The tags of its substitution features, each once, in the order the face lists them.
+    /// The tags of its substitution features, each once: the scripts in the face's order, each with its default
+    /// language's features. See [`listed_features`] for the ones left out.
     pub features: Vec<String>,
 }
 
@@ -34,21 +35,25 @@ impl FontDb {
         let Some(font) = font_ref(&face) else { return FaceCategories::default() };
         let charmap = font.charmap();
         let covers = |script: &str| {
-            // A letter of the script: many Latin faces map a few Greek ones that stand for units and mathematics.
-            let letter = match script {
+            // A basic letter: many Latin faces map a few Greek ones that stand for units and mathematics. The Indic
+            // scripts count from their digits on.
+            let sample = match script {
                 "Greek" => '\u{3B1}',
                 "Cyrillic" => '\u{430}',
                 "Arabic" => '\u{627}',
                 "Hebrew" => '\u{5D0}',
+                "Devanagari" => '\u{966}',
+                "Bengali" => '\u{9E6}',
+                "Tamil" => '\u{BE6}',
+                "Malayalam" => '\u{D66}',
+                "Telugu" => '\u{C66}',
+                "Gujarati" => '\u{AE6}',
+                "Gurumukhi" => '\u{A66}',
                 _ => return false,
             };
-            charmap.map(letter).is_some_and(|glyph| glyph.to_u32() != 0)
+            charmap.map(sample).is_some_and(|glyph| glyph.to_u32() != 0)
         };
-        let mut seen = HashSet::new();
-        let features = font.gsub().and_then(|gsub| gsub.feature_list()).map_or_else(
-            |_| Vec::new(),
-            |list| list.feature_records().iter().map(|record| record.feature_tag()).filter(|tag| seen.insert(*tag)).map(|tag| tag.to_string()).collect(),
-        );
+        let features = font.gsub().map_or_else(|_| Vec::new(), |gsub| listed_features(&gsub));
         FaceCategories { scripts: SCRIPTS.iter().copied().filter(|script| covers(script)).collect(), features }
     }
 
@@ -73,6 +78,49 @@ impl FontDb {
         }
         reached.into_iter().filter(|glyph| (1..count).contains(glyph)).map(|glyph| (glyph, chars.get(&glyph).copied())).collect()
     }
+}
+
+/// The features the category list offers, in its order. As measured on nine faces in the reference application: a
+/// feature counts for a script when one of its lookups substitutes by itself, not only in a context, and none puts
+/// several glyphs in place of one. The Hebrew script's features do not count.
+fn listed_features(gsub: &Gsub<'_>) -> Vec<String> {
+    let (Ok(scripts), Ok(features), Ok(lookups)) = (gsub.script_list(), gsub.feature_list(), gsub.lookup_list()) else { return Vec::new() };
+    let mut steps = MAX_STEPS;
+    let mut order: Vec<Tag> = Vec::new();
+    let (mut known, mut listed): (HashSet<Tag>, HashSet<Tag>) = (HashSet::new(), HashSet::new());
+    let mut read: HashSet<u16> = HashSet::new();
+    for script in scripts.script_records().iter().filter(|record| record.script_tag() != Tag::new(b"hebr")) {
+        let Some(Ok(language)) = script.script(scripts.offset_data()).ok().and_then(|script| script.default_lang_sys()) else { continue };
+        for index in language.feature_indices() {
+            steps = steps.saturating_sub(1);
+            if steps == 0 {
+                break;
+            }
+            // Scripts mostly share their records.
+            if !read.insert(index.get()) {
+                continue;
+            }
+            let Some(record) = features.feature_records().get(usize::from(index.get())) else { continue };
+            let tag = record.feature_tag();
+            if known.insert(tag) {
+                order.push(tag);
+            }
+            let Ok(feature) = record.feature(features.offset_data()) else { continue };
+            steps = steps.saturating_sub(feature.lookup_list_indices().len());
+            let (mut direct, mut multiple) = (false, false);
+            for lookup in feature.lookup_list_indices() {
+                match lookups.lookups().get(usize::from(lookup.get())).and_then(|lookup| lookup.subtables()) {
+                    Ok(SubstitutionSubtables::Multiple(_)) => multiple = true,
+                    Ok(SubstitutionSubtables::Contextual(_) | SubstitutionSubtables::ChainContextual(_) | SubstitutionSubtables::EmptyExtension) | Err(_) => {}
+                    Ok(_) => direct = true,
+                }
+            }
+            if direct && !multiple {
+                listed.insert(tag);
+            }
+        }
+    }
+    order.into_iter().filter(|tag| listed.contains(tag)).map(|tag| tag.to_string()).collect()
 }
 
 /// The glyphs the lookups of feature `tag` substitute in, those of the lookups a contextual rule runs included.
@@ -279,5 +327,16 @@ mod tests {
         }
         assert!(db.feature_glyphs(&st, "zzzz").is_empty());
         assert!(db.feature_glyphs(&st, "not a tag").is_empty());
+    }
+
+    #[test]
+    fn a_feature_that_only_works_in_a_context_is_not_listed() {
+        let mut db = FontDb::new();
+        let mut lists = |family: &str| {
+            let st = CharStyle { font_family: family.into(), ..Default::default() };
+            db.face_categories(&st).features.iter().any(|tag| tag == "frac")
+        };
+        assert!(!lists(crate::fonts::DEFAULT_FAMILY), "its fractions are contextual rules only");
+        assert!(lists(crate::fonts::MONO_FAMILY), "its fractions substitute by themselves");
     }
 }
