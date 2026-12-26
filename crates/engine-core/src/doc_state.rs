@@ -554,7 +554,8 @@ pub struct ToolState {
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
-    /// preset, as `tool_presets`, and the shell takes the result over.
+    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here, and
+    /// so does a deletion that leaves no preset of its name, so a view's selection of it ends.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
@@ -737,12 +738,32 @@ impl ToolState {
         }
     }
 
+    /// The only preset called `old` is now called `new`: the shell learns the new name whether it followed the preset
+    /// or not, because a view may have it selected. [`preserve_selection`](crate::brush_preset_cmds::preserve_selection)
+    /// follows the presets that share a name.
+    pub(crate) fn follow_rename(&mut self, old: &str, new: &str) {
+        let mut known = false;
+        for followed in &mut self.followed_presets {
+            if let Some((name, _)) = followed.now.as_mut().filter(|(name, _)| name.eq_ignore_ascii_case(old)) {
+                *name = new.to_owned();
+                known = true;
+            }
+            known |= followed.noted.0 == old;
+        }
+        if !known {
+            self.followed_presets.push(FollowedPreset { noted: (old.to_owned(), 0), now: Some((new.to_owned(), 0)) });
+        }
+    }
+
     /// After presets were deleted: a brush picked from one no longer comes from a preset, so a
     /// later preset of the same name is not taken for it.
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n, _)| exists(n));
+        for followed in self.followed_presets.iter_mut().filter(|f| f.now.as_ref().is_some_and(|(n, _)| !exists(n))) {
+            followed.now = None;
+        }
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
