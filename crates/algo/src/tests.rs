@@ -1003,3 +1003,33 @@ fn displace_admission_prices_its_source_not_a_frame_to_a_far_pixel() {
     let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Wrap);
     assert!(bytes >= source.data.len() as u64 * 4, "at least the source it reads");
 }
+
+/// A Filter Gallery worker holds its working copy over the whole window its stack reaches, and a
+/// stack with a Cutout also works over the whole image before the tiles and over each worker's
+/// window after it.
+#[test]
+fn gallery_admission_counts_the_working_copies() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 4096, 4096);
+    let glow = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let stack = |effects: &[&GalleryEffect]| FilterParams::FilterGallery { effects: effects.iter().map(|e| (*e).clone()).collect() };
+    let bytes = |p: &FilterParams| pool.install(|| working_bytes(p, canvas, canvas, 4));
+
+    let alone = stack(&[&glow]);
+    let Halo::Radius(reach) = alone.halo_for(canvas) else { panic!("Diffuse Glow has a radius halo") };
+    let tile = auto_tile(&alone, canvas) as u64;
+    let window = (tile + 2 * reach as u64).pow(2);
+    // The whole estimate, as for the other radius filters above: the result buffers (alone more
+    // than the workers' windows, so a lower bound would not notice a missing working copy), then
+    // per worker the source window and three tile buffers (4 samples of f32 per pixel) and the
+    // working copy (12 samples of f32 per pixel of the window).
+    let workers = 4.min(canvas.size().area().div_ceil(tile * tile));
+    let results = (canvas.size().area() * 16).min(RESULT_BUDGET as u64) * 3;
+    let worker = (window + 3 * tile * tile) * 16 + window * 12 * 4;
+    assert_eq!(bytes(&alone), results + worker * workers);
+
+    let lone = bytes(&stack(&[&cutout]));
+    assert!(bytes(&stack(&[&glow, &cutout])) >= lone + canvas.size().area() * 12 * 4);
+    assert!(bytes(&stack(&[&cutout, &glow])) >= lone + window * 12 * 4 * 4);
+}
