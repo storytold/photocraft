@@ -320,14 +320,27 @@ impl Headless {
         let mut failed = 0usize;
         for (i, s) in steps.iter().enumerate() {
             let params = s.get("params").cloned().unwrap_or(Value::Null);
-            let r = if let Some(c) = str_of(s, "command") {
-                // Like `engine.execute`: `wait: false` starts a long command as a background job.
-                let wait = s.get("wait").and_then(Value::as_bool).unwrap_or(true);
-                self.command_start(c, params, wait)
-            } else if let Some(m) = str_of(s, "method") {
-                if m == "batch" { Err(bad("nested batch")) } else { self.handle(m, params) }
-            } else {
-                Err(bad(format!("step {i} needs `command` or `method`")))
+            // A step is one or the other (see above): with both keys, running the command and
+            // silently dropping the method would report success for work that never happened.
+            let command = s.get("command").filter(|v| !v.is_null());
+            let method = s.get("method").filter(|v| !v.is_null());
+            let r = match (command, method) {
+                (Some(_), Some(_)) => Err(bad(format!("step {i} must have only one of `command` or `method`"))),
+                (Some(Value::String(c)), None) => {
+                    // Like `engine.execute`: `wait: false` starts a long command as a background job.
+                    let wait = s.get("wait").and_then(Value::as_bool).unwrap_or(true);
+                    self.command_start(c, params, wait)
+                }
+                (None, Some(Value::String(m))) => {
+                    if m == "batch" {
+                        Err(bad("nested batch"))
+                    } else {
+                        self.handle(m, params)
+                    }
+                }
+                (Some(_), None) => Err(bad(format!("step {i} `command` must be a string"))),
+                (None, Some(_)) => Err(bad(format!("step {i} `method` must be a string"))),
+                (None, None) => Err(bad(format!("step {i} needs `command` or `method`"))),
             };
             let was_error = r.is_err();
             let result = match r {
