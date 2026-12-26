@@ -35,6 +35,21 @@ fn reset_goes_back_to_the_last_confirmed_values() {
 }
 
 #[test]
+fn reset_goes_back_to_the_values_of_a_recorded_step() {
+    let mut h = app(false);
+    let id = open(&mut h);
+    set(&mut h, id, &json!({"radius": 12, "shape": "heart"}));
+    click(&mut h, "OK", egui::Modifiers::NONE);
+
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &json!({"radius": 30, "shape": "star"})).unwrap();
+    h.run_steps(4);
+    assert_eq!(values(&h, id), at(30.0, "star"), "the step's own values");
+    set(&mut h, id, &json!({"radius": 40, "shape": "ring"}));
+    click(&mut h, "Cancel", egui::Modifiers::ALT);
+    assert_eq!(values(&h, id), at(30.0, "star"), "not the last confirmed values");
+}
+
+#[test]
 fn reset_goes_back_to_the_values_of_the_smart_filter() {
     let library = json!({"radius": 8, "shapeId": "test-wedge", "shapeName": "Wedge"});
     for stored in [json!({"radius": 7, "shape": "cross"}), library] {

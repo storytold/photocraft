@@ -163,7 +163,8 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 }
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
+/// command opens on `values`, and so does Shape Blur when `values` hold any (Reset gives them back);
+/// the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
@@ -172,9 +173,10 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == crate::filter_dialog::rows::SHAPE_BLUR
-        && let Some(recorded) = values.as_object().filter(|recorded| crate::filter_dialog::rows::holds_library_shape(recorded))
+        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
     {
-        // The Shape menu offers the library shape of the step (#31907).
+        // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
+        // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
