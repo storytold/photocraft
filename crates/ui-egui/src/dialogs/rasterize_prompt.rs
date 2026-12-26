@@ -535,6 +535,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         open_cam(app, kind, doc, layer_id, drop, Some(why));
         return Err(why.to_owned());
     }
+    let step = (app.session.journal.len(), kind.command());
     let rasterized = rasterize(app, kind, doc, layer)?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
@@ -543,16 +544,14 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     match moved {
         Ok(Some(job)) => {
             if let Some(st) = app.session.active() {
-                let waiting = CamRasterized { job, document: st.doc.id, state: st.history.current_id() };
+                let waiting = CamRasterized { job, document: st.doc.id, state: st.history.current_id(), step };
                 app.jobs.cam_rasterized.push(waiting);
             }
         }
         Ok(None) => {}
         Err(err) => {
             let told = !app.ui.status_error;
-            // Not an Undo: in non-linear history that lands on a later state the rasterize step moved below itself, and
-            // Toggle Last State would grey out (#29663).
-            app.session.rollback();
+            take_back_rasterize(app, step);
             if told {
                 // The refusal is on screen as an alert already.
                 return Ok(json!({ "refused": err }));
@@ -565,6 +564,23 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
+/// Takes back the rasterize step of the active document, its last one, and its journal entry (`step`: index and command),
+/// so a recorded action doesn't keep it. Not an Undo: in non-linear history that lands on a later state the rasterize
+/// step moved below itself, and Toggle Last State would grey out (#29663).
+fn take_back_rasterize(app: &mut PhotocraftApp, (at, command): (usize, &str)) {
+    if !app.session.rollback() || app.session.journal.get(at).is_none_or(|(id, _)| id != command) {
+        return;
+    }
+    // Only this entry: other steps can follow it by the time a background job ends, and a recording started since
+    // then begins one entry earlier.
+    app.session.journal.remove(at);
+    if let Some((start, _)) = app.session.recording.target.as_mut()
+        && *start > at
+    {
+        *start -= 1;
+    }
+}
+
 /// A Content-Aware Move whose background job runs on the layer rasterized for it.
 #[derive(Clone, Debug)]
 pub(crate) struct CamRasterized {
@@ -572,6 +588,8 @@ pub(crate) struct CamRasterized {
     document: photocraft_doc::DocId,
     /// The rasterize step's history state: only while it is the current one is there something to take back.
     state: u64,
+    /// The rasterize step's journal index and command.
+    step: (usize, &'static str),
 }
 
 /// A job ended: a Content-Aware Move refused only in its job (no selected pixel lands on the canvas) takes back the
@@ -586,10 +604,10 @@ pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let Some(index) = app.session.documents().iter().position(|st| st.doc.id == c.document && st.history.current_id() == c.state) else { return };
     let (previous, visited) = (app.session.active().map(|st| st.doc.id), app.session.visited_active());
     if previous == Some(c.document) {
-        app.session.rollback();
+        take_back_rasterize(app, c.step);
     } else {
         app.session.visit(index);
-        app.session.rollback();
+        take_back_rasterize(app, c.step);
         app.session.return_from_visits(previous, visited);
     }
 }

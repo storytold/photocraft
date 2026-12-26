@@ -292,7 +292,7 @@ fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         // Only the empty corner of the ellipse's bounds stays on the canvas with the long offset.
         app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true})).unwrap();
-        let before = past(&app);
+        let (before, journal) = (past(&app), app.session.journal.len());
         app.background_jobs = true;
         drag(&mut app, [20.0, 30.0], [30.0, 35.0]);
         let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
@@ -301,6 +301,7 @@ fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
         assert_eq!((active_content(&app), app.session.has_jobs()), ("Pixel", true), "the move runs as a job");
         if other_in_front {
             app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+            app.run("actions.record", json!({"name": "Later"})).unwrap();
         }
         let ctx = app.ctx().clone();
         while app.session.has_jobs() {
@@ -312,6 +313,12 @@ fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
         let kept = if refused { ("Smart Object", before) } else { ("Pixel", before + 2) };
         assert_eq!((active_content(&app), past(&app)), kept, "{offset:?}, other in front: {other_in_front}");
         assert_eq!(app.ui.status_error, refused, "{}", app.ui.status);
+        let steps: Vec<_> = app.session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(steps.contains(&Kind::SmartObject.command()), !refused, "only a move that landed records it: {steps:?}");
+        assert_eq!(steps.contains(&"file.new"), other_in_front, "other steps stay: {steps:?}");
+        if let Some((start, _)) = app.session.recording.target {
+            assert_eq!(start, app.session.journal.len(), "a recording started meanwhile misses no step");
+        }
     }
 }
 
@@ -332,7 +339,7 @@ fn a_refused_move_in_non_linear_history_keeps_the_smart_object_and_the_later_sta
         app.session.active_mut().unwrap().history.non_linear = true;
         app.run(Kind::SmartObject.command(), json!({})).unwrap();
         app.run("edit.undo", json!({})).unwrap();
-        let before = past(&app);
+        let (before, journal) = (past(&app), app.session.journal.clone());
         app.background_jobs = in_job;
         drag(&mut app, from, [from[0] - 10.0, from[1] - 5.0]);
         let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
@@ -346,5 +353,6 @@ fn a_refused_move_in_non_linear_history_keeps_the_smart_object_and_the_later_sta
         }
         assert_eq!((active_content(&app), past(&app)), ("Smart Object", before), "refused in a job: {in_job}");
         assert!(app.session.active().unwrap().history.can_redo(), "the later state stays later: {in_job}");
+        assert_eq!(app.session.journal, journal, "a recorded action keeps no rasterize step: {in_job}");
     }
 }
