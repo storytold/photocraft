@@ -284,12 +284,8 @@ fn the_live_document_with_an_external_mask_matches_the_cpu_overlay() {
     let opacity = 0.6;
     let brush = BrushSettings { size: 60.0, hardness: 0.3, flow: 0.5, spacing: 0.1, opacity, ..BrushSettings::default() };
     let (dabs, cpu) = cpu_stroke(&brush, &path(60));
-    let (live, layer) = document(opacity);
-    g.comp.begin_external_mask(&g.device, live.id, layer, live.bounds(), None);
     let ctx = BrushContext::new(&brush);
     let gpu_dabs: Vec<GpuDab> = dabs.iter().filter_map(|d| ctx.tip_geometry(d)).map(|t| gpu_dab(&t)).collect();
-    stamp(&mut g, layer, &gpu_dabs);
-    let shown = photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &live, live.bounds()).expect("the live document renders");
 
     // The CPU overlay: the layer at full opacity through a mask holding the stroke's strength.
     let (mut overlay, id) = document(1.0);
@@ -304,11 +300,23 @@ fn the_live_document_with_an_external_mask_matches_the_cpu_overlay() {
         assert!(x.is_finite() && y.is_finite(), "shown {a:?} against {b:?}");
         (x - y).abs()
     };
-    let worst = shown.iter().zip(&expected.px).map(|(a, b)| (0..4).map(|k| error(a, b, k)).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
-    assert!(worst <= 3.0 / 255.0, "the live document differs from the overlay by {:.2}/255", worst * 255.0);
-    // The stroke is on screen, not the empty document mask.
-    assert!(shown.iter().any(|p| p[1] < 0.7), "the stroke did not show");
-    g.comp.clear_external_mask(layer);
+    for precision in precisions(&g) {
+        let (live, layer) = document(opacity);
+        let used = g.comp.begin_external_mask(&g.device, live.id, layer, live.bounds(), Some(precision));
+        assert_eq!(used, precision);
+        stamp(&mut g, layer, &gpu_dabs);
+        let shown = photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &live, live.bounds()).expect("the live document renders");
+        assert_eq!(shown.len(), expected.px.len());
+        let worst = shown.iter().zip(&expected.px).map(|(a, b)| (0..4).map(|k| error(a, b, k)).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
+        // Half is a preview precision. Only Full is used for editor commits.
+        let limit = match used {
+            MaskPrecision::Full => 1.0 / 255.0,
+            MaskPrecision::Half => 3.0 / 255.0,
+        };
+        assert!(worst <= limit, "{used:?}: the live document differs from the overlay by {:.2}/255", worst * 255.0);
+        assert!(shown.iter().any(|p| p[1] < 0.7), "{used:?}: the stroke did not show");
+        g.comp.clear_external_mask(layer);
+    }
 }
 
 /// A render never writes an external mask: its pages are not uploaded to, cleared or evicted, the

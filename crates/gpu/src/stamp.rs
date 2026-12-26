@@ -254,8 +254,9 @@ impl Compositor {
     /// default where no cell exists). Cells start sized to the canvas rounded to tiles and grow
     /// where dabs reach past it. `precision` is the
     /// precision asked for (`None`: the best the device blends); the one used is returned, which
-    /// is [`MaskPrecision::Half`] where the device cannot blend R32F. Replaces an earlier
-    /// external mask of the layer, dropping its cells.
+    /// is [`MaskPrecision::Half`] where the device cannot blend R32F. Use the returned precision
+    /// for previews, and require [`MaskPrecision::Full`] before using readback for a stroke commit.
+    /// Replaces an earlier external mask of the layer, dropping its cells.
     pub fn begin_external_mask(&mut self, device: &wgpu::Device, doc: DocId, layer: LayerId, canvas: Rect, precision: Option<MaskPrecision>) -> MaskPrecision {
         let used = match precision {
             Some(MaskPrecision::Half) => MaskPrecision::Half,

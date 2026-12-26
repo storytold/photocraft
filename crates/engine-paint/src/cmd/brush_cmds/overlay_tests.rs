@@ -444,6 +444,8 @@ fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
         ("a Hard Mix drop shadow above", above(|l| l.effects.items.push(effect_in(BlendMode::HardMix)))),
         ("Threshold above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 }))),
         ("Posterize above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Posterize { levels: 4 }))),
+        ("narrow master Levels above", above(|l| set_narrow_levels(l, false))),
+        ("narrow channel Levels above", above(|l| set_narrow_levels(l, true))),
     ];
     for (name, setup) in cases {
         assert!(!is_overlay(&scene(8, &*setup)), "{name}");
@@ -466,6 +468,17 @@ fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
     );
     assert!(is_overlay(&scene(8, &|s| tweak(s, |l| (l.blend, l.fill_opacity) = (BlendMode::Multiply, 0.5)))), "Fill below 100% in Multiply");
     assert!(is_overlay(&scene(8, &*above(|l| l.blend = BlendMode::Multiply))), "Multiply above");
+    assert!(is_overlay(&scene(8, &*above(|l| l.content = LayerContent::Adjustment(Adjustment::identity_levels())))), "identity Levels above");
+}
+
+fn set_narrow_levels(layer: &mut Layer, channel: bool) {
+    let mut levels = photocraft_doc::Adjustment::identity_levels();
+    if let photocraft_doc::Adjustment::Levels { master, per_channel, .. } = &mut levels {
+        let range = if channel { &mut per_channel[0] } else { master };
+        range.in_black = 127.0 / 255.0;
+        range.in_white = 128.0 / 255.0;
+    }
+    layer.content = LayerContent::Adjustment(levels);
 }
 
 /// A longer stroke than `PTS`, pushed in chunks.

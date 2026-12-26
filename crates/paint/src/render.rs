@@ -714,6 +714,7 @@ impl BrushContext {
         if !matches!(*brush.tip, TipShape::Round) {
             return Err("a sampled tip");
         }
+        let shape = &brush.shape_dynamics;
         let checks = [
             (brush.dual_brush.enabled, "Dual Brush"),
             (brush.texture.enabled, "Texture"),
@@ -723,6 +724,7 @@ impl BrushContext {
             (brush.color_dynamics.enabled, "Color Dynamics"),
             (brush.transfer.enabled, "Transfer"),
             (brush.pressure_opacity, "pressure opacity"),
+            (shape.enabled && shape.size.control == crate::brush::Control::PenTilt && shape.tilt_scale > 0.0, "Tilt Scale"),
             (brush.aliased, "an aliased tip"),
             (brush.erase, "the eraser"),
             (brush.behind, "Behind mode"),
@@ -747,11 +749,13 @@ impl BrushContext {
     ///   offsets of ±0.125 and ±0.375 pixel around the pixel centre, and 0 when the squared
     ///   distance at the centre reaches `small_reach2`.
     ///
-    /// `None` when the brush is not stampable or the dab has a value the maths does not hold
-    /// (non-finite).
+    /// `None` for an unsupported brush, a dab stretched by Tilt Scale, or non-finite geometry.
     pub fn tip_geometry(&self, d: &Dab) -> Option<TipGeometry> {
         let b = &self.brush;
-        if Self::gpu_stampable(b).is_err() || !(d.radius.is_finite() && d.radius > 0.0 && d.roundness.is_finite() && d.angle.is_finite()) {
+        if Self::gpu_stampable(b).is_err()
+            || d.height_factor() != 1.0
+            || !(d.radius.is_finite() && d.radius > 0.0 && d.roundness.is_finite() && d.angle.is_finite())
+        {
             return None;
         }
         if !(d.center.x.is_finite() && d.center.y.is_finite() && d.alpha.is_finite() && d.opacity.is_finite() && d.proj_scale.is_finite()) {

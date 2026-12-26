@@ -325,6 +325,21 @@ fn tip_geometry_gives_the_rasterisers_values() {
     }
 }
 
+#[test]
+fn stretched_dabs_require_the_cpu_path() {
+    let mut brush = BrushSettings::default();
+    brush.shape_dynamics.enabled = true;
+    brush.shape_dynamics.size.control = crate::brush::Control::PenTilt;
+    brush.shape_dynamics.tilt_scale = 1.0;
+    assert!(BrushContext::gpu_stampable(&brush).is_err(), "active Tilt Scale can stretch a later dab");
+
+    brush.shape_dynamics.tilt_scale = 0.0;
+    let ctx = BrushContext::new(&brush);
+    let round = Dab::round(photocraft_geom::Point { x: 20.0, y: 20.0 }, 10.0, 1.0);
+    assert!(ctx.tip_geometry(&round).is_some(), "Pen Tilt without Tilt Scale stays stampable");
+    assert!(ctx.tip_geometry(&Dab { height: 2.0, ..round }).is_none(), "stretched geometry is refused directly");
+}
+
 /// The angle of a projected dab goes into the GPU's maths, so one that isn't finite leaves the
 /// dab without geometry; an unprojected dab never reads it.
 #[test]
