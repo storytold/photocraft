@@ -14,7 +14,6 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
     let layer = app.run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": "Inter"})).unwrap()["layer"].as_u64().unwrap();
     app.ui.type_panels.glyph_settings.category = "Currency".into();
-    // Not a currency sign, so its label names the recent cell only.
     app.ui.type_panels.glyph_settings.recent = vec![RecentGlyph::new('Q', GlyphFont::new("Glyph Probe", "Bold"))];
     app.sync_views();
     let ctx = crate::canvas::testing::ctx(&mut app);
@@ -28,7 +27,7 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
         .build_app(|ui, app: &mut PhotocraftApp| super::body(app, ui), app);
     h.run_steps(4);
 
-    let at = h.get_by_label("Q, U+0051").rect().center();
+    let at = h.get_by_label("Q, U+0051, Glyph Probe Bold").rect().center();
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false, true, false] {
