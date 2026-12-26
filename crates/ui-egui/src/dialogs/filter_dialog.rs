@@ -139,7 +139,7 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.decimals(0)
     } else if command == warp_text_styles::COMMAND {
         // Bend and both distortions: whole percents that show their plus sign and read it back. A typed "." is dropped (#32428).
-        p.decimals(0).unit(UnitKind::Percent).explicit_plus().leading_plus_absolute().refuse_typed_decimal()
+        p.decimals(0).unit(UnitKind::Percent).explicit_plus().refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
