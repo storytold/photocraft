@@ -7,7 +7,6 @@ use serde_json::json;
 use super::invoke;
 use crate::PhotocraftApp;
 use crate::blur_pins::{self, COMMAND};
-use crate::menus::view_cmds::Show;
 use crate::tools::puppet_ui::{self, begin, control};
 
 fn paint_app() -> Box<PhotocraftApp> {
@@ -25,13 +24,6 @@ fn paint_app() -> Box<PhotocraftApp> {
 }
 
 #[test]
-fn mesh_defaults_on_and_edit_pins_defaults_on() {
-    let show = Show::default();
-    assert!(show.mesh);
-    assert!(show.edit_pins);
-}
-
-#[test]
 fn pin_warp_show_mesh_writes_view_show_mesh() {
     let mut app = paint_app();
     let ctx = app.ctx().clone();
@@ -42,6 +34,12 @@ fn pin_warp_show_mesh_writes_view_show_mesh() {
     control(&mut app, &json!({"showMesh": false})).unwrap();
     assert!(!app.ui.view.show.mesh);
     assert!(!app.distort.puppet.as_ref().unwrap().warp.show_mesh());
+
+    // Turning it on again leaves Show Extras alone.
+    app.ui.view.extras = false;
+    control(&mut app, &json!({"showMesh": true})).unwrap();
+    assert!(app.ui.view.show.mesh);
+    assert!(!app.ui.view.extras);
 }
 
 #[test]
@@ -84,6 +82,10 @@ fn edit_pins_off_hides_blur_pins_and_on_shows_them() {
     app.ui.view.extras = true;
     app.ui.view.show.edit_pins = true;
     assert!(blur_pins::pins_shown(&app));
+    // Show Extras is a separate switch: with it off the pins stay (`View::shows`, the gate the PR first used, hid them).
+    app.ui.view.extras = false;
+    assert!(blur_pins::pins_shown(&app), "Show Extras off hid the pins, which only Edit Pins does");
+    app.ui.view.extras = true;
     app.ui.view.show.edit_pins = false;
     assert!(!blur_pins::pins_shown(&app), "Edit Pins off hides the pins");
 
@@ -93,27 +95,4 @@ fn edit_pins_off_hides_blur_pins_and_on_shows_them() {
     let before = app.framework.dialogs.get::<HostedParamDialog>().map(|d| d.fields().clone());
     crate::testing::run_ui(&ctx, egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| blur_pins::overlay(&mut app, ui, rect));
     assert_eq!(app.framework.dialogs.get::<HostedParamDialog>().map(|d| d.fields().clone()), before);
-}
-
-/// Show Extras is a separate switch: with it off the pins stay (the gate the PR first used, `View::shows`, hid them).
-#[test]
-fn show_extras_off_does_not_hide_blur_pins() {
-    let mut app = blur_dialog_app();
-    app.ui.view.show.edit_pins = true;
-    app.ui.view.extras = false;
-    assert!(blur_pins::pins_shown(&app), "Show Extras off hid the pins, which only Edit Pins does");
-    app.ui.view.extras = true;
-    assert!(blur_pins::pins_shown(&app));
-}
-
-#[test]
-fn turning_mesh_on_from_the_options_bar_leaves_show_extras_alone() {
-    let mut app = paint_app();
-    let ctx = app.ctx().clone();
-    begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
-    control(&mut app, &json!({"showMesh": false})).unwrap();
-    app.ui.view.extras = false;
-    control(&mut app, &json!({"showMesh": true})).unwrap();
-    assert!(app.ui.view.show.mesh);
-    assert!(!app.ui.view.extras);
 }

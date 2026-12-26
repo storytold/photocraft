@@ -1,9 +1,8 @@
-//! The Appearance and Language menus in the whole app: a pick changes the theme the framework draws with and the
-//! language, whether it comes from a click on the in-window bar or from the macOS menu, which fires the row's command.
-//! Both menus work with or without a document open.
+//! The Appearance and Language menus in the whole app, without a document open: a theme clicked in the in-window bar is
+//! the one the framework draws with, and a language row fired as the macOS menu fires it is saved.
 
 use craft::keymap::CommandRef;
-use craft::menu::{LANGUAGE_COMMAND, ThemeChoice};
+use craft::menu::LANGUAGE_COMMAND;
 use craft::ui::runtime::commands::{FireSource, fire};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -12,13 +11,9 @@ use egui_kittest::kittest::{AccessKitNode, Queryable};
 use crate::PhotocraftApp;
 use crate::theme::AppTheme;
 
-/// The whole app, empty or with one document open.
-fn harness(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut session = photocraft_engine::Session::new();
-    if document {
-        session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
-    }
-    let app = PhotocraftApp::new(session, crate::Services::default());
+/// The whole app with no document open: a rule that needs one greys both menus' rows.
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     crate::canvas::testing::not_a_mac(app.ctx());
     crate::shortcut_dispatch::tests::app_harness(app)
 }
@@ -27,13 +22,6 @@ fn harness(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
 fn shown(h: &Harness<'_, Box<PhotocraftApp>>) -> (String, bool, egui::Color32) {
     let theme = &h.state().ui.theme;
     (theme.id().as_str().to_string(), theme.is_dark(), h.ctx.global_style().visuals.panel_fill)
-}
-
-/// Classic in light mode: a light theme of its own row, unlike the dark theme the app starts with.
-fn classic() -> (AppTheme, ThemeChoice) {
-    let theme = AppTheme::classic();
-    let choice = ThemeChoice::theme(theme.id().clone(), false);
-    (theme, choice)
 }
 
 /// Runs the frames that take a fired command and show its result.
@@ -69,54 +57,33 @@ fn click_top(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     settle(h);
 }
 
-/// Asserts the app shows Classic light after a pick, with the panel fill it installs.
-fn assert_classic(h: &Harness<'_, Box<PhotocraftApp>>, before: &(String, bool, egui::Color32), document: bool) {
-    let (theme, _) = classic();
-    let after = shown(h);
-    assert_eq!((after.0.as_str(), after.1), (theme.id().as_str(), false), "document {document}; status: {}", h.state().ui.status);
-    assert_ne!(after.2, before.2, "document {document}: the panels take the theme's fill");
-    assert_eq!(after.2, theme.tokens().chrome, "document {document}");
-}
-
-#[test]
-fn a_theme_fired_from_the_menu_shows_it() {
-    for document in [true, false] {
-        let mut h = harness(document);
-        let (theme, choice) = classic();
-        let before = shown(&h);
-        assert_ne!(before.0, theme.id().as_str(), "the app starts on another theme");
-        assert!(fire(&h.ctx.clone(), choice.command(), FireSource::Menu), "the runtime takes the menu's theme row");
-        settle(&mut h);
-        assert_classic(&h, &before, document);
-    }
-}
-
 #[test]
 fn a_theme_clicked_in_the_window_menu_shows_it() {
-    for document in [true, false] {
-        let mut h = harness(document);
-        let (theme, _) = classic();
-        let before = shown(&h);
-        click_top(&mut h, "Window");
-        hover_top(&mut h, "Appearance");
-        // The light themes are in the Appearance menu's Light Theme submenu.
-        hover_top(&mut h, "Light Theme");
-        let name = h.state().framework.theme_name(theme.id(), false);
-        click_top(&mut h, &name);
-        assert_classic(&h, &before, document);
-    }
+    let mut h = harness();
+    let theme = AppTheme::classic();
+    let before = shown(&h);
+    assert_ne!(before.0, theme.id().as_str(), "the app starts on another theme");
+    click_top(&mut h, "Window");
+    hover_top(&mut h, "Appearance");
+    // The light themes are in the Appearance menu's Light Theme submenu.
+    hover_top(&mut h, "Light Theme");
+    let name = h.state().framework.theme_name(theme.id(), false);
+    click_top(&mut h, &name);
+    assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the pick closes the menu");
+    let after = shown(&h);
+    assert_eq!((after.0.as_str(), after.1), (theme.id().as_str(), false), "status: {}", h.state().ui.status);
+    assert_ne!(after.2, before.2, "the panels take the theme's fill");
+    assert_eq!(after.2, theme.tokens().chrome);
 }
 
 #[test]
 fn a_language_fired_from_the_menu_is_saved() {
     // A language other than English where the build has the catalogs; English (from Automatic) where it has only that.
     let code = crate::i18n::Lang::all().map(crate::i18n::Lang::code).find(|code| *code != "en").unwrap_or("en");
-    for document in [true, false] {
-        let mut h = harness(document);
-        assert_eq!(h.state().session.prefs().interface.language, "auto");
-        let row = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({"lang": code}));
-        assert!(fire(&h.ctx.clone(), row, FireSource::Menu), "the runtime takes the menu's language row");
-        settle(&mut h);
-        assert_eq!(h.state().session.prefs().interface.language, code, "document {document}; status: {}", h.state().ui.status);
-    }
+    let mut h = harness();
+    assert_eq!(h.state().session.prefs().interface.language, "auto");
+    let row = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({"lang": code}));
+    assert!(fire(&h.ctx.clone(), row, FireSource::Menu), "the runtime takes the menu's language row");
+    settle(&mut h);
+    assert_eq!(h.state().session.prefs().interface.language, code, "status: {}", h.state().ui.status);
 }

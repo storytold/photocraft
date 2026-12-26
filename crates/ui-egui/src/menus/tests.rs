@@ -284,9 +284,9 @@ fn copy_css_puts_the_layers_css_on_the_clipboard() {
 }
 
 /// #14332: Window › Workspace › Keyboard Shortcuts & Menus… shows no key, also once the command has a key of its
-/// own; Edit › Keyboard Shortcuts… keeps showing it.
+/// own; Edit › Keyboard Shortcuts… keeps showing it. #17793: Select › Edit in Quick Mask Mode shows none either.
 #[test]
-fn window_workspace_keyboard_shortcuts_and_menus_has_no_key() {
+fn the_workspace_shortcuts_row_and_quick_mask_show_no_key() {
     let mut session = photocraft_engine::Session::new();
     session.prefs.edit(|p| {
         // A key no other command has: F12 is File › Revert's, and a key another command wins is left off the row.
@@ -302,4 +302,8 @@ fn window_workspace_keyboard_shortcuts_and_menus_has_no_key() {
     assert_eq!(workspace.label, "Keyboard Shortcuts & Menus…");
     assert!(workspace.shortcut.is_none(), "the Workspace row shows no key");
     assert!(workspace.enabled);
+
+    let quick_mask = craft::keymap::CommandRef::new(crate::panels::QUICK_MASK);
+    assert_eq!(craft::ui::runtime::commands::chord(&h.ctx, &quick_mask), Some(craft::keymap::Chord::parse("Q").unwrap()), "Q is its key");
+    assert!(row(&rows, crate::panels::QUICK_MASK).unwrap().shortcut.is_none(), "the Select row shows no key");
 }

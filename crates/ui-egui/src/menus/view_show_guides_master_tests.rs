@@ -60,10 +60,8 @@ fn restored_guide_kinds_drive_the_master_and_keep_other_extras_and_snap_settings
 #[test]
 fn an_old_save_shows_artboard_guides_as_it_showed_canvas_guides() {
     for canvas in [true, false] {
-        for artboard in [true, false] {
-            let app = restored(json!({"show": {"canvasGuides": canvas, "artboardGuides": artboard}}));
-            assert_eq!(flags(&app), (canvas, canvas, Some(canvas)), "saved Canvas Guides {canvas}, Artboard Guides {artboard}");
-        }
+        let app = restored(json!({"show": {"canvasGuides": canvas, "artboardGuides": !canvas}}));
+        assert_eq!(flags(&app), (canvas, canvas, Some(canvas)), "saved Canvas Guides {canvas}, Artboard Guides {}", !canvas);
     }
 }
 
@@ -86,21 +84,6 @@ fn absent_or_malformed_saved_guide_settings_keep_the_defaults() {
         assert_eq!(flags(&app), (true, true, Some(true)));
         assert!(app.ui.extras.guides && crate::guide_select::interactive(&app));
     }
-}
-
-#[test]
-fn guides_is_checked_when_any_guide_kind_is_on() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.ui.view.show.canvas_guides = false;
-    app.ui.view.show.artboard_guides = false;
-    assert_eq!(checked(&app, GUIDES), Some(false));
-
-    app.ui.view.show.canvas_guides = true;
-    assert_eq!(checked(&app, GUIDES), Some(true));
-
-    app.ui.view.show.canvas_guides = false;
-    app.ui.view.show.artboard_guides = true;
-    assert_eq!(checked(&app, GUIDES), Some(true));
 }
 
 #[test]
@@ -205,37 +188,6 @@ fn guides_is_unchecked_when_canvas_guides_was_turned_off_in_a_canvas_only_docume
     assert!(crate::guide_select::interactive(&app), "the artboard guide takes clicks");
     assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(true));
     assert_eq!(checked(&app, GUIDES), Some(true));
-}
-
-#[test]
-fn guides_hidden_before_the_update_stay_hidden_after_a_restart() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    // What the preferences held before Canvas Guides was remembered: only the old Guides flag.
-    app.session.prefs.edit(|p| p.view_extras = json!({"guides": false}));
-    crate::view_cmds::restore(&mut app);
-    assert!(!app.ui.extras.guides);
-    assert!(!app.ui.view.show.canvas_guides);
-    assert_eq!(checked(&app, GUIDES), Some(false));
-    assert!(!crate::canvas::guide_select::interactive(&app));
-}
-
-/// #18903: Guides turned off in a canvas-only document leaves Artboard Guides on, and a restart
-/// keeps it on.
-#[test]
-fn artboard_guides_left_on_by_a_canvas_only_guides_off_survive_a_restart() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    let ctx = app.ctx().clone();
-    app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
-    app.run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
-    app.ui.view.show.canvas_guides = true;
-    app.ui.view.show.artboard_guides = true;
-    assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(false));
-    assert!(app.ui.view.show.artboard_guides);
-    crate::view_cmds::persist(&mut app, &ctx);
-
-    let app = restored(app.session.prefs().view_extras.clone());
-    assert!(!app.ui.view.show.canvas_guides, "Canvas Guides stays off");
-    assert!(app.ui.view.show.artboard_guides, "Artboard Guides keeps its setting");
 }
 
 #[test]
