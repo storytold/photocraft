@@ -48,7 +48,10 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{
+    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
+    write_file_info,
+};
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
@@ -420,7 +423,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            concat!(
+                r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"##,
+                r##""artist":str?,"album":str?,"genre":str?,"composer":str?,"engineer":str?,"releaseDate":date?,"comments":str?,"numberOfBeats":numeric-str?,"tempo":numeric-str?,"rootNote":str?,"instrument":str?,"##,
+                r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
+                r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
+                r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null."
+            ),
             has_doc,
             file_info
         ),
@@ -557,6 +569,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_media_tests.rs"]
+mod file_info_media_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]
