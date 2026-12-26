@@ -157,7 +157,7 @@ fn stands_in_text(c: char) -> bool {
 }
 
 fn is_variation_selector(c: char) -> bool {
-    ('\u{FE00}'..='\u{FE0F}').contains(&c)
+    matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
