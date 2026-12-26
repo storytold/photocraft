@@ -1578,6 +1578,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         flatten if crate::dialogs::flatten_hidden_alert::asks(app, flatten, params) => {
             crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
         }
+        // Convert for Smart Filters first says what it does to the layer (#30216).
+        convert if crate::dialogs::convert_smart_filters_info::asks(app, convert, params) => {
+            crate::dialogs::convert_smart_filters_info::open(app).map(|id| Ok(dialog_reply(id)))
+        }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
             use crate::dialogs::convert_layers_filters_prompt::{Before, before};
