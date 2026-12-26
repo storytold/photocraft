@@ -906,8 +906,16 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
+/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
+    sharpen::with_one_channel(f)
+}
+
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
+/// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
+/// `apply` functions correct except inside [`with_one_channel`].
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1512,6 +1520,7 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
@@ -1665,6 +1674,7 @@ fn apply_tiled_with_impl(
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
+                FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
@@ -1773,6 +1783,7 @@ fn apply_box_blur(
     let mut out = surface.clone();
     let fmt = surface.format();
     let n = fmt.channels();
+    let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     let reach = i32::try_from(boxes.iter().map(|w| w / 2).sum::<usize>()).unwrap_or(i32::MAX);
     let grown = area.inflate(reach);
     let src = extent.map(|e| grown.intersect(&e)).filter(|r| !r.is_empty()).unwrap_or(grown);
@@ -1803,7 +1814,7 @@ fn apply_box_blur(
                 if high_pass || selection.is_some() {
                     let original = Image::read(surface, *t);
                     if high_pass {
-                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha);
+                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha, ab_mid);
                     }
                     if let Some(sel) = selection {
                         mix_selection(data, *t, sel, &original, fmt.alpha);
@@ -2026,6 +2037,8 @@ mod filter_gallery_graphic_pen_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod oil_relief_tests;
 #[cfg(test)]
