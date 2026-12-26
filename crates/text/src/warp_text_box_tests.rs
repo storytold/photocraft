@@ -41,7 +41,7 @@ fn warped_point_text_covers_the_measured_area() {
     }
 
     // Only one horizontal line of point type was measured. Anything else still bends over its lines.
-    let paragraph = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 600.0, height: 200.0 }, ..sample(1.0) };
+    let paragraph = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 2000.0, height: 200.0 }, ..sample(1.0) };
     let vertical = TextLayer { orientation: Orientation::Vertical, ..sample(1.0) };
     let two_lines = TextLayer { text: "WARP\nTEXT".into(), ..sample(1.0) };
     for t in [paragraph, vertical, two_lines] {
