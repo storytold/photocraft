@@ -125,6 +125,9 @@ pub struct DirectSelection {
     /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
     #[serde(skip)]
     pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
+    /// The path the primary press still down landed on, until a drag begins: its release is a click on that path (#33489).
+    #[serde(skip)]
+    pub(crate) pressed: Option<PathRef>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
