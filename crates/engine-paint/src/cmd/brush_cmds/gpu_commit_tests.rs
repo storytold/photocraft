@@ -22,7 +22,7 @@ fn strokes(p: &mut Value) -> (Session, LiveStroke, LiveStroke) {
         gpu.push_dabs(&points(c)).unwrap();
         cpu.push(&points(c)).unwrap();
     }
-    gpu.finish_dabs();
+    gpu.finish_dabs().unwrap();
     cpu.renderer.finish();
     (s, gpu, cpu)
 }
@@ -89,7 +89,7 @@ fn a_gpu_stroke_cannot_commit_before_its_last_dabs() {
     let (early, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
     assert!(early.into_commit().is_err(), "the last dabs were not made");
     let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
-    gpu.finish_dabs();
+    gpu.finish_dabs().unwrap();
     let (keys, e) = gpu.unfed_keys();
     for k in keys {
         gpu.feed_coverage(k, &vec![0.0; 64 * 64], e);
@@ -105,7 +105,7 @@ fn a_gpu_stroke_takes_no_points_after_its_last_dabs() {
     let mut p = brush(json!({}));
     p["points"] = json!([PTS[0]]);
     let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
-    gpu.finish_dabs();
+    gpu.finish_dabs().unwrap();
     let (points_before, touched_before) = (gpu.points.len(), gpu.touched_keys());
     assert!(gpu.push_dabs(&points(&PTS[1..])).is_err());
     assert_eq!(gpu.points.len(), points_before);
@@ -137,8 +137,17 @@ fn finish_dabs_on_a_stroke_the_gpu_does_not_draw_makes_none() {
     p["points"] = json!([PTS[0]]);
     let mut cpu = LiveStroke::begin_overlay(&s, "paint.stroke", &p).unwrap();
     cpu.push(&points(&PTS[1..])).unwrap();
-    assert!(cpu.finish_dabs().is_empty());
+    assert!(cpu.finish_dabs().unwrap().is_empty());
     assert!(!cpu.gpu_finished);
+}
+
+#[test]
+fn a_dab_without_stamp_geometry_cannot_be_committed() {
+    let mut p = brush(json!({}));
+    let (_, mut gpu, _) = strokes(&mut p);
+    let invalid = photocraft_paint::Dab::round(photocraft_geom::Point { x: 60.0, y: 40.0 }, f32::NAN, 1.0);
+    assert!(gpu.geometry(&[invalid]).is_err());
+    assert!(matches!(gpu.into_commit(), Err(error) if error.to_string().contains("without stamp geometry")));
 }
 
 #[test]
@@ -210,7 +219,7 @@ fn drawn_with_calm_reads(p: &mut Value, delayed: bool) -> (Session, LiveStroke, 
             }
         }
     }
-    gpu.finish_dabs();
+    gpu.finish_dabs().unwrap();
     cpu.renderer.finish();
     // Delayed read-backs arrive after the dabs that came since.
     for (tiles, e) in &in_flight {
@@ -284,16 +293,16 @@ fn a_smoothed_gpu_strokes_tail_is_what_finishing_makes_and_touches_nothing() {
         gpu.push_dabs(&points(c)).unwrap();
     }
     let (touched, bounds) = (gpu.touched_keys(), gpu.renderer.bounds());
-    let (tail, redraw) = gpu.tail_dabs();
+    let (tail, redraw) = gpu.tail_dabs().unwrap();
     assert!(!tail.is_empty(), "a smoothed stroke lags its pen");
     assert_eq!((gpu.touched_keys(), gpu.renderer.bounds()), (touched, bounds), "the preview tail changes nothing of the stroke");
     assert!(tail.iter().all(|d| d.rect.intersect(&redraw) == d.rect), "the redraw rectangle holds the tail");
     // The pen goes back across the stroke: the tail moves, and its redraw also covers the old one.
     gpu.push_dabs(&points(&[[4.0, 4.0, 1.0]])).unwrap();
-    let (newest, next) = gpu.tail_dabs();
+    let (newest, next) = gpu.tail_dabs().unwrap();
     let area = newest.iter().fold(Rect::EMPTY, |r, d| r.union(&d.rect));
     assert!(tail.iter().any(|d| d.rect.intersect(&area) != d.rect), "part of the old tail is outside the new one");
     assert!(tail.iter().all(|d| d.rect.intersect(&next) == d.rect), "the old tail is redrawn too");
-    let finish = gpu.finish_dabs();
+    let finish = gpu.finish_dabs().unwrap();
     assert_eq!(newest.iter().map(|d| d.rect).collect::<Vec<_>>(), finish.iter().map(|d| d.rect).collect::<Vec<_>>(), "finishing makes the tail's dabs");
 }

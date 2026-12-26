@@ -12,6 +12,10 @@
 //! 3. Blended with frequency-tuned saliency (R. Achanta, S. Hemami, F. Estrada and
 //!    S. Süsstrunk, "Frequency-tuned Salient Region Detection", CVPR 2009): distance of the
 //!    lightly blurred CIELAB image from its mean colour.
+//!    When the local sharpness map (the one behind Select › Focus Area) splits the picture into
+//!    a sharp part and a blurred part, it joins the colour terms with up to an equal share, so a
+//!    sharp subject stands out from a blurred backdrop of the same colours (#6570). A map with no
+//!    such split (a landscape, a scan, flat shapes) changes nothing.
 //! 4. Otsu's threshold on the saliency map seeds a GrabCut trimap (low-saliency border pixels
 //!    are definite background); the result is cleaned: small islands are dropped unless they lie
 //!    next to the main part (a head cut off by a neck too thin for the working resolution).
@@ -27,7 +31,8 @@
 //!    the cut; otherwise they would teach it the shirt's colour and be fixed as background.
 //! 6. Holes are filled only when their colour fits the foreground model better than the
 //!    background's, so a patch of backdrop enclosed by the subject (between an arm and the
-//!    torso) stays open; specks still fill. Then the mask is re-cut at full resolution.
+//!    torso) stays open; specks still fill. Then the mask is re-cut at full resolution and
+//!    softened by one pixel, except along straight sides where the picture has a hard edge.
 //!
 //! Works well for a distinct object on a comparatively plain background; it is not a semantic
 //! segmenter. Nearby clutter and detached subject parts with the same geometry cannot be
@@ -94,7 +99,139 @@ pub fn select_subject_with(sampler: &dyn Sampler, canvas: Rect, ctl: &Interrupt)
     let (low, fg, bg) = backdrop_pass(&img, &low, ctl)?.unwrap_or((low, fg, bg));
     ctl.check()?;
     let low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.002, 0.05);
-    super::finish_region_with(sampler, canvas, step, &low, w, h, Some((&fg, &bg)), ctl)
+    let region = super::finish_region_with(sampler, canvas, step, &low, w, h, Some((&fg, &bg)), ctl)?;
+    Ok(region.and_then(|r| super::trim_region(crisp_straight_edges(sampler, canvas, r))))
+}
+
+/// Shortest straight side [`crisp_straight_edges`] looks at, and the length the outline must go
+/// on for past both its ends. A sloped or curved outline steps by one or two pixels at a time.
+const MIN_SIDE: usize = 4;
+
+/// A straight piece of a region's outline, in pixels of the region's box: it runs between the
+/// lines of pixels `across - 1` and `across`, over `start..end`.
+struct Side {
+    horizontal: bool,
+    across: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Takes the one-pixel softening of [`super::finish_region_with`] back along straight horizontal
+/// and vertical sides where the picture itself steps from one colour to the other without a
+/// pixel in between, so the selection ends exactly at the object (#31679). Soft, sloped and
+/// curved outlines keep the softening.
+fn crisp_straight_edges(sampler: &dyn Sampler, canvas: Rect, mut region: Region) -> Region {
+    let (w, h) = (region.bbox.width() as usize, region.bbox.height() as usize);
+    let sides: Vec<Side> = straight_sides(&region.mask, w, h).into_iter().filter(|s| is_hard_step(sampler, canvas, region.bbox, s)).collect();
+    if sides.is_empty() {
+        return region;
+    }
+    // Per pixel: whether its top (1) and left (2) border lies on one of the sides.
+    let mut hard = vec![0u8; w * h];
+    for s in &sides {
+        for a in s.start..s.end {
+            if s.horizontal {
+                hard[s.across * w + a] |= 1;
+            } else {
+                hard[a * w + s.across] |= 2;
+            }
+        }
+    }
+    let selected = |mask: &[u8], x: usize, y: usize| mask[y * w + x] > 127;
+    // The softening mixed a pixel with its 3 x 3 neighbours: it goes where all of the outline
+    // among them lies on hard sides.
+    let only_hard = |mask: &[u8], x: usize, y: usize| {
+        let (x0, y0, x1, y1) = (x.saturating_sub(1), y.saturating_sub(1), (x + 1).min(w - 1), (y + 1).min(h - 1));
+        (y0..=y1).all(|ny| {
+            (x0..=x1).all(|nx| {
+                let v = selected(mask, nx, ny);
+                (ny == y0 || selected(mask, nx, ny - 1) == v || hard[ny * w + nx] & 1 != 0)
+                    && (nx == x0 || selected(mask, nx - 1, ny) == v || hard[ny * w + nx] & 2 != 0)
+            })
+        })
+    };
+    for s in &sides {
+        for a in s.start.saturating_sub(1)..(s.end + 1).min(if s.horizontal { w } else { h }) {
+            for b in [s.across - 1, s.across] {
+                let (x, y) = if s.horizontal { (a, b) } else { (b, a) };
+                if only_hard(&region.mask, x, y) {
+                    // Stays on its side of the middle, so later pixels see the same outline.
+                    region.mask[y * w + x] = if selected(&region.mask, x, y) { 255 } else { 0 };
+                }
+            }
+        }
+    }
+    region
+}
+
+/// The outline of `mask` (selected: above the middle) in horizontal and vertical sides of at
+/// least [`MIN_SIDE`] pixels that end at the box or at a corner whose other side is as long.
+fn straight_sides(mask: &[u8], w: usize, h: usize) -> Vec<Side> {
+    // The outline between a pixel and the one before it across the side: 0 for none, else which
+    // of the two is selected.
+    let step = |horizontal: bool, across: usize, along: usize| -> i8 {
+        let (x, y) = if horizontal { (along, across) } else { (across, along) };
+        let before = if horizontal { (y - 1) * w + x } else { y * w + x - 1 };
+        i8::from(mask[y * w + x] > 127) - i8::from(mask[before] > 127)
+    };
+    let mut sides = Vec::new();
+    for horizontal in [true, false] {
+        let (len, lines) = if horizontal { (w, h) } else { (h, w) };
+        // At `along`, an end of a side on line `across`: the outline goes on for MIN_SIDE pixels
+        // to one side of the line.
+        let corner = |across: usize, along: usize| {
+            if along == 0 || along == len {
+                return true;
+            }
+            let runs = |mut cells: std::ops::Range<usize>, first: usize| {
+                let d = step(!horizontal, along, first);
+                d != 0 && cells.all(|c| step(!horizontal, along, c) == d)
+            };
+            let after = across + MIN_SIDE <= lines && runs(across..across + MIN_SIDE, across);
+            let before = across >= MIN_SIDE && runs(across - MIN_SIDE..across, across - 1);
+            after != before
+        };
+        for across in 1..lines {
+            let mut start = 0;
+            while start < len {
+                let d = step(horizontal, across, start);
+                let mut end = start + 1;
+                while end < len && step(horizontal, across, end) == d {
+                    end += 1;
+                }
+                if d != 0 && end - start >= MIN_SIDE && corner(across, start) && corner(across, end) {
+                    sides.push(Side { horizontal, across, start, end });
+                }
+                start = end;
+            }
+        }
+    }
+    sides
+}
+
+/// Whether the picture changes colour at once all along `side`: the step from the last pixel
+/// outside to the first inside is at least ten times what the next pixel on either side adds.
+fn is_hard_step(sampler: &dyn Sampler, canvas: Rect, bbox: Rect, side: &Side) -> bool {
+    let (across, start, end) = (side.across as i32, side.start as i32, side.end as i32);
+    let strip = if side.horizontal {
+        Rect::new(bbox.x0 + start, bbox.y0 + across - 2, bbox.x0 + end, bbox.y0 + across + 2)
+    } else {
+        Rect::new(bbox.x0 + across - 2, bbox.y0 + start, bbox.x0 + across + 2, bbox.y0 + end)
+    }
+    .intersect(&canvas);
+    let img = sampler.rgb(strip);
+    // Beside the canvas border the line two pixels away repeats the nearest one.
+    let (first, last, at) = if side.horizontal { (strip.y0, strip.y1 - 1, bbox.y0 + across) } else { (strip.x0, strip.x1 - 1, bbox.x0 + across) };
+    let px = |along: usize, line: i32| {
+        let l = (line.clamp(first, last) - first) as usize;
+        if side.horizontal { img.px[l * img.w + along] } else { img.px[along * img.w + l] }
+    };
+    let diff = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    (0..side.end - side.start).all(|a| {
+        let edge = diff(px(a, at - 1), px(a, at));
+        let beside = diff(px(a, at - 2), px(a, at - 1)).max(diff(px(a, at), px(a, at + 1)));
+        edge > 0.0 && beside * 10.0 <= edge
+    })
 }
 
 /// Step 5: GrabCut again with a background model that only knows the backdrop. A colour model
@@ -594,12 +731,107 @@ pub fn saliency(img: &super::RgbImage) -> Vec<f32> {
     let smax = s.iter().copied().fold(f32::MIN, f32::max);
     let srange = (smax - smin).max(1e-6);
     let mut out: Vec<f32> = sp.labels.iter().zip(&ft).map(|(l, f)| 0.75 * (s[*l as usize] - smin) / srange + 0.25 * f / ftmax).collect();
+    blend_sharpness(&mut out, img, &sp.labels, &wbg);
     let (lo, hi) = out.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
     let r = (hi - lo).max(1e-6);
     for v in &mut out {
         *v = (*v - lo) / r;
     }
     out
+}
+
+/// How much of the saliency the sharpness map may take (an equal share with the colour terms).
+const SHARPNESS_SHARE: f32 = 0.5;
+
+/// How strongly `sharp` (`0..=1`) splits the picture into a sharp and a blurred part: `0` for a
+/// map with no such split, up to `1`. The split is Otsu's: the share of the map's variance the
+/// two classes explain, counted only while neither class is a sliver of the picture (an edge ring
+/// around a flat shape is not a sharp subject).
+pub(crate) fn focus_split(sharp: &[f32]) -> f32 {
+    let n = sharp.len() as f64;
+    if sharp.is_empty() {
+        return 0.0;
+    }
+    let t = otsu(sharp);
+    let (mut hi, mut sum_hi, mut sum, mut sum_sq) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for &v in sharp {
+        let v = f64::from(v.clamp(0.0, 1.0));
+        sum += v;
+        sum_sq += v * v;
+        if v >= f64::from(t) {
+            hi += 1.0;
+            sum_hi += v;
+        }
+    }
+    let lo = n - hi;
+    let frac = hi / n;
+    if !(0.12..=0.75).contains(&frac) || lo <= 0.0 {
+        return 0.0;
+    }
+    let (mean, mean_hi, mean_lo) = (sum / n, sum_hi / hi, (sum - sum_hi) / lo);
+    let variance = (sum_sq / n - mean * mean).max(1e-9);
+    let between = (hi * (mean_hi - mean).powi(2) + lo * (mean_lo - mean).powi(2)) / n;
+    let eta = (between / variance) as f32;
+    // Two classes explain at most 0.64 of a bell-shaped map's variance and 0.75 of a flat one's;
+    // a real sharp subject on a blurred backdrop explains about 0.9.
+    ((eta - 0.8) / 0.12).clamp(0.0, 1.0)
+}
+
+/// How far the sharp class's mean background weight must lie below the blurred class's for the
+/// sharp class to count fully as the subject.
+const SUBJECT_WBG_GAP: f32 = 0.25;
+
+/// `0..=1`: how clearly the sharp class of `sharp` (above Otsu's threshold) is less connected to
+/// the frame than the blurred class, by the mean background weight `wbg` of their pixels.
+fn sharp_class_is_subject(sharp: &[f32], labels: &[u32], wbg: &[f32]) -> f32 {
+    let t = otsu(sharp);
+    let (mut hi, mut lo) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+    for (l, v) in labels.iter().zip(sharp) {
+        let w = f64::from(wbg.get(*l as usize).copied().unwrap_or(0.0));
+        let class = if *v >= t { &mut hi } else { &mut lo };
+        class.0 += w;
+        class.1 += 1.0;
+    }
+    if hi.1 <= 0.0 || lo.1 <= 0.0 {
+        return 0.0;
+    }
+    let gap = (lo.0 / lo.1 - hi.0 / hi.1) as f32;
+    (gap / SUBJECT_WBG_GAP).clamp(0.0, 1.0)
+}
+
+/// Blends the per-superpixel mean sharpness into `out` (`0..=1`, re-normalised after), weighted by
+/// [`focus_split`]. Regions that touch the frame keep their background penalty (`wbg`).
+fn blend_sharpness(out: &mut [f32], img: &super::RgbImage, labels: &[u32], wbg: &[f32]) {
+    let sharp = super::focus::sharpness(img, 0.0);
+    let split = focus_split(&sharp);
+    if split <= 0.0 || sharp.len() != out.len() || labels.len() != out.len() {
+        return;
+    }
+    // The sharp class only is the subject when it is clearly less connected to the frame than the
+    // blurred class; an in-focus backdrop around a smooth subject is the other way round.
+    let share = SHARPNESS_SHARE * split * sharp_class_is_subject(&sharp, labels, wbg);
+    if share <= 0.0 {
+        return;
+    }
+    let n = wbg.len();
+    let (mut sum, mut cnt) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for (l, v) in labels.iter().zip(&sharp) {
+        if let (Some(s), Some(c)) = (sum.get_mut(*l as usize), cnt.get_mut(*l as usize)) {
+            *s += v;
+            *c += 1.0;
+        }
+    }
+    for (o, l) in out.iter_mut().zip(labels) {
+        let l = *l as usize;
+        let mean = sum.get(l).zip(cnt.get(l)).map_or(0.0, |(s, c)| s / c.max(1.0));
+        let penalty = 1.0 - 0.5 * wbg.get(l).copied().unwrap_or(0.0);
+        *o = (1.0 - share) * *o + share * mean * penalty;
+    }
+    let (lo, hi) = out.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    let r = (hi - lo).max(1e-6);
+    for v in out.iter_mut() {
+        *v = (*v - lo) / r;
+    }
 }
 
 fn blur_lab(img: &super::RgbImage) -> super::RgbImage {

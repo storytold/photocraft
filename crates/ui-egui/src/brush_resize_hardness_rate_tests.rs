@@ -98,13 +98,13 @@ fn a_rightward_drag_only_changes_the_size() {
     assert_eq!(hardness(&a), 0, "no vertical travel, no hardness change");
 }
 
-/// Done when 2: with the preference off the vertical drag changes the opacity at today's rate
-/// (200 points from 0 % to 100 %), not the hardness.
+/// With the preference off the vertical drag changes opacity at the rate measured in #19003
+/// (400 points from 0 % to 100 %), leaving hardness alone.
 #[test]
 fn with_the_preference_off_the_vertical_drag_keeps_the_opacity_rate() {
     let mut a = app(0.0, 0.5);
     a.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": false})).unwrap();
     drag(&mut a, 0.0, -50.0);
-    assert_eq!(opacity(&a), 25, "50 points of a 200-point travel, from 50 %");
+    assert_eq!(opacity(&a), 38, "50 points of a 400-point travel, from 50 %");
     assert_eq!(hardness(&a), 0, "the hardness is left alone");
 }

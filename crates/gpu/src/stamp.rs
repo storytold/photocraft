@@ -340,9 +340,13 @@ impl Compositor {
 
     /// The area `layer`'s external mask covers once `rects` are stamped, and the cells to make
     /// or grow for them.
-    fn plan_cells(&self, layer: LayerId, rects: &[Rect]) -> (Rect, Vec<CellPlan>) {
+    fn plan_cells(&self, layer: LayerId, rects: &[Rect]) -> Result<(Rect, Vec<CellPlan>), Unsupported> {
         let old_area = self.external.get(&layer).map_or(Rect::EMPTY, |e| e.area);
-        let area = tile_grid(rects.iter().fold(old_area, |a, r| a.union(r)));
+        let needed = rects.iter().fold(old_area, |a, r| a.union(r));
+        let area = tile_grid(needed);
+        if !area.contains_rect(&needed) {
+            return Err(Unsupported("the stroke's mask goes beyond the tile grid".into()));
+        }
         let reached: BTreeSet<Cell> = rects.iter().flat_map(|r| cells_over(*r, self.page)).collect();
         let plans = reached
             .into_iter()
@@ -352,7 +356,7 @@ impl Compositor {
                 (old != Some(desired)).then_some(CellPlan { cell, desired })
             })
             .collect();
-        (area, plans)
+        Ok((area, plans))
     }
 
     /// Allocate the cells stamping `rects` needs, evicting ordinary pages to make room within
@@ -368,7 +372,7 @@ impl Compositor {
         if rects.iter().any(|r| mask_bytes(*r, ext.kind) > self.resident_budget) {
             return Err(over_budget());
         }
-        let (area, plans) = self.plan_cells(layer, rects);
+        let (area, plans) = self.plan_cells(layer, rects)?;
         let incoming = plans.iter().map(|p| mask_bytes(p.desired, ext.kind)).fold(0u64, u64::saturating_add);
         if incoming > 0 || atlas > 0 {
             let need = incoming.saturating_add(atlas).saturating_add(self.tails.values().map(|t| t.bytes).fold(0u64, u64::saturating_add));

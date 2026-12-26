@@ -137,7 +137,7 @@ fn a_gpu_stroke_commits_paint_strokes_pixels() {
                 }
             }
             assert!(mid > 0, "some tiles were read back during the stroke");
-            let last = live.finish_dabs();
+            let last = live.finish_dabs().unwrap();
             stamp(&ctx, &mut comp, preview.layer, &last);
             let (keys, epoch) = live.unfed_keys();
             assert!(keys.len() < live.touched_keys().len(), "the tiles read back mid-stroke are not read again");

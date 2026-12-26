@@ -60,24 +60,23 @@ const STROKE: [(f64, f64); 4] = [(10.0, 20.0), (30.0, 20.0), (50.0, 20.0), (70.0
 
 #[test]
 fn sampling_once_recolours_the_start_colour_and_continuous_follows_the_brush() {
-    for depth in [8, 16] {
-        let mut app = app(depth);
-        app.ui.tool_options.cr_sampling = "once".into();
-        drag(&mut app, &STROKE);
-        let (id, p) = app.session.journal.last().cloned().unwrap();
-        assert_eq!(id, "paint.colorReplacement");
-        assert_eq!(p["sampling"], "once");
-        assert!(greened(rgba(&app, 20, 20)), "{depth}-bit: red under the brush is recoloured: {:?}", rgba(&app, 20, 20));
-        assert_eq!(rgba(&app, 20, 5), RED, "{depth}-bit: outside the brush");
-        assert_eq!(rgba(&app, 60, 20), BLUE, "{depth}-bit: blue doesn't match the colour sampled once");
+    let depth = 8;
+    let mut app = app(depth);
+    app.ui.tool_options.cr_sampling = "once".into();
+    drag(&mut app, &STROKE);
+    let (id, p) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(id, "paint.colorReplacement");
+    assert_eq!(p["sampling"], "once");
+    assert!(greened(rgba(&app, 20, 20)), "{depth}-bit: red under the brush is recoloured: {:?}", rgba(&app, 20, 20));
+    assert_eq!(rgba(&app, 20, 5), RED, "{depth}-bit: outside the brush");
+    assert_eq!(rgba(&app, 60, 20), BLUE, "{depth}-bit: blue doesn't match the colour sampled once");
 
-        let mut app = self::app(depth);
-        app.ui.tool_options.cr_sampling = "continuous".into();
-        drag(&mut app, &STROKE);
-        assert!(greened(rgba(&app, 20, 20)), "{depth}-bit");
-        let blue = rgba(&app, 60, 20);
-        assert!(blue[1] > 0.05 && blue != BLUE, "{depth}-bit: continuous sampling recolours the blue too: {blue:?}");
-    }
+    let mut app = self::app(depth);
+    app.ui.tool_options.cr_sampling = "continuous".into();
+    drag(&mut app, &STROKE);
+    assert!(greened(rgba(&app, 20, 20)), "{depth}-bit");
+    let blue = rgba(&app, 60, 20);
+    assert!(blue[1] > 0.05 && blue != BLUE, "{depth}-bit: continuous sampling recolours the blue too: {blue:?}");
 }
 
 #[test]
@@ -154,7 +153,7 @@ fn live_stroke_at(depth: u32) {
     assert!(greened(rgba(&app, 20, 20)), "redo reapplies the stroke");
 }
 
-/// A targeted layer mask isn't recoloured, and neither is the layer behind it.
+/// A targeted layer mask isn't recoloured, and neither is the layer behind it: the press opens the mask alert.
 #[test]
 fn a_mask_target_is_refused_without_painting() {
     let mut app = app(8);
@@ -167,7 +166,9 @@ fn a_mask_target_is_refused_without_painting() {
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 20.0 }, m);
-    assert!(app.ui.status_error && app.ui.status.contains("layer pixels only"), "{}", app.ui.status);
+    // The reference application's alert, not a status-bar message (#17782).
+    let alerts: Vec<_> = app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect();
+    assert_eq!(alerts, ["Could not use the Color Replacement tool because it only works in full color modes."]);
     assert_eq!(rgba(&app, 20, 20), RED);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
 }

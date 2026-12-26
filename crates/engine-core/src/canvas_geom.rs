@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use photocraft_algo::transform::Homography;
 use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, TextLayer};
 use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::Surface;
@@ -76,6 +77,7 @@ fn retag_text(dpi: f32, t: &mut TextLayer) {
     if t.psd_raw.is_none() {
         return;
     }
+    photocraft_text::psd::restore_dynamic_text(t);
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let layout = eng.layout(t, dpi);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
@@ -180,6 +182,10 @@ fn grown(v: f32, k: f64) -> f32 {
 /// the parts Free Transform (`transform_layer`) doesn't move are touched: unlinked vector masks,
 /// gradient fill angles, effect reference points and artboards.
 pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool, dpi: f32) {
+    transform_layer_geometry_with_artboards(l, a, content, dpi, &|r| map_rect(a, r));
+}
+
+fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: bool, dpi: f32, artboard_rect: &impl Fn(Rect) -> Rect) {
     if content && let Some(f) = &mut l.frame {
         f.transform = a.mul(&f.transform);
         // Past `Frame::valid`'s bounds it would no longer load; the vector mask, moved below,
@@ -223,10 +229,10 @@ pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool,
         LayerContent::Smart(sm) if content => crate::smart_cmds::transform_placement(sm, a),
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
-                ab.rect = map_rect(a, ab.rect);
+                ab.rect = artboard_rect(ab.rect);
             }
             for c in &mut g.children {
-                transform_layer_geometry(c, a, content, dpi);
+                transform_layer_geometry_with_artboards(c, a, content, dpi, artboard_rect);
             }
         }
         _ => {}
@@ -308,7 +314,7 @@ pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
 /// Runs `f` (Image Size, Canvas Size, Image Rotation) and puts the count points back where they
 /// were: they keep their document coordinates, also where they end up off the canvas, as in the
 /// reference application (#11762). Other marks follow the map as `f` applies it.
-pub(crate) fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
+pub fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
     let saved: Vec<Vec<[f64; 2]>> = doc.measurement.count_groups.iter().map(|g| g.points.clone()).collect();
     let r = f(doc);
     for (g, points) in doc.measurement.count_groups.iter_mut().zip(saved) {
@@ -319,56 +325,128 @@ pub(crate) fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Do
 
 /// Applies `a` to all non-pixel geometry of the document (layers and document marks).
 pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
+    transform_geometry_with_artboards(doc, a, &|r| map_rect(a, r));
+}
+
+/// Perspective Crop maps artboard frames with the pixel warp. Other geometry keeps the affine fit.
+pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) {
+    let affine = h.0[6].abs().max(h.0[7].abs()) <= 1e-12 * h.0[8].abs();
+    if affine {
+        transform_geometry(doc, a);
+    } else {
+        transform_geometry_with_artboards(doc, a, &|r| projective_artboard_rect(h, r).unwrap_or_else(|| map_rect(a, r)));
+    }
+}
+
+fn projective_artboard_rect(h: &Homography, r: Rect) -> Option<Rect> {
+    if r.is_empty() {
+        return Some(r);
+    }
+    let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
+    let weights = corners.map(|(x, y)| h.w(x, y));
+    // A board crossing the horizon has no finite projective bounding box; keep its affine fit.
+    if !(weights.iter().all(|w| *w > 0.0) || weights.iter().all(|w| *w < 0.0)) {
+        return None;
+    }
+    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for (x, y) in corners.map(|(x, y)| h.apply(x, y)) {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+    }
+    let bounds = bounds.map(f64::round);
+    let limits = f64::from(i32::MIN / 2)..=f64::from(i32::MAX / 2);
+    if !bounds.iter().all(|v| limits.contains(v)) {
+        return None;
+    }
+    let [x0, y0, x1, y1] = bounds.map(|v| v as i32);
+    let rect = Rect::new(x0, y0, x1, y1);
+    (!rect.is_empty()).then_some(rect)
+}
+
+fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_rect: &impl Fn(Rect) -> Rect) {
     let dpi = doc.resolution_dpi;
     for l in &mut doc.layers {
-        transform_layer_geometry(l, a, true, dpi);
+        transform_layer_geometry_with_artboards(l, a, true, dpi, artboard_rect);
     }
     transform_doc_marks(doc, a);
 }
 
 /// What to re-render after the geometry moved.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refresh {
+pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
+    /// After a crop: clip existing shape caches, and render shapes with changed paint placement
+    /// or a missing cache.
+    CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
+    /// After trimming an export copy, preserve the existing painted shape pixels.
+    ClipShapeCaches,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
-    /// so does type set in a font that isn't installed ([`keeps_own_pixels`]), which the caller
-    /// maps with the pixels instead of re-rendering it in a substitute face (#8860).
+    /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
+    /// the caller maps instead of re-rendering it in a substitute face (#8860).
     All,
 }
 
-/// Type whose rendering [`Refresh::All`] keeps: it has pixels (a PSD's, say) and uses a font
-/// that isn't installed, so a re-render would draw a substitute face.
+/// Keep file pixels when the original font is unavailable. Older native files with no cache
+/// origin retain their pixels too, since a redraw could replace the original glyphs.
 pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
-    t.cache.is_some() && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+    t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
-/// Applies `map` to the cached pixels of every type layer [`keeps_own_pixels`] (inside groups
-/// too), for whole-image maps that otherwise move type by its transform alone.
-pub(crate) fn map_missing_font_type<E>(layers: &mut [Layer], map: &mut dyn FnMut(&Surface) -> Result<Surface, E>) -> Result<(), E> {
-    for l in layers {
-        match &mut l.content {
-            LayerContent::Group(g) => map_missing_font_type(&mut g.children, map)?,
-            LayerContent::Text(t) if keeps_own_pixels(t) => {
-                if let Some(c) = &mut t.cache {
-                    *c = map(c)?;
-                }
-            }
-            _ => {}
+/// Clip a shape cache without materializing the rectangle between sparse tiles.
+pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
+    let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
+    for (coord, tile) in cache.tiles() {
+        let tile_rect = coord.rect();
+        let retained = tile_rect.intersect(&keep);
+        if retained.is_empty() {
+            continue;
         }
+        if retained == tile_rect {
+            out.put_tiles([(*coord, tile.clone())]);
+            continue;
+        }
+        out.write_interleaved(retained, &cache.to_interleaved(retained));
     }
-    Ok(())
+    out
 }
 
-pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
+pub fn refresh(doc: &mut Document, what: Refresh) {
+    refresh_layers(doc, what, false);
+}
+
+pub(crate) fn refresh_before_mockups(doc: &mut Document) {
+    refresh_layers(doc, Refresh::All, true);
+}
+
+fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
+    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
+                LayerContent::Shape(sh) => match what {
+                    Refresh::CropShapes { translated_old_canvas, dx, dy }
+                        if photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy) =>
+                    {
+                        crate::vector_cmds::refresh_shape(snapshot, sh);
+                    }
+                    Refresh::CropShapes { .. } | Refresh::ClipShapeCaches => {
+                        if let Some(cache) = &mut sh.cache {
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
+                        } else {
+                            crate::vector_cmds::refresh_shape(snapshot, sh);
+                        }
+                    }
+                    Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
+                },
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
-                LayerContent::Smart(_) if what == Refresh::All => {
+                LayerContent::Smart(sm)
+                    if what == Refresh::All
+                        && !(defer_mockups && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
+                {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
                 }
                 _ => {}
@@ -376,7 +454,7 @@ pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
         }
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what);
+    rec(&snapshot, &mut doc.layers, what, defer_mockups);
 }
 
 /// Image › Image Rotation by a right angle or a flip.
@@ -434,6 +512,10 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
             if let Some(v) = &mut l.video {
                 v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
             }
+            // A generative layer's other variations turn with it, as its shown pixels do (#17243).
+            if let Some(g) = &mut l.generative {
+                Arc::make_mut(g).variations.iter_mut().for_each(re);
+            }
             match &mut l.content {
                 LayerContent::Raster(s) => re(s),
                 LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
@@ -464,6 +546,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
+    crate::image_cmds::clear_psd_rects(&mut doc.layers);
     let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
     if turn.swaps() {
         doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);

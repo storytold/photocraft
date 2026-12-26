@@ -268,7 +268,7 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
                 let step = if read.is_some() {
                     let Ok(dabs) = live.push_dabs(&points) else { return };
                     let dabs: Vec<GpuDab> = dabs.iter().map(gpu_dab).collect();
-                    let (tail, redraw) = live.tail_dabs();
+                    let Ok((tail, redraw)) = live.tail_dabs() else { return };
                     let tail: Vec<GpuDab> = tail.iter().map(gpu_dab).collect();
                     let damage = dabs.iter().fold(redraw, |r, d| r.union(&d.rect)).intersect(&canvas);
                     let (keys, epoch) = live.calm_keys(CALM_PUSHES);
@@ -290,7 +290,8 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
                 let mut ph = Phases { finish_recv: Some(Instant::now()), ..Phases::default() };
                 if read.is_some() {
                     let t = Instant::now();
-                    let last: Vec<GpuDab> = live.finish_dabs().iter().map(gpu_dab).collect();
+                    let Ok(last) = live.finish_dabs() else { return };
+                    let last = last.iter().map(gpu_dab).collect();
                     // What has arrived by now is fed first, so the last request leaves it out.
                     feed(&mut live, &read, None);
                     let work = vec![Work::Dabs(last), Work::Read(live.unfed_keys())];
@@ -491,7 +492,7 @@ fn live_run(
             t_ask: 0.0,
         };
         let mut live = live;
-        let tail = live.tail_dabs().0.iter().map(gpu_dab).collect();
+        let tail = live.tail_dabs()?.0.iter().map(gpu_dab).collect();
         state.run(g, vec![Work::Dabs(first.iter().map(gpu_dab).collect()), Work::Tail(tail)], false)?;
         ui = Some(state);
         (live, preview.doc)

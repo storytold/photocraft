@@ -132,7 +132,7 @@ pub(super) fn begin(app: &PhotocraftApp, cmd: &str, params: &Value) -> Option<Be
     // The canvas draws the document before the stroke's first step: the dab must be in by then.
     ui.stamp(&first.iter().map(gpu_dab).collect::<Vec<_>>()).ok()?;
     // A lone first dab is the stroke's tail until the pen moves.
-    ui.show_tail(&live.tail_dabs().0.iter().map(gpu_dab).collect::<Vec<_>>()).ok()?;
+    ui.show_tail(&live.tail_dabs().ok()?.0.iter().map(gpu_dab).collect::<Vec<_>>()).ok()?;
     let source = coverage_source(readback, gpu)?;
     Some(Begun { live: Box::new(live), ui, mode: GpuMode { doc: preview.doc, source, final_wait: FINAL_READBACK_WAIT } })
 }

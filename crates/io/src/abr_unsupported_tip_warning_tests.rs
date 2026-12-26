@@ -1,0 +1,132 @@
+use super::*;
+use craft_psd::abr::write_v6;
+use craft_psd::descriptor::UnicodeString;
+
+fn text_val(s: &str) -> Value {
+    Value::Text(UnicodeString::new_nul(s))
+}
+
+fn px(v: f64) -> Value {
+    Value::UnitFloat { unit: *b"#Pxl", value: v }
+}
+
+fn pct_val(v: f64) -> Value {
+    Value::UnitFloat { unit: *b"#Prc", value: v }
+}
+
+fn preset_with_tip(name: &str, tip: Descriptor) -> Descriptor {
+    Descriptor::new("brushPreset").with("Nm  ", text_val(name)).with("Brsh", Value::Descriptor(tip))
+}
+
+fn computed_tip(diameter: f64) -> Descriptor {
+    Descriptor::new("computedBrush").with("Dmtr", px(diameter)).with("Hrdn", pct_val(100.0)).with("Spcn", pct_val(25.0))
+}
+
+fn sampled_tip(id: &str) -> Descriptor {
+    Descriptor::new("sampledBrush").with("Dmtr", px(16.0)).with("Spcn", pct_val(25.0)).with("sampledData", text_val(id))
+}
+
+fn bristle_tip(diameter: f64) -> Descriptor {
+    Descriptor::new("dBrush")
+        .with("Shp ", Value::Integer(0))
+        .with("Dmtr", px(diameter))
+        .with("Dnst", pct_val(31.0))
+        .with("Lngt", pct_val(137.0))
+        .with("thickness", pct_val(1.0))
+        .with("stiffness", pct_val(85.0))
+        .with("Spcn", pct_val(2.0))
+}
+
+fn erodible_tip(diameter: f64) -> Descriptor {
+    Descriptor::new("dTips")
+        .with("Dmtr", px(diameter))
+        .with("dtipsType", Value::Integer(0))
+        .with("Shp ", Value::Integer(3))
+        .with("dtipsHardness", pct_val(48.0))
+        .with("dtipsGridSize", Value::Integer(5))
+        .with("dtipsErodibleTipHeightMap", Value::RawData(vec![0; 16]))
+        .with("dtipsAirbrushCutoffAngle", Value::Integer(15))
+        .with("Spcn", pct_val(2.0))
+}
+
+fn airbrush_tip(diameter: f64) -> Descriptor {
+    Descriptor::new("dTips")
+        .with("Dmtr", px(diameter))
+        .with("dtipsType", Value::Integer(1))
+        .with("dtipsHardness", pct_val(100.0))
+        .with("dtipsAirbrushCutoffAngle", Value::Integer(1))
+        .with("dtipsAirbrushGranularity", pct_val(20.0))
+        .with("dtipsAirbrushSplatSize", pct_val(10.0))
+        .with("dtipsAirbrushSplatCount", Value::Integer(200))
+        .with("Spcn", pct_val(1.0))
+}
+
+fn sample(id: &str) -> AbrSample {
+    AbrSample { id: id.into(), width: 4, height: 4, depth: 8, data: vec![255; 16] }
+}
+
+#[test]
+fn bristle_erodible_and_airbrush_presets_are_skipped_with_named_warnings() {
+    let presets = vec![
+        preset_with_tip("Basic Round", computed_tip(19.0)),
+        preset_with_tip("Round Point Stiff", bristle_tip(25.0)),
+        preset_with_tip("Square Charcoal", erodible_tip(25.0)),
+        preset_with_tip("Leaf Stamp", sampled_tip("$leaf")),
+        preset_with_tip("Flat Blunt Short Stiff", bristle_tip(36.0)),
+        preset_with_tip("Watercolor Wash", airbrush_tip(71.0)),
+    ];
+    let bytes = write_v6(2, &[sample("$leaf")], &[], &presets, true).unwrap();
+    let imported = read_abr(&bytes, "Legacy").unwrap();
+
+    let names: Vec<&str> = imported.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Basic Round", "Leaf Stamp"], "only supported tips import");
+
+    let bristle = imported.warnings.iter().find(|w| w.contains("bristle")).expect("bristle warning");
+    assert!(
+        bristle.contains("2") && bristle.contains("Round Point Stiff") && bristle.contains("Flat Blunt Short Stiff") && bristle.contains("not supported"),
+        "{bristle}"
+    );
+    let erodible = imported.warnings.iter().find(|w| w.contains("erodible")).expect("erodible warning");
+    assert!(erodible.contains("1") && erodible.contains("Square Charcoal") && erodible.contains("not supported"), "{erodible}");
+    let airbrush = imported.warnings.iter().find(|w| w.contains("airbrush")).expect("airbrush warning");
+    assert!(airbrush.contains("1") && airbrush.contains("Watercolor Wash") && airbrush.contains("not supported"), "{airbrush}");
+}
+
+#[test]
+fn computed_round_and_sampled_presets_import_without_new_warnings() {
+    let presets = vec![preset_with_tip("Basic Round", computed_tip(19.0)), preset_with_tip("Leaf Stamp", sampled_tip("$leaf"))];
+    let bytes = write_v6(2, &[sample("$leaf")], &[], &presets, true).unwrap();
+    let imported = read_abr(&bytes, "Clean").unwrap();
+
+    let names: Vec<&str> = imported.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Basic Round", "Leaf Stamp"]);
+    assert!(matches!(&*imported.presets[0].brush.tip, TipShape::Round));
+    assert!(matches!(&*imported.presets[1].brush.tip, TipShape::Sampled(_)));
+    assert!(imported.warnings.is_empty(), "unexpected warnings: {:?}", imported.warnings);
+}
+
+#[test]
+fn dtips_without_dtips_type_infers_erodible_or_airbrush_from_keys() {
+    let erodible = Descriptor::new("dTips").with("Dmtr", px(12.0)).with("dtipsErodibleTipCustomized", Value::Boolean(true));
+    let airbrush = Descriptor::new("dTips").with("Dmtr", px(40.0)).with("dtipsAirbrushSplatCount", Value::Integer(50));
+    let file = AbrFile { version: 6, presets: vec![preset_with_tip("Worn Pencil", erodible), preset_with_tip("Soft Spray", airbrush)], ..Default::default() };
+    let imported = map_file(&file, "Inferred");
+
+    assert!(imported.presets.is_empty(), "neither unsupported tip falls back to round");
+    assert!(imported.warnings.iter().any(|w| w.contains("erodible") && w.contains("Worn Pencil")), "{:?}", imported.warnings);
+    assert!(imported.warnings.iter().any(|w| w.contains("airbrush") && w.contains("Soft Spray")), "{:?}", imported.warnings);
+}
+
+#[test]
+fn all_unsupported_file_imports_nothing_and_warns() {
+    let bytes = write_v6(2, &[], &[], &[preset_with_tip("Flat Fan", bristle_tip(42.0))], true).unwrap();
+    let imported = read_abr(&bytes, "BristleOnly").unwrap();
+
+    assert!(imported.presets.is_empty());
+    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
+    assert!(
+        imported.warnings[0].contains("bristle") && imported.warnings[0].contains("1") && imported.warnings[0].contains("Flat Fan"),
+        "{:?}",
+        imported.warnings
+    );
+}

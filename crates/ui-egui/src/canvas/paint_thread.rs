@@ -1,5 +1,5 @@
 //! Live strokes paint on a thread of their own, so a heavy brush never holds up the frame: the
-//! canvas hands the new pen points over, waits a little for them (`LIVE_STROKE_WAIT`), and shows
+//! canvas hands the new pen points over, waits a little for them (`live_stroke_wait`), and shows
 //! the newest step the stroke has painted. While the thread is behind, points that arrive meanwhile
 //! are painted together as one step, and the cursor, panels and pen input keep their frame rate.
 //!
@@ -93,15 +93,17 @@ pub(super) struct Shown {
     pub(super) wants_time: bool,
     /// The Brush's smoothing string (`photocraft_engine::brush_cmds::LiveStroke::smoothing_string`).
     pub(super) smoothing_string: Option<([f64; 2], [f64; 2])>,
+    /// The Brush's pulled string (`photocraft_engine::brush_cmds::LiveStroke::pulled_string`).
+    pub(super) pulled_string: Option<([f64; 2], f64)>,
 }
 
 impl Shown {
     fn of(stroke: &EngineStroke, gpu: Option<&GpuMode>) -> Self {
-        let smoothing_string = match stroke {
-            EngineStroke::Brush(l) => l.smoothing_string(),
-            _ => None,
+        let (smoothing_string, pulled_string) = match stroke {
+            EngineStroke::Brush(l) => (l.smoothing_string(), l.pulled_string()),
+            _ => (None, None),
         };
-        Self { doc: gpu.map_or_else(|| stroke.doc().clone(), |g| g.doc.clone()), wants_time: stroke.wants_time(), smoothing_string }
+        Self { doc: gpu.map_or_else(|| stroke.doc().clone(), |mode| mode.doc.clone()), wants_time: stroke.wants_time(), smoothing_string, pulled_string }
     }
 }
 
@@ -173,7 +175,10 @@ fn gpu_step(live: &mut photocraft_engine::brush_cmds::LiveStroke, pts: &[StrokeP
         Err(e) => return (Err(e), Vec::new()),
     };
     // The tail is redrawn on every step, so the step's damage has the old tail and the new one too.
-    let (tail, redraw) = live.tail_dabs();
+    let (tail, redraw) = match live.tail_dabs() {
+        Ok(tail) => tail,
+        Err(e) => return (Err(e), Vec::new()),
+    };
     let tail: Vec<GpuDab> = tail.iter().map(gpu_dab).collect();
     let damage = dabs.iter().fold(redraw, |r, d| r.union(&d.rect)).intersect(&live.doc.bounds());
     // After this push's dabs: the request is queued behind their stamps, and ahead of the tail's.
@@ -276,7 +281,8 @@ impl Shared {
         if let (Some(gpu), EngineStroke::Brush(live)) = (self.gpu.as_ref(), &mut stroke) {
             // The canvas takes the shown tail back as it stamps these (`GpuUi::run`): the real
             // dabs land on the settled coverage, and every read-back follows them.
-            let last: Vec<GpuDab> = live.finish_dabs().iter().map(gpu_dab).collect();
+            let Ok(last) = live.finish_dabs() else { return stroke };
+            let last = last.iter().map(gpu_dab).collect();
             // What has arrived by now is fed first, so the last request leaves it out.
             for (key, values, tag) in gpu.source.poll(None) {
                 live.feed_coverage(key, &values, tag);
@@ -565,8 +571,13 @@ impl PaintThread {
     /// Is the stroke still painting points it was given, or holding steps `catch_up` hasn't taken?
     /// (A step can finish just after a frame's wait ran out; the next frame must collect it.)
     pub(super) fn busy(&self) -> bool {
-        let st = self.shared.lock();
-        !st.steps.is_empty() || (!st.idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished()))
+        // In this order: a step that finishes in between is among the steps.
+        self.painting() || !self.shared.lock().steps.is_empty()
+    }
+
+    /// Is the stroke still painting points it was given?
+    pub(super) fn painting(&self) -> bool {
+        !self.shared.lock().idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     pub(super) fn shown(&self) -> &Shown {
@@ -727,6 +738,7 @@ mod tests {
         thread.push(vec![StrokePoint::new(120.0, 50.0, 1.0)]);
         thread.peek(|_| ());
         assert!(thread.busy(), "a painted step nobody took yet");
+        assert!(!thread.painting(), "but it is painted: the next frame may wait for its own points");
         assert_eq!(thread.catch_up(Duration::ZERO).len(), 1);
         assert!(!thread.busy());
     }

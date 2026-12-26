@@ -3,6 +3,8 @@
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_color::ColorMode;
+use photocraft_doc::{Effect, effects::FxPaint};
 use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::{Value, json};
 
@@ -93,6 +95,64 @@ fn editing_an_existing_outer_glow_updates_the_next_new_glow() {
     other_document(&mut app);
     let next = open_glow(&mut app);
     assert_eq!(values(&app, next), edited);
+}
+
+#[test]
+fn a_new_glow_keeps_its_values_when_canonical_sort_moves_it_before_a_drop_shadow() {
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.dropShadow", json!({"opacity": 23, "distance": 41, "size": 47})).unwrap();
+
+    let id = open_glow(&mut app);
+    set_glow(&mut app, id, 73.0);
+    let glow = first_of(&app, id, EffectKind::OuterGlow);
+    edit(&mut app, id, |draft| {
+        draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 0.0, 1.0])));
+        draft.set_param(glow, "size", StyleValue::Number(19.0));
+        draft.set_param(glow, "spread", StyleValue::Number(31.0));
+    });
+    let confirmed = values(&app, id);
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.effects.items.first(), Some(Effect::OuterGlow(_))));
+    assert!(matches!(layer.effects.items.last(), Some(Effect::DropShadow(_))));
+
+    other_document(&mut app);
+    let next = open_glow(&mut app);
+    let seeded = values(&app, next);
+    for key in ["color", "opacity", "size", "spread"] {
+        assert_eq!(seeded[key], confirmed[key], "the confirmed Outer Glow supplies {key}");
+    }
+}
+
+#[test]
+fn the_next_rgb_outer_glow_uses_the_color_applied_in_grayscale() {
+    let mut app = app_with_layer(32);
+    app.run("file.new", json!({"width": 32, "height": 32, "mode": "grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+
+    let id = open_glow(&mut app);
+    let glow = first_of(&app, id, EffectKind::OuterGlow);
+    edit(&mut app, id, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+    let selected = values(&app, id)["color"].clone();
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    let [Effect::OuterGlow(glow)] = layer.effects.items.as_slice() else {
+        panic!("expected one applied Outer Glow");
+    };
+    let FxPaint::Color(color) = &glow.paint else {
+        panic!("expected a solid Outer Glow color");
+    };
+    assert_eq!(color.mode, ColorMode::Grayscale);
+    let applied = json!(super::hex(color));
+    assert_ne!(applied, selected, "the selected green must change when applied in grayscale");
+
+    other_document(&mut app);
+    let next = open_glow(&mut app);
+    assert_eq!(values(&app, next)["color"], applied);
 }
 
 #[test]

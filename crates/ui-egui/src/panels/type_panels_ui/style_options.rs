@@ -7,7 +7,7 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -28,8 +28,7 @@ pub(crate) const ROWS_CHAR: [StyleAttribute; 10] = [
 ];
 
 /// The rows of a paragraph style: the character rows, then the paragraph rows.
-// #6710: layout never hyphenates; the editor does not offer it
-pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
+pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
     StyleAttribute::Font,
     StyleAttribute::Size,
     StyleAttribute::Leading,
@@ -46,6 +45,7 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
     StyleAttribute::EndIndent,
     StyleAttribute::SpaceBefore,
     StyleAttribute::SpaceAfter,
+    StyleAttribute::Hyphenate,
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
@@ -157,7 +157,46 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.strikethrough = Some(style.strikethrough);
     values.opentype = opentype;
     values.language = style.language.clone();
+    values.digits = Some(digit_name(style.digits).to_string());
+    values.axes = stored_axes(style);
     values
+}
+
+/// The variable-font axis values `style` stores, as the axis controls take them (#12658): without them the sliders and
+/// the instance list show the font's defaults once the edit ends, as if the settings had been undone. `None` when the
+/// style sets no axis, so the sliders show what the style's weight and italic draw.
+fn stored_axes(style: &CharStyle) -> Option<Vec<([u8; 4], f32)>> {
+    let axes: Vec<([u8; 4], f32)> = style.variations.iter().filter(|v| v.value.is_finite()).filter_map(|v| Some((axis_tag(&v.axis)?, v.value))).collect();
+    (!axes.is_empty()).then_some(axes)
+}
+
+/// A stored axis name as a 4-byte tag: the axis commands store tags with their trailing spaces trimmed, so a shorter
+/// name is padded back with spaces. `None` for an empty or longer name.
+fn axis_tag(axis: &str) -> Option<[u8; 4]> {
+    let bytes = axis.as_bytes();
+    let mut tag = [b' '; 4];
+    tag.get_mut(..bytes.len()).filter(|_| !bytes.is_empty())?.copy_from_slice(bytes);
+    Some(tag)
+}
+
+/// The engine's `digits` name of a digit style.
+pub(crate) fn digit_name(d: Digits) -> &'static str {
+    match d {
+        Digits::AsTyped => "asTyped",
+        Digits::Western => "western",
+        Digits::Contextual => "contextual",
+        Digits::Devanagari => "devanagari",
+        Digits::Bengali => "bengali",
+        Digits::Gurmukhi => "gurmukhi",
+        Digits::Gujarati => "gujarati",
+        Digits::Odia => "odia",
+        Digits::Tamil => "tamil",
+        Digits::Telugu => "telugu",
+        Digits::Kannada => "kannada",
+        Digits::Malayalam => "malayalam",
+        Digits::ArabicIndic => "arabicIndic",
+        Digits::Persian => "persian",
+    }
 }
 
 /// The values the Paragraph controls show for `style`.
@@ -203,6 +242,7 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             ParagraphChange::FirstLineIndent(v) => json!({ "first_line_indent_pt": v }),
             ParagraphChange::SpaceBefore(v) => json!({ "space_before_pt": v }),
             ParagraphChange::SpaceAfter(v) => json!({ "space_after_pt": v }),
+            ParagraphChange::Hyphenate(v) => json!({ "hyphenate": v }),
             _ => return None,
         },
         _ => return None,
@@ -275,8 +315,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool, 
             attrs.get(attribute_key(*a)).is_some()
         })
         .collect();
-    let families = crate::type_tool::families();
-    let styles = crate::type_tool::styles(&char_style.font_family);
+    let families = crate::type_tool::families_unless_scanning();
+    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
     let unit = crate::type_tool::doc_unit(app);
     let mut fonts = crate::type_tool::font_state(app);
     let mut out = TextStyleOptions::new(tl!("Style Options"), &values, rows, &families, &styles)

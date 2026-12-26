@@ -460,6 +460,8 @@ fn request_all_goes_past_the_in_flight_cap() {
     assert!(back.iter().all(|(_, values, tag)| *tag == 9 && values.len() == 64 * 64));
     assert_eq!(readback.in_flight(), 0);
     g.comp.clear_external_mask(layer);
+    assert!(readback.request_all(&g.comp, &g.device, &g.queue, layer, &[], 10).is_err());
+    assert_eq!(readback.in_flight(), 0);
 }
 
 /// A smoothing tail stamped over the settled coverage (`stamp_tail`) is taken back exactly

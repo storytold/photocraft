@@ -27,7 +27,8 @@ pub const TILE: i32 = 64;
 const TILE_BYTES: u64 = 64 * 256;
 /// Tiles one staging buffer holds (4 MiB).
 pub const MAX_TILES_PER_BUFFER: usize = 256;
-/// Requests in flight at most, and idle staging buffers kept.
+/// Capped requests ([`MaskReadback::request`]) in flight at most, and idle staging buffers kept.
+/// [`MaskReadback::request_all`] is not held to this count.
 pub const MAX_IN_FLIGHT: usize = 8;
 /// Staging bytes the pool keeps, idle, and that capped requests hold with them: [`MAX_IN_FLIGHT`]
 /// full buffers. Uncapped requests ([`MaskReadback::request_all`]) can exceed it while they are out.
@@ -133,6 +134,9 @@ impl MaskReadback {
         keys: &[(i32, i32)],
         tag: u64,
     ) -> Result<(), Unsupported> {
+        if !comp.has_external_mask(layer) {
+            return Err(Unsupported("the layer has no external mask to read back".into()));
+        }
         for chunk in keys.chunks(MAX_TILES_PER_BUFFER) {
             self.request_limited((comp, device, queue), layer, chunk, tag, false)?;
         }
