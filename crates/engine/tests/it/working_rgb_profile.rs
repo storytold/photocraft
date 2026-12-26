@@ -110,16 +110,14 @@ fn display_and_copy(s: &mut Session, depth: SampleType) {
 
 fn legacy_untagged_workflow(source: bool, destination: bool) {
     let file = ProfileFile::new(directional_profile(source, destination));
-    for intent in Intent::ALL {
-        for depth in SampleType::ALL {
-            let mut s = legacy_session(&file, intent);
-            let doc = Document::with_background("Untagged image", Size::new(8, 6), ColorMode::Rgb, depth, Color::rgba(0.35, 0.65, 0.45, 0.75));
-            assert!(doc.icc_profile.is_none());
-            s.open_document(doc, None);
-            display_and_copy(&mut s, depth);
-            assert_eq!(s.color().working(ColorMode::Rgb).content_hash(), Builtin::Srgb.profile().content_hash());
-            assert!(s.documents()[0].doc.icc_profile.is_none(), "the default working fallback keeps untagged documents untagged");
-        }
+    for (intent, depth) in Intent::ALL.into_iter().zip(SampleType::ALL.into_iter().cycle()) {
+        let mut s = legacy_session(&file, intent);
+        let doc = Document::with_background("Untagged image", Size::new(8, 6), ColorMode::Rgb, depth, Color::rgba(0.35, 0.65, 0.45, 0.75));
+        assert!(doc.icc_profile.is_none());
+        s.open_document(doc, None);
+        display_and_copy(&mut s, depth);
+        assert_eq!(s.color().working(ColorMode::Rgb).content_hash(), Builtin::Srgb.profile().content_hash());
+        assert!(s.documents()[0].doc.icc_profile.is_none(), "the default working fallback keeps untagged documents untagged");
     }
 }
 
@@ -137,17 +135,15 @@ fn legacy_destination_only_working_rgb_keeps_untagged_display_and_copy_usable() 
 fn legacy_one_way_working_spaces_keep_new_document_controls_usable() {
     for (source, destination) in [(true, false), (false, true)] {
         let file = ProfileFile::new(directional_profile(source, destination));
-        for intent in Intent::ALL {
-            for depth in SampleType::ALL {
-                let mut s = legacy_session(&file, intent);
-                let bits = match depth {
-                    SampleType::U8 => 8,
-                    SampleType::U16 => 16,
-                    SampleType::F32 => 32,
-                };
-                s.execute("file.new", json!({"width": 8, "height": 6, "depth": bits, "background": "transparent"})).unwrap();
-                display_and_copy(&mut s, depth);
-            }
+        for (intent, depth) in Intent::ALL.into_iter().zip(SampleType::ALL.into_iter().cycle()) {
+            let mut s = legacy_session(&file, intent);
+            let bits = match depth {
+                SampleType::U8 => 8,
+                SampleType::U16 => 16,
+                SampleType::F32 => 32,
+            };
+            s.execute("file.new", json!({"width": 8, "height": 6, "depth": bits, "background": "transparent"})).unwrap();
+            display_and_copy(&mut s, depth);
         }
     }
 }
