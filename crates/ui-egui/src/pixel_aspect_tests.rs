@@ -120,7 +120,8 @@ fn a_ratio_keeps_the_corner_in_a_documents_other_view() {
 fn a_new_documents_ratio_keeps_the_corner_of_the_others() {
     let mut h = harness();
     let left = h.state().ui.views[0].center[0];
-    let options = craft::ui::patterns::form_dialogs::DocumentOptions { pixel_aspect: "anamorphic2To1".into(), ..Default::default() };
+    let mut options = craft::ui::patterns::form_dialogs::DocumentOptions::default();
+    options.pixel_aspect = "anamorphic2To1".into();
     crate::dialogs::new_doc_ui::create(h.state_mut(), &options);
     assert_eq!(h.state().session.active_index(), Some(1), "the new document is in front");
     let after = h.state().ui.views[0].center[0];
