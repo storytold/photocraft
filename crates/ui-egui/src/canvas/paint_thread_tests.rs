@@ -196,11 +196,39 @@ fn paint_to_the_last_point(app: &mut PhotocraftApp) {
 /// the stroke is pending. Returns what lets the thread go.
 fn release_with_commit_pending(app: &mut PhotocraftApp) -> impl FnOnce() + Send + 'static {
     paint_to_the_last_point(app);
+    hold_commit_on_release(app)
+}
+
+fn hold_commit_on_release(app: &mut PhotocraftApp) -> impl FnOnce() + Send + 'static {
     let release = app.live_stroke.as_ref().unwrap().paint.hold();
     app.stroke_commit_wait = Duration::ZERO;
     tool_event(app, ToolEvent::Up { x: 130.0, y: 30.0 }, M);
     assert!(app.pending_stroke.is_some(), "the commit is still being made");
     release
+}
+
+#[test]
+fn a_deferred_automation_stroke_still_runs_the_command_policy() {
+    let mut app = app_for(Tool::Brush);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let called = seen.clone();
+    app.services.automation_command = Some(Box::new(move |id, _| {
+        if id == "paint.stroke" {
+            called.set(true);
+        }
+        Ok(())
+    }));
+    paint_to_the_last_point(&mut app);
+    app.canvas_tools.paint.stroke.as_mut().unwrap().automated = true;
+    let release = hold_commit_on_release(&mut app);
+    assert!(!seen.get());
+    assert!(!app.automation_input);
+
+    release();
+    settle_pending_stroke(&mut app, true);
+    assert!(seen.get(), "the allowed stroke went through the automation policy");
+    assert!(!app.automation_input, "the frame's authority was restored");
+    assert!(app.session.authorize.is_none(), "the session gate was restored");
 }
 
 /// Let go of the held commit after a moment, from another thread, as a slow composite finishing.
