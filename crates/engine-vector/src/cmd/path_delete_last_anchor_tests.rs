@@ -123,6 +123,28 @@ fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_no
     assert_eq!(work(doc(&s)), Some(1));
 }
 
+/// A shape with a density below 100 % (and one with a feather) draws nothing either once its
+/// last anchor is gone: an empty path is no coverage to thin out into a part-filled canvas.
+#[test]
+fn an_emptied_shape_with_a_reduced_density_or_a_feather_still_draws_nothing() {
+    for (density, feather) in [(0.5, 0.0), (0.5, 4.0), (1.0, 4.0)] {
+        let mut s = session();
+        let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("soften", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
+                sh.density = density;
+                sh.feather = feather;
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap();
+        let LayerContent::Shape(sh) = &doc(&s).layer(LayerId(id)).unwrap().content else { panic!("shape") };
+        assert!(sh.path.is_empty() && !sh.path.inverted, "density {density}, feather {feather}");
+        assert!(sh.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty()), "density {density}, feather {feather}");
+    }
+}
+
 #[test]
 fn an_empty_saved_path_selects_fills_and_strokes_nothing() {
     let mut s = emptied();
