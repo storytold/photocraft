@@ -670,7 +670,7 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked && !follows_target(cmd, p)).map(|m| m.surface.clone());
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
-    let layer_fn: LayerFn = Box::new(move |surf, sel, canvas, ctl| {
+    let layer_fn: LayerFn = Box::new(move |surf, sel, _, ctl| {
         let mut moved_selection = None;
         let pixels = deform_selected(&name, "Puppet Warp", surf, sel.as_ref(), |x| {
             let b = x.content_bounds();
@@ -685,15 +685,9 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             Ok(out)
         })?;
         if let Some(selection) = moved_selection {
-            let bounds = selection.content_bounds();
-            let area = bounds.intersect(&canvas);
-            *sel = if area.is_empty() {
-                None
-            } else if area == bounds {
-                Some(selection)
-            } else {
-                Some(crate::canvas_geom::crop_shape_cache(&selection, area))
-            };
+            // The selection can have nonzero default coverage or lie off canvas.
+            // Neither case means that the document should become deselected.
+            *sel = Some(selection);
         }
         Ok(Some(pixels))
     });

@@ -34,3 +34,28 @@ fn puppet_warp_preserves_partial_coverage_in_a_moved_selection() {
     assert!((selection.pixel(40, 35)[0] - 0.5).abs() < 0.01);
     assert!(selection.pixel(20, 20)[0] < 0.01);
 }
+
+#[test]
+fn empty_mesh_keeps_a_selection_with_default_coverage() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    s.edit("Setup", |doc, _| {
+        doc.selection = Some(Surface::with_default(PixelFormat::GRAY8, &[1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [30, 25], "dst": [36, 29]}], "expansion": -200})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+    assert!(selection.pixel(30, 25)[0] > 0.99);
+}
+
+#[test]
+fn moving_the_selection_off_canvas_does_not_deselect() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 30})).unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [30, 30], "dst": [130, 30]}], "mode": "rigid"})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+    assert!(selection.pixel(130, 30)[0] > 0.99);
+    assert!(selection.pixel(30, 30)[0] < 0.01);
+}
