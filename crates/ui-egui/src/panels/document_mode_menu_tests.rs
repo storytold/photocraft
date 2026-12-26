@@ -44,6 +44,15 @@ fn bitmap_and_duotone_are_greyed_in_an_rgb_document() {
 }
 
 #[test]
+fn unmeasured_documents_keep_every_mode_pickable() {
+    for setup in [&["image.mode.grayscale", "image.mode.bits16"][..], &["image.mode.bits16"][..]] {
+        let list = greyed(setup);
+        assert_eq!(list.len(), 8, "{setup:?}");
+        assert!(list.iter().all(|(_, g)| !g), "{setup:?}: {list:?}");
+    }
+}
+
+#[test]
 fn bitmap_and_duotone_are_pickable_in_an_8_bit_grayscale_document() {
     let list = greyed(&["image.mode.grayscale"]);
     assert!(!is_greyed(&list, "Bitmap"));

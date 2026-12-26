@@ -92,7 +92,8 @@ struct Facts {
     dpi_text: String,
     has_background: bool,
     has_artboards: bool,
-    /// The modes whose Image › Mode command is enabled for this document; the current mode is always among them.
+    /// The modes that can be picked: all of them, except that an 8-bit RGB document greys Bitmap and Duotone when
+    /// their Image › Mode commands are disabled. The current mode is always among them.
     modes_on: Vec<ColorMode>,
 }
 
@@ -198,7 +199,12 @@ fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else { return };
     let current = st.doc.mode;
-    let modes_on: Vec<ColorMode> = MODES.iter().filter(|(m, _, id)| *m == current || crate::menus::is_enabled(app, id)).map(|(m, _, _)| *m).collect();
+    // Measured only for an 8-bit RGB document (#30116): Bitmap and Duotone follow their commands there. Every other
+    // document, and every other mode, keeps all entries pickable.
+    let measured = current == ColorMode::Rgb && st.doc.depth == SampleType::U8;
+    let asks_command = |m: &ColorMode| measured && matches!(m, ColorMode::Bitmap | ColorMode::Duotone);
+    let modes_on: Vec<ColorMode> =
+        MODES.iter().filter(|(m, _, id)| *m == current || !asks_command(m) || crate::menus::is_enabled(app, id)).map(|(m, _, _)| *m).collect();
     let Some(st) = app.session.active() else { return };
     let facts = Facts {
         width: st.doc.size.width,
