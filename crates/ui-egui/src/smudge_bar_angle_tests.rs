@@ -15,6 +15,7 @@ fn bar(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
+    app.use_en_us_number_region();
     let mut h = Harness::builder().with_size(vec2(1600.0, 400.0)).build_app(
         |ui, app| {
             crate::panels::options_bar(app, ui);
@@ -116,17 +117,13 @@ fn smudge_keeps_its_own_angle_across_tool_switches_and_reset_tool_restores_zero(
 }
 
 #[test]
-fn blur_still_has_no_angle_and_sharpen_keeps_its_existing_angle() {
-    let blur = bar(Tool::Blur);
-    assert!(field(&blur).is_none());
-    assert!(number_field(&blur, "Strength").is_some());
-    assert!(blur.query_by_label("Sample All Layers").is_some());
-
-    let mut sharpen = bar(Tool::Sharpen);
-    assert!(field(&sharpen).is_some());
-    assert!(number_field(&sharpen, "Strength").is_some());
-    assert!(sharpen.query_by_label("Sample All Layers").is_some());
-    type_angle(&mut sharpen, "35");
-    assert_eq!(sharpen.state().session.tools.brush.angle, 35.0);
-    assert!(alerts(&sharpen).is_empty());
+fn blur_and_sharpen_keep_strength_and_sampling_controls_alongside_angle() {
+    for tool in [Tool::Blur, Tool::Sharpen] {
+        let mut h = bar(tool);
+        assert!(number_field(&h, "Strength").is_some());
+        assert!(h.query_by_label("Sample All Layers").is_some());
+        type_angle(&mut h, "35");
+        assert_eq!(h.state().session.tools.brush.angle, 35.0);
+        assert!(alerts(&h).is_empty());
+    }
 }

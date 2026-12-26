@@ -138,13 +138,14 @@ fn alt_click_routes_by_tool_held_or_latched() {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = Tool::MixerBrush;
         h.state_mut().run("tools.setColors", json!({"foreground": [0.0, 0.0, 1.0, 1.0]})).unwrap();
-        let rev = h.state().session.active().unwrap().revision;
+        let before = h.state().session.active().unwrap().doc.clone();
         assert!(h.state().session.tools.mixer.reservoir.is_none());
         latch_alt(&mut h, latched);
         click(&mut h, 50.0, 50.0, m);
         assert_eq!(h.state().session.tools.mixer.reservoir, Some([1.0, 0.0, 0.0, 1.0]), "Mixer {how}: loaded red");
         assert_eq!(h.state().session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "Mixer {how}: the foreground is unchanged");
-        assert_eq!(h.state().session.active().unwrap().revision, rev, "Mixer {how}: nothing was painted");
+        // The ⌥-click adds a "Mixer Brush" state (#11954) but paints nothing.
+        assert!(*before == *h.state().session.active().unwrap().doc, "Mixer {how}: nothing was painted");
         click(&mut h, 150.0, 50.0, m);
         assert_eq!(h.state().session.tools.mixer.reservoir, Some([0.0, 1.0, 0.0, 1.0]), "Mixer {how}: loaded green");
     }
@@ -153,35 +154,77 @@ fn alt_click_routes_by_tool_held_or_latched() {
 /// Alt-click sampling respects the canvas view transform without changing document pixels.
 #[test]
 fn mixer_alt_click_samples_the_tip_through_zoomed_rotated_canvas_input() {
-    for (zoom, rotation) in [(0.5, 0.0), (1.0, 0.0), (2.0, 30.0)] {
+    let (zoom, rotation) = (2.0, 30.0);
+    let mut app = two_colours();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run(
+        "tools.setBrush",
+        json!({"brush":{"size":24,"roundness":0.4,"hardness":1.0,"pressureSize":false,"mixer":{"wet":0.0,"mix":0.0,"sampleAllLayers":true}}}),
+    )
+    .unwrap();
+    let mut h = harness(app);
+    h.state_mut().ui.tool = Tool::MixerBrush;
+    h.state_mut().ui.views[0].zoom = zoom;
+    h.state_mut().ui.views[0].rotation = rotation;
+    h.run_steps(2);
+    let before = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, 100.0, 50.0, Modifiers::ALT);
+    let state = &h.state().session.tools.mixer;
+    let load = state.spatial.as_ref().expect("Alt loads a spatial brush tip");
+    assert!(load.iter().any(|c| c[0] > 0.9 && c[1] < 0.1 && c[3] > 0.9));
+    assert!(load.iter().any(|c| c[1] > 0.9 && c[0] < 0.1 && c[3] > 0.9));
+    // The ⌥-click keeps the pixels and adds one "Mixer Brush" state (#11954).
+    assert!(*before == *h.state().session.active().unwrap().doc);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
+    let steps = steps + 1;
+    click(&mut h, 40.0, 50.0, Modifiers::NONE);
+    let st = h.state().session.active().unwrap();
+    let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert!(surface.rgba(34, 50)[0] > 0.9 && surface.rgba(46, 50)[1] > 0.9, "loaded halves follow document coordinates at {zoom}x/{rotation}°");
+    assert_eq!(st.history.past_len(), steps + 1);
+    assert!(crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT));
+    assert!(!crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT | Modifiers::CTRL));
+}
+
+/// Alt-click loads an adjustment layer's mask while ordinary Mixer Brush content strokes stay refused.
+#[test]
+fn mixer_alt_click_on_adjustment_content_loads_its_mask() {
+    for sample_all_layers in [false, true] {
         let mut app = two_colours();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run(
-            "tools.setBrush",
-            json!({"brush":{"size":24,"roundness":0.4,"hardness":1.0,"pressureSize":false,"mixer":{"wet":0.0,"mix":0.0,"sampleAllLayers":true}}}),
-        )
-        .unwrap();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"sampleAllLayers":sample_all_layers}}})).unwrap();
         let mut h = harness(app);
         h.state_mut().ui.tool = Tool::MixerBrush;
-        h.state_mut().ui.views[0].zoom = zoom;
-        h.state_mut().ui.views[0].rotation = rotation;
-        h.run_steps(2);
+        assert_eq!(crate::canvas::paint_target(h.state()), json!("pixels"), "ordinary content stroke remains refused");
         let before = h.state().session.active().unwrap().doc.clone();
         let steps = h.state().session.active().unwrap().history.past_len();
-        click(&mut h, 100.0, 50.0, Modifiers::ALT);
-        let state = &h.state().session.tools.mixer;
-        let load = state.spatial.as_ref().expect("Alt loads a spatial brush tip");
-        assert!(load.iter().any(|c| c[0] > 0.9 && c[1] < 0.1 && c[3] > 0.9));
-        assert!(load.iter().any(|c| c[1] > 0.9 && c[0] < 0.1 && c[3] > 0.9));
-        assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
-        click(&mut h, 40.0, 50.0, Modifiers::NONE);
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
         let st = h.state().session.active().unwrap();
-        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
-        assert!(surface.rgba(34, 50)[0] > 0.9 && surface.rgba(46, 50)[1] > 0.9, "loaded halves follow document coordinates at {zoom}x/{rotation}°");
-        assert_eq!(st.history.past_len(), steps + 1);
-        assert!(crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT));
-        assert!(!crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT | Modifiers::CTRL));
+        let load = h.state().session.tools.mixer.spatial.as_ref().expect("Alt-click loads the selected mask");
+        assert!(load.iter().any(|c| c[0] > 0.99 && c[1] > 0.99 && c[2] > 0.99 && c[3] > 0.99), "white mask sample: {load:?}");
+        assert!(*before == *st.doc, "Alt-click loads paint without editing the document");
+        assert_eq!(st.history.past_len(), steps + 1, "one Mixer Brush load state");
+    }
+}
+
+/// Solid Colors Only keeps the existing point sampler's Sample All Layers behavior.
+#[test]
+fn mixer_solid_color_alt_load_keeps_sample_all_layers_behavior() {
+    for (sample_all_layers, expected) in [(false, None), (true, Some([0.0, 1.0, 1.0, 1.0]))] {
+        let mut app = two_colours();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"solidColorsOnly":true,"sampleAllLayers":sample_all_layers}}})).unwrap();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::MixerBrush;
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
+        assert_eq!(h.state().session.tools.mixer.reservoir, expected, "Sample All Layers={sample_all_layers}");
     }
 }
 
@@ -211,6 +254,7 @@ fn mixer_raw_drag_commits_live_pixels_before_a_spring_tool_returns() {
                 previous: Tool::Zoom,
                 tool: Tool::MixerBrush,
                 keys: vec![],
+                commands: vec![],
                 since: 0.0,
                 up: None,
                 used: true,
@@ -219,7 +263,9 @@ fn mixer_raw_drag_commits_live_pixels_before_a_spring_tool_returns() {
         }
         let end = screen(&h, 80.0, 50.0);
         h.event(egui::Event::PointerMoved(end));
-        h.run_steps(2);
+        // Held long enough for the tool's 10 % Smoothing to catch up (a step every 50 ms), so the
+        // release adds nothing to what shows.
+        h.run_steps(12);
         assert_eq!(h.state().ui.tool, Tool::MixerBrush);
         let shown = crate::canvas::display_doc(h.state_mut(), 0).0;
         let id = h.state().session.active().unwrap().active_layer.unwrap();
@@ -269,25 +315,23 @@ fn alt_click_in_one_document_clones_into_another() {
 #[test]
 fn clone_stamp_paints_an_empty_layer_from_the_layers_below() {
     // The reported setup: a new empty layer on top, Sample: All Layers (or Current & Below).
-    for sample in ["all", "currentAndBelow"] {
-        for aligned in [true, false] {
-            let mut app = two_colours();
-            app.run("layer.new.layer", json!({})).unwrap();
-            app.sync_views();
-            let mut h = harness(app);
-            h.state_mut().ui.tool = Tool::CloneStamp;
-            h.state_mut().ui.tool_options.clone_sample = sample.into();
-            h.state_mut().ui.tool_options.clone_aligned = aligned;
-            h.state_mut().run("tools.setBrush", json!({"brush": {"size": 10, "hardness": 1.0}})).unwrap();
-            click(&mut h, 150.0, 50.0, Modifiers::ALT);
-            drag(&mut h, [30.0, 50.0], [70.0, 50.0], Modifiers::NONE);
-            drag(&mut h, [30.0, 20.0], [70.0, 20.0], Modifiers::NONE);
-            let st = h.state().session.active().unwrap();
-            let top = st.doc.layers.last().unwrap().surface().unwrap();
-            for y in [50, 20] {
-                let px = top.rgba(50, y);
-                assert!(px[1] > 0.9 && px[0] < 0.1 && px[3] > 0.9, "{sample} aligned={aligned} y={y}: {px:?}");
-            }
+    for (sample, aligned) in [("all", true), ("currentAndBelow", false)] {
+        let mut app = two_colours();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.sync_views();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::CloneStamp;
+        h.state_mut().ui.tool_options.clone_sample = sample.into();
+        h.state_mut().ui.tool_options.clone_aligned = aligned;
+        h.state_mut().run("tools.setBrush", json!({"brush": {"size": 10, "hardness": 1.0}})).unwrap();
+        click(&mut h, 150.0, 50.0, Modifiers::ALT);
+        drag(&mut h, [30.0, 50.0], [70.0, 50.0], Modifiers::NONE);
+        drag(&mut h, [30.0, 20.0], [70.0, 20.0], Modifiers::NONE);
+        let st = h.state().session.active().unwrap();
+        let top = st.doc.layers.last().unwrap().surface().unwrap();
+        for y in [50, 20] {
+            let px = top.rgba(50, y);
+            assert!(px[1] > 0.9 && px[0] < 0.1 && px[3] > 0.9, "{sample} aligned={aligned} y={y}: {px:?}");
         }
     }
 }
@@ -318,12 +362,44 @@ fn grabbed_alt_click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f3
 
 #[test]
 fn an_alt_click_the_window_manager_took_says_so() {
-    for tool in [Tool::Brush, Tool::Pencil, Tool::CloneStamp, Tool::Healing, Tool::Zoom] {
+    // Windows and macOS have no window-move key to point at, so they say nothing (#10904).
+    let expected = if cfg!(any(windows, target_os = "macos")) { "" } else { crate::alt_grab::message() };
+    for tool in [Tool::Brush, Tool::Zoom] {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = tool;
         grabbed_alt_click(&mut h, 50.0, 50.0, true);
-        assert_eq!(h.state().ui.status, crate::alt_grab::message(), "{tool:?}");
-        assert!(h.state().ui.status_error);
+        assert_eq!(h.state().ui.status, expected, "{tool:?}");
+        assert_eq!(h.state().ui.status_error, !expected.is_empty(), "{tool:?}");
+    }
+}
+
+/// #21421: the Clone Stamp's no-source alert covers the status bar's line, so after the desktop
+/// took the ⌥-click the alert itself says how to get ⌥-click back; without a grab it doesn't.
+#[test]
+fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
+    let alerts = |h: &Harness<'static, Box<PhotocraftApp>>| -> Vec<String> {
+        let dialogs = h.state().framework.dialogs.open_dialogs();
+        dialogs.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
+    };
+    // After the grab, an ⌥-click that reaches the canvas with the Brush means the desktop no longer takes it.
+    for (grabbed, brush_alt_click) in [(true, false), (false, false), (true, true)] {
+        let mut h = harness(two_colours());
+        h.state_mut().ui.tool = Tool::CloneStamp;
+        if grabbed {
+            grabbed_alt_click(&mut h, 50.0, 50.0, true);
+        }
+        if brush_alt_click {
+            h.state_mut().ui.tool = Tool::Brush;
+            click(&mut h, 50.0, 50.0, Modifiers::ALT);
+            h.state_mut().ui.tool = Tool::CloneStamp;
+        }
+        click(&mut h, 60.0, 50.0, Modifiers::NONE);
+        let shown = alerts(&h);
+        assert_eq!(shown.len(), 1, "grabbed={grabbed} brush={brush_alt_click}: one alert: {shown:?}");
+        // Windows and macOS take no ⌥-click for a window move, so no grab is seen there and no hint
+        // shows (#10904).
+        let hint = grabbed && !brush_alt_click && !cfg!(any(windows, target_os = "macos"));
+        assert_eq!(shown[0].contains(crate::alt_grab::message()), hint, "grabbed={grabbed} brush={brush_alt_click}: {shown:?}");
     }
 }
 

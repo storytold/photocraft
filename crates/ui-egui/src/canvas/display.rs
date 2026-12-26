@@ -57,6 +57,70 @@ pub(crate) fn display_image(display: Option<&photocraft_engine::display_color::C
     }
 }
 
+/// The transparency checkerboard in document pixels, for a view whose cells fall on whole document pixels
+/// ([`BakedChecker::of`]): the CPU canvas mixes it into the texels it reads, in linear light, since egui's blending
+/// would mix the display-encoded values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BakedChecker {
+    /// The side of a cell in document pixels.
+    cell: i32,
+    /// The document's first pixel lies in a dark cell: one axis runs against the screen's.
+    dark_first: bool,
+    /// The light and the dark colour.
+    colors: [[u8; 3]; 2],
+}
+
+impl BakedChecker {
+    /// Cells of `cell` device pixels in `colors`, as `view` shows them at `ppp`. `None` when a cell is not a whole
+    /// number of document pixels (zoomed out, or most zooms between whole ones), or the view turns them off its axes.
+    pub(crate) fn of(view: &craft::behavior::CanvasView, ppp: f32, cell: f32, colors: [[u8; 3]; 2]) -> Option<Self> {
+        use craft::behavior::kurbo::Vec2;
+        if !view.axis_aligned() {
+            return None;
+        }
+        // The device pixels a document pixel spans along its axis, negative when it runs left or up.
+        let along = |v: Vec2| {
+            let v = view.map_vec(v) * ppp;
+            let long = if v.x.abs() > v.y.abs() { v.x } else { v.y };
+            let whole = long.round();
+            // Only rounding error may be left: a baked cell that is stretched drifts from the screen's checkerboard.
+            (whole != 0.0 && (long - whole).abs() <= whole.abs() * 1e-6).then_some(whole)
+        };
+        let (x, y) = (along(Vec2::new(1.0, 0.0))?, along(Vec2::new(0.0, 1.0))?);
+        let side = cell / x.abs();
+        (x.abs() == y.abs() && side >= 1.0 && side.fract() == 0.0).then_some(BakedChecker { cell: side as i32, dark_first: (x < 0.0) != (y < 0.0), colors })
+    }
+
+    /// Mixes the cells under `img`, whose first pixel is the document's pixel `at`: every pixel comes out opaque.
+    pub(super) fn mix_under(&self, img: &mut egui::ColorImage, at: [i32; 2]) {
+        let decode: [f32; 256] = std::array::from_fn(|v| photocraft_color::convert::srgb_to_linear(v as f32 / 255.0));
+        let decoded = |v: u8| decode[usize::from(v)];
+        let under = self.colors.map(|c| (egui::Color32::from_rgb(c[0], c[1], c[2]), c.map(decoded)));
+        let width = img.size[0].max(1);
+        for (row, pixels) in img.pixels.chunks_mut(width).enumerate() {
+            let cell_y = (at[1] + row as i32).div_euclid(self.cell);
+            for (col, px) in pixels.iter_mut().enumerate() {
+                if px.a() == 255 {
+                    continue;
+                }
+                let odd = ((at[0] + col as i32).div_euclid(self.cell) + cell_y).rem_euclid(2) == 1;
+                let (cell, linear) = &under[usize::from(odd != self.dark_first)];
+                if px.a() == 0 {
+                    *px = *cell;
+                    continue;
+                }
+                let a = f32::from(px.a()) / 255.0;
+                let [r, g, b, _] = px.to_srgba_unmultiplied();
+                let mix = |over: u8, under: f32| {
+                    let v = photocraft_color::convert::linear_to_srgb(decoded(over) * a + under * (1.0 - a));
+                    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+                };
+                *px = egui::Color32::from_rgb(mix(r, linear[0]), mix(g, linear[1]), mix(b, linear[2]));
+            }
+        }
+    }
+}
+
 /// The canvas display of `doc` on `display` (`None`: the main window's) and a key that changes
 /// with it (folded into the canvas caches' preview keys, so a monitor or profile change
 /// re-renders).
@@ -107,10 +171,45 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> (std::sync::Ar
     display_doc_live(app, idx, None)
 }
 
+/// A preview of the open point text edit: its colour picked in a Type panel, its transform frame dragged, or a font
+/// hovered. The mask preview takes only point type, so a paragraph box drag never reaches it.
+fn type_edit_preview(app: &mut PhotocraftApp, idx: usize) -> Option<(std::sync::Arc<Document>, u64)> {
+    crate::type_panels_ui::color_picker::display_doc(app, idx)
+        .or_else(|| crate::type_transform::display_doc(app, idx))
+        .or_else(|| crate::type_font_preview::display_doc(app, idx))
+}
+
+/// Set on a type edit preview's key when the Type Mask preview hides the working layer in it, so the
+/// memo and textures tell it from the same preview with the layer shown. Type transform and font preview keys never
+/// carry it, so clearing it gives the preview's own key back for their damage lookup.
+pub(crate) const TYPE_MASK_PREVIEW: u64 = 1 << 54;
+
+/// Key of the Type Mask preview's document with no type edit preview: the session document, working layer hidden.
+pub(crate) fn type_mask_base_key(layer: photocraft_doc::LayerId) -> u64 {
+    (1 << 52) | (layer.0 & ((1 << 40) - 1))
+}
+
 /// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass.
 pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
+    }
+    if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
+        // The Type Mask overlay reads glyph coverage from the shown document. Only the canvas
+        // composite hides the working layer, so commits and the document retain its visibility.
+        // A transform, font or colour preview of the edit is built first and the layer hidden
+        // in it, so the tint follows the preview before it is applied (#20797).
+        let (snapshot, key) = match type_edit_preview(app, idx) {
+            Some((doc, preview)) => (doc, preview ^ TYPE_MASK_PREVIEW),
+            None => (app.session.documents()[idx].doc.clone(), type_mask_base_key(layer)),
+        };
+        if let Some(doc) = memo_display(app, &snapshot, key, || {
+            let mut shown = (*snapshot).clone();
+            shown.layer_mut(layer)?.visible = false;
+            Some(shown)
+        }) {
+            return (doc, key);
+        }
     }
     if let Some(shown) = crate::type_panels_ui::color_picker::display_doc(app, idx) {
         return shown;
@@ -161,8 +260,9 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::patch_preview::display_doc(app, idx) {
         return shown;
     }
-    // Content-Aware Move drag or box: the result, once computed in the background. It comes
-    // before the reorder preview, which is built from the session document and would drop it.
+    // Content-Aware Move drag (the copy at the pointer) or box (the result, once computed in the
+    // background). It comes before the reorder preview, which is built from the session document
+    // and would drop it.
     if let Some(shown) = crate::cam_preview::display_doc(app, idx) {
         return shown;
     }
@@ -174,17 +274,28 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::blend_preview::display_doc(app, idx) {
         return shown;
     }
+    // An adjustment layer's View previous state, held in the Properties panel.
+    if let Some(shown) = crate::adjustment_bottom_row::display_doc(app, idx) {
+        return shown;
+    }
     crate::transform_tool::follow_edits(app);
+    crate::transform_tool::sharpen_type(app);
     let st = &app.session.documents()[idx];
     if let Some(l) = live_stroke(app, idx) {
         return (l.doc().clone(), l.display_key());
     }
     if let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview)
         && app.session.active_index() == Some(idx)
+        && pv.ready()
         && pv.doc.id == st.doc.id
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {
-        return (pv.doc.clone(), crate::transform_tool::preview_key(pv.session));
+        // The live mask frame first: it brings the preview's document up to an edit made while the box is open, which
+        // the fallback (the document under the grey values) must show too while a frame is on its way or can't be built.
+        let live = crate::transform_tool::live_mask_doc(app);
+        if let Some(shown) = live.or_else(|| app.transform_preview.as_ref().map(|pv| (pv.doc.clone(), pv.key()))) {
+            return shown;
+        }
     }
     // Layer Style dialog: show its effects live (Cancel just drops the preview). Before the steps below, which build
     // from the committed document and would hide it.
@@ -192,16 +303,17 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         return shown;
     }
     let st = &app.session.documents()[idx];
-    let revision = st.revision;
+    let (revision, opening) = (st.revision, st.opening);
     let snapshot = st.doc.clone();
-    if let Some((layer, params)) = app.live_adjust.clone()
+    // A slow drag shows what it drew last until the pointer rests (#6978).
+    if let Some((layer, params)) = crate::adjust_preview::live_shown(app, &snapshot, revision)
         && let Some(l) = snapshot.layer(layer)
         && let LayerContent::Adjustment(a) = &l.content
     {
         let key = crate::adjust_preview::live_key(app, &snapshot, revision, layer, &params);
         let shown = memo_display(app, &snapshot, key, || {
             let kind = photocraft_engine::commands::adjustment_kind(a);
-            let preview = photocraft_engine::adjust_params::from_params(kind, &params, Some(a), snapshot.mode).unwrap_or_else(|_| a.clone());
+            let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, snapshot.mode, (opening, layer)).unwrap_or_else(|_| a.clone());
             let mut doc = (*snapshot).clone();
             if let Some(lm) = doc.layer_mut(layer) {
                 lm.content = LayerContent::Adjustment(preview);
@@ -250,7 +362,8 @@ const DISPLAY_LUT: usize = 33;
 /// Keep the GPU display LUT under `key` (the document's texture or a preview of it) in step with
 /// `doc`'s colour management: document → monitor profile and View › Proof Colors / Gamut
 /// Warning (the 32-bit preview is applied by the canvas shader, see [`hdr_preview`]). Returns the canvas `display` mode (0 none — the identity, e.g. sRGB on
-/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper).
+/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper, 4 as 2 mixed in linear light,
+/// see [`gamut_mode`]).
 pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, key: u64, display: Option<u32>) -> u8 {
     let Some(gpu) = app.gpu.clone() else { return 0 };
     let output = display.unwrap_or(0);
@@ -259,7 +372,7 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
     if let Some((s, mode)) = gpu.display_lut_signature(key, output)
         && s == sig
     {
-        return mode;
+        return gamut_mode(app, doc, display, mode);
     }
     // Keep the curve/matrix/curve stages separate: interpolating a finished display
     // transform on a 33³ lattice crushes shadows when the monitor curve is steep near zero.
@@ -286,10 +399,38 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
         }
     };
     gpu.cache_display_lut_signature(key, output, sig, mode);
-    mode
+    gamut_mode(app, doc, display, mode)
+}
+
+/// The gamut warning below 100 % opacity mixes with the picture in linear light (`display` mode 4) in an 8-bit RGB
+/// document on an sRGB monitor, the case measured in the reference application (#26000); other documents and monitors
+/// keep the mix of the encoded values (mode 2). Asked on every call: the LUT's signature leaves out the bit depth.
+fn gamut_mode(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>, mode: u8) -> u8 {
+    let measured = mode == 2
+        && doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.depth == photocraft_doc::SampleType::U8
+        && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb);
+    if measured { 4 } else { mode }
 }
 
 /// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active.
 pub(super) fn hdr_preview(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<[f32; 2]> {
     app.session.color().hdr_preview(doc).map(|h| [h.exposure, h.gamma])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BakedChecker;
+
+    /// The baked cells never drift from the screen's checkerboard: only quarter turns and whole scales have them.
+    #[test]
+    fn slightly_turned_or_scaled_views_bake_no_cells() {
+        let baked = |zoom: f64, rotation: f64| {
+            let view = craft::behavior::CanvasView::new(egui::Rect::ZERO, Default::default(), zoom).rotation(rotation).flip_x(true);
+            BakedChecker::of(&view, 1.0, 8.0, [[255; 3], [204; 3]]).is_some()
+        };
+        assert!(baked(1.0, 0.0) && baked(2.0, 90.0) && baked(4.0, 180.0));
+        assert!(!baked(1.0, 0.05), "a free rotation");
+        assert!(!baked(1.0005, 0.0), "cells of 8.004 device pixels");
+    }
 }

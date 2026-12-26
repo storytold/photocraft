@@ -10,7 +10,7 @@
 //! straight-alpha RGBA the compositor and the tool colours use.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -20,7 +20,7 @@ use crate::{EngineError, Result, Session};
 /// The Sample Size choices: 1 = Point Sample, otherwise the side of the averaged square.
 pub const SAMPLE_SIZES: [u32; 7] = [1, 3, 5, 11, 31, 51, 101];
 
-/// Which layers the Eyedropper samples (its options bar's Sample menu).
+/// Which layers the Eyedropper and retouching tools sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SampleLayers {
     /// The active layer alone.
@@ -51,7 +51,7 @@ impl SampleLayers {
         Self::ALL.iter().find(|(_, n)| *n == id).map(|(v, _)| *v)
     }
 
-    fn no_adjustments(self) -> bool {
+    pub(crate) fn no_adjustments(self) -> bool {
         matches!(self, SampleLayers::AllNoAdjustments | SampleLayers::CurrentAndBelowNoAdjustments)
     }
 }
@@ -112,7 +112,7 @@ fn quantize(v: f32, depth: SampleType) -> f32 {
 /// The alpha-weighted average of straight-alpha RGBA pixels `px`, taken in the channels of
 /// colour model `mode` at bit depth `depth`: each pixel is converted to `mode`, the colour
 /// channels are averaged weighted by alpha (so transparent pixels don't darken the result), the
-/// mean is rounded to `depth` and converted back to RGBA. Alpha is the mean coverage. Fully
+/// mean is rounded to `depth` (halfway colour levels round to even) and converted back to RGBA. Alpha is the mean coverage. Fully
 /// transparent (or empty) input averages to transparent black.
 ///
 /// CMYK conversions use the CMYK space active on this thread
@@ -120,6 +120,11 @@ fn quantize(v: f32, depth: SampleType) -> f32 {
 pub fn average(px: &[[f32; 4]], mode: ColorMode, depth: SampleType) -> [f32; 4] {
     let fmt = PixelFormat::new(mode, depth, false);
     let n = fmt.channels().min(8);
+    let levels = match depth {
+        SampleType::U8 => 255.0,
+        SampleType::U16 => 65_535.0,
+        SampleType::F32 => 1.0,
+    };
     let mut sum = [0.0f64; 8];
     let mut alpha = 0.0f64;
     let mut native = [0.0f32; 8];
@@ -130,58 +135,79 @@ pub fn average(px: &[[f32; 4]], mode: ColorMode, depth: SampleType) -> [f32; 4] 
         }
         let k = photocraft_raster::from_rgba_into(&fmt, *p, &mut native).min(n);
         for (s, v) in sum.iter_mut().zip(&native[..k]) {
-            *s += f64::from(*v) * f64::from(a);
+            // Recover integer channel levels before taking the mean. Scaling the mean of
+            // normalized f32 samples can put an exact half-level on the wrong side of the tie.
+            let scaled = *v * levels;
+            let scaled = if scaled.is_finite() { f64::from(scaled) } else { f64::from(*v) * f64::from(levels) };
+            *s += scaled * f64::from(a);
         }
         alpha += f64::from(a);
     }
     if px.is_empty() || alpha <= 0.0 {
         return [0.0; 4];
     }
-    let mean: Vec<f32> = sum[..n].iter().map(|s| quantize((s / alpha) as f32, depth)).collect();
+    let mean: Vec<f32> = sum[..n]
+        .iter()
+        .map(|s| {
+            let mean = s / alpha;
+            match depth {
+                SampleType::U8 | SampleType::U16 => quantize(mean.round_ties_even() as f32 / levels, depth),
+                SampleType::F32 => mean as f32,
+            }
+        })
+        .collect();
     let [r, g, b, _] = photocraft_raster::to_rgba(&fmt, &mean);
     [r, g, b, quantize((alpha / px.len() as f64) as f32, depth)]
 }
 
 /// The document that renders what `which` samples: the whole document, or a copy with the layers
 /// it leaves out hidden. `active` is the active layer (`None`: Current Layer samples nothing).
-fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers) -> Option<std::borrow::Cow<'_, Document>> {
+pub fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers) -> Option<std::borrow::Cow<'_, Document>> {
     use std::borrow::Cow;
     match which {
         SampleLayers::All => return Some(Cow::Borrowed(doc)),
         SampleLayers::Current => {
             // The active layer on its own, as if it were the only layer: its pixels, not how its
-            // group, blend mode or opacity show it in the composite.
+            // group, blend mode, opacity or mask show it in the composite. A group keeps its mask.
             let mut layer = doc.layer(active?)?.clone();
-            layer.visible = true;
+            // A hidden layer is still read, a hidden group has nothing to read (#32953).
+            layer.visible |= !layer.is_group();
             layer.clipped = false;
             layer.opacity = 1.0;
             layer.fill_opacity = 1.0;
             layer.blend = photocraft_color::BlendMode::Normal;
+            if !layer.is_group()
+                && let Some(mask) = &mut layer.mask
+            {
+                // Reveal everything, but keep the mask: a fill layer lays its gradient or pattern
+                // out in the frame its mask gives it, and the colours must stay where the canvas
+                // shows them. Density 0 makes every mask value 1.
+                mask.density = 0.0;
+                mask.feather = 0.0;
+            }
             let mut solo = doc.clone();
+            let id = layer.id;
             solo.layers = vec![layer].into();
+            solo.mark_from_artboard(doc, [id]);
             return Some(Cow::Owned(solo));
         }
         _ => {}
     }
     let mut copy = doc.clone();
-    let walk: Vec<(Vec<usize>, LayerId, bool)> = doc.walk().into_iter().map(|(p, _, l)| (p, l.id, matches!(l.content, LayerContent::Adjustment(_)))).collect();
     if matches!(which, SampleLayers::CurrentAndBelow | SampleLayers::CurrentAndBelowNoAdjustments) {
+        let walk: Vec<_> = doc.walk().into_iter().map(|(path, _, layer)| (path, layer.id)).collect();
         // Everything composited after (above) the active layer in the bottom-to-top walk, except
         // its own contents: the walk lists a group before its children.
-        let pos = walk.iter().position(|(_, id, _)| Some(*id) == active)?;
-        let own = walk.get(pos).map(|(p, _, _)| p.clone()).unwrap_or_default();
-        for (path, _, _) in walk.get(pos + 1..).unwrap_or_default().iter().filter(|(p, _, _)| !p.starts_with(&own)) {
+        let pos = walk.iter().position(|(_, id)| Some(*id) == active)?;
+        let own = &walk[pos].0;
+        for (path, _) in walk[pos + 1..].iter().filter(|(p, _)| !p.starts_with(own)) {
             if let Some(l) = copy.layer_at_mut(path) {
                 l.visible = false;
             }
         }
     }
     if which.no_adjustments() {
-        for (path, _, _) in walk.iter().filter(|(_, _, adj)| *adj) {
-            if let Some(l) = copy.layer_at_mut(path) {
-                l.visible = false;
-            }
-        }
+        crate::content_sampling::hide_adjustment_layers(&mut copy.layers);
     }
     Some(Cow::Owned(copy))
 }
@@ -205,6 +231,32 @@ pub fn sample_color_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, 
         return buf.px.first().copied().unwrap_or_default();
     }
     average(&buf.px, averaging_model(doc), doc.depth)
+}
+
+/// The [`average`] colour of what `which` samples over `rect`, each pixel weighted by `weight(x, y)`
+/// (0..1) as well as by its alpha: the Outline Fill's Average source (#13506), so an anti-aliased
+/// edge or a partly selected pixel counts for less. `active` is the layer Current Layer means.
+/// `None` when no pixel under a weight has any alpha. The test is made before [`average`] rounds
+/// the mean alpha to the document's depth, so one opaque pixel in a large outline still counts.
+pub fn average_over(doc: &Document, active: Option<LayerId>, which: SampleLayers, rect: Rect, weight: impl Fn(i32, i32) -> f32) -> Option<[f32; 4]> {
+    let rect = rect.intersect(&doc.bounds());
+    if rect.is_empty() {
+        return None;
+    }
+    let src = sampled_document(doc, active, which)?;
+    let buf = photocraft_compose::render(&src, rect);
+    let w = rect.width() as usize;
+    let px: Vec<[f32; 4]> = buf
+        .px
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (x, y) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            [p[0], p[1], p[2], p[3] * weight(x, y).clamp(0.0, 1.0)]
+        })
+        .collect();
+    let counts = |p: &[f32; 4]| p[3].is_finite() && p[3] > 0.0 && p[..3].iter().all(|v| v.is_finite());
+    px.iter().any(counts).then(|| average(&px, averaging_model(doc), doc.depth))
 }
 
 /// The colour model the averages are taken in: the document's, except CMYK. CMYK documents are
@@ -255,6 +307,76 @@ pub fn sample_cmyk_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, s
     })?
     .ok()?;
     (coverage > 0.0).then(|| sum.map(|s| quantize((s / coverage) as f32, doc.depth)))
+}
+
+/// The sampled Lab document's stored L (0..100), a and b (-128..127), before display conversion
+/// (#19720): the Color Picker keeps a canvas click in a Lab document as these values, so the
+/// colour is not rounded through 8-bit RGB first. The same layers and box as the Eyedropper;
+/// coverage weights the mean, and integer documents round it to their channel precision.
+///
+/// `None` for other documents and for stacks the Lab compositor can't work out on stored values
+/// (they keep the RGB pick).
+pub fn sample_lab_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, size: u32, zoom: Option<f64>, which: SampleLayers) -> Option<[f32; 3]> {
+    if doc.mode != ColorMode::Lab {
+        return None;
+    }
+    let rect = sample_rect_at(x, y, size, zoom, doc.bounds())?;
+    let src = sampled_document(doc, active, which)?;
+    let flat = photocraft_compose::native_lab::flatten_lab(&src, rect, PixelFormat::new(ColorMode::Lab, SampleType::F32, true), false)?;
+    let px = flat.read_region(rect);
+    let mut sum = [0.0f64; 3];
+    let mut coverage = 0.0f64;
+    for p in px.as_chunks::<4>().0 {
+        let a = p[3];
+        if !a.is_finite() || a <= 0.0 || p[..3].iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let weight = f64::from(a.clamp(0.0, 1.0));
+        for (s, v) in sum.iter_mut().zip(&p[..3]) {
+            *s += f64::from(*v) * weight;
+        }
+        coverage += weight;
+    }
+    if coverage <= 0.0 {
+        return None;
+    }
+    let [l, a, b] = sum.map(|s| quantize((s / coverage) as f32, doc.depth));
+    Some([l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0])
+}
+
+/// The value of colour channel `channel` (an index into the document's colour channels) under the sample, as the
+/// grey (0..1) the channel view shows for that channel alone: CMYK inks read dark where there is ink, Lab a and b are
+/// mid-grey when neutral (#32967). The value is the straight channel value, like the picks of
+/// [`sample_color_at`]: a translucent pixel is not matted over the white the channel view composites on, and
+/// averaged boxes weight by coverage. The same layers and box as [`sample_color_at`]. `None` off the canvas,
+/// over full transparency, or for a channel the document does not have.
+pub fn sample_channel_at(
+    doc: &Document,
+    active: Option<LayerId>,
+    at: [f64; 2],
+    size: u32,
+    zoom: Option<f64>,
+    which: SampleLayers,
+    channel: usize,
+) -> Option<f32> {
+    let fmt = PixelFormat { alpha: false, ..doc.pixel_format() };
+    if channel >= fmt.mode.color_channels() {
+        return None;
+    }
+    let native = if let Some(inks) = sample_cmyk_at(doc, active, at[0], at[1], size, zoom, which) {
+        inks.to_vec()
+    } else if let Some([l, a, b]) = sample_lab_at(doc, active, at[0], at[1], size, zoom, which) {
+        vec![l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]
+    } else {
+        // Stacks the native samplers leave to the RGB compositor.
+        let rgba = sample_color_at(doc, active, at[0], at[1], size, zoom, which);
+        if rgba[3] <= 0.0 {
+            return None;
+        }
+        let space = photocraft_compose::cmyk_space(doc);
+        photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_raster::from_rgba(&fmt, rgba))
+    };
+    native.get(channel).map(|v| crate::channel_cmds::tone(fmt.mode, *v)).filter(|v| v.is_finite())
 }
 
 #[cfg(test)]
@@ -332,7 +454,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photocraft_doc::{Adjustment, Layer, Size};
+    use photocraft_doc::{Adjustment, Layer, LayerContent, Size};
 
     /// A `w`×`h` document of `mode`/`depth` whose background is `px(x, y)` (RGBA, converted to
     /// the document's channels).
@@ -399,6 +521,27 @@ mod tests {
         let a32 = average(&px, ColorMode::Rgb, SampleType::F32);
         assert!((a32[0] - 1.1 / 3.0).abs() < 1e-6);
         assert!(a8[0] != a32[0] && a16[0] != a32[0]);
+    }
+
+    #[test]
+    fn integer_average_rounds_native_half_levels_to_even() {
+        for (depth, max) in [(SampleType::U8, 255.0), (SampleType::U16, 65_535.0)] {
+            // These adjacent levels can lose the tie if the unit mean is rounded to f32
+            // before converting back to the document's channel levels.
+            for (lo, want) in [(1.0, 2.0), (128.0, 128.0), (129.0, 130.0)] {
+                let px = [[lo / max, lo / max, lo / max, 1.0], [(lo + 1.0) / max, (lo + 1.0) / max, (lo + 1.0) / max, 1.0]];
+                assert_eq!(average(&px, ColorMode::Rgb, depth), [want / max, want / max, want / max, 1.0], "{depth:?} at {lo}");
+            }
+        }
+    }
+
+    #[test]
+    fn integer_average_rounds_only_the_mean_and_weights_by_alpha() {
+        for (depth, max) in [(SampleType::U8, 255.0), (SampleType::U16, 65_535.0)] {
+            let [r, g, b, a] = average(&[[100.0 / max, 100.0 / max, 100.0 / max, 1.0], [107.0 / max, 107.5 / max, 108.0 / max, 0.5]], ColorMode::Rgb, depth);
+            assert_eq!([r, g, b], [102.0 / max, 102.0 / max, 103.0 / max]);
+            assert_eq!(a, (0.75_f32 * max + 0.5) as u16 as f32 / max);
+        }
     }
 
     #[test]
@@ -484,6 +627,25 @@ mod tests {
         }
     }
 
+    /// #32953: Current Layer reads a visible group's contents and nothing of a hidden group. The hidden layer
+    /// itself is still read inside it.
+    #[test]
+    fn current_layer_reads_nothing_of_a_hidden_group() {
+        let mut d = doc(3, 3, ColorMode::Rgb, SampleType::U8, |_, _| [1.0; 4]);
+        let mut red = Layer::raster("red", d.pixel_format());
+        red.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3, 3), &[1.0, 0.0, 0.0, 1.0]);
+        let red_id = red.id;
+        let group = Layer::group("group", vec![red]);
+        let gid = group.id;
+        d.layers.push(group);
+        let s = |d: &Document, id| sample_color(d, Some(id), 1.5, 1.5, 1, SampleLayers::Current);
+        assert_eq!(s(&d, gid), [1.0, 0.0, 0.0, 1.0]);
+        d.layer_mut(gid).unwrap().visible = false;
+        assert_eq!(s(&d, gid), [0.0; 4]);
+        d.layer_mut(red_id).unwrap().visible = false;
+        assert_eq!(s(&d, red_id), [1.0, 0.0, 0.0, 1.0]);
+    }
+
     #[test]
     fn sample_layers_choose_what_is_averaged() {
         // Background white; a red 3x3 layer in the middle; an Invert adjustment on top.
@@ -520,6 +682,43 @@ mod tests {
         l.opacity = 0.5;
         l.blend = photocraft_color::BlendMode::Multiply;
         assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        // So does a mask that hides the layer (#32943); Current & Below applies it.
+        let l = d.layer_mut(red).unwrap();
+        (l.visible, l.opacity, l.blend) = (true, 1.0, photocraft_color::BlendMode::Normal);
+        l.mask = Some(photocraft_doc::LayerMask::hide_all());
+        assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        assert_eq!(s(&d, Some(red), SampleLayers::CurrentAndBelow), [1.0; 4]);
+    }
+
+    #[test]
+    fn current_layer_keeps_a_masked_gradient_fills_layout() {
+        // A black to white aligned gradient fill whose hide-all mask is painted (revealed) only
+        // over x = 80..100: the gradient spans that rectangle, as the composite shows it.
+        let mut d = doc(100, 10, ColorMode::Rgb, SampleType::U8, |_, _| [1.0; 4]);
+        let bg = d.layers[0].id;
+        let ramp = photocraft_doc::Fill::gradient(
+            vec![(0.0, photocraft_doc::Color::rgb(0.0, 0.0, 0.0)), (1.0, photocraft_doc::Color::rgb(1.0, 1.0, 1.0))],
+            0.0,
+            1.0,
+            photocraft_doc::GradientStyle::Linear,
+            false,
+        );
+        let mut fill = Layer::new("ramp", LayerContent::Fill(ramp));
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(80, 0, 100, 10), &[1.0]);
+        fill.mask = Some(mask);
+        let id = d.insert_above(Some(bg), fill);
+        let point = |which, x| sample_color(&d, Some(id), x, 5.5, 1, which);
+        for x in [81.5, 95.5] {
+            let shown = point(SampleLayers::All, x);
+            let current = point(SampleLayers::Current, x);
+            assert!(close(current, shown, 2.0 / 255.0), "x = {x}: current {current:?} vs composite {shown:?}");
+        }
+        // The ramp starts at the rectangle's left edge, not the canvas's: near the far end it is light.
+        assert!(point(SampleLayers::Current, 95.5)[0] > 0.7);
+        // The masked-out part still gives the layer's own colour, on the same ramp.
+        let hidden = point(SampleLayers::Current, 10.5);
+        assert_eq!(hidden[3], 1.0, "{hidden:?}");
     }
 
     #[test]

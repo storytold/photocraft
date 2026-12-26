@@ -216,13 +216,26 @@ fn cmd_arrows_nudge_the_layer_from_the_brush() {
     assert_eq!(bounds(&app, copy), photocraft_geom::Rect::new(9, 17, 25, 33));
 }
 
-/// #2474: tools where ⌘ means something else in Photoshop (Pen and path tools, Hand, Zoom,
-/// Crop, Type) keep ⌘-arrows away from the layer, as does an active Free Transform.
+/// #9931: ⌘-arrows nudge the layer from the Zoom tool too, where ⌘ is the temporary Move tool.
+#[test]
+fn cmd_arrows_nudge_the_layer_from_the_zoom_tool() {
+    let mut app = app_with_layer();
+    app.ui.tool = Tool::Zoom;
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    assert!(press(&mut app, egui::Key::ArrowRight, CTRL));
+    assert!(press(&mut app, egui::Key::ArrowDown, MAC_CMD));
+    assert_eq!(bounds(&app, id), photocraft_geom::Rect::new(9, 9, 25, 25));
+    assert_eq!(app.ui.tool, Tool::Zoom);
+}
+
+/// #2474: tools where ⌘ means something else in Photoshop (Pen and path tools, Hand,
+/// Crop) keep ⌘-arrows away from the layer, as does an active Free Transform. (Type keeps them
+/// only while text is being edited, `hold_keys`.)
 #[test]
 fn cmd_arrows_leave_the_layer_alone_where_cmd_is_not_the_move_tool() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
-    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Zoom, Tool::Crop, Tool::Type] {
+    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Crop] {
         app.ui.tool = tool;
         assert!(!press(&mut app, egui::Key::ArrowRight, CTRL), "{tool:?}");
         assert!(!press(&mut app, egui::Key::ArrowRight, MAC_CMD | egui::Modifiers::SHIFT), "{tool:?}");
@@ -332,6 +345,7 @@ fn a_run_of_arrow_nudges_is_one_history_step_zoomed_out() {
 #[test]
 fn a_pause_ends_the_run() {
     let mut app = app_with_layer();
+    app.session.edit_prefs(|p| p.tools.nudge_bundle_pause_ms = 1000);
     let id = app.session.active().unwrap().active_layer.unwrap();
     let h0 = history(&app);
     press_at(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE, 1.0);
@@ -460,7 +474,16 @@ fn arrow_keys_ignored_during_text_edit() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
     let b0 = bounds(&app, id);
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert!(!press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE));
     assert!(!press(&mut app, egui::Key::ArrowDown, egui::Modifiers::SHIFT));
     assert!(!press(&mut app, egui::Key::ArrowLeft, egui::Modifiers::ALT));
@@ -473,8 +496,9 @@ fn arrow_keys_ignored_during_text_edit() {
 #[test]
 fn a_nudge_is_one_screen_pixel() {
     let lowest = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.min(craft::behavior::kurbo::Size::new(12_000.0, 12_000.0));
-    // Below 0.1 % a large document still nudges one screen pixel: 6000 document pixels at a
-    // 12,000 × 12,000 px document's lowest zoom, and the ladder's f32 rungs (0.1 %, 0.2 %) give
+    // At 0.1 % and below a large document still nudges one screen pixel: 1000 document pixels at a
+    // 12,000 × 12,000 px document's lowest zoom (the 0.1 % floor, #17925), 2000 at 0.05 % (a zoom set below the
+    // floor), and the ladder's f32 rungs (0.1 %, 0.2 %) give
     // whole steps (1000, not 999). 0.3333334 is just above a third, off the ladder (pinch, Zoom
     // tool drag): 2.9999994 screen pixels' worth floors to 2, while the ladder's own third gives 3.
     let rows: [(f64, i32); 12] = [
@@ -487,7 +511,7 @@ fn a_nudge_is_one_screen_pixel() {
         (0.002, 500),
         (0.001, 1000),
         (0.0005, 2000),
-        (lowest, 6000),
+        (lowest, 1000),
         (0.333_333_4, 2),
         (1.0 / 3.0, 3),
     ];
@@ -500,4 +524,55 @@ fn a_nudge_is_one_screen_pixel() {
         assert!(press(&mut app, egui::Key::ArrowLeft, egui::Modifiers::SHIFT));
         assert_eq!(left_edge(&app, id), 8 + step - 10, "⇧← at {zoom}");
     }
+}
+
+/// An ⌥-drag of the layer, held after it made its copy.
+fn hold_alt_drag(app: &mut PhotocraftApp) {
+    crate::canvas::tool_event(app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::ALT);
+    crate::canvas::tool_event(app, ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::ALT);
+}
+
+/// Another writer's edit while the button is held is not part of the drag: the release keeps it a step of its own.
+#[test]
+fn an_edit_during_an_alt_drag_keeps_its_own_undo_step() {
+    for end in [[36.0, 16.0], [16.0, 16.0]] {
+        let mut app = app_with_layer();
+        let orig = app.session.active().unwrap().active_layer.unwrap();
+        hold_alt_drag(&mut app);
+        let copy = app.session.active().unwrap().active_layer.unwrap();
+        app.session.execute("layer.setProps", json!({"layer": orig.0, "opacity": 0.5})).unwrap();
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: end[0], y: end[1], pressure: 1.0 }, egui::Modifiers::ALT);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, egui::Modifiers::ALT);
+        let opacity = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(orig).unwrap().opacity;
+        if bounds(&app, copy) != bounds(&app, orig) {
+            assert!(app.session.undo(), "the move");
+        }
+        assert!((opacity(&app) - 0.5).abs() < 1e-6, "undoing the move took the edit with it, released at {end:?}");
+        assert!(app.session.undo(), "the edit");
+        assert!((opacity(&app) - 1.0).abs() < 1e-6, "released at {end:?}");
+        assert!(app.session.active().unwrap().doc.layer(copy).is_some(), "the copy is a step before the edit");
+    }
+}
+
+/// A cancelled ⌥-drag takes back its own copy and nothing else.
+#[test]
+fn a_cancelled_alt_drag_takes_back_only_its_own_copy() {
+    // Another document became active while the button was held.
+    let mut app = app_with_layer();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    hold_alt_drag(&mut app);
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().doc.clone();
+    abandon(&mut app);
+    assert_eq!(app.session.active().unwrap().doc, other, "the other document keeps its edit");
+    assert_eq!(app.session.documents()[0].doc.layers.len(), layers, "the copy is gone");
+
+    // Another edit came after the copy.
+    let mut app = app_with_layer();
+    hold_alt_drag(&mut app);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let edited = app.session.active().unwrap().doc.clone();
+    abandon(&mut app);
+    assert_eq!(app.session.active().unwrap().doc, edited);
 }

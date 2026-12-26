@@ -47,6 +47,31 @@ fn only_effect(s: &Session) -> Effect {
     }
 }
 
+#[test]
+fn gradient_overlay_rejects_an_unknown_scale_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let target = s.execute("layer.new.layer", json!({"name": "Gradient Target"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let cmd = "layer.layerStyle.gradientOverlay";
+    s.execute(cmd, json!({"layer": {"name": "Gradient Target"}, "scale": 125, "offset": [0.25, -0.5], "dither": true, "enabled": false})).unwrap();
+    let state = s.active().unwrap();
+    let target = state.doc.layer(photocraft_doc::LayerId(target)).unwrap();
+    let [Effect::GradientOverlay { common, gradient, dither, .. }] = target.effects.items.as_slice() else { panic!("expected one Gradient Overlay") };
+    assert!(*dither && !common.enabled);
+    assert_eq!((gradient.scale, gradient.offset), (1.25, (0.25, -0.5)));
+    assert!(state.doc.layer(active).unwrap().effects.items.is_empty());
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+
+    let error = s.execute(cmd, json!({"layer": {"name": "Gradient Target"}, "scsale": 150})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
+    let state = s.active().unwrap();
+    assert_eq!(state.active_layer, Some(active));
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), history);
+}
+
 fn close(a: &Color, rgb: [f32; 3]) -> bool {
     a.to_rgb().iter().zip(rgb).all(|(x, y)| (x - y).abs() < 1e-3)
 }
@@ -77,7 +102,7 @@ fn a_gradient_overlay_command_without_colours_makes_the_factory_effect() {
     let Effect::GradientOverlay { common, gradient, dither, interpolation } = only_effect(&s) else { panic!("not a gradient overlay") };
     assert_eq!((common.blend, common.opacity), (BlendMode::Normal, 1.0));
     assert!(!dither, "dither");
-    let Some(GradientInterpolation { method, smoothness, stops }) = interpolation else { panic!("no recorded method") };
+    let Some(GradientInterpolation { method, smoothness, stops, .. }) = interpolation else { panic!("no recorded method") };
     assert_eq!((method.as_str(), smoothness), ("smooth", 100.0));
     assert_eq!(stops.len(), 2, "source stops {stops:?}");
     assert!(stops[0].0 == 0.0 && close(&stops[0].1, [GREY_215; 3]), "first stop {:?}", stops[0]);

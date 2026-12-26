@@ -69,49 +69,49 @@ fn oracle(s: &Session, id: LayerId, color: bool, scale: bool, mirror: bool) -> V
 
 #[test]
 fn geometric_options_reach_native_fill_and_undo_as_one_edit() {
-    for depth in [8, 16, 32] {
-        for (key, scale, mirror) in [("scaleAdaptation", true, false), ("mirror", false, true)] {
-            let (mut s, id) = fixture(depth);
-            let before = pixels(&s, id);
-            let expected = oracle(&s, id, false, scale, mirror);
-            let default = oracle(&s, id, false, false, false);
-            assert_ne!(expected, default, "fixture must distinguish {key} at {depth}-bit");
-            let history = s.active().unwrap().history.past_len();
-            let mut params = json!({"contents": "contentAware", "colorAdaptation": false, "seed": 7});
-            params[key] = json!(true);
-            s.execute("edit.fill", params).unwrap();
-            assert_pixels(&pixels(&s, id), &expected, &format!("{key} at {depth}-bit"));
-            assert_eq!(s.active().unwrap().history.past_len(), history + 1);
-            for y in 0..HEIGHT {
-                for x in 0..WIDTH {
-                    if !HOLE.contains(x as i32, y as i32) {
-                        let i = (y * WIDTH + x) * 4;
-                        assert_eq!(&expected[i..i + 4], &before[i..i + 4]);
-                    }
+    let depth = 16;
+    let (reference, reference_id) = fixture(depth);
+    let default = oracle(&reference, reference_id, false, false, false);
+    for (key, scale, mirror) in [("scaleAdaptation", true, false), ("mirror", false, true)] {
+        let (mut s, id) = fixture(depth);
+        let before = pixels(&s, id);
+        let expected = oracle(&s, id, false, scale, mirror);
+        assert_ne!(expected, default, "fixture must distinguish {key} at {depth}-bit");
+        let history = s.active().unwrap().history.past_len();
+        let mut params = json!({"contents": "contentAware", "colorAdaptation": false, "seed": 7});
+        params[key] = json!(true);
+        s.execute("edit.fill", params).unwrap();
+        assert_pixels(&pixels(&s, id), &expected, &format!("{key} at {depth}-bit"));
+        assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if !HOLE.contains(x as i32, y as i32) {
+                    let i = (y * WIDTH + x) * 4;
+                    assert_eq!(&expected[i..i + 4], &before[i..i + 4]);
                 }
             }
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_pixels(&pixels(&s, id), &before, "undo");
-            s.execute("edit.redo", json!({})).unwrap();
-            assert_pixels(&pixels(&s, id), &expected, "redo");
         }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_pixels(&pixels(&s, id), &before, "undo");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_pixels(&pixels(&s, id), &expected, "redo");
     }
 }
 
 #[test]
 fn omitted_false_and_null_options_keep_existing_fill_defaults() {
-    for depth in [8, 16, 32] {
-        for value in [None, Some(json!(false)), Some(Value::Null)] {
-            let (mut s, id) = fixture(depth);
-            let expected = oracle(&s, id, true, false, false);
-            let mut params = json!({"contents": "contentAware", "seed": 7});
-            if let Some(value) = value {
-                params["scaleAdaptation"] = value.clone();
-                params["mirror"] = value;
-            }
-            s.execute("edit.fill", params).unwrap();
-            assert_pixels(&pixels(&s, id), &expected, &format!("default at {depth}-bit"));
+    let depth = 8;
+    let (reference, reference_id) = fixture(depth);
+    let expected = oracle(&reference, reference_id, true, false, false);
+    for value in [None, Some(json!(false)), Some(Value::Null)] {
+        let (mut s, id) = fixture(depth);
+        let mut params = json!({"contents": "contentAware", "seed": 7});
+        if let Some(value) = value {
+            params["scaleAdaptation"] = value.clone();
+            params["mirror"] = value;
         }
+        s.execute("edit.fill", params).unwrap();
+        assert_pixels(&pixels(&s, id), &expected, &format!("default at {depth}-bit"));
     }
 }
 

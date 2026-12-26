@@ -398,9 +398,11 @@ fn tonal_ranges() {
     let g = |v: f32| [v / 255.0, v / 255.0, v / 255.0, 1.0];
     let px = vec![g(0.0), g(60.0), g(75.0), g(128.0), g(200.0), g(255.0)];
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
-    // Shadows up to 65, fading over 20 levels.
+    // Shadows up to 65 at Fuzziness 20 %, fading along a curve over 20 % of the 190 levels above
+    // the limit (#26931). Gray 75 lies between the measured 238 at gray 72 and 176 at gray 80.
     let sh = tone_range(&px, 0.0, 65.0, 20.0);
-    assert!(near(&sh, &[1.0, 1.0, 0.5, 0.0, 0.0, 0.0]), "{sh:?}");
+    assert!(near(&sh[..2], &[1.0, 1.0]) && near(&sh[3..], &[0.0, 0.0, 0.0]), "{sh:?}");
+    assert!(sh[2] > 176.0 / 255.0 && sh[2] < 238.0 / 255.0, "gray 75: {}", sh[2]);
     // Highlights from 190.
     let h = tone_range(&px, 190.0, 255.0, 20.0);
     assert!(near(&h, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0]), "{h:?}");
@@ -749,6 +751,24 @@ fn combine_region_matches_combine() {
     assert!(combine_region(None, None, SelectionMode::Subtract).is_none());
 }
 
+/// #25501: a selection with more than one channel (one a `.pcraft` file can hold) is added to and
+/// subtracted from like a gray one, rather than failing `write_region`'s length check.
+#[test]
+fn combine_region_adds_to_and_subtracts_from_a_multi_channel_selection() {
+    let region = Region { bbox: Rect::new(10, 10, 20, 20), mask: vec![255; 100] };
+    for format in [PixelFormat::RGBA8, PixelFormat::CMYKA8] {
+        let mut old = Surface::new(format);
+        old.fill_rect(Rect::new(0, 0, 15, 15), &vec![1.0; format.channels()]);
+        let added = combine_region(Some(&old), Some(&region), SelectionMode::Add).expect("something stays selected");
+        assert_eq!(added.pixel(5, 5)[0], 1.0, "{format:?}: the old selection stays");
+        assert_eq!(added.pixel(18, 18)[0], 1.0, "{format:?}: the region is added");
+        assert_eq!(added.pixel(25, 25)[0], 0.0, "{format:?}");
+        let taken = combine_region(Some(&old), Some(&region), SelectionMode::Subtract).expect("something stays selected");
+        assert_eq!(taken.pixel(5, 5)[0], 1.0, "{format:?}");
+        assert_eq!(taken.pixel(12, 12)[0], 0.0, "{format:?}: the region is taken away");
+    }
+}
+
 #[test]
 fn color_matcher_bounds_tightly_clustered_leaves() {
     let colors: Vec<_> = (0..1000).map(|i| [i as f32 * 1e-10, 0.0, 0.0, 1.0]).collect();
@@ -828,4 +848,15 @@ fn color_matcher_tree_reservation_failure_is_reported() {
         let tree = ColorBvh::build(vec![[0.0; 4]; n]).unwrap();
         assert_eq!(tree.nodes.len(), ColorBvh::node_count(n));
     }
+}
+
+#[test]
+fn stored_levels_bands_bound_the_f32_staging_on_wide_areas() {
+    // #11785 review: one parallel reader's f32 staging stays near 2 MB. A 6000 px CMYK strip
+    // (the Magic Eraser/Wand worst case on 24 MP documents) shrinks from 256 rows to fit;
+    // narrow areas keep full bands; an absurdly wide one clamps to the 16-row floor.
+    let rows = levels_band_rows(6000, 4);
+    assert!(rows >= 16 && 6000 * 4 * 4 * rows <= (2u64 << 20) as usize, "6000 px CMYK band rows: {rows}");
+    assert_eq!(levels_band_rows(1, 1), 256, "narrow areas keep full 256-row bands");
+    assert_eq!(levels_band_rows(100_000, 5), 16, "an extreme width clamps to the floor");
 }

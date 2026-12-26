@@ -128,6 +128,41 @@ fn note_tool_and_panel_state() {
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
 }
 
+/// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
+#[test]
+fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
+    for delete in [true, false] {
+        let (mut app, ctx) = app();
+        app.ui.tool = Tool::Note;
+        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        assert!(!app.ui.panels.options_bar);
+        let default_color = [0.25, 0.5, 1.0];
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.ui.analysis.note_default_color = default_color;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+        up(&mut app, 22.0, 22.0);
+        assert_eq!(app.ui.analysis.note_selected, Some(0));
+        if delete {
+            super::note_alerts::ask_delete_note(&mut app, 0);
+            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.active().unwrap().doc.notes.is_empty());
+        } else {
+            app.ui.analysis.note_selected = None;
+        }
+        for x in [90.0, 160.0] {
+            down(&mut app, x, 60.0, egui::Modifiers::NONE);
+            up(&mut app, x, 60.0);
+            let notes = &app.session.active().unwrap().doc.notes;
+            let added = notes.last().unwrap();
+            assert_eq!(added.position, [x, 60.0]);
+            assert_eq!(added.author, "Editor");
+            assert_eq!(added.color.to_rgb(), default_color);
+        }
+    }
+}
+
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
 /// so a note from a PSD reads as itself, not as the next note's defaults.
 #[test]
@@ -256,8 +291,9 @@ fn a_denied_synthetic_click_reports_the_refusal_instead_of_saying_nothing() {
     on_a_layer(&mut app);
     rule(&mut app);
     app.automation_input = true;
-    app.services.automation_command =
-        Some(Box::new(|id, _| if id == "image.analysis.straightenLayer" { Err("straightening is denied".into()) } else { Ok(()) }));
+    app.services.automation_command = Some(Box::new(|id, _| {
+        if id == "image.analysis.straightenLayer" { Err(photocraft_engine::EngineError::Other("straightening is denied".into())) } else { Ok(()) }
+    }));
     let mut h = ruler_bar(app);
     assert!(!h.get_by_label("Straighten Layer").accesskit_node().is_disabled(), "the layer is a valid target");
     let steps = h.state().session.active().unwrap().history.past_len();
@@ -295,6 +331,24 @@ fn a_hidden_layer_keeps_the_button_and_the_click_shows_the_alert() {
     assert!(ruler(st).is_some(), "the ruler line is still there");
 }
 
+/// #11989: the Ruler bar writes its readouts in the Preferences › Units & Rulers unit, as the canvas's rulers do, not
+/// always in pixels: in percent X is a share of the width.
+#[test]
+fn the_ruler_readouts_follow_the_units_preference() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let x_in = |unit: &str| {
+        let (mut app, _) = app();
+        app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
+        let h = ruler_bar(app);
+        // The readout is the labelled group; its caption is a Label of the same name.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "X").accesskit_node().value().unwrap_or_default().to_string()
+    };
+    let (pixels, percent) = (x_in("pixels"), x_in("percent"));
+    assert!(!pixels.is_empty() && !pixels.contains('%'), "pixels: {pixels:?}");
+    assert!(percent.contains('%') && percent != pixels, "percent of the width: {percent:?} (pixels {pixels:?})");
+}
+
 /// The messages of the alerts open on the host.
 fn alerts(app: &PhotocraftApp) -> Vec<String> {
     app.framework
@@ -312,6 +366,43 @@ fn close_alerts(app: &mut PhotocraftApp, ctx: &egui::Context) {
     for id in ids {
         app.framework.dialogs.cancel_by_id(ctx, id);
     }
+}
+
+#[test]
+fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    let mut gesture = |from: (f64, f64), to: (f64, f64), mods, label, expected: &[[f64; 2]]| {
+        let st = app.session.active().unwrap();
+        let before = st.color_samplers.clone();
+        let past = st.history.past_len();
+        down(&mut app, from.0, from.1, mods);
+        mv(&mut app, to.0, to.1, mods);
+        up(&mut app, to.0, to.1);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.color_samplers, expected);
+        assert_eq!(st.history.past_len(), past + 1);
+        assert_eq!(st.history.undo_label(), Some(label));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, before);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, expected);
+    };
+
+    let a = (25.0, 30.0);
+    let b = (60.0, 40.0);
+    let regular = egui::Modifiers::NONE;
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, a, regular, "Drag Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, b, regular, "Drag Color Sampler", &[[60.5, 40.5]]);
+    gesture(b, b, egui::Modifiers::ALT, "Delete Color Sampler", &[]);
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+
+    let past = app.session.active().unwrap().history.past_len();
+    down(&mut app, -5.0, 30.0, regular);
+    up(&mut app, -5.0, 30.0);
+    assert_eq!(app.session.active().unwrap().history.past_len(), past, "pasteboard click adds no step");
 }
 
 #[test]
@@ -533,4 +624,25 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+#[test]
+fn ruler_drag_commits_line_and_shows_live_preview() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::Ruler;
+    assert!(ruler(&app).is_none(), "starts with no ruler line");
+
+    down(&mut app, 20.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 80.0, 50.0, egui::Modifiers::NONE);
+    // Mid-drag: the live draft is visible to the Info panel without committing an engine step yet.
+    assert!(ruler(&app).is_none(), "mid-drag does not commit to the document yet");
+    let live = crate::panels::info::ruler_rows(&app).expect("Info panel shows live ruler readings while dragging");
+    assert_eq!(live.point, [20.0, 30.0]);
+    assert_eq!(live.size, Some([60.0, 20.0]));
+
+    up(&mut app, 120.0, 30.0);
+    let committed = ruler(&app).expect("releasing a Ruler drag commits the line to the document");
+    assert_eq!(committed.start, [20.0, 30.0]);
+    assert_eq!(committed.end, [120.0, 30.0]);
+    assert_eq!(committed.protractor, None);
 }

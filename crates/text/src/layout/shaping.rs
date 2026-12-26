@@ -2,21 +2,35 @@
 //! mapping, tabs), the parley shaping pass over it, and its line breaking.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
-use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
+use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
+use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
-    SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, small_caps_mode, style_props,
+    PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
+    proportional_metrics, small_caps_mode, style_props,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
 use crate::fonts::FontDb;
 use crate::layout::DEFAULT_TAB_STOP_PT;
+
+/// The space between a list marker and the paragraph's text (a figure space, about an en wide).
+/// No break is allowed after it (see `Para::shape`), which would leave the marker alone on its line.
+const LIST_MARKER_GAP: char = '\u{2007}';
+
+/// How far (shaped px) a line's text and hyphen may pass the width the line was broken at and
+/// still count as fitting: rounding in the sums, not room.
+const HYPHEN_ROOM_SLACK: f32 = 0.01;
+
+/// The feature setting that tells a soft hyphen's shaping from its neighbours' (see
+/// `Para::split_hyphens`). It names no feature a font has.
+const HYPHEN_SPLIT_FEATURE: &str = "\"shyp\" 1";
 
 /// The character styles of `runs`, with families resolved (PostScript names from PSDs, unknown
 /// families) and drawn the way they are laid out.
@@ -37,11 +51,11 @@ pub(super) fn resolve_run_styles(fonts: &mut FontDb, runs: &[photocraft_doc::tex
 }
 
 /// A style naming a PostScript face the family doesn't carry takes the family the face resolves to.
-fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
+pub(crate) fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
     let Some(ps) = s.postscript_name.clone() else {
         return;
     };
-    if fonts.faces(&s.font_family).iter().any(|f| f.postscript_name.as_deref() == Some(&ps)) {
+    if fonts.known_faces(&s.font_family).iter().any(|f| f.has_postscript_name(&ps)) {
         return;
     }
     let f = fonts.resolve_postscript(&ps);
@@ -85,16 +99,58 @@ struct ParaText {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in `ptext` of the spaces standing in for tabs.
     tabs: Vec<usize>,
+    /// Where a digit style drew a digit with another UTF-8 length, and where soft hyphens went.
+    remap: Remap,
 }
 
-/// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`.
-fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end: usize) -> ParaText {
+/// Where `ptext` and the paragraph content stop lining up byte for byte: after each digit drawn in
+/// a script whose digits have another UTF-8 length, and after each soft hyphen inserted at a
+/// hyphenation point, the pair (content offset, `ptext` offset) just past it, both ascending.
+#[derive(Default)]
+struct Remap(Vec<(usize, usize)>);
+
+impl Remap {
+    /// The `ptext` offset of content offset `c`.
+    fn to_ptext(&self, c: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(sc, _)| sc <= c).checked_sub(1) {
+            Some(i) => self.0[i].1 + (c - self.0[i].0),
+            None => prefix + c,
+        }
+    }
+
+    /// The content offset of `ptext` offset `o`, a character boundary.
+    fn to_content(&self, o: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(_, po)| po <= o).checked_sub(1) {
+            Some(i) => self.0[i].0 + (o - self.0[i].1),
+            None => o.saturating_sub(prefix),
+        }
+    }
+}
+
+/// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`,
+/// with a soft hyphen before each of the layer offsets `hyphens`.
+fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end: usize, hyphens: &[usize]) -> ParaText {
     let content = &env.text[range.start..content_end];
     let mut ptext = String::with_capacity(prefix.len() + content.len());
     ptext.push_str(prefix);
-    let mut synthetic_small_caps = Vec::new();
+    let mut synthetic_small_caps: Vec<(Range<usize>, f32)> = Vec::new();
     let mut tabs = Vec::new();
+    let mut remap = Remap::default();
+    let mut ctx = crate::digits::Context::default();
+    let mut hyphens = hyphens.iter().peekable();
     for (i, ch) in content.char_indices() {
+        if hyphens.next_if(|&&h| h <= range.start + i).is_some_and(|&h| h == range.start + i) {
+            // After a synthetic small cap the soft hyphen takes its size: the hyphen it draws at a
+            // line end matches the letters, and no change of size splits the word's shaping.
+            // A combining mark is part of its letter, so it is looked past.
+            let letter_end = ptext.trim_end_matches(|c: char| !c.is_alphabetic()).len();
+            let small = synthetic_small_caps.last().filter(|(r, _)| r.end >= letter_end).map(|&(_, size)| size);
+            ptext.push_str(SOFT_HYPHEN);
+            if let Some(size) = small {
+                synthetic_small_caps.push((ptext.len() - SOFT_HYPHEN.len()..ptext.len(), size));
+            }
+            remap.0.push((i, ptext.len()));
+        }
         // A forced line break ends the line but not the paragraph. The line breaker knows
         // it as a newline, which has the same length, so text offsets don't move.
         if ch == FORCED_LINE_BREAK {
@@ -111,10 +167,25 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             continue;
         }
         let si = env.style_at(range.start + i);
+        let drawn = crate::digits::styled(ch, env.styles[si].digits, ctx);
+        ctx.see(ch);
+        if drawn != ch {
+            ptext.push(drawn);
+            if drawn.len_utf8() != ch.len_utf8() {
+                remap.0.push((i + ch.len_utf8(), ptext.len()));
+            }
+            continue;
+        }
         let synthetic = env.small_caps[si] == SmallCapsMode::Synthetic;
         push_cased(&mut ptext, &mut synthetic_small_caps, ch, &env.styles[si], synthetic, env.k);
     }
-    ParaText { ptext, synthetic_small_caps, tabs }
+    ParaText { ptext, synthetic_small_caps, tabs, remap }
+}
+
+/// Whether a style in text `range` draws digits other than as typed.
+fn restyles_digits(env: &Env<'_>, range: &Range<usize>) -> bool {
+    let (si0, si_end) = (env.style_at(range.start), env.run_starts.partition_point(|&rs| rs < range.end).max(env.style_at(range.start) + 1));
+    env.styles.get(si0..si_end.min(env.styles.len())).is_some_and(|s| s.iter().any(|st| st.digits != photocraft_doc::text::Digits::AsTyped))
 }
 
 /// Appends `ch` as its style sets it: uppercased for all caps and synthetic small caps (when the
@@ -133,6 +204,13 @@ fn push_cased(ptext: &mut String, small_caps: &mut Vec<(Range<usize>, f32)>, ch:
         }
     }
     ptext.push(ch);
+}
+
+/// Metrics kerning's proportional CJK widths (`palt`) for a horizontal run piece starting at
+/// `start` (see [`proportional_metrics`]).
+fn push_proportional(b: &mut parley::RangedBuilder<'_, RunBrush>, mut feats: Vec<String>, start: usize, piece: &str) {
+    feats.push(PALT.into());
+    b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), start..start + piece.len());
 }
 
 /// One run piece of vertical type, whose upright stretches get the vertical alternates and their
@@ -180,6 +258,114 @@ impl VerticalPiece<'_> {
     }
 }
 
+/// Line breaks before an ideographic space (U+3000), see [`ideographic_space_break`].
+static IDEOGRAPHIC_SPACE_BREAKS: &parley::LineBreakOverrideFn = &(ideographic_space_break as fn(parley::LineBreakContext) -> Option<bool>);
+
+/// An ideographic space is set as a full-width character, not as a word space: a line may end
+/// before it, so at a wrap it starts the next line or column and the character before it stays
+/// where it was, as the reference application sets it (#11111). Unicode's rules forbid that break
+/// (LB21), which carried the character before the spaces along with them. A line still never ends
+/// on an opening mark, on a character made to stop a break after it, or on our direction mark.
+fn ideographic_space_break(cx: parley::LineBreakContext) -> Option<bool> {
+    let keeps = is_opening_punctuation(cx.before) || is_no_break_glue(cx.before) || cx.before.is_control() || matches!(cx.before, '\u{200E}' | '\u{200F}');
+    (cx.after == '\u{3000}' && !keeps).then_some(true)
+}
+
+/// Opening punctuation by Unicode's line-break class OP: no line may end on it. Wider than
+/// `is_opening`, which lists only the brackets that get mojikumi spacing.
+pub(super) fn is_opening_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '\u{A1}'
+            | '\u{BF}'
+            | '\u{F3A}'
+            | '\u{F3C}'
+            | '\u{169B}'
+            | '\u{201A}'
+            | '\u{201E}'
+            | '\u{2045}'
+            | '\u{207D}'
+            | '\u{208D}'
+            | '\u{2308}'
+            | '\u{230A}'
+            | '\u{2329}'
+            | '\u{2768}'
+            | '\u{276A}'
+            | '\u{276C}'
+            | '\u{276E}'
+            | '\u{2770}'
+            | '\u{2772}'
+            | '\u{2774}'
+            | '\u{27C5}'
+            | '\u{27E6}'
+            | '\u{27E8}'
+            | '\u{27EA}'
+            | '\u{27EC}'
+            | '\u{27EE}'
+            | '\u{2983}'
+            | '\u{2985}'
+            | '\u{2987}'
+            | '\u{2989}'
+            | '\u{298B}'
+            | '\u{298D}'
+            | '\u{298F}'
+            | '\u{2991}'
+            | '\u{2993}'
+            | '\u{2995}'
+            | '\u{2997}'
+            | '\u{29D8}'
+            | '\u{29DA}'
+            | '\u{29FC}'
+            | '\u{2E18}'
+            | '\u{2E22}'
+            | '\u{2E24}'
+            | '\u{2E26}'
+            | '\u{2E28}'
+            | '\u{2E42}'
+            | '\u{2E55}'
+            | '\u{2E57}'
+            | '\u{2E59}'
+            | '\u{2E5B}'
+            | '\u{3008}'
+            | '\u{300A}'
+            | '\u{300C}'
+            | '\u{300E}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301A}'
+            | '\u{301D}'
+            | '\u{FD3F}'
+            | '\u{FE17}'
+            | '\u{FE35}'
+            | '\u{FE37}'
+            | '\u{FE39}'
+            | '\u{FE3B}'
+            | '\u{FE3D}'
+            | '\u{FE3F}'
+            | '\u{FE41}'
+            | '\u{FE43}'
+            | '\u{FE47}'
+            | '\u{FE59}'
+            | '\u{FE5B}'
+            | '\u{FE5D}'
+            | '\u{FF08}'
+            | '\u{FF3B}'
+            | '\u{FF5B}'
+            | '\u{FF5F}'
+            | '\u{FF62}'
+    )
+}
+
+/// Characters whose purpose is to stop a break after them: the word joiner and zero-width
+/// no-break space (class WJ), the zero-width joiner (ZWJ), and the no-break spaces and hyphen (GL).
+pub(super) fn is_no_break_glue(c: char) -> bool {
+    matches!(c, '\u{A0}' | '\u{F08}' | '\u{F0C}' | '\u{F12}' | '\u{180E}' | '\u{200D}' | '\u{2007}' | '\u{2011}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}')
+}
+
 /// What line placement needs of one paragraph: its text, styles, indents and the extents its lines
 /// break at.
 pub(super) struct Para<'a> {
@@ -188,11 +374,18 @@ pub(super) struct Para<'a> {
     pub(super) ps: ParagraphStyle,
     pub(super) start: usize,
     pub(super) content_end: usize,
+    /// The direction mark leading the paragraph text, if any.
     pub(super) prefix: &'static str,
+    /// The list marker after it (#6725), with its gap; empty when the paragraph is no list item.
+    /// It is drawn, but it is not part of the layer's text: no caret stops in it.
+    marker: String,
     ptext: String,
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
     pub(super) tabs: Vec<usize>,
+    remap: Remap,
+    /// Where the paragraph hyphenates (Paragraph › Hyphenate).
+    pub(super) hyphens: Hyphens,
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
@@ -209,21 +402,53 @@ pub(super) struct Para<'a> {
     pub(super) tab_px: f32,
     /// Line-breaking passes left for this paragraph's area type (see `break_area`).
     area_budget: Cell<usize>,
+    /// Times left to break the lines again for a hyphen's room (see `break_lines`).
+    hyphen_rebreaks: Cell<usize>,
+    /// Hyphenation points found ending a line with no room for their hyphen (layer offsets):
+    /// the next shaping of the paragraph leaves them out.
+    no_room: RefCell<Vec<usize>>,
+    /// Whether each soft hyphen starts a shaping run of its own, so no ligature joins the letters
+    /// around it and the line can break there (see `hyphens_in_ligatures`).
+    pub(super) split_hyphens: bool,
 }
 
 impl<'a> Para<'a> {
-    pub(super) fn new(env: &'a Env<'a>, fonts: &FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle) -> Self {
+    pub(super) fn new(env: &'a Env<'a>, fonts: &mut FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle, marker: &str) -> Self {
         let k = env.k;
         let content_end = strip_break(env.text, &range);
+        // A marker loaded from a document is not checked: line breaks and other control
+        // characters would break the line or be shaped as glyphs, so they are left out.
+        let marker: String = marker.chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')).collect();
+        let marker = if marker.is_empty() { String::new() } else { format!("{marker}{LIST_MARKER_GAP}") };
         let prefix = match ps.direction {
+            // A marker of letters ("a)") would set the paragraph's direction: the text sets it.
+            TextDirection::Auto if !marker.is_empty() => {
+                if crate::digits::starts_rtl(&env.text[range.start..content_end]) {
+                    RLM
+                } else {
+                    LRM
+                }
+            }
+            // Drawn Indic digits would count as the first left-to-right letter: keep the typed
+            // text's direction.
+            TextDirection::Auto if restyles_digits(env, &range) && crate::digits::starts_rtl(&env.text[range.start..content_end]) => RLM,
             TextDirection::Auto => "",
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        let ParaText { ptext, synthetic_small_caps, tabs } = paragraph_text(env, prefix, &range, content_end);
+        // Box and area text hyphenate; point text has no width to break at, and vertical type
+        // isn't hyphenated.
+        let hyphens = if ps.hyphenate && env.wraps && !env.vertical {
+            let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
+            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, language), ends: Vec::new() }
+        } else {
+            Hyphens::default()
+        };
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, &format!("{prefix}{marker}"), &range, content_end, &hyphens.points);
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
+        fonts.register_fallbacks_for(&ptext);
         let fallback = fonts.fallback_stack().map(str::to_string).collect();
         let si0 = env.style_at(range.start);
         let si_end = env.run_starts.partition_point(|&rs| rs < content_end).max(si0 + 1).min(env.styles.len());
@@ -241,9 +466,12 @@ impl<'a> Para<'a> {
             start: range.start,
             content_end,
             prefix,
+            marker,
             ptext,
             synthetic_small_caps,
             tabs,
+            remap,
+            hyphens,
             si0,
             si_end,
             roman: Vec::new(),
@@ -256,6 +484,9 @@ impl<'a> Para<'a> {
             break_scale: 1.0,
             tab_px: DEFAULT_TAB_STOP_PT * k,
             area_budget: Cell::new(MAX_AREA_PASSES),
+            hyphen_rebreaks: Cell::new(MAX_HYPHEN_REBREAKS),
+            no_room: RefCell::new(Vec::new()),
+            split_hyphens: false,
         };
         para.break_scale = para.horizontal_break_scale();
         para.roman = para.roman_ranges();
@@ -266,14 +497,25 @@ impl<'a> Para<'a> {
         let env = self.env;
         let mut roman = Vec::new();
         if env.vertical {
+            // The list marker is set in the paragraph's first style, as the text after it.
+            let st = &env.styles[self.si0];
+            if !st.rotate_roman {
+                let px = st.size_pt * env.k;
+                for (i, ch) in self.text_of(self.prefix.len()..self.lead()).char_indices() {
+                    if upright_roman(ch) && !ch.is_whitespace() {
+                        let at = self.prefix.len() + i;
+                        roman.push((at..at + ch.len_utf8(), st.tracking / 1000.0 * px, px, self.si0));
+                    }
+                }
+            }
             for (ri, st) in env.styles.iter().enumerate().take(self.si_end).skip(self.si0) {
                 let rs = env.run_starts[ri];
                 let (a, z) = (rs.max(self.start), (rs + env.runs[ri].len).min(self.content_end));
                 if a >= z || st.rotate_roman {
                     continue;
                 }
-                let base = a - self.start + self.prefix.len();
-                let piece = self.ptext.get(base..base + (z - a)).unwrap_or("");
+                let base = self.to_ptext(a);
+                let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
                     if upright_roman(ch) && !ch.is_whitespace() {
@@ -285,13 +527,129 @@ impl<'a> Para<'a> {
         roman
     }
 
+    /// Forgets the points found ending a line without room for their hyphen and the re-breaks
+    /// spent on them, for a layout that starts over.
+    pub(super) fn forget_tight_lines(&self) {
+        self.no_room.borrow_mut().clear();
+        self.hyphen_rebreaks.set(MAX_HYPHEN_REBREAKS);
+        self.area_budget.set(MAX_AREA_PASSES);
+    }
+
+    /// The paragraph shaped again with the hyphenation `hyphens`, less the points a line had no
+    /// room to end at.
+    pub(super) fn with_hyphens(mut self, mut hyphens: Hyphens) -> Self {
+        let no_room = self.no_room.take();
+        if !no_room.is_empty() {
+            hyphens.points.retain(|p| !no_room.contains(p));
+            hyphens.ends.retain(|e| !no_room.contains(&e.0));
+        }
+        let lead = format!("{}{}", self.prefix, self.marker);
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } =
+            paragraph_text(self.env, &lead, &(self.start..self.content_end), self.content_end, &hyphens.points);
+        (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
+        // Each shaping of the paragraph gets the area passes of a first break: hyphenation can't
+        // hide text that lays out without it.
+        self.area_budget.set(MAX_AREA_PASSES);
+        self
+    }
+
+    /// Whether paragraph text range `r` is a soft hyphen inserted at a hyphenation point (one
+    /// typed in the text covers a layer range of its own).
+    pub(super) fn is_soft_hyphen(&self, r: &Range<usize>) -> bool {
+        !self.hyphens.points.is_empty() && self.ptext.get(r.clone()) == Some(SOFT_HYPHEN) && self.map_offset(r.start) == self.map_offset(r.end)
+    }
+
+    /// Whether paragraph text range `r` is an inserted soft hyphen that ends no line: it takes no
+    /// room and draws nothing.
+    pub(super) fn is_hidden_soft_hyphen(&self, r: &Range<usize>) -> bool {
+        self.is_soft_hyphen(r) && self.hyphens.end_width(self.map_offset(r.start)).is_none()
+    }
+
+    /// The lines of `layout` (area type: in `slots`) that end at a hyphenation point, in line
+    /// order: the point, the advance of its hyphen (`None` when the font has no hyphen, or when the
+    /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
+    /// line has room for it.
+    pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li))).collect()
+    }
+
+    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
+    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+        let end = line.text_range().end;
+        let at = end.saturating_sub(SOFT_HYPHEN.len());
+        if !self.is_soft_hyphen(&(at..end)) {
+            return None;
+        }
+        let point = self.map_offset(at);
+        if line.text_range().start >= at {
+            return Some(LineEnd { at: point, width: None, fits: false });
+        }
+        let width = line.items().find_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(gr) if gr.run().text_range().contains(&at) => {
+                let run = gr.run();
+                super::hyphen::hyphen_glyph(run.font(), run.normalized_coords(), run.font_size()).map(|g| g.1)
+            }
+            _ => None,
+        });
+        // A widened point's line was broken with its hyphen. Another's line has room when its
+        // text and the hyphen are no wider than the line may be.
+        let fits = self.hyphens.end_width(point).is_some() || {
+            let m = line.metrics();
+            let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
+            let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
+            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+        };
+        Some(LineEnd { at: point, width, fits })
+    }
+
+    /// The first line of `layout` that ends at a hyphenation point with no room for its hyphen:
+    /// its index and the point with its hyphen's advance. A line already in `tight` with that
+    /// much taken off its width is as narrow as it gets.
+    fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
+        layout.lines().enumerate().find_map(|(li, line)| {
+            let end = self.hyphen_end(&line, slots.get(li)).filter(|e| !e.fits)?;
+            let width = end.width?;
+            (tight_room(tight, li) < width).then_some((li, (end.at, width)))
+        })
+    }
+
+    /// Whether a soft hyphen inserted at a hyphenation point sits inside a ligature of `layout`.
+    /// The shaper skips a soft hyphen when it matches ligatures, so the letters around it still
+    /// join: the line can't break there, and the ligature's advance is shared with the soft
+    /// hyphen's cluster.
+    pub(super) fn hyphens_in_ligatures(&self, layout: &Layout<RunBrush>) -> bool {
+        !self.hyphens.points.is_empty()
+            && layout.lines().any(|line| {
+                line.runs()
+                    .any(|run| run.visual_clusters().any(|c| (c.is_ligature_continuation() || c.is_ligature_start()) && self.is_soft_hyphen(&c.text_range())))
+            })
+    }
+
+    /// Whether a run of the paragraph has letter spacing: tracking, or faux bold's widening. The
+    /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
+    /// around its soft hyphens.
+    pub(super) fn is_letter_spaced(&self) -> bool {
+        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+    }
+
     pub(super) fn first_style(&self) -> &'a CharStyle {
         &self.env.styles[self.si0]
     }
 
+    /// Where the layer's text starts in the paragraph text: after the direction mark and the
+    /// list marker, which are ours.
+    pub(super) fn lead(&self) -> usize {
+        self.prefix.len() + self.marker.len()
+    }
+
     /// Text offset of the paragraph text's byte `o`, as the layer's text offset.
     pub(super) fn map_offset(&self, o: usize) -> usize {
-        (self.start + o.saturating_sub(self.prefix.len())).min(self.content_end)
+        (self.start + self.remap.to_content(o, self.lead())).min(self.content_end)
+    }
+
+    /// The paragraph text offset of the layer text offset `t` (inside this paragraph).
+    fn to_ptext(&self, t: usize) -> usize {
+        self.remap.to_ptext(t - self.start, self.lead())
     }
 
     /// The paragraph text up to the end of the run piece at text range `range`.
@@ -324,7 +682,7 @@ impl<'a> Para<'a> {
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
-        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0]) {
+        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
             b.push_default(p);
         }
         // Paragraph text breaks a word wider than the box at the box edge, as Photoshop
@@ -333,8 +691,28 @@ impl<'a> Para<'a> {
         if env.is_box {
             b.push_default(StyleProperty::OverflowWrap(parley::style::OverflowWrap::BreakWord));
         }
+        b.set_line_break_override(Some(IDEOGRAPHIC_SPACE_BREAKS));
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
+        }
+        // The list marker and its gap do not wrap: the line can break neither inside them nor
+        // between them and the text's first character (parley reads a break before a character from
+        // the wrap mode of the one before it). In a box narrower than the marker and that character,
+        // the marker overflows the box instead of standing alone on a line.
+        if !self.marker.is_empty() {
+            b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), self.prefix.len()..self.lead());
+        }
+        // The list marker, in the paragraph's first style, stands upright or turns as that style
+        // sets its text.
+        if env.vertical && !self.marker.is_empty() {
+            let range = self.prefix.len()..self.lead();
+            let piece = VerticalPiece { style: &env.styles[self.si0], run: self.si0, small_caps: env.small_caps[self.si0], start: range.start };
+            piece.push_all(&mut b, self.text_of(range));
+        }
+        // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
+        // widening) would give it an advance and start the paragraph late.
+        if !self.prefix.is_empty() {
+            b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
         }
         for (range, size) in &self.synthetic_small_caps {
             b.push(StyleProperty::FontSize(*size), range.clone());
@@ -343,6 +721,22 @@ impl<'a> Para<'a> {
         // default rules break between any two Hangul syllables, mid-word (#5959).
         for range in hangul_runs(&self.ptext) {
             b.push(StyleProperty::WordBreak(parley::WordBreak::KeepAll), range);
+        }
+        // A soft hyphen takes no room, but a hyphen's where it ends a line.
+        if !self.hyphens.points.is_empty() {
+            for (at, _) in self.ptext.match_indices(SOFT_HYPHEN).filter(|(at, _)| self.is_soft_hyphen(&(*at..at + SOFT_HYPHEN.len()))) {
+                let width = self.hyphens.end_width(self.map_offset(at)).unwrap_or(0.0);
+                b.push(StyleProperty::LetterSpacing(width), at..at + SOFT_HYPHEN.len());
+                if self.split_hyphens {
+                    // A feature setting of its own starts a new shaping run at the soft hyphen
+                    // (the shaper splits runs where the settings differ); the extra feature
+                    // is one no font has, so only the split changes.
+                    let ri = env.style_at(self.map_offset(at).saturating_sub(1).max(self.start));
+                    let mut feats = feature_list(&env.styles[ri], env.small_caps[ri]);
+                    feats.push(HYPHEN_SPLIT_FEATURE.into());
+                    b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), at..at + SOFT_HYPHEN.len());
+                }
+            }
         }
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
@@ -364,13 +758,15 @@ impl<'a> Para<'a> {
         if a >= z {
             return;
         }
-        let range = (a - self.start + self.prefix.len())..(z - self.start + self.prefix.len());
-        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
+        let range = self.to_ptext(a)..self.to_ptext(z);
+        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
             b.push(p, range.clone());
         }
         if env.vertical {
             let piece = VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start };
             piece.push_all(b, self.text_of(range));
+        } else if proportional_metrics(&env.styles[ri]) {
+            push_proportional(b, feature_list(&env.styles[ri], env.small_caps[ri]), range.start, self.text_of(range));
         }
     }
 
@@ -387,13 +783,46 @@ impl<'a> Para<'a> {
 
     /// Breaks `layout` into lines; for area type also returns each line's slot and whether the
     /// shape ran full.
+    ///
+    /// Hyphenation: a line that ends at a hyphenation point needs room for the hyphen drawn
+    /// there, which the shaped text has only at the points an earlier pass found ending a line.
+    /// Parley doesn't show a line while breaking, so a line found without that room is broken
+    /// again narrower by its hyphen's advance, which ends it at an earlier point or between
+    /// words. The lines before it don't move, so each such line costs one more break.
     fn break_lines(&self, layout: &mut Layout<RunBrush>, flow: &Flow) -> (Vec<Slot>, bool) {
+        let mut tight: Vec<(usize, f32)> = Vec::new();
+        // Each break gets the area passes the first one had: these breaks can't hide text.
+        let area_budget = self.area_budget.get();
+        loop {
+            let (slots, full) = self.break_lines_once(layout, flow, &tight);
+            let left = self.hyphen_rebreaks.get();
+            if self.hyphens.points.is_empty() || left == 0 {
+                return (slots, full);
+            }
+            let Some((line, (point, width))) = self.tight_line(layout, &slots, &tight) else {
+                return (slots, full);
+            };
+            self.hyphen_rebreaks.set(left - 1);
+            tight.retain(|t| t.0 != line);
+            tight.push((line, width));
+            self.no_room.borrow_mut().push(point);
+            self.area_budget.set(area_budget);
+        }
+    }
+
+    /// One break of `layout` into lines, each line in `tight` (its index and an advance, shaped
+    /// px) broken that much narrower.
+    fn break_lines_once(&self, layout: &mut Layout<RunBrush>, flow: &Flow, tight: &[(usize, f32)]) -> (Vec<Slot>, bool) {
         let env = self.env;
         if self.first_indent != 0.0 {
             layout.set_text_indent(self.first_indent / self.break_scale, parley::IndentOptions::default());
         }
         let Some(a) = &env.area else {
-            layout.break_all_lines(self.avail.map(|a| a / self.break_scale));
+            let max = self.avail.map(|a| a / self.break_scale);
+            match max.filter(|_| !tight.is_empty()) {
+                Some(max) => break_tight(layout, max, tight),
+                None => layout.break_all_lines(max),
+            }
             return (Vec::new(), false);
         };
         // Plan every row with the paragraph's real line metrics (its tallest font and
@@ -403,7 +832,7 @@ impl<'a> Para<'a> {
         let m = area_metrics(layout, env.styles, &self.ps, env.k, self.first_style(), env.vertical);
         let from = self.area_origin(m, flow);
         let first_px = self.first_style().size_pt * env.k;
-        break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, &self.area_budget)
+        break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, AreaPasses { budget: &self.area_budget, tight })
     }
 
     /// The widths of the tabs on the broken lines of `layout`.
@@ -420,25 +849,44 @@ impl<'a> Para<'a> {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
         let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
         let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        // Only the layout returned counts the points found without room for their hyphen and the
+        // re-breaks spent on them: those of a layout thrown away are given back.
+        let start = self.tight_state();
         if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
+            self.restore_tight_state(&start);
             let advances = cluster_advances(&layout, &self.roman);
             roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
-        if self.env.wraps
-            && !self.tabs.is_empty()
-            && let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing)
-        {
-            layout = settled;
-            slots = settled_slots;
-            full = settled_full;
+        if self.env.wraps && !self.tabs.is_empty() {
+            let safe = self.tight_state();
+            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing, &start) {
+                layout = settled;
+                slots = settled_slots;
+                full = settled_full;
+            } else {
+                // The safe layout is kept.
+                self.restore_tight_state(&safe);
+            }
         }
         (layout, slots, full)
     }
 
+    /// The points found without room for their hyphen and the re-breaks left (see `break_lines`).
+    fn tight_state(&self) -> (Vec<usize>, usize) {
+        (self.no_room.borrow().clone(), self.hyphen_rebreaks.get())
+    }
+
+    fn restore_tight_state(&self, (no_room, rebreaks): &(Vec<usize>, usize)) {
+        self.no_room.borrow_mut().clone_from(no_room);
+        self.hyphen_rebreaks.set(*rebreaks);
+    }
+
     /// Re-breaks until the tab widths the layout gives agree with the ones it was shaped for.
+    /// Each break starts from the hyphenation state `start`, as the layout it may replace did:
+    /// what a layout found that is not kept is dropped with it.
     fn settle_tabs(
         &self,
         lcx: &mut LayoutContext<RunBrush>,
@@ -446,12 +894,19 @@ impl<'a> Para<'a> {
         layout: &Layout<RunBrush>,
         flow: &Flow,
         roman_spacing: &[f32],
+        start: &(Vec<usize>, usize),
     ) -> Option<(Layout<RunBrush>, Vec<Slot>, bool)> {
         let first = self.tab_widths(layout);
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
             let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
+            // A tab in a run at 0 % horizontal scale divides by zero (#17962): shape no further and
+            // keep the safe layout, so no non-finite spacing reaches the glyph positions.
+            if spacing.iter().any(|s| !s.is_finite()) {
+                return None;
+            }
             let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
+            self.restore_tight_state(start);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
             if got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.01) {
@@ -478,6 +933,24 @@ impl<'a> Para<'a> {
     pub(super) fn align_options(&self) -> AlignmentOptions {
         AlignmentOptions { align_when_overflowing: !self.env.wraps }
     }
+}
+
+/// Breaks `layout` into lines `max` wide, each line in `tight` (its index and an advance) that
+/// much narrower.
+fn break_tight(layout: &mut Layout<RunBrush>, max: f32, tight: &[(usize, f32)]) {
+    let mut br = layout.break_lines();
+    br.state_mut().set_layout_max_advance(max);
+    let mut line = 0;
+    while !br.is_done() {
+        br.state_mut().set_line_max_advance((max - tight_room(tight, line)).max(0.0));
+        if br.break_next().is_none() {
+            break;
+        }
+        // Parley aligns each line within the width it was broken at.
+        br.set_prior_line_width(max);
+        line += 1;
+    }
+    br.finish();
 }
 
 /// Whether vertical type sets `c` upright when its style doesn't rotate roman text (#9470): the

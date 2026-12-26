@@ -198,3 +198,36 @@ fn soft_shape_frame_scan_is_bounded() {
     assert_eq!(trim_to_painted(Rect::EMPTY, |r| r), None);
     assert_eq!(trim_to_painted(Rect::new(3, 4, 9, 7), |r| r), Some(Rect::new(3, 4, 9, 7)), "a full rect keeps its edges");
 }
+
+/// A stroked shape's path frame is the frame the shape has without the stroke, at the document's
+/// own depth: the spike's faint tip counts at 32 bit and rounds away at 8 (#28922).
+#[test]
+fn shape_path_frame_is_the_unstroked_shapes_at_every_depth() {
+    let canvas = Rect::new(0, 0, 200, 200);
+    let spike = Path::new(vec![Subpath::polygon(&[(100.0, 20.0), (100.2, 180.0), (100.0, 180.0)])]);
+    let frames = [SampleType::U8, SampleType::U16, SampleType::F32].map(|depth| {
+        let format = doc(depth).pixel_format();
+        let plain = ShapeLayer { path: spike.clone(), fill: Some(Fill::Solid(Color::BLACK)), ..ShapeLayer::default() };
+        let stroked = ShapeLayer { stroke: Some(ShapeStroke { width: 20.0, ..ShapeStroke::default() }), ..plain.clone() };
+        let shown = photocraft_vector::render_shape(&plain, format, canvas).content_bounds();
+        assert_eq!(shape_path_frame(&stroked, format, canvas), Some(shown), "{depth:?}");
+        shown
+    });
+    assert!(frames[2].y0 < frames[0].y0, "the depth matters for this shape: {frames:?}");
+}
+
+/// Only a path that encloses nothing has no frame: a line, also with its handles on it, but not a
+/// thin sliver or a curve between two anchors.
+#[test]
+fn shape_path_frame_skips_only_paths_without_area() {
+    let canvas = Rect::new(0, 0, 200, 200);
+    let frame =
+        |sub: Subpath| shape_path_frame(&ShapeLayer { path: Path::new(vec![sub]), ..ShapeLayer::default() }, doc(SampleType::U8).pixel_format(), canvas);
+    let line = [(10.0, 10.0), (150.0, 80.0)];
+    assert_eq!(frame(Subpath::polyline(&line)), None);
+    assert_eq!(frame(Subpath::polygon(&[line[0], (80.0, 45.0), line[1]])), None);
+    assert!(frame(Subpath::polygon(&[line[0], (80.0, 46.0), line[1]])).is_some(), "a sliver");
+    let mut curve = Subpath::polyline(&line);
+    curve.knots[0].out_ctrl.y += 60.0;
+    assert!(frame(curve).is_some(), "a curve");
+}

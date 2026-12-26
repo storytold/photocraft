@@ -10,6 +10,7 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -89,8 +90,8 @@ fn cancel(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 /// The measured case: OK with a built-in look, and the next opening shows no LUT again instead of
-/// that look. Dither and Interpolation are not the LUT and keep the remembering behaviour: they
-/// come back as they were OK'd.
+/// that look. Dither keeps its remembering behaviour, while hidden Interpolation returns to its schema default on a
+/// fresh ordinary opening. The explicitly supplied value still reaches this invocation.
 #[test]
 fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     let mut app = app_with_doc();
@@ -99,13 +100,32 @@ fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     // The opposite of the defaults, so the reopening can only show them if they were remembered.
     set(&mut app, id, "dither", json!(false));
     set(&mut app, id, "interpolation", json!("trilinear"));
+    assert_eq!(crate::dialogs::filter_dialog::command_params(COLOR_LOOKUP, &fields_of(&app, id))["interpolation"], json!("trilinear"));
     assert!(ok(&mut app, id), "OK with the built-in look warm closes the dialog");
 
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
     assert_no_lut(&app, id, "after OK with the built-in look warm");
     assert_eq!(field_json(&app, id, "dither"), json!(false), "Dither keeps its remembered value");
-    assert_eq!(field_json(&app, id, "interpolation"), json!("trilinear"), "Interpolation keeps its remembered value");
+    assert_eq!(field_json(&app, id, "interpolation"), json!("tetrahedral"), "hidden Interpolation returns to its schema default");
+    assert_eq!(crate::dialogs::filter_dialog::command_params(COLOR_LOOKUP, &fields_of(&app, id))["interpolation"], json!("tetrahedral"));
     assert!(!app.session.prefs().dialogs.contains_key(COLOR_LOOKUP), "the LUT memory no longer lives in the preferences");
+}
+
+/// A saved interpolation from an earlier build is ignored on an ordinary opening, while the other remembered row
+/// still restores normally.
+#[test]
+fn color_lookup_ignores_a_preexisting_hidden_interpolation_memory() {
+    let mut app = app_with_doc();
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COLOR_LOOKUP));
+    let saved = DialogFields::from_pairs([
+        ("dither", craft::ui::patterns::form_dialogs::FieldValue::Bool(false)),
+        ("interpolation", craft::ui::patterns::form_dialogs::FieldValue::Text("trilinear".into())),
+    ]);
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(saved));
+
+    let id = open(&mut app, COLOR_LOOKUP).unwrap();
+    assert_eq!(field_json(&app, id, "dither"), json!(false), "Dither still restores its saved value");
+    assert_eq!(field_json(&app, id, "interpolation"), json!("tetrahedral"), "preexisting hidden interpolation is ignored");
 }
 
 /// The other measured opening: a LUT file picked and OK'd. The next opening shows no file and no

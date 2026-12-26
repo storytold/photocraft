@@ -1,4 +1,4 @@
-use photocraft_doc::BlendMode;
+use photocraft_doc::{BlendMode, LabelColor};
 
 use super::enabled::{check_all_unlocked, is_mask_target, paint_surface};
 use super::layer_params::{layer_param, mask_new_layer};
@@ -6,7 +6,8 @@ use super::{Adjustment, ColorMode, EngineError, Layer, LayerContent, Result, Ses
 
 /// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask).
 /// Optional opacity is a 0..1 fraction, validated before the creation edit.
-pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &str) -> Result<Value> {
+/// `kind_label` names the layer and the history state.
+pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str, p: &Value, cmd: &str) -> Result<Value> {
     let opacity = match p.get("opacity") {
         None => 1.0,
         Some(value) => value
@@ -31,14 +32,29 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`clipToPrevious` must be true or false".into()))?,
     };
-    let label = format!("New {} Layer", adj.label());
-    let default_name = adj.label().to_string();
+    // The layer's colour tag reads like New Layer's `color`, under its own key because Photo Filter's `color` is the
+    // filter's RGB; the New Layer step's result replays headless (#25572).
+    let color = match p.get("layerColor") {
+        None | Some(Value::Null) => LabelColor::None,
+        Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`layerColor` must be a layer color id, not {v}")))?,
+    };
+    let label = format!("New {kind_label} Layer");
+    // Several layers selected is not measured (#28269): it keeps entering a collapsed active group.
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
+    let place = if several { crate::layer_place::Place::Adjustment } else { crate::layer_place::Place::Auto };
     let id = s.edit(&label, |doc, active| {
-        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(kind_label)), LayerContent::Adjustment(adj));
+        // The menu omits Amount. A script can set it and let the new layer choose a seed.
+        if p.get("amount").is_some_and(|amount| !amount.is_null())
+            && let LayerContent::Adjustment(adjustment) = &mut l.content
+        {
+            crate::adjust_params::assign_grain_seed(adjustment);
+        }
         l.opacity = opacity;
         l.blend = mode;
+        l.label = color;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);
         Ok(id)
@@ -112,9 +128,13 @@ pub(super) fn adjust_mode(s: &Session, p: &Value) -> ColorMode {
     if crate::channel_cmds::gray_target(p).is_some() { ColorMode::Grayscale } else { doc_mode(s) }
 }
 
-/// Commands generated from a table share one `run` fn; the kind is recovered from the id.
+/// Commands generated from a table share one `run` fn; the kind is recovered from the id (for a
+/// new filter layer, its filter's id without `filter.`).
 pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
-    let kind = id.strip_prefix("layer.newAdjustmentLayer.").or_else(|| id.strip_prefix("image.adjustments."));
+    let kind = id
+        .strip_prefix("layer.newAdjustmentLayer.")
+        .or_else(|| id.strip_prefix("image.adjustments."))
+        .or_else(|| id.strip_prefix(crate::filter_layer::NEW_PREFIX));
     match (kind, params) {
         (Some(k), Value::Object(mut m)) => {
             m.insert("__kind".into(), Value::String(k.into()));
@@ -128,6 +148,7 @@ pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
 pub fn adjustment_kind(a: &Adjustment) -> &'static str {
     match a {
         Adjustment::BrightnessContrast { .. } => "brightnessContrast",
+        Adjustment::Light { .. } => "light",
         Adjustment::Levels { .. } => "levels",
         Adjustment::Curves { .. } => "curves",
         Adjustment::Exposure { .. } => "exposure",
@@ -142,7 +163,14 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::ClarityDehaze { .. } => "clarityDehaze",
+        Adjustment::Grain { .. } => "grain",
+        Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",
         _ => "invert",
     }
 }
+
+#[cfg(test)]
+#[path = "new_adjustment_layer_closed_group_tests.rs"]
+mod closed_group_tests;

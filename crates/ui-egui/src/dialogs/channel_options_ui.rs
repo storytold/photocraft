@@ -9,14 +9,20 @@
 //! The Channels panel's New Channel… is the same dialog for a channel still to be made (name,
 //! Masked / Selected Areas, colour, opacity); OK runs `channel.new` (#11451).
 //!
+//! Alt on the panel's Save selection as channel button opens New Channel too; its OK runs
+//! `select.saveSelection` with the options (#29065).
+//!
 //! New Spot Channel… asks for Name and Ink Characteristics (Color, Solidity); OK runs
 //! `channel.newSpot` (from the selection, as Photoshop does) and remembers the ink.
 //!
 //! The channel a dialog edits (an alpha/spot channel index, `"quickMask"` or `"mask"`) is captured
 //! at open, not a row.
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorIndicates;
 use serde_json::{Map, Value, json};
 
@@ -26,6 +32,7 @@ use crate::dialogs::params;
 pub const COMMAND: &str = "channel.options";
 pub const NEW_CHANNEL: &str = "channel.new";
 pub const NEW_SPOT: &str = "channel.newSpot";
+const SAVE_SELECTION: &str = "select.saveSelection";
 
 /// Which of the five dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,15 +81,18 @@ fn open_fields(name: Option<String>, indicates: Option<&str>, color: [f32; 3], p
 /// The open values for `channel` (an alpha/spot channel index, `"quickMask"`, or `"mask"` for
 /// Layer Mask Display Options), or `None` when there's no document or no such channel.
 pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
-    let doc = &app.session.active()?.doc;
+    let st = app.session.active()?;
+    let doc = &st.doc;
     let kind = |i: ColorIndicates| if i == ColorIndicates::SelectedAreas { "selected" } else { "masked" };
     if channel.as_str() == Some("mask") {
-        let o = &app.session.prefs().layer_mask_overlay;
-        return Some(open_fields(None, None, o.rgb(), f64::from((o.alpha() * 100.0).round()), "opacity"));
+        let o = st.mask_overlay;
+        return Some(open_fields(None, None, o.color.to_rgb(), f64::from((o.opacity.clamp(0.0, 1.0) * 100.0).round()), "opacity"));
     }
     let (name, indicates, color, percent) = if channel.as_str() == Some("quickMask") {
+        // The mask that is on has its own: an undo takes back its options, not the session's (#27469).
         let o = app.session.quick_mask_options;
-        (None, kind(o.indicates), o.color, o.opacity)
+        let live = doc.quick_mask.as_ref().map(|q| (None, kind(q.indicates), q.color, q.opacity));
+        live.unwrap_or((None, kind(o.indicates), o.color, o.opacity))
     } else {
         let ch = doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
         match ch.spot {
@@ -94,7 +104,8 @@ pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
 }
 
 /// The New Channel values: Channel Options' for a channel still to be made (the next "Alpha N"
-/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`.
+/// name, Masked Areas, red at 50%; the framework opens the values confirmed last over them), or `None` without a
+/// document. OK runs `channel.new`, or `select.saveSelection` when [`open_save_selection`] opened the dialog.
 pub fn new_channel_fields(app: &PhotocraftApp) -> Option<DialogFields> {
     let doc = &app.session.active()?.doc;
     let name = photocraft_engine::channel_cmds::next_alpha_name(doc, "Alpha");
@@ -136,8 +147,8 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     }
     let ink = kind == Kind::Spot;
     let mut color = Param::new("color", tl!("Color:"), ParamKind::color(Some([1.0, 0.0, 0.0])));
-    // New Spot keeps its ink; the others' default follows the document.
-    if !ink {
+    // New Spot keeps its ink and New Channel its overlay colour (#27561); the others show the channel they edit.
+    if !matches!(kind, Kind::New | Kind::Spot) {
         color = color.not_remembered();
     }
     rows.push(color);
@@ -149,21 +160,52 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     } else {
         ("opacity", tl!("Opacity:"))
     };
-    rows.push(Param::new(key, label, ParamKind::number(Some(0.0), Some(100.0), if solid { 0.0 } else { 50.0 }, 1.0, 0)));
+    let percent = ParamKind::number(Some(0.0), Some(100.0), if solid { 0.0 } else { 50.0 }, 1.0, 0);
+    // The % stays beside the field; the range alert names its bounds without it (#32064).
+    rows.push(Param::new(key, label, percent).unit(UnitKind::Percent).alert_without_unit());
     rows
 }
 
 fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
-        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot")))
+        // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
+        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot"))).values(Bind::bound(f))
     }
 }
 
 fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, channel: Value) -> DialogId {
+    if matches!(kind_of(key, &channel), Kind::Channel | Kind::QuickMask | Kind::LayerMask) {
+        let opening = params(&fields, &channel);
+        let captured = json!({ "channel": channel, "opening": opening });
+        return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
+    }
     let captured = json!({ "channel": channel });
-
     params::open_param(app, key, fields, captured, build(key, channel))
+}
+
+/// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
+/// options, and is refused while another document is active. Refuses where `select.saveSelection`
+/// or `channel.new` does.
+pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(SAVE_SELECTION).or_else(|| app.session.disabled_reason(NEW_CHANNEL)) {
+        return Err(why);
+    }
+    let f = new_channel_fields(app).ok_or("no document open")?;
+    let document = app.session.active().map(|st| st.doc.id.0);
+    let captured = json!({ "channel": null, "command": SAVE_SELECTION, "frameDocument": document });
+    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
+}
+
+/// The command an open New Channel dialog's OK runs, with its params, when [`open_save_selection`]
+/// opened it: `select.saveSelection`, so automation is judged for what runs and not for
+/// `channel.new`. `None` for a plain New Channel or any other dialog.
+pub fn save_selection_command(app: &PhotocraftApp, key: &str, fields: &Value) -> Option<(String, Value)> {
+    if key != NEW_CHANNEL || params::captured(app, key).get("command").and_then(Value::as_str) != Some(SAVE_SELECTION) {
+        return None;
+    }
+    let fields = serde_json::from_value::<DialogFields>(fields.clone()).ok()?;
+    Some((SAVE_SELECTION.to_owned(), params(&fields, &Value::Null)))
 }
 
 /// Opens Channel Options on `channel`, or `None` if it doesn't exist.
@@ -172,10 +214,13 @@ pub fn open(app: &mut PhotocraftApp, channel: &Value) -> Option<DialogId> {
     Some(open_with(app, COMMAND, f, channel.clone()))
 }
 
-/// Opens New Channel, or `None` without a document.
-pub fn open_new_channel(app: &mut PhotocraftApp) -> Option<DialogId> {
-    let f = new_channel_fields(app)?;
-    Some(open_with(app, NEW_CHANNEL, f, Value::Null))
+/// Opens New Channel when the engine can create a channel in the active document.
+pub fn open_new_channel(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(NEW_CHANNEL) {
+        return Err(why);
+    }
+    let f = new_channel_fields(app).ok_or("no document open")?;
+    Ok(open_with(app, NEW_CHANNEL, f, Value::Null))
 }
 
 /// Opens New Spot Channel, or `None` without a document.
@@ -221,9 +266,28 @@ pub fn new_spot_params(f: &DialogFields) -> Value {
     Value::Object(p)
 }
 
-/// OK: runs the dialog's command; New Spot Channel remembers its ink once the channel is made.
+/// Where the framework loads New Channel's remembered values from when it opens.
+fn new_channel_memory() -> SaveKey {
+    SaveKey::named(params::memory_scope(NEW_CHANNEL))
+}
+
+/// Keeps the confirmed Color Indicates, colour and opacity for the next new channel (#27561).
+fn remember_for_new_channel(ctx: &egui::Context, confirmed: &DialogFields) {
+    let kept = ["indicates", "color", "opacity"].into_iter().filter_map(|key| Some((key, confirmed.get(key)?.clone())));
+    set_saved_value(ctx, &new_channel_memory(), Some(DialogFields::from_pairs(kept)));
+}
+
+/// The `channel.new` params of a plain click on Create new channel: the settings confirmed last in New Channel or in
+/// an alpha channel's options, none before the first (#27561).
+pub(crate) fn last_new_channel_params(ctx: &egui::Context) -> Value {
+    saved_value::<Option<DialogFields>>(ctx, &new_channel_memory()).map_or_else(|| json!({}), |kept| params(&kept, &Value::Null))
+}
+
+/// OK: runs the dialog's command; New Spot Channel remembers its ink once the channel is made, New Channel and an
+/// alpha channel's options what the next new channel gets.
 pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    let channel = params::captured(app, &result.key).get("channel").cloned().unwrap_or(Value::Null);
+    let captured = params::captured(app, &result.key);
+    let channel = captured.get("channel").cloned().unwrap_or(Value::Null);
     let outcome = if result.key == NEW_SPOT {
         let made = app.run(NEW_SPOT, new_spot_params(&result.fields));
         if made.is_ok() {
@@ -231,7 +295,25 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         }
         made
     } else {
-        app.run(&result.key, params(&result.fields, &channel))
+        let mut command = params(&result.fields, &channel);
+        if let Some(opening) = captured.get("opening").and_then(Value::as_object)
+            && let Some(values) = command.as_object_mut()
+        {
+            // Only send edited values so accepting the rounded display preserves the preference and the channel. A spot
+            // channel turned into an alpha channel, or back, takes every value shown but the name: the two keep them apart (#27469).
+            let spot = json!("spot");
+            let turned = (opening.get("indicates") == Some(&spot)) != (values.get("indicates") == Some(&spot));
+            values.retain(|key, value| (turned && key != "name") || key == "channel" || opening.get(key) != Some(value));
+            if values.len() == 1 && channel == "mask" {
+                return;
+            }
+        }
+        let done = app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command);
+        let alpha = channel.is_u64() && result.fields.text("indicates") != Some("spot");
+        if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
+            remember_for_new_channel(ctx, &result.fields);
+        }
+        done
     };
     if let Err(e) = outcome {
         crate::dialogs::alerts::report_error(app, e);
@@ -240,3 +322,11 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_mask_display_options_open_values_tests.rs"]
+mod layer_mask_display_options_open_values_tests;
+
+#[cfg(test)]
+#[path = "channel_options_open_values_tests.rs"]
+mod channel_options_open_values_tests;

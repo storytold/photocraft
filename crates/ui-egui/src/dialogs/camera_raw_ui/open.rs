@@ -1,13 +1,12 @@
 use super::convert::{RawStart, apply_raw_conversions, open_pixels, open_raw_pixels, output_sharpening, raw_conversions};
-use super::sidecar::{read_sidecar, write_sidecar};
+use super::sidecar::{read_configured_sidecar, write_sidecar};
 use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
 use photocraft_engine::color_cmds::ColorExt;
 
-/// Opens the dialog on the active layer.
-/// Where OK writes: a new filter on the layer, or an existing smart filter (by index).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where OK writes. A new filter keeps the channel target of its preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    NewFilter,
+    NewFilter(Value),
     SmartFilter(usize),
     /// The open-time dialog of a raw file just opened (File › Open): OK is **Open**, Cancel
     /// closes the document again. See [`RawOpen`].
@@ -31,12 +30,28 @@ pub struct RawOpen {
     pub developed_with: photocraft_io::raw::Demosaic,
     /// The method chosen in the dialog: Open re-develops when it differs from `developed_with`.
     pub demosaic: photocraft_io::raw::Demosaic,
-    /// The file decoded once for the dialog's preview and for Open's re-develop (the sensor data
-    /// is 2 bytes per pixel): freed with the last copy of this, when the dialog closes.
+    /// The open's decode of the file, for Open's re-develop (the sensor data is 2 bytes per pixel):
+    /// freed with the last copy of this, when the dialog closes or shows another raw. Without it
+    /// the re-develop decodes the file again, in its job.
     pub decoded: Option<std::sync::Arc<photocraft_io::raw::RawDecode>>,
+    /// The camera tone curve the dialog's preview develops with. The filmstrip keeps it, so a raw
+    /// shown again is not read again.
+    pub(super) curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    /// The settings initially shown when RAW Defaults applies Auto. Reset still uses the original settings.
+    pub(super) initial_auto: Option<std::sync::Arc<CameraRaw>>,
+    /// The rating and label: its sidecar's, then the dialog's when it finishes. A sidecar written
+    /// for it keeps them.
+    pub marks: photocraft_io::camera_raw_xmp::Marks,
+    /// The rating and label its sidecar held when the open read it: Open with unchanged settings
+    /// writes the sidecar only when the dialog's marks differ from these.
+    pub read_marks: photocraft_io::camera_raw_xmp::Marks,
+    /// Marked for deletion in the dialog: Done moves the file to the system's trash.
+    pub trash: bool,
+    /// Whether the starting settings came from an automatically loaded sidecar.
+    pub(super) original_from_sidecar: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -72,6 +87,9 @@ pub fn queue_open_dialog(
     if app.raw_shelf.iter().any(|h| h.raw.document == document) {
         return Ok(());
     }
+    // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
+    // sidecar's rating and label.
+    let report = path.and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report).unwrap_or_default();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -80,8 +98,13 @@ pub fn queue_open_dialog(
         developed_with: method,
         demosaic: method,
         decoded: None,
-        // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop.
-        crop: path.and_then(read_sidecar).and_then(|(_, report, _)| report.crop),
+        curve: None,
+        crop: report.crop,
+        marks: report.marks.clone(),
+        read_marks: report.marks,
+        trash: false,
+        initial_auto: None,
+        original_from_sidecar: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -97,21 +120,37 @@ pub(super) fn open_raw(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpe
 /// [`open_raw`], or with `kept` settings and the settings they started from (a filmstrip raw
 /// shown again).
 pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+    // A filmstrip entry may have captured its crop before the user changed this preference.
+    // Recheck at display time so an ignored sidecar cannot affect the eventual open.
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        raw.crop = None;
+        raw.marks = Default::default();
+        raw.read_marks = Default::default();
+    }
+    let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
     attach_decode(&mut raw);
+    if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
+        held.raw.curve = raw.curve.clone();
+    }
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
-    let mut from_sidecar = false;
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(read_sidecar) {
+    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         params = loaded;
         raw.crop = report.crop;
-        from_sidecar = true;
+        // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
+        // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
+        if !app.raw_shelf.iter().any(|h| h.raw.document == raw.document) {
+            raw.marks = report.marks.clone();
+            raw.read_marks = report.marks.clone();
+        }
+        raw.original_from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -123,14 +162,15 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         app.ui.status_error = false;
     }
     // Camera Raw Defaults › Apply auto tone: a file without its own settings opens with Auto.
-    let auto_tone = !from_sidecar && app.session.prefs().raw_defaults.apply_auto_tone;
+    let auto_tone = !raw.original_from_sidecar && app.session.prefs().raw_defaults.apply_auto_tone;
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
 }
 
-/// Gives `raw` the decode (the open's kept one, else one made now) the dialog's preview curve and Open's re-develop
-/// share, so the file is decoded once. A raw that already holds its decode, or whose file is gone, is left as it is.
+/// Gives `raw` its preview curve and, when the open's decode is still kept, that decode for Open's re-develop. This
+/// runs on the UI thread, so the file is decoded here only when the open kept neither. A raw that already has its curve,
+/// or whose file is gone, is left as it is.
 fn attach_decode(raw: &mut RawOpen) {
-    if raw.decoded.is_some() {
+    if raw.curve.is_some() {
         return;
     }
     let file = match (&raw.bytes, &raw.path) {
@@ -139,8 +179,11 @@ fn attach_decode(raw: &mut RawOpen) {
         (None, Some(p)) => std::fs::read(p).ok().map(std::borrow::Cow::Owned),
         _ => None,
     };
-    if let Some(b) = file {
-        raw.decoded = photocraft_io::raw::take_kept_decode(&b).or_else(|| photocraft_io::raw::RawDecode::new(&b).ok().map(std::sync::Arc::new));
+    if let Some(b) = file
+        && let Ok(found) = photocraft_io::raw::preview_decode(&b)
+    {
+        raw.decoded = found.decoded;
+        raw.curve = Some(std::sync::Arc::new(found.tone_curve));
     }
 }
 
@@ -180,6 +223,9 @@ pub struct Redevelop {
     /// The dialog's Open started this, from these settings: if the re-develop fails, the raw goes
     /// back to the filmstrip to be tried again or cancelled.
     back_to_filmstrip: Option<CameraRaw>,
+    /// The raw was the one the dialog showed at Open: once the re-develop lands, its settings are
+    /// the ones Apply Previous Settings gives.
+    remember: bool,
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -196,6 +242,9 @@ pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     write_sidecar(app, raw, params, loaded);
+    // `open_all` can commit never-shown filmstrip raws whose crop was captured before Ignore
+    // was selected. Recheck at commit so the preference covers those cached entries too.
+    let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
     let tuning = photocraft_io::raw::RawTuning {
         temperature: params.temperature,
         tint: params.tint,
@@ -208,7 +257,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         dehaze: params.dehaze,
         // The sidecar's crop: re-developing crops the document, before the Camera Raw step, so
         // the post-crop vignette centres on the crop as in Camera Raw.
-        crop: raw.crop,
+        crop,
     };
     // The open itself: the default settings, developed with the method it was opened with.
     let as_opened = photocraft_io::raw::RawTuning { demosaic: raw.developed_with, ..Default::default() };
@@ -259,7 +308,15 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         }
         photocraft_engine::jobs::Started::Job(job) => {
             let defaults = app.session.prefs().raw_defaults.clone();
-            app.raw_redevelop.push(Redevelop { job, params: params.clone(), raw: raw.clone(), filter_step: false, defaults, back_to_filmstrip: None });
+            app.raw_redevelop.push(Redevelop {
+                job,
+                params: params.clone(),
+                raw: raw.clone(),
+                filter_step: false,
+                defaults,
+                back_to_filmstrip: None,
+                remember: false,
+            });
             app.ui.status = label;
             app.ui.status_error = false;
             Ok(json!({"job": job.0, "pending": true}))
@@ -269,6 +326,16 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
 
 /// `reply` is [`commit_open_raw`]'s from the dialog's Open: if it started a background re-develop
 /// and that fails, the raw comes back to the filmstrip, its settings having started from `original`.
+/// Keeps `params`, the settings of the raw the dialog showed at Open, for Apply Previous Settings
+/// once the open `reply` answered has succeeded: at once, or when its background re-develop lands.
+pub(super) fn remember_on_success(app: &mut PhotocraftApp, params: &CameraRaw, reply: &Value) {
+    let job = reply.get("job").and_then(Value::as_u64);
+    match app.raw_redevelop.iter_mut().find(|r| Some(r.job.0) == job && !r.filter_step) {
+        Some(pending) => pending.remember = true,
+        None => craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), params),
+    }
+}
+
 pub(super) fn return_on_failure(app: &mut PhotocraftApp, reply: &Value, original: &CameraRaw) {
     let job = reply.get("job").and_then(Value::as_u64);
     if let Some(pending) = app.raw_redevelop.iter_mut().find(|r| Some(r.job.0) == job && !r.filter_step) {
@@ -276,8 +343,8 @@ pub(super) fn return_on_failure(app: &mut PhotocraftApp, reply: &Value, original
     }
 }
 
-/// Swap the default-developed document `doc_id` for the re-developed one, at the same tab
-/// position and with the same path. Returns `{document, docId, previous, warnings, wb}`:
+/// Swap the default-developed document `doc_id` for the re-developed one, at the same place
+/// in the tabs and the opening order and with the same path. Returns `{document, docId, previous, warnings, wb}`:
 /// `document` is the tab index at apply time, `docId` is the replacement's stable identity.
 pub(super) fn replace_raw_document(
     s: &mut photocraft_engine::CoreSession,
@@ -292,9 +359,19 @@ pub(super) fn replace_raw_document(
     if let Some(st) = s.documents().get(index) {
         r.document.resolution_dpi = st.doc.resolution_dpi;
     }
+    let opening = s.document_opening_order().iter().position(|id| *id == doc_id);
+    let old_instance = s.instance_of(doc_id);
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
     let replacement = s.documents().get(opened).ok_or(photocraft_engine::EngineError::NoDocument)?.doc.id;
+    // An order of use taken before, by a re-develop job that visited the raw, gives the replacement the old one's place.
+    if let Some(old) = old_instance {
+        s.note_replaced(old, replacement);
+    }
+    // It stands in for the document it replaces, in the opening order as in the tabs.
+    if let Some(opening) = opening {
+        s.move_in_opening_order(replacement, opening);
+    }
     let index = match s.execute("document.move", json!({"document": opened, "to": index})) {
         Ok(moved) => moved.get("document").and_then(Value::as_u64).map_or(opened, |i| i as usize),
         Err(_) => opened,
@@ -319,6 +396,7 @@ pub(super) fn finish_redevelop(
     for id in app.view_docs.iter_mut().filter(|id| **id == raw.document) {
         *id = replacement;
     }
+    crate::jobs_ui::replaced_in_batch(app, raw.document, replacement);
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));
@@ -362,12 +440,21 @@ fn finish_open_raw(
         let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no layer to develop")?;
         let mut p = non_defaults(&rest);
         p["layer"] = json!(layer.0);
+        p[photocraft_engine::lens_cmds::OPEN_DEVELOP] = json!(true);
         let r = app.run("filter.cameraRaw", p)?;
         if r.get("pending").and_then(Value::as_bool) == Some(true)
             && let Some(job) = r.get("job").and_then(Value::as_u64)
         {
             let job = photocraft_engine::jobs::JobId(job);
-            app.raw_redevelop.push(Redevelop { job, params: rest.clone(), raw: raw.clone(), filter_step: true, defaults: d.clone(), back_to_filmstrip: None });
+            app.raw_redevelop.push(Redevelop {
+                job,
+                params: rest.clone(),
+                raw: raw.clone(),
+                filter_step: true,
+                defaults: d.clone(),
+                back_to_filmstrip: None,
+                remember: false,
+            });
             result["filter"] = r;
             mark_unmodified(app, index);
             return Ok(result);
@@ -398,13 +485,22 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         path: path.map(str::to_string),
         bytes: None,
         decoded: None,
+        curve: None,
         developed_with: method,
         demosaic: method,
         crop: None,
+        initial_auto: None,
+        marks: Default::default(),
+        read_marks: Default::default(),
+        trash: false,
+        original_from_sidecar: false,
     };
     let mut params = CameraRaw::default();
-    let sidecar = path.and_then(read_sidecar).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
+        raw.read_marks = report.marks.clone();
+        raw.marks = report.marks;
+        raw.original_from_sidecar = true;
         loaded
     });
     if let Some(loaded) = &sidecar {
@@ -447,12 +543,14 @@ pub(super) fn sample_pixels(surf: &photocraft_raster::Surface, max_side: usize) 
 
 fn mark_unmodified(app: &mut PhotocraftApp, index: usize) {
     let active = app.session.active_index();
+    let used = app.session.use_order();
     app.session.set_active(index);
     if let Some(st) = app.session.active_mut() {
         st.saved_revision = st.revision;
     }
     if let Some(i) = active {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     app.sync_views();
 }
@@ -467,11 +565,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
+            let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
             }
             if let Some(i) = active {
                 app.session.set_active(i);
+                app.session.restore_use_order(used);
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
                 mark_unmodified(app, index);
@@ -484,6 +584,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
             Ok(_) => {
+                if pending.remember {
+                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+                }
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
             }
@@ -537,12 +640,8 @@ pub(super) enum Coverage {
 }
 
 pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    if photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() > 1) {
-        return Err("RAW Develop requires the composite or one colour channel".into());
-    }
-    photocraft_engine::commands::find("filter.cameraRaw").map(|c| (c.enabled)(&app.session)).unwrap_or(Err("unknown command".into()))?;
-    let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
-    open_pixels(app, ctx, layer, surf, CameraRaw::default(), Coverage::Selection, Target::NewFilter)
+    let (layer, surf, target) = crate::distort_ui::dialog_source(app, photocraft_engine::lens_cmds::RAW)?;
+    open_pixels(app, ctx, layer, surf.clone(), CameraRaw::default(), Coverage::Selection, Target::NewFilter(target))
 }
 
 /// Opens Camera Raw on smart filter `index` of smart layer `layer`, with its stored settings and
