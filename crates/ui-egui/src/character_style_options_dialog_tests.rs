@@ -153,6 +153,25 @@ fn every_way_to_the_options_opens_the_dialog() {
 }
 
 #[test]
+fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
+    for paragraph in [false, true] {
+        let (mut h, _, style) = window(paragraph);
+        let panel = if paragraph { "paragraphStyles" } else { "characterStyles" };
+        let ctx = h.ctx.clone();
+        for id in [format!("window.panel.{panel}"), format!("type.panels.{panel}")] {
+            for key in ["show", "on"] {
+                crate::panel_docking::show_panel(h.state_mut(), panel, Some(true)).unwrap();
+                crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": style, key: false})).unwrap();
+                assert!(!crate::panel_docking::is_front(h.state(), panel), "{id} {key}: the panel is hidden");
+                let refused = crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": style, key: "no"}));
+                assert!(refused.is_err(), "{id} {key}: not a boolean: {refused:?}");
+                assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "{id} {key}: no options open");
+            }
+        }
+    }
+}
+
+#[test]
 fn new_and_none_open_no_options() {
     let (mut h, ..) = window(false);
     let styles = |h: &Window| h.state().session.active().unwrap().doc.text_styles.character.len();
