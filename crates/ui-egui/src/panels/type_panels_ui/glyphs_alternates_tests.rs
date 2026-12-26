@@ -8,12 +8,11 @@ use egui_kittest::kittest::Queryable;
 
 type PanelHarness = Harness<'static, Box<PhotocraftApp>>;
 
-/// The text layer's text, and whether an alternate is set on each character.
-fn text_and_alternates(h: &PanelHarness) -> (String, Vec<bool>) {
+/// The text layer's text, and of each character the features that are on and whether it takes standard ligatures.
+fn text_and_styles(h: &PanelHarness) -> (String, Vec<(Vec<FontFeature>, bool)>) {
     let layer = type_tool::target_text(h.state()).expect("a type layer");
-    let set = |st: &photocraft_doc::text::CharStyle| st.features.iter().any(|f| f.value > 0 && photocraft_text::glyphs::is_alternate_feature(&f.tag));
-    let alternates = layer.char_runs().iter().flat_map(|run| std::iter::repeat_n(set(&run.style), run.len)).collect();
-    (layer.text.clone(), alternates)
+    let on = |st: &CharStyle| (st.features.iter().filter(|f| f.value > 0).cloned().collect(), st.ligatures);
+    (layer.text.clone(), layer.char_runs().iter().flat_map(|run| std::iter::repeat_n(on(&run.style), run.len)).collect())
 }
 
 fn select(h: &mut PanelHarness, anchor: usize, caret: usize) {
@@ -51,6 +50,7 @@ fn a_double_click_on_an_alternate_sets_its_feature_on_the_selected_character_onl
         mask: false,
         mask_start_mode: None,
     });
+    app.ui.tool = crate::state::Tool::Type;
     app.ui.type_panels.glyph_settings.category = ALTERNATES.into();
     let mut h: PanelHarness = Harness::builder()
         .allow_missing_glyphs()
@@ -66,14 +66,18 @@ fn a_double_click_on_an_alternate_sets_its_feature_on_the_selected_character_onl
 
     select(&mut h, 0, 1);
     assert!(h.query_by_label("1, U+0031").is_some(), "the character comes with its alternates");
-    let alternate = alternates_of("Inter", "Regular", '1').iter().find(|a| a.encoded.is_none()).expect("an alternate without a code point").clone();
+    let source = PhotoGlyphs::default();
+    let one = GlyphCell::Char('1');
+    assert!(source.describe("Inter", "Regular", one).has_alternates && source.alternates("Inter", "Regular", one).len() > 1, "marked, with a popup");
+    let alternate = source.alternates_of("Inter", "Regular", '1').iter().find(|a| a.encoded.is_none()).expect("an alternate without a code point").clone();
     let states = h.state().session.active().unwrap().history.entries().len();
     double_click(&mut h, &format!("1, glyph {}", alternate.glyph));
-    assert_eq!(text_and_alternates(&h), ("11$".into(), vec![true, false, false]));
+    let plain = (Vec::new(), true);
+    assert_eq!(text_and_styles(&h), ("11$".into(), vec![(vec![alternate.feature], false), plain.clone(), plain.clone()]));
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), states + 1, "one undo step");
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.anchor, e.caret)), Some((0, 1)), "the character stays selected");
 
     // The character's own cell takes the alternate off again.
     double_click(&mut h, "1, U+0031");
-    assert_eq!(text_and_alternates(&h), ("11$".into(), vec![false; 3]));
+    assert_eq!(text_and_styles(&h), ("11$".into(), vec![(Vec::new(), false), plain.clone(), plain]));
 }

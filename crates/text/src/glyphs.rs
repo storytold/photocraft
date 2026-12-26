@@ -115,8 +115,8 @@ fn alternate_features() -> impl Iterator<Item = String> {
     ["aalt".to_string(), "salt".to_string()].into_iter().chain((1..=20).map(|n| format!("ss{n:02}"))).chain([ORDINALS.to_string()])
 }
 
-/// The ordinals feature. A superior letter it reaches is set by it also where `aalt` lists the same glyph, as the
-/// reference application sets one (#30303).
+/// The ordinals feature. A glyph it reaches is set by it also where an earlier feature lists the same glyph, as the
+/// reference application sets a superior letter (#30303).
 const ORDINALS: &str = "ordn";
 
 /// An alternate glyph of a character in a face.
@@ -130,15 +130,17 @@ pub struct Alternate {
     pub encoded: Option<char>,
 }
 
-/// Whether `tag` is one of the features [`FontDb::glyph_alternates`] reads.
+/// Whether `tag` only picks alternates: a feature [`FontDb::glyph_alternates`] reads, but not ordinals, which is a
+/// text format of its own as well.
 pub fn is_alternate_feature(tag: &str) -> bool {
-    alternate_features().any(|t| t == tag)
+    tag != ORDINALS && alternate_features().any(|t| t == tag)
 }
 
 impl FontDb {
     /// The alternates of `c` in the face `style` selects: for each, the feature setting that shapes `c` as that
-    /// alternate (`aalt`, `salt` or a stylistic set; an alternate substitution's value picks its n-th glyph). Each
-    /// alternate glyph is listed once, under the first feature that reaches it, and never the glyph `c` maps to.
+    /// alternate (`aalt`, `salt`, a stylistic set or `ordn`; an alternate substitution's value picks its n-th glyph). Each
+    /// alternate glyph is listed once, under `ordn` or else the first feature that reaches it, and never the glyph `c`
+    /// maps to.
     /// Empty when the face has no alternates for `c`, does not map it, or cannot be read.
     pub fn glyph_alternates(&mut self, style: &CharStyle, c: char) -> Vec<FontFeature> {
         self.read_face(style, |font| alternates_in(font, c)).unwrap_or_default()
@@ -152,15 +154,14 @@ impl FontDb {
                 return Vec::new();
             }
             let private = |c: char| matches!(u32::from(c), 0xE000..=0xF8FF | 0xF_0000..);
-            let mut encoded = std::collections::HashMap::new();
-            for (u, g) in font.charmap().mappings() {
-                if let Some(c) = char::from_u32(u).filter(|c| !private(*c))
-                    && found.iter().any(|(glyph, _)| *glyph == g.to_u32())
-                {
-                    encoded.entry(g.to_u32()).or_insert(c);
+            let mut encoded: std::collections::HashMap<u32, Option<char>> = found.iter().map(|(glyph, _)| (*glyph, None)).collect();
+            // A crafted face can map more code points than there are.
+            for (u, g) in font.charmap().mappings().take(char::MAX as usize) {
+                if let Some(first @ None) = encoded.get_mut(&g.to_u32()) {
+                    *first = char::from_u32(u).filter(|c| !private(*c));
                 }
             }
-            found.into_iter().map(|(glyph, feature)| Alternate { glyph, feature, encoded: encoded.get(&glyph).copied() }).collect()
+            found.into_iter().map(|(glyph, feature)| Alternate { encoded: encoded.get(&glyph).copied().flatten(), glyph, feature }).collect()
         })
         .unwrap_or_default()
     }
@@ -187,7 +188,7 @@ const MAX_ALTERNATE_STATES: usize = 1024;
 /// The most work one [`alternates_in`] call may do, in feature records and lookup indices read,
 /// states run through a lookup, and subtables examined. Lookup, feature and subtable offsets can
 /// alias one another, so a small crafted face can otherwise multiply a wide alternate set by tens
-/// of thousands of lookups (in each of the 22 alternate features), each scanning tens of thousands
+/// of thousands of lookups (in each of the alternate features), each scanning tens of thousands
 /// of aliased subtables, and freeze the panel. A feature that would overrun the budget is dropped
 /// whole rather than listed half-run, since the value it reported would shape to another glyph.
 const MAX_ALTERNATE_STEPS: usize = 1 << 20;
@@ -422,10 +423,10 @@ mod tests {
         assert!(!db.glyph_alternates(&st, '1').is_empty());
     }
 
-    /// Inter with its GSUB replaced by an `aalt` feature whose first lookup alternates 'A' into
+    /// Inter with its GSUB replaced by the features `tags`, all of the same lookups, whose first lookup alternates 'A' into
     /// `alternates` glyphs, followed by `singles` single-substitution lookups, each listing
     /// `subtables` offsets all aliasing one shared subtable that covers only 'A'.
-    fn font_with_wide_alternates(alternates: u16, singles: u16, subtables: u16) -> Vec<u8> {
+    fn font_with_wide_alternates(tags: &[&[u8; 4]], alternates: u16, singles: u16, subtables: u16) -> Vec<u8> {
         fn push16(t: &mut Vec<u8>, v: u16) {
             t.extend_from_slice(&v.to_be_bytes());
         }
@@ -440,10 +441,12 @@ mod tests {
         for v in [1, 0, 10, 12, 0, 0] {
             push16(&mut g, v);
         }
-        // One `aalt` record, its feature (every lookup, in order) right after the record.
-        push16(&mut g, 1);
-        g.extend_from_slice(b"aalt");
-        push16(&mut g, 8);
+        // A record for each tag, their one feature (every lookup, in order) right after the records.
+        push16(&mut g, tags.len() as u16);
+        for tag in tags {
+            g.extend_from_slice(*tag);
+            push16(&mut g, 2 + 6 * tags.len() as u16);
+        }
         push16(&mut g, 0);
         push16(&mut g, lookups);
         for i in 0..lookups {
@@ -521,18 +524,33 @@ mod tests {
     fn wide_alternate_set_is_bounded() {
         // A crafted face listing 5,000 alternates for one glyph lists only the first of them,
         // each still under the value that picks it.
-        let font = font_with_wide_alternates(5_000, 0, 1);
+        let font = font_with_wide_alternates(&[b"aalt"], 5_000, 0, 1);
         let alts = alternates_in(&skrifa::FontRef::new(&font).unwrap(), 'A');
         assert!(!alts.is_empty() && alts.len() <= 1024, "{}", alts.len());
         assert_eq!(alts.first().map(|f| (f.tag.as_str(), f.value)), Some(("aalt", 1)));
         // A feature whose later lookups would run the branched states past the work budget is
         // dropped whole, not listed half-run.
-        let font = font_with_wide_alternates(2_000, 2_000, 1);
+        let font = font_with_wide_alternates(&[b"aalt"], 2_000, 2_000, 1);
         assert!(alternates_in(&skrifa::FontRef::new(&font).unwrap(), 'A').is_empty());
         // The same bound through subtable scans: few lookups, but each lists 100 offsets aliasing
         // one subtable that covers none of the branched glyphs, so every state scans them all.
-        let font = font_with_wide_alternates(2_000, 40, 100);
+        let font = font_with_wide_alternates(&[b"aalt"], 2_000, 40, 100);
         assert!(alternates_in(&skrifa::FontRef::new(&font).unwrap(), 'A').is_empty());
+    }
+
+    /// #30303: ordinals set a glyph that `aalt` lists as well, and an alternate knows the character it is mapped to.
+    #[test]
+    fn alternates_prefer_ordinals_and_know_their_own_character() {
+        let font = font_with_wide_alternates(&[b"aalt", b"ordn"], 3, 0, 1);
+        let found: Vec<_> = alternates_in(&skrifa::FontRef::new(&font).unwrap(), 'A').into_iter().map(|f| (f.tag, f.value)).collect();
+        assert_eq!(found, [1, 2, 3].map(|value| ("ordn".to_string(), value)));
+
+        let mut db = FontDb::new();
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        assert!(db.alternate_glyphs(&st, 'A').iter().any(|a| a.encoded == Some('ª')));
+        // The bundled face maps this alternate to a private use code point, which is no character.
+        let private = db.alternate_glyphs(&st, 'Ä');
+        assert!(!private.is_empty() && private.iter().all(|a| a.encoded.is_none()), "{private:?}");
     }
 
     #[test]
