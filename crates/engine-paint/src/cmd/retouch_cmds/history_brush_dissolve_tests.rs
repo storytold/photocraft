@@ -143,6 +143,16 @@ fn rgb_and_grayscale_dissolve_scatters_whole_source_pixels() {
     }
 }
 
+/// #33992: outside Indexed Color and Bitmap, Erase to History still blends with a Dissolve brush.
+#[test]
+fn rgb_erase_to_history_blends_in_dissolve() {
+    let mut s = filled_session(ColorMode::Rgb, SampleType::U8);
+    let p = json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 100, "opacity": 50, "mode": "Dissolve", "snapshot": 0, "eraseToHistory": true});
+    s.execute("paint.historyBrush", p).unwrap();
+    let red = rgba8(&s, CENTRE, CENTRE)[0];
+    assert!(red > 128 && red < 255, "between the source and the red: {red}");
+}
+
 /// The live stroke (what the canvas draws, and offers on release) scatters exactly as the command
 /// does without live pixels.
 #[test]
