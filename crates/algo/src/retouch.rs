@@ -147,7 +147,9 @@ pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Opti
 /// for Dodge and `v − 0.236·v·(1 − v)^1.15` for Burn. Both are fitted to the reference's 8-bit
 /// single-channel results (#12689, #12675), which differ from what an RGB grey gets; each lands
 /// within 1 level of the six measured greys. Black and white stay put, tones stay in order, and
-/// values outside 0..1 are returned as they are.
+/// values outside 0..1 are returned as they are. Both are also within 2 levels of
+/// the greys measured on an alpha channel, the Quick Mask, one RGB channel and in 16-bit Grayscale
+/// (#33247, #33508).
 #[inline]
 pub fn single_channel_midtones(v: f32, burn: bool) -> f32 {
     if !(v > 0.0 && v < 1.0) {

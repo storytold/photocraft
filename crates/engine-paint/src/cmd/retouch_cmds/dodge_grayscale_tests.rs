@@ -1,9 +1,10 @@
-//! Dodge in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12689); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers live in `burn_grayscale_tests`.
+//! Dodge uses the reference's single-channel curve in 8- and 16-bit Grayscale documents and, in 8
+//! bits, on a layer mask, an alpha channel, the Quick Mask and one colour channel (#12689, #33508);
+//! RGB documents and the cases the reference wasn't measured in keep the RGB curve. The helpers live in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
-    GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
+    GREYS, alpha_channel, assert_near, click_each, click_red_channel, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured,
+    live_matches_commit, masked, quick_mask,
 };
 use serde_json::json;
 
@@ -48,6 +49,26 @@ fn dodge_keeps_rgb_results() {
 #[test]
 fn dodge_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
     keeps_rgb_curve_where_not_measured("paint.dodge", false);
+}
+
+/// #33508: measured in the reference, 128 gives 138 on an alpha channel, in Quick Mask and on one
+/// colour channel, whatever the other channels hold, and 32 / 128 / 224 give 45 / 139 / 227 in 16-bit
+/// Grayscale. Twice the Exposure dodges twice as far.
+#[test]
+fn dodge_on_the_other_single_channel_targets_matches_grayscale() {
+    let got = click_each(&mut doc("gray", 16), "paint.dodge", &json!({}));
+    assert_near(&[got[0], got[2], got[5]], &[45.0, 139.0, 227.0], 2.0, "Dodge, 16-bit Grayscale");
+    let got = click_each(&mut alpha_channel(), "paint.dodge", &json!({"target": {"channel": 0}}));
+    assert_near(&got, &REFERENCE, 2.0, "Dodge, alpha channel");
+    let got = click_each(&mut quick_mask(), "paint.dodge", &json!({"target": "quickMask"}));
+    assert_near(&got, &REFERENCE, 2.0, "Dodge, Quick Mask");
+    let red = |rgb, exposure| click_red_channel("paint.dodge", rgb, exposure);
+    for (from, want) in [([128, 128, 128], [138.0, 128.0, 128.0]), ([200, 40, 40], [205.0, 40.0, 40.0]), ([255, 0, 0], [255.0, 0.0, 0.0])] {
+        assert_near(&red(from, 50), &want, 2.0, &format!("Dodge, Red of {from:?}"));
+    }
+    let (less, half, full) = (red([128; 3], 49)[0], red([128; 3], 50)[0], red([128; 3], 100)[0]);
+    assert!(less <= half && half < full, "Red of a grey: 49 / 50 / 100 % give {less} / {half} / {full}");
+    assert_near(&[full - 128.0], &[2.0 * (half - 128.0)], 2.0, "Dodge grows linearly with Exposure");
 }
 
 #[test]
