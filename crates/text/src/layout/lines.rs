@@ -1181,8 +1181,11 @@ impl Para<'_> {
                 }
             }
             // Under upright letters the hyphen is turned, its stroke centred under the last letter.
-            // Letters turned along the column share their baseline with it.
-            let turned = if is_hyphen && class == VClass::Upright as u8 {
+            // Letters turned along the column share their baseline with it. A hyphen set upright
+            // after such a letter (its own class is the soft hyphen's, not the letter's, as with a
+            // turned halfwidth letter in an upright run) turns with the letter too.
+            let owner_turned = is_hyphen && state.vinfo.last().is_some_and(|v| !v.upright);
+            let turned = if is_hyphen && class == VClass::Upright as u8 && !owner_turned {
                 vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, self.env.styles)))
             } else {
                 None
@@ -1203,7 +1206,7 @@ impl Para<'_> {
             out.glyph_ranges.push(range);
             state.owners.glyphs.push(slot);
             if let Some(v) = &vm {
-                let upright = turned.is_none() && (class == 1 || (class == 2 && !plain.contains(&g.id)));
+                let upright = turned.is_none() && !owner_turned && (class == 1 || (class == 2 && !plain.contains(&g.id)));
                 state.vinfo.push(VGlyph {
                     upright,
                     advance: g.advance * hs,
