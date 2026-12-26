@@ -707,8 +707,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Filter", "Video"], "De-Interlace…", None, "filter.video.deInterlace"),
     (&["Filter", "Video"], "NTSC Colors", None, "filter.video.ntscColors"),
     (&["Filter", "Other"], "Custom…", None, "filter.other.custom"),
-    (&["Filter", "Other"], "HSB/HSL", None, "filter.other.hsbHsl"),
+    // High Pass before HSB/HSL, as in the reference application (#30328).
     (&["Filter", "Other"], "High Pass…", None, "filter.other.highPass"),
+    (&["Filter", "Other"], "HSB/HSL", None, "filter.other.hsbHsl"),
     (&["Filter", "Other"], "Maximum…", None, "filter.other.maximum"),
     (&["Filter", "Other"], "Minimum…", None, "filter.other.minimum"),
     (&["Filter", "Other"], "Offset…", None, "filter.other.offset"),

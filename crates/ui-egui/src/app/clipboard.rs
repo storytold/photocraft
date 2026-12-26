@@ -190,15 +190,22 @@ impl PhotocraftApp {
     /// with Export Clipboard off: an OS image other than the one we last mirrored or imported was
     /// copied since, so it is imported, and the conversion is dropped instead of overwriting it.
     pub(crate) fn import_os_clipboard(&mut self) -> Result<bool, String> {
-        self.import_os_clipboard_state().map(|(changed, _)| changed)
+        self.import_os_clipboard_state(false).map(|(changed, _)| changed)
+    }
+
+    /// As [`Self::import_os_clipboard`], but a read that fails for now is an error also while an unmirrored
+    /// internal copy could still be pasted: for a caller that cuts something away and orders its copy against
+    /// what other apps copied before it. Without a clipboard to read at all there is nothing to order against.
+    pub(crate) fn import_os_clipboard_before_copy(&mut self) -> Result<bool, String> {
+        self.import_os_clipboard_state(true).map(|(changed, _)| changed)
     }
 
     /// Imports the OS image once and reports its presence from that read; unchanged images count as present.
     pub(crate) fn import_os_clipboard_with_presence(&mut self) -> Result<bool, String> {
-        self.import_os_clipboard_state().map(|(_, present)| present)
+        self.import_os_clipboard_state(false).map(|(_, present)| present)
     }
 
-    fn import_os_clipboard_state(&mut self) -> Result<(bool, bool), String> {
+    fn import_os_clipboard_state(&mut self, must_read: bool) -> Result<(bool, bool), String> {
         self.clipboard_not_busy()?;
         let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok((false, false)) };
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
@@ -209,10 +216,10 @@ impl PhotocraftApp {
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.
-                if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
+                if !must_read && self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                     return Ok((false, false));
                 }
-                if self.session.clipboard.is_none() && self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
+                if (must_read || self.session.clipboard.is_none()) && self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // Let paste explain the unavailable backend without treating a saved copy as empty.
                     return Ok((false, false));
                 }

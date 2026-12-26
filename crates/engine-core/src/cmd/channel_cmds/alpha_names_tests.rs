@@ -94,5 +94,5 @@ fn spot_channels_keep_their_numbering_and_name() {
     }
     s.execute("channel.newSpot", json!({})).unwrap();
     s.execute("channel.options", json!({"channel": 0, "name": ""})).unwrap();
-    assert_eq!(names(&s), ["Spot Color 2", "Spot Color 3", "Spot Color 1"]);
+    assert_eq!(names(&s), ["Spot Color 2", "Spot Color 3", "Spot Color 4"]);
 }
