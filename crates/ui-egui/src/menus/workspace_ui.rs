@@ -117,8 +117,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // deleted while in use.
         CUSTOM_PAR => {
             let active = &app.ui.view.pixel_aspect;
-            Some(!pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
+            Some(factory_par_in_use(app).is_none() && !pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
         }
+        // One entry has the check, and a factory entry comes before the saved ones (#32409).
+        i if saved_par_name(i).is_some() && factory_par_in_use(app).is_some() => Some(false),
         _ => saved_par_name(id).map(|name| {
             let active = &app.ui.view.pixel_aspect;
             app.ui.shell.custom_pars.iter().any(|c| c.name == name && custom_view_id(c) == *active)
@@ -872,6 +874,16 @@ fn custom_view_id(c: &CustomPar) -> String {
 fn short_factor(factor: f32) -> String {
     let text = format!("{factor:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The listed factory entry that has the submenu's check: the one chosen, else the first whose label shows exactly the
+/// factor in use. A saved 0.91 checks D1/DV NTSC (0.91), also when that entry's own factor has more decimals.
+pub(crate) fn factory_par_in_use(app: &PhotocraftApp) -> Option<&'static str> {
+    let active = &app.ui.view.pixel_aspect;
+    let factor = crate::view_cmds::pixel_aspect_ratio(active);
+    let listed = || crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().filter(|(id, _)| !app.ui.shell.deleted_pars.iter().any(|d| d == id));
+    let shows = |own: f32| short_factor(own).parse() == Ok(factor);
+    listed().find(|(id, _)| id == active).or_else(|| listed().find(|&&(_, own)| shows(own))).map(|&(id, _)| id)
 }
 
 /// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label

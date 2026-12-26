@@ -350,7 +350,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return SCREEN_MODES.contains(&k).then(|| screen_mode_names::name(o.screen_mode) == k);
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
-        return super::is_factory_pixel_aspect(k).then(|| o.pixel_aspect == k);
+        return super::is_factory_pixel_aspect(k).then(|| crate::workspace_ui::factory_par_in_use(app) == Some(k));
     }
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
