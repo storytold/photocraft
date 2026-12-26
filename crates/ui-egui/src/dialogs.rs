@@ -690,6 +690,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
+    delete_layer_prompt::answer_menu,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1226,6 +1227,8 @@ mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+#[cfg(test)]
+mod layer_delete_menu_confirm_tests;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;

@@ -188,6 +188,10 @@ fn a_clicked_entry_runs_the_layer_menu_command() {
     click(&mut h, button);
     let entry = crate::layers_panel_nodes::menu_item(&h, "Delete Hidden Layers").expect("the menu shows Delete Hidden Layers");
     click(&mut h, entry);
+    // It asks first, as the Layer menu's entry does (#30494).
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), before, "nothing goes before the answer");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(8);
     let doc = &h.state().session.active().unwrap().doc;
     assert_eq!(doc.layers.len(), before - 1);
     assert!(doc.walk().iter().all(|(_, _, l)| l.visible), "the hidden layer is gone");
