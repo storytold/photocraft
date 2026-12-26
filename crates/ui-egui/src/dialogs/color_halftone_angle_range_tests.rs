@@ -104,9 +104,12 @@ fn script_and_smart_filter_preserve_angles_outside_dialog_range() {
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run(CMD, json!({"maxRadius": 8, "channel1": 400, "channel2": -400})).unwrap();
-    let rec = json!({"maxRadius": 8, "channel1": 400, "channel2": -400, "channel3": 90, "channel4": 45}).as_object().unwrap().clone();
     let layer = app.session.active().unwrap().active_layer.unwrap();
-    let id = super::open_smart_edit(&mut app, CMD, &rec, json!({"layer": layer.0, "index": 0})).unwrap();
+    // What the script stored, and the target the Layers panel opens the filter with.
+    let photocraft_doc::LayerContent::Smart(sm) = &app.session.active().unwrap().doc.layer(layer).unwrap().content else { panic!("expected smart object") };
+    let rec = sm.smart_filters[0].params.as_object().unwrap().clone();
+    let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+    let id = super::open_smart_edit(&mut app, CMD, &rec, target).unwrap();
     let mut h = harness(app);
     // Only visiting a field that holds a wider angle leaves it alone.
     focus_channel(&mut h, 0);
