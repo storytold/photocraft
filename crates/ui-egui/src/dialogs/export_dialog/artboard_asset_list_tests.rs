@@ -109,6 +109,9 @@ fn each_ticked_board_is_its_own_file_at_its_own_size() {
     let (app, sent, _) = two_boards();
     let mut h = harness(app);
     let id = open_and_settle(&mut h);
+    let dialog = h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open");
+    let listed: Vec<&str> = dialog.asset_list().iter().map(|asset| asset.name.as_str()).collect();
+    assert_eq!(listed, ["Poster", "Banner"], "the list names each board as the Layers panel does");
     sent.borrow_mut().clear();
     let dir = out_dir();
     export_to_path(&mut h, id, &folder(&dir));
