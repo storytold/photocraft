@@ -10,8 +10,8 @@ use craft::ui::display::{Divider, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::GridFit;
 use craft::ui::layout_components::Grid;
-use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::runtime::env::{Env, Label, with_env};
+use craft::ui::text::{NumberEnter, NumberField, RangeAlert};
 use photocraft_doc::text::{ParagraphStyle, SpacingRange};
 use serde_json::{Map, Value, json};
 
@@ -64,9 +64,10 @@ const SPACINGS: [Spacing; 3] = [
     },
 ];
 
-/// A share of 1 in percent, without the digits its `f32` adds (1.33 is 133, not 132.99999), held to the limits.
-fn percent(share: f32, [lo, hi]: [f64; 2]) -> f64 {
-    if share.is_finite() { ((f64::from(share) * 100_000.0).round() / 1000.0).clamp(lo, hi) } else { lo }
+/// A share of 1 in whole percent, as the fields show it: a fraction a file holds stays in the style until its row or
+/// field changes.
+fn percent(share: f32) -> f64 {
+    if share.is_finite() { (f64::from(share) * 100.0).round() } else { 0.0 }
 }
 
 impl Spacing {
@@ -77,10 +78,10 @@ impl Spacing {
 
     /// The minimum, desired and maximum of `style` in percent, in order and inside the limits whatever a file says.
     fn percents(&self, style: &ParagraphStyle) -> [f64; 3] {
-        let (range, limits) = ((self.get)(style), self.limits());
-        let minimum = percent(range.minimum, limits);
-        let maximum = percent(range.maximum, limits).max(minimum);
-        [minimum, percent(range.desired, limits).clamp(minimum, maximum), maximum]
+        let (range, [lo, hi]) = ((self.get)(style), self.limits());
+        let minimum = percent(range.minimum).clamp(lo, hi);
+        let maximum = percent(range.maximum).clamp(minimum, hi);
+        [minimum, percent(range.desired).clamp(minimum, maximum), maximum]
     }
 
     /// The range the field in `column` takes now: the row's other fields narrow it.
@@ -112,20 +113,31 @@ pub(super) struct Output {
     pub(super) emptied: Option<RangeAlert>,
 }
 
-/// The number typed text stands for: the longest start of it that reads as a number or a sum, without a unit (`60px`
-/// is 60, `30+20` is 50). Text with no number in it is `current`, so the field keeps its value; a lone `-` is no value.
+/// The whole number typed text stands for: the longest start of it that reads as a number or a sum, up to a unit
+/// (`60px` is 60, `30+20` is 50). Text with no number in it is `current`, so the field keeps its value; a lone `-` is no
+/// value.
 fn read_typed(text: &str, current: f64, read: impl Fn(&str) -> Option<f64>) -> Option<f64> {
-    let text: String = text.chars().filter(|c| *c != '%').take(64).collect();
     let text = text.trim();
     if text.is_empty() || text == "-" {
         return None;
     }
+    let text: String = text.chars().take_while(|c| *c != '%' && !c.is_alphabetic()).take(64).collect();
     let ends = text.char_indices().map(|(at, c)| at + c.len_utf8()).rev();
-    ends.filter_map(|end| read(text[..end].trim_end())).find(|v| v.is_finite()).or(Some(current))
+    ends.filter_map(|end| read(text[..end].trim_end())).find(|v| v.is_finite()).map(f64::round).or(Some(current))
 }
 
-/// The percent field `name` over `value`: the whole percent it was changed to. An emptied field changes nothing.
-fn percent_field(ui: &mut egui::Ui, out: &mut Output, name: String, tip: &'static str, value: f64, [lo, hi]: [f64; 2], scrubs: bool) -> Option<f64> {
+/// A pass of a [`percent_field`].
+struct Typed {
+    /// The whole percent it was changed to. An emptied field changes nothing.
+    value: Option<f64>,
+    /// A drag of its label began.
+    began: bool,
+    /// The change is a step of that drag, or its end.
+    dragged: bool,
+}
+
+/// The percent field `name` over `value`.
+fn percent_field(ui: &mut egui::Ui, out: &mut Output, name: String, tip: &'static str, value: f64, [lo, hi]: [f64; 2], scrubs: bool) -> Typed {
     let reader = Env::of(ui).units().reader(None);
     let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| read_typed(text, value, |part| reader.read(part, Some(value)).ok()));
     let mut field = NumberField::new(name.clone(), Bind::given(Some(value)))
@@ -150,8 +162,10 @@ fn percent_field(ui: &mut egui::Ui, out: &mut Output, name: String, tip: &'stati
     };
     out.out_of_range = out.out_of_range.take().or(shown.out_of_range.clone().map(whole));
     out.emptied = out.emptied.take().or(shown.emptied.clone().or(shown.invalid_entry.clone()).map(whole));
-    let next = shown.edit.value().copied().flatten().filter(|v| v.is_finite())?;
-    Some(next.round().clamp(lo, hi)).filter(|next| *next != value)
+    let events = &shown.edit.events;
+    // A cancelled drag lands on the value it began with.
+    let next = events.landed().copied().flatten().filter(|v| v.is_finite()).map(|v| v.round().clamp(lo, hi));
+    Typed { value: next.filter(|next| *next != value), began: events.began(), dragged: events.last().is_some_and(|event| event.id().is_some()) }
 }
 
 /// The label column with Minimum, then Desired and Maximum.
@@ -159,6 +173,15 @@ const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content, Co
 
 /// The grid of spacings, a line, and auto leading under the Minimum column, all as `style` has them.
 pub(super) fn show(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
+    // The Enter that ends an edit stays in its field, as on the pages of craft-libs' style options: it does not press OK.
+    let enter = match Env::of(ui).get::<NumberEnter>() {
+        NumberEnter::DefaultAction => NumberEnter::EndsEdit,
+        apps => apps,
+    };
+    with_env(ui, |env| { env.values.set(enter); }, |ui| rows(ui, style))
+}
+
+fn rows(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
     let mut out = Output::default();
     let columns = [tl!("Minimum"), tl!("Desired"), tl!("Maximum")];
     // A row's label belongs to its first field, which it scrubs; the field's own name adds the column.
@@ -174,10 +197,19 @@ pub(super) fn show(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
                 let mut next = row;
                 for column in 0..3 {
                     let name = format!("{label} {}", columns[column]);
-                    let (tip, range) = ((spacing.tips[column])(), spacing.range(row, column));
-                    let mut field = |ui: &mut egui::Ui| percent_field(ui, &mut out, name.clone(), tip, row[column], range, column == 0);
-                    let typed = if column == 0 { labelled(label).show(ui, |ui, _| field(ui)).inner.flatten() } else { field(ui) };
-                    if let Some(value) = typed {
+                    let (tip, range) = ((spacing.tips[column])(), spacing.range(next, column));
+                    let mut field = |ui: &mut egui::Ui| percent_field(ui, &mut out, name.clone(), tip, next[column], range, column == 0);
+                    let typed = if column == 0 { labelled(label).show(ui, |ui, _| field(ui)).inner } else { Some(field(ui)) };
+                    let Some(typed) = typed else { continue };
+                    // A drag that comes back takes Desired back with it: every step starts from the Desired it began with.
+                    let desired = egui::Id::new(("justification page: desired before the drag", spacing.key));
+                    if typed.began {
+                        ui.data_mut(|data| data.insert_temp(desired, next[1]));
+                    }
+                    if let Some(value) = typed.value {
+                        if typed.dragged {
+                            next[1] = ui.data(|data| data.get_temp(desired)).unwrap_or(next[1]);
+                        }
                         next = entered(next, column, value);
                     }
                 }
@@ -191,9 +223,10 @@ pub(super) fn show(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
         Grid::new(COLUMNS).fit(GridFit::Fixed).id_salt("leading").show(ui, |ui, _| {
             let label = tl!("Auto Leading:");
             let tip = tl!("Line spacing of text with automatic leading, in percent of the type size");
-            let value = percent(style.auto_leading, AUTO_LEADING_LIMITS);
+            // Not held to the limits: a file can hold more, and the field then shows that until a number is typed.
+            let value = percent(style.auto_leading);
             let typed = labelled(label).show(ui, |ui, _| percent_field(ui, &mut out, label.to_owned(), tip, value, AUTO_LEADING_LIMITS, true));
-            if let Some(value) = typed.inner.flatten() {
+            if let Some(value) = typed.inner.and_then(|typed| typed.value) {
                 out.attrs.insert("autoLeading".to_owned(), json!(value));
             }
         });

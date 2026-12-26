@@ -2,7 +2,8 @@
 //! OK stores only what changed.
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui::{Event, Modifiers, PointerButton};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::{Value, json};
 
 use crate::character_style_options_basic_tests::{close_alert, type_number};
@@ -26,13 +27,21 @@ fn word(h: &Window) -> [i64; 3] {
     percents(&fields(h)["attrs"]["word_spacing"])
 }
 
-/// Types into a field, closes the alerts it opened and answers how many there were.
-fn enter(h: &mut Window, field: &str, text: &str) -> usize {
+/// Types into a field and answers the message of the alert it opened, which it closes; empty when there was none.
+fn enter(h: &mut Window, field: &str, text: &str) -> String {
     type_number(h, field, text);
-    let alerts = h.query_all_by_role(Role::AlertDialog).count();
+    let open = h.state().framework.dialogs.open_dialogs();
+    let messages: Vec<&str> = open.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).collect();
+    assert!(messages.len() < 2, "{messages:?}");
+    let message = messages.concat();
     close_alert(h);
     h.run_steps(SETTLE);
-    alerts
+    message
+}
+
+/// The number a field shows.
+fn shown(h: &Window, field: &str) -> f64 {
+    h.get_by_role_and_label(Role::SpinButton, field).accesskit_node().numeric_value().unwrap_or(f64::NAN)
 }
 
 #[test]
@@ -42,17 +51,31 @@ fn typed_percents_keep_the_row_in_order_and_ok_stores_only_the_changes() {
     open(&mut h, style);
     let before = state(&h, layer);
     let (minimum, maximum) = ("Word Spacing: Minimum", "Word Spacing: Maximum");
-    assert_eq!(enter(&mut h, minimum, "200"), 1, "past the row's maximum");
+    for (row, percents) in [("Word Spacing:", [80.0, 100.0, 133.0]), ("Letter Spacing:", [0.0; 3]), ("Glyph Scaling:", [100.0; 3])] {
+        assert_eq!(["Minimum", "Desired", "Maximum"].map(|column| shown(&h, &format!("{row} {column}"))), percents, "{row}");
+    }
+    assert_eq!(shown(&h, "Auto Leading"), 120.0);
+
+    let alert = enter(&mut h, minimum, "200");
+    assert!(alert.contains("133") && !alert.contains("1000"), "names the row's present limit: {alert}");
     assert_eq!(word(&h), [133, 133, 133], "the nearest limit, and Desired follows");
-    assert_eq!(enter(&mut h, minimum, "0"), 0);
+    assert_eq!(enter(&mut h, minimum, "0"), "");
     assert_eq!(word(&h), [0, 133, 133], "Desired does not go back");
-    assert_eq!(enter(&mut h, maximum, "110"), 0);
+    assert_eq!(enter(&mut h, maximum, "110"), "");
     assert_eq!(word(&h), [0, 110, 110]);
 
-    // An emptied field is reported and never becomes 0 %.
-    assert_eq!(enter(&mut h, "Auto Leading", "150"), 0);
-    for (field, text) in [("Auto Leading", ""), ("Letter Spacing: Desired", "")] {
-        assert_eq!(enter(&mut h, field, text), 1, "{field} emptied");
+    // The other rows have limits of their own, letter spacing also below zero.
+    let alert = enter(&mut h, "Letter Spacing: Minimum", "-150");
+    assert!(alert.contains("100") && shown(&h, "Letter Spacing: Minimum") == -100.0, "{alert}");
+    enter(&mut h, "Letter Spacing: Minimum", "0");
+    assert!(enter(&mut h, "Glyph Scaling: Maximum", "300").contains("200"));
+    assert_eq!(shown(&h, "Glyph Scaling: Maximum"), 200.0);
+
+    // An emptied field and a lone minus are reported and never become 0 %. A unit ends the number.
+    assert_eq!(enter(&mut h, "Auto Leading", "150%5"), "");
+    for (field, text, kept) in [("Auto Leading", "", 150.0), ("Letter Spacing: Desired", "", 0.0), ("Word Spacing: Desired", "-", 110.0)] {
+        assert_ne!(enter(&mut h, field, text), "", "{field} {text:?}");
+        assert_eq!(shown(&h, field), kept, "{field} {text:?}");
     }
     let attrs = fields(&h)["attrs"].clone();
     assert!((attrs["auto_leading"].as_f64().unwrap() - 1.5).abs() < 1e-6, "{attrs}");
@@ -74,4 +97,27 @@ fn typed_percents_keep_the_row_in_order_and_ok_stores_only_the_changes() {
     let photocraft_doc::LayerContent::Text(text) = &st.doc.layer(photocraft_doc::LayerId(layer)).unwrap().content else { panic!("a type layer") };
     let used = json!(text.paragraph_runs()[0].style);
     assert_eq!(percents(&used["word_spacing"]), [0, 110, 110], "the text using the style has the change");
+    assert!((used["auto_leading"].as_f64().unwrap() - 1.5).abs() < 1e-6, "{used}");
+}
+
+#[test]
+fn a_label_drag_that_comes_back_leaves_desired_where_it_was() {
+    let (mut h, _, style) = window(true);
+    open(&mut h, style);
+    let start = h.get_all_by_label("Word Spacing:").next().expect("the row's label").rect().center();
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.event(Event::PointerMoved(start + egui::vec2(100.0 * step as f32, 0.0)));
+        h.run_steps(2);
+    }
+    let [minimum, desired, _] = word(&h);
+    assert!(minimum > 100 && desired == minimum, "Desired follows the drag: {:?}", word(&h));
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(SETTLE);
+    assert_eq!([shown(&h, "Word Spacing: Minimum"), shown(&h, "Word Spacing: Desired")], [80.0, 100.0]);
 }
