@@ -3,6 +3,8 @@
 //! `preserveDetails` resampler; presets and recorded steps accept it.
 
 use super::*;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::{Color, SampleType, Size};
 use photocraft_engine::export_preset_cmds::RESAMPLE;
 use photocraft_geom::Rect;
@@ -69,4 +71,29 @@ fn presets_and_recorded_steps_accept_preserve_details_and_unknown_names_still_fa
     let err = photocraft_engine::export_preset_cmds::export_resample("lanczos").unwrap_err();
     assert!(err.contains("preserveDetails") && err.contains("bicubicAutomatic"), "{err}");
     assert!(!valid_setting("resample", &json!("lanczos")));
+}
+
+/// The framework's Export As dialog offers Preserve Details (the host hands it `RESAMPLE_CHOICES`), and picking it
+/// sets `resample` to `preserveDetails` in the settings the export, a preset and a recorded step read.
+#[test]
+fn the_dialog_offers_preserve_details_and_it_sets_preserve_details() {
+    let services =
+        crate::Services { export: Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new())))), write: Some(Box::new(|_, _| Ok(()))), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.session.add_document(checker(), None);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Resample").click();
+    h.run_steps(4);
+    h.get_by_label("Preserve Details").click();
+    h.run_steps(4);
+    let options = h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().clone();
+    assert_eq!(options.resample, Resample::PreserveDetails);
+    assert_eq!(settings_from(&options, PixelSize::new(12, 8))["resample"], "preserveDetails");
+    assert_eq!(options_of(&settings_from(&options, PixelSize::new(12, 8))).resample, Resample::PreserveDetails, "and reads back");
 }

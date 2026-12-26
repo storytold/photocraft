@@ -250,8 +250,16 @@ fn boards_that_share_a_name_are_replayed_as_themselves() {
     let app = h.state_mut();
     app.run("actions.stop", json!({})).unwrap();
     let steps = app.session.actions().list.actions()[0].steps.clone();
-    let indexes: Vec<Value> = steps.iter().filter(|step| step.command == COMMAND).map(|step| step.params["artboardIndex"].clone()).collect();
-    assert_eq!(indexes, vec![Value::Null, json!(1)], "the lower board's step says one board of its name is above it");
+    let named: Vec<Value> = steps
+        .iter()
+        .filter(|step| step.command == COMMAND)
+        .map(|step| json!([step.params["artboard"], step.params["artboardIndex"], step.params["width"]]))
+        .collect();
+    assert_eq!(
+        named,
+        vec![json!(["Same", null, 60]), json!(["Same", 1, 200])],
+        "each step names its board and size, the lower one says one board of its name is above it"
+    );
     sent.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
