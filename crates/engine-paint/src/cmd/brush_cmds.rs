@@ -1599,7 +1599,7 @@ pub use photocraft_engine_core::LiveCommit;
 ///   alpha cutoff, XOR's bits), a division (Color Burn, Color Dodge, Vivid Light, Divide,
 ///   Reflect, Glow and the Paint.NET burn and dodge) or a hue taken from a near-grey colour (Hue,
 ///   Saturation), including the blend mode of one of its enabled effects; or it has Blend If, or
-///   is a Threshold or Posterize adjustment. The preview blends
+///   is a Threshold, Posterize, or Levels adjustment that can amplify rounding. The preview blends
 ///   the stroke in floating point and the commit rounds it to the layer's depth, so such a
 ///   difference could flip a pixel (Hard Mix turning black to white);
 /// - the target holds 32-bit float samples: the mask holds a stroke's strength in 16 bits at most,
@@ -1673,7 +1673,7 @@ fn overlay_path(
         amplifies_rounding(l.blend)
             || l.effects.items.iter().any(|e| e.enabled() && effect_amplifies_rounding(e))
             || !l.blend_if.is_default()
-            || matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Threshold { .. } | photocraft_doc::Adjustment::Posterize { .. }))
+            || matches!(&l.content, LayerContent::Adjustment(adjustment) if adjustment_amplifies_rounding(adjustment))
     }) {
         return None;
     }
@@ -1721,6 +1721,22 @@ fn effect_amplifies_rounding(e: &photocraft_doc::effects::Effect) -> bool {
         }
         Effect::Satin(s) => amplifies_rounding(s.common.blend),
         Effect::BevelEmboss(b) => (b.highlight.enabled && amplifies_rounding(b.highlight.blend)) || (b.shadow.enabled && amplifies_rounding(b.shadow.blend)),
+    }
+}
+
+// Levels quantizes the input stretch and gamma before it scales the output. A narrowed input
+// range or non-identity gamma can magnify adjacent stored values, even with a reduced output range.
+fn adjustment_amplifies_rounding(adjustment: &photocraft_doc::Adjustment) -> bool {
+    use photocraft_doc::Adjustment;
+    use photocraft_doc::adjust::{LevelsChannel, ToneSpace};
+
+    match adjustment {
+        Adjustment::Threshold { .. } | Adjustment::Posterize { .. } => true,
+        Adjustment::Levels { master, per_channel, space, black } => {
+            let amplifies = |ch: &LevelsChannel| !(ch.in_black <= 0.0 && ch.in_white >= 1.0 && ch.gamma == 1.0 && (ch.out_white - ch.out_black).abs() <= 1.0);
+            per_channel.iter().any(amplifies) || (*space != ToneSpace::Lab && amplifies(master)) || (*space == ToneSpace::Cmyk && amplifies(black))
+        }
+        _ => false,
     }
 }
 
