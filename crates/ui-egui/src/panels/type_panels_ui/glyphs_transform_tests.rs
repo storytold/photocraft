@@ -15,13 +15,13 @@ fn greyed(h: &Panel) -> [bool; 2] {
     ["Font", "Style"].map(|name| h.get_by_role_and_label(Role::ComboBox, name).accesskit_node().is_disabled())
 }
 
-/// Opens Free Transform on the active layer and returns the panel's redraw version from before it.
-fn open_box(h: &mut Panel) -> u64 {
+/// Opens a transform box on the active layer with the command `id` and returns the panel's redraw version from before it.
+fn open_box(h: &mut Panel, id: &str) -> u64 {
     let live = crate::panels::region_versions::panel(h.state(), "glyphs");
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
     h.run_steps(4);
-    assert!(h.state().ui.transform.is_some(), "Free Transform opens a box");
+    assert!(h.state().ui.transform.is_some(), "{id} opens a box");
     live
 }
 
@@ -39,7 +39,7 @@ fn free_transform_of_a_type_layer_greys_the_font_lists_until_it_ends() {
     assert_eq!(greyed(&h), [false, false], "no box is open");
 
     for commit in [true, false] {
-        let live = open_box(&mut h);
+        let live = open_box(&mut h, "edit.freeTransform");
         assert_eq!(greyed(&h), [true, true], "the type layer is in Free Transform");
         // The dock replays a panel whose version stands, and opening or cancelling a box runs no command.
         let held = crate::panels::region_versions::panel(h.state(), "glyphs");
@@ -55,7 +55,15 @@ fn free_transform_of_a_type_layer_greys_the_font_lists_until_it_ends() {
         assert_ne!(held, crate::panels::region_versions::panel(h.state(), "glyphs"), "the dock draws the panel again");
     }
 
+    // Not measured: another kind of transform keeps the lists.
+    for other in ["edit.transform.rotate", "edit.transform.warp"] {
+        open_box(&mut h, other);
+        assert_eq!(greyed(&h), [false, false], "{other}");
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(4);
+    }
+
     h.state_mut().run("layer.select", json!({"layer": pixels, "mode": "replace"})).unwrap();
-    open_box(&mut h);
+    open_box(&mut h, "edit.freeTransform");
     assert_eq!(greyed(&h), [false, false], "a pixel layer's box leaves the lists");
 }
