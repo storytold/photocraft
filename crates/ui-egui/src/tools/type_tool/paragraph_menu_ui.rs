@@ -2,8 +2,10 @@
 //! and Close Tab Group after these rows (the registry entry's `closing_rows_only`).
 //!
 //! Default, East Asian and Middle Eastern Features are the commands of Type › Language Options, with its check: one
-//! choice for the whole app, not one per layer. The other rows have no command yet: they are greyed, and of each
-//! either-or pair the one that PhotoCraft's text layout follows is checked. A row becomes live by leaving [`GREYED`] and
+//! choice for the whole app, not one per layer. Single-line and Every-line Composer set every paragraph of the selected
+//! type layers and show theirs (#31541); during a text edit and without a type layer they are greyed. The other rows
+//! have no command yet: they are greyed, and of each either-or pair the one that PhotoCraft's text layout follows is
+//! checked. A row becomes live by leaving [`GREYED`] and
 //! getting its state and, in the registry entry, its run.
 
 use craft::ui::menu::PanelRow;
@@ -43,7 +45,7 @@ use ParagraphMenuCommand as P;
 const FEATURES: [&str; 3] = ["type.languageOptions.defaultFeatures", "type.languageOptions.eastAsianFeatures", "type.languageOptions.middleEasternFeatures"];
 
 /// The rows without a command yet, with their check; the plain actions have none.
-const GREYED: [(P, Option<bool>); 10] = [
+const GREYED: [(P, Option<bool>); 8] = [
     (P::RomanHangingPunctuation, Some(false)),
     (P::TopToTopLeading, Some(false)),
     (P::BottomToBottomLeading, Some(true)),
@@ -51,8 +53,6 @@ const GREYED: [(P, Option<bool>); 10] = [
     (P::Hyphenation, None),
     (P::LatinAndEastAsianLayout, Some(false)),
     (P::WorldReadyLayout, Some(true)),
-    (P::SingleLineComposer, Some(true)),
-    (P::EveryLineComposer, Some(false)),
     (P::ResetParagraph, None),
 ];
 
@@ -89,16 +89,45 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// The state of each command of the menu, derived from the feature set in use.
+/// The two composer rows: whether they can be chosen, and the composer that every targeted paragraph has (`None` when
+/// they differ, which checks neither row). New type is single-line.
+fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
+    let mut paragraphs = super::defaults::formatting_targets(app).into_iter().flat_map(|(t, _)| t.paragraph_runs()).map(|run| run.style.every_line_composer);
+    let first = paragraphs.next().unwrap_or(false);
+    let shown = paragraphs.all(|every| every == first).then_some(first);
+    // Which paragraphs the choice reaches during a text edit is not measured in the reference application.
+    (app.ui.text_edit.is_none() && super::defaults::formatting_params(app).is_some(), shown)
+}
+
+/// Runs a fired command of the Paragraph menu; false for another set's command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(command) = P::from_ref(command) else { return false };
+    let every = match command {
+        P::SingleLineComposer => false,
+        P::EveryLineComposer => true,
+        // The greyed rows have no command yet.
+        _ => return true,
+    };
+    if composer(app).0 {
+        super::defaults::apply(app, serde_json::json!({ "everyLineComposer": every }), None);
+    }
+    true
+}
+
+/// The state of each command of the menu, derived from the feature set in use and the targeted paragraphs' composer.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
     let features = FEATURES.map(|id| crate::view_cmds::checked(app, id).unwrap_or(false));
-    crate::app::framework::derived_states(app, name, &features, || {
+    let composer = composer(app);
+    crate::app::framework::derived_states(app, name, &(features, composer), || {
         let live = FEATURES.into_iter().zip(features).map(|(id, on)| (CommandRef::new(id), CommandState::new().checked(on)));
         let greyed = GREYED.into_iter().map(|(c, on)| {
             let state = CommandState::new().enabled(false);
             (CommandRef::from(c), if let Some(on) = on { state.checked(on) } else { state })
         });
-        live.chain(greyed).collect()
+        let (enabled, shown) = composer;
+        let composers = [(P::SingleLineComposer, false), (P::EveryLineComposer, true)]
+            .map(|(c, every)| (CommandRef::from(c), CommandState::new().enabled(enabled).checked(shown == Some(every))));
+        live.chain(greyed).chain(composers).collect()
     })
 }
 

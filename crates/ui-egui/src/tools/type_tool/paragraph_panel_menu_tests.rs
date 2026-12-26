@@ -14,6 +14,16 @@ use crate::{PhotocraftApp, Services};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
+/// An app with a document and the Paragraph panel open.
+fn app_with_the_panel() -> PhotocraftApp {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "paragraph", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    app
+}
+
 fn open_menu(h: &mut AppHarness) {
     let at = h.get_by_role_and_label(Role::TabPanel, "Paragraph").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
     h.event(Event::PointerMoved(at));
@@ -49,11 +59,7 @@ fn shown(h: &AppHarness) -> Vec<String> {
 #[test]
 fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
-    app.run("window.panel.iconic", json!({"panel": "paragraph", "iconic": false})).unwrap();
-    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    let app = app_with_the_panel();
     let rows = (registry::entry("paragraph").unwrap().rows)(&app);
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[PanelRow]>::len).collect();
     assert_eq!(groups, [2, 1, 2, 2, 2, 3, 2, 1], "the separators");
@@ -102,4 +108,36 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
     assert_eq!(row("East Asian Features"), json!({"label": "East Asian Features", "id": super::FEATURES[1], "enabled": true, "checked": true}));
     assert_eq!(row("Reset Paragraph")["enabled"], false, "ui.inspect lists the greyed rows too");
     assert!(crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.resetParagraph", json!({})).is_err(), "a greyed row does not report success");
+}
+
+/// #31541: the composer rows set every paragraph of the selected type layer in one history state, and the check follows
+/// the layer; without a type layer both are greyed.
+#[test]
+fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = app_harness(app_with_the_panel());
+    let ctx = h.ctx.clone();
+    let rows = |h: &AppHarness| {
+        let seen = crate::control::inspect(h.state(), &h.ctx)["panelMenus"]["paragraph"].clone();
+        ["Single-line Composer", "Every-line Composer"].map(|label| {
+            let row = seen.as_array().unwrap().iter().find(|row| row["label"] == label).unwrap();
+            (row["enabled"] == true, row["checked"] == true)
+        })
+    };
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(false, true), (false, false)], "no type layer: greyed, single-line as for new type");
+
+    h.state_mut().run("type.create", json!({"box": [2, 2, 60, 40], "text": "One two\nThree", "size": 8})).unwrap();
+    h.run_steps(2);
+    let states = |h: &AppHarness| h.state().session.active().unwrap().history.entries().len();
+    let before = states(&h);
+    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.everyLineComposer", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(states(&h), before + 1);
+    assert_eq!(rows(&h), [(true, false), (true, true)]);
+    let target = super::super::target_text(h.state()).unwrap();
+    assert!(target.paragraph_runs().iter().all(|p| p.style.every_line_composer), "both paragraphs changed");
+    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(true, true), (true, false)]);
 }

@@ -131,11 +131,19 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_auto_leading(para).and_then(|()| check_composer(para)).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_auto_leading(p).and_then(|()| check_composer(p)).map_err(|m| bad(id, m))
+}
+
+/// The line composer is a yes or no: another value would change nothing and still report success (#31541).
+fn check_composer(p: &Value) -> std::result::Result<(), String> {
+    match p.get("everyLineComposer") {
+        None | Some(Value::Null | Value::Bool(_)) => Ok(()),
+        Some(_) => Err("everyLineComposer must be true or false".into()),
+    }
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
@@ -644,6 +652,10 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("everyLineComposer").and_then(Value::as_bool) {
+        s.every_line_composer = v;
         any = true;
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
@@ -1717,7 +1729,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"everyLineComposer":bool (true weighs a paragraph's line breaks together, false fills one line at a time),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2044,6 +2056,9 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "type_auto_leading_range_tests.rs"]
 mod auto_leading_range_tests;
+#[cfg(test)]
+#[path = "type_composer_choice_tests.rs"]
+mod composer_choice_tests;
 #[path = "type_cut_text.rs"]
 mod cut_text;
 #[cfg(test)]
