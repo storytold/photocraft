@@ -4,12 +4,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use photocraft_doc::text::CharStyle;
-use skrifa::Tag;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gsub::{Gsub, SingleSubst, SubstitutionSubtables};
-use skrifa::raw::tables::layout::{ChainedSequenceContext, SequenceContext, SequenceLookupRecord};
+use skrifa::raw::tables::layout::{ChainedSequenceContext, CoverageTable, SequenceContext, SequenceLookupRecord};
+use skrifa::{MetadataProvider, Tag};
 
-use super::{SCRIPTS, font_ref, in_category, is_listed, mapped_chars};
+use super::{SCRIPTS, font_ref, is_listed, mapped_chars, stands_in_text};
 use crate::FontDb;
 
 /// The most table entries one [`FontDb::feature_glyphs`] call reads. Offsets in a face can alias one another, so a
@@ -19,7 +19,7 @@ const MAX_STEPS: usize = 1 << 20;
 /// What a face adds to the category list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FaceCategories {
-    /// The [`SCRIPTS`] the face has a character of, in that order.
+    /// The [`SCRIPTS`] the face covers, in that order.
     pub scripts: Vec<&'static str>,
     /// The tags of its substitution features, each once, in the order the face lists them.
     pub features: Vec<String>,
@@ -32,20 +32,30 @@ impl FontDb {
         self.select_named_face(&mut named);
         let Some(face) = self.nearest_face(&named.font_family, named.weight, named.italic) else { return FaceCategories::default() };
         let Some(font) = font_ref(&face) else { return FaceCategories::default() };
-        let mut scripts = HashSet::new();
-        for (c, _) in mapped_chars(&font) {
-            scripts.extend(SCRIPTS.iter().copied().filter(|script| in_category(c, script)));
-        }
+        let charmap = font.charmap();
+        let covers = |script: &str| {
+            // A letter of the script: many Latin faces map a few Greek ones that stand for units and mathematics.
+            let letter = match script {
+                "Greek" => '\u{3B1}',
+                "Cyrillic" => '\u{430}',
+                "Arabic" => '\u{627}',
+                "Hebrew" => '\u{5D0}',
+                _ => return false,
+            };
+            charmap.map(letter).is_some_and(|glyph| glyph.to_u32() != 0)
+        };
         let mut seen = HashSet::new();
         let features = font.gsub().and_then(|gsub| gsub.feature_list()).map_or_else(
             |_| Vec::new(),
             |list| list.feature_records().iter().map(|record| record.feature_tag()).filter(|tag| seen.insert(*tag)).map(|tag| tag.to_string()).collect(),
         );
-        FaceCategories { scripts: SCRIPTS.iter().copied().filter(|script| scripts.contains(script)).collect(), features }
+        FaceCategories { scripts: SCRIPTS.iter().copied().filter(|script| covers(script)).collect(), features }
     }
 
-    /// The glyphs the substitution feature `tag` puts into text in the face `style` selects, in glyph order and without
-    /// glyph 0. Each has the first character of [`Self::charmap_for_style`] that maps to it, if any.
+    /// The glyphs the substitution feature `tag` can put into text in the face `style` selects, in glyph order and
+    /// without glyph 0. Each has the first character that can stand in text for it, if any, a listed one before a space.
+    /// Lookups are read as a whole: a contextual rule may use only some of the glyphs its lookups hold, and lookups a
+    /// variable face swaps in at some axis positions are not read.
     pub fn feature_glyphs(&mut self, style: &CharStyle, tag: &str) -> Vec<(u32, Option<char>)> {
         let mut named = style.clone();
         self.select_named_face(&mut named);
@@ -55,9 +65,11 @@ impl FontDb {
         let reached = reached_by(&gsub, tag);
         let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
         let mut chars: HashMap<u32, char> = HashMap::new();
-        for (c, glyph) in mapped_chars(&font).filter(|(c, glyph)| is_listed(*c) && reached.contains(glyph)) {
+        for (c, glyph) in mapped_chars(&font).filter(|(c, glyph)| stands_in_text(*c) && reached.contains(glyph)) {
             let first = chars.entry(glyph).or_insert(c);
-            *first = c.min(*first);
+            if (!is_listed(c), c) < (!is_listed(*first), *first) {
+                *first = c;
+            }
         }
         reached.into_iter().filter(|glyph| (1..count).contains(glyph)).map(|glyph| (glyph, chars.get(&glyph).copied())).collect()
     }
@@ -126,6 +138,10 @@ impl Walk {
                     match table {
                         Ok(SingleSubst::Format1(t)) => {
                             let Ok(coverage) = t.coverage() else { continue };
+                            // Ranges that hold no glyph cost time too.
+                            if let CoverageTable::Format2(ranges) = &coverage {
+                                self.steps = self.steps.saturating_sub(ranges.range_records().len());
+                            }
                             for glyph in coverage.iter() {
                                 self.add(glyph.to_u16().wrapping_add_signed(t.delta_glyph_id()))?;
                             }

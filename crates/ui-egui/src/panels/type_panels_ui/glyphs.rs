@@ -28,7 +28,9 @@ const FEATURE: &str = "feature:";
 /// The shown name of the OpenType feature `tag`. `None` for one a shaper applies by itself (mark composition, localized
 /// and positional forms), which the list leaves out, and for a tag that is not a registered feature.
 fn feature_name(tag: &str) -> Option<String> {
-    let numbered = |prefix: &str, last: u8| tag.strip_prefix(prefix).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=last).contains(n));
+    let numbered = |prefix: &str, last: u8| {
+        tag.strip_prefix(prefix).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=last).contains(n))
+    };
     if let Some(n) = numbered("ss", 20) {
         return Some(tl!("Stylistic Set {n}").replace("{n}", &n.to_string()));
     }
@@ -49,8 +51,11 @@ fn feature_name(tag: &str) -> Option<String> {
         "expt" => tl!("Expert Forms"),
         "frac" => tl!("Fractions"),
         "fwid" => tl!("Full Widths"),
+        "hkna" => tl!("Horizontal Kana Alternates"),
         "hist" => tl!("Historical Forms"),
         "hlig" => tl!("Historical Ligatures"),
+        "hojo" => tl!("Hojo Kanji Forms"),
+        "hngl" => tl!("Hangul Forms"),
         "hwid" => tl!("Half Widths"),
         "ital" => tl!("Italics"),
         "jp78" => tl!("JIS78 Forms"),
@@ -59,12 +64,15 @@ fn feature_name(tag: &str) -> Option<String> {
         "jp04" => tl!("JIS2004 Forms"),
         "liga" => tl!("Standard Ligatures"),
         "lnum" => tl!("Lining Figures"),
+        "mgrk" => tl!("Mathematical Greek"),
         "nalt" => tl!("Alternate Annotation Forms"),
+        "nlck" => tl!("NLC Kanji Forms"),
         "numr" => tl!("Numerators"),
         "onum" => tl!("Oldstyle Figures"),
         "ordn" => tl!("Ordinals"),
         "ornm" => tl!("Ornaments"),
         "pcap" => tl!("Petite Capitals"),
+        "pkna" => tl!("Proportional Kana"),
         "pnum" => tl!("Proportional Figures"),
         "pwid" => tl!("Proportional Widths"),
         "qwid" => tl!("Quarter Widths"),
@@ -73,15 +81,18 @@ fn feature_name(tag: &str) -> Option<String> {
         "salt" => tl!("Stylistic Alternates"),
         "sinf" => tl!("Scientific Inferiors"),
         "smcp" => tl!("Small Capitals"),
+        "smpl" => tl!("Simplified Forms"),
         "subs" => tl!("Subscript"),
         "sups" => tl!("Superscript"),
         "swsh" => tl!("Swash"),
         "titl" => tl!("Titling Alternates"),
+        "tnam" => tl!("Traditional Name Forms"),
         "tnum" => tl!("Tabular Figures"),
         "trad" => tl!("Traditional Forms"),
         "twid" => tl!("Third Widths"),
         "unic" => tl!("Unicase"),
         "vert" => tl!("Vertical Alternates"),
+        "vkna" => tl!("Vertical Kana Alternates"),
         "vrt2" => tl!("Vertical Alternates and Rotation"),
         "zero" => tl!("Slashed Zero"),
         _ => return None,

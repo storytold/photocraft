@@ -48,13 +48,15 @@ pub fn in_category(c: char, category: &str) -> bool {
         "Extended Latin A" => (0x100..=0x17F).contains(&u),
         "Extended Latin B" => (0x180..=0x24F).contains(&u),
         "Greek" => (0x370..=0x3FF).contains(&u) || (0x1F00..=0x1FFF).contains(&u),
-        "Cyrillic" => (0x400..=0x52F).contains(&u),
+        "Cyrillic" => matches!(u, 0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F),
         "Arabic" => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC),
         "Hebrew" => matches!(u, 0x590..=0x5FF | 0xFB1D..=0xFB4F),
-        "Open & Close Punctuation" => matches!(general_category(c), GeneralCategory::OpenPunctuation | GeneralCategory::ClosePunctuation) && !is_low_quote(c),
+        "Open & Close Punctuation" => {
+            matches!(general_category(c), GeneralCategory::OpenPunctuation | GeneralCategory::ClosePunctuation) && !is_bracket_quote(c)
+        }
         "Dashes & Quotes" => {
             matches!(c, '"' | '\'')
-                || is_low_quote(c)
+                || is_bracket_quote(c)
                 || matches!(general_category(c), GeneralCategory::DashPunctuation | GeneralCategory::InitialPunctuation | GeneralCategory::FinalPunctuation)
         }
         "Superscript & Subscript" => (0x2070..=0x209F).contains(&u) || matches!(u, 0xB9 | 0xB2 | 0xB3),
@@ -89,9 +91,9 @@ fn general_category(c: char) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get(c)
 }
 
-/// The low quotation marks, which Unicode counts as opening punctuation.
-fn is_low_quote(c: char) -> bool {
-    matches!(c, '\u{201A}' | '\u{201E}' | '\u{2E42}')
+/// The quotation marks Unicode counts as brackets: the low ones and the CJK double primes.
+fn is_bracket_quote(c: char) -> bool {
+    matches!(c, '\u{201A}' | '\u{201E}' | '\u{2E42}' | '\u{301D}'..='\u{301F}')
 }
 
 impl FontDb {
@@ -142,6 +144,11 @@ fn is_listed(c: char) -> bool {
     c == ' ' || !(c.is_control() || c.is_whitespace() || is_variation_selector(c))
 }
 
+/// Whether `c` can stand in text for its glyph: also the spaces [`is_listed`] leaves out, but no line break.
+fn stands_in_text(c: char) -> bool {
+    !(c.is_control() || is_variation_selector(c) || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 fn is_variation_selector(c: char) -> bool {
     ('\u{FE00}'..='\u{FE0F}').contains(&c)
 }
@@ -165,7 +172,7 @@ pub fn unlisted_glyphs(engine: &mut crate::TextEngine, style: &CharStyle) -> Vec
     for (c, glyph) in mapped_chars(&font) {
         if is_listed(c) {
             listed.insert(glyph);
-        } else if !(c.is_control() || is_variation_selector(c) || matches!(c, '\u{2028}' | '\u{2029}')) {
+        } else if stands_in_text(c) {
             let first = spaces.entry(glyph).or_insert(c);
             *first = c.min(*first);
         }
@@ -396,6 +403,7 @@ mod tests {
         let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin and Latin 1")).collect();
         assert!(latin.contains(&'A') && latin.contains(&'é') && !latin.contains(&'Ā'));
         assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('„', "Dashes & Quotes"));
+        assert!(in_category('ب', "Arabic") && in_category('ב', "Hebrew") && !in_category('ב', "Arabic"));
         assert!(!in_category('A', "Punctuation") && !in_category('„', "Open & Close Punctuation"));
     }
 
