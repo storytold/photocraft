@@ -203,6 +203,9 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod alpha_names_tests;
+
+#[cfg(test)]
 mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
@@ -243,13 +246,15 @@ pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
-pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
+pub use targeting::{
+    FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
+};
 pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled,
-    routed, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
+    mask_target_enabled, routed, targeted_channel,
 };
 pub use targeting::{ink_fan_out, one_of_channels, takes_spot_grey};
 pub use tone_target::{ToneTarget, resolve_tone_target};

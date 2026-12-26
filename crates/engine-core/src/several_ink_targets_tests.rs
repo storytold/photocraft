@@ -104,6 +104,19 @@ fn the_set_follows_its_channels() {
     assert_eq!(several(&mut s), json!([1, 2]), "Ink and Alpha 1");
 }
 
+/// Grayscale keeps the one targeted channel as the picture (#29064); with several it converts the picture.
+#[test]
+fn grayscale_keeps_every_channel_while_several_are_targeted() {
+    for (first, second) in [(json!({"alpha": 0}), json!({"alpha": 1})), (json!("red"), json!({"alpha": 0}))] {
+        let mut s = new_document();
+        run(&mut s, "channel.newSpot", json!({"name": "Ink"}));
+        run(&mut s, "channel.new", json!({"name": "Alpha 1"}));
+        extend(&mut s, &first, &second).unwrap();
+        run(&mut s, "image.mode.grayscale", json!({}));
+        assert_eq!(s.active().unwrap().doc.channels.len(), 2, "{first} and {second}");
+    }
+}
+
 /// A command that would change only the first of the channels says so instead.
 #[test]
 fn a_filter_on_several_channels_is_refused_and_one_channel_named_is_not() {

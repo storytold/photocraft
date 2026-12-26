@@ -512,6 +512,8 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
+        // Shape Blur and Displace are not in that table.
+        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
 }
@@ -656,7 +658,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
     let Some(st) = s.active() else { return params };
     // Every ink targeted: the commands that don't fan out over the plates see the composite, as they did before.
-    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id, &params) {
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(s, id, &params) {
         return params;
     }
     let t = match st.channel_view.target {
@@ -697,14 +699,43 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
 }
 
 /// The commands that run once per ink plate while every ink of a Multichannel document is
-/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal). Every
+/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal),
+/// and the filters of [`INK_FILTERS`]. Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
-/// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, the adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
-fn fans_out_over_inks(id: &str, params: &Value) -> bool {
+fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
+}
+
+/// The filters measured to run in a Multichannel document without a channel picked first (#27246).
+pub const INK_FILTERS: [&str; 8] = [
+    "filter.blur.boxBlur",
+    "filter.blur.gaussianBlur",
+    "filter.blur.motionBlur",
+    "filter.blur.radialBlur",
+    "filter.blur.shapeBlur",
+    "filter.blur.surfaceBlur",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+];
+
+/// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
+/// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
+/// Displace with the document as its own map, which each ink would change for the next.
+pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
+    INK_FILTERS.contains(&id)
+        && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && !crate::filters_ext::maps_by_active_document(s, params)
+}
+
+/// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would
+/// otherwise show the first ink alone.
+pub fn ink_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<String> {
+    let inks = INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only());
+    if inks && !filters_every_ink(s, id, params) { s.disabled_reason_with(id, params) } else { None }
 }
 
 /// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it
@@ -772,7 +803,7 @@ pub fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> 
         // An Outline Fill on a new layer runs once.
         fans_out_over_alphas(id) && params.get("newLayer").and_then(Value::as_bool) != Some(true)
     } else {
-        st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && fans_out_over_inks(id, params)
+        st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && fans_out_over_inks(s, id, params)
     };
     if !runs_on_each {
         return None;
@@ -781,6 +812,10 @@ pub fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> 
         return None;
     }
     if !follows_panel_channel(&st.channel_view, params) {
+        return None;
+    }
+    // Nothing sends the first ink for a filter, so a filter that names it means it alone.
+    if INK_FILTERS.contains(&id) && params.get("target").is_some_and(|t| !t.is_null()) {
         return None;
     }
     if several.is_some() {

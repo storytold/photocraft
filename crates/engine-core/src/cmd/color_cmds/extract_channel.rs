@@ -11,7 +11,9 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use super::{cms_err, convert_document_from, flatten_for_conversion, linear_variant, profile_from_bytes};
-use crate::channel_cmds::{ChannelTarget, ChannelView, RedoView, color_count, color_names, fix_view, keep_view_for_undo_and_redo, view_before_step};
+use crate::channel_cmds::{
+    ChannelTarget, ChannelView, RedoView, color_count, color_names, fix_view, joint_alpha, keep_view_for_undo_and_redo, view_before_step,
+};
 use crate::{DocState, EngineError, Result, Session};
 
 const COMMAND: &str = "image.mode.grayscale";
@@ -24,11 +26,14 @@ pub(super) enum Source {
 }
 
 /// The channel Grayscale would keep: the single colour, alpha or spot channel active in the Channels panel. `None`
-/// converts the picture: the composite, several colour channels or a mask is active, or the document is in Quick Mask
+/// converts the picture: the composite, several channels of any kind (#28470) or a mask is active, or the document is in Quick Mask
 /// or in a mode with no colour to discard.
 pub(super) fn source(st: &DocState) -> Option<Source> {
     let doc = &st.doc;
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) || doc.quick_mask.is_some() {
+        return None;
+    }
+    if st.channel_view.several_alphas().is_some() || joint_alpha(st).is_some() {
         return None;
     }
     match st.channel_view.target {
