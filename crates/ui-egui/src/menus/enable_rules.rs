@@ -224,6 +224,13 @@ fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
 
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
+    if active.is_none()
+        && doc.selection.is_none()
+        && (matches!(id, "select.deselectLayers" | "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky")
+            || (id == "select.loadSelection" && doc.channels.is_empty() && doc.quick_mask.is_none()))
+    {
+        return true;
+    }
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
@@ -445,6 +452,13 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    if st.active_layer.is_none()
+        && st.doc.selection.is_none()
+        && matches!(id, "select.deselectLayers" | "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky" | "select.loadSelection")
+        && disabled_for(&st.doc, None, id)
+    {
+        return Some(tl!("Select a layer to use this command.").into());
+    }
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
@@ -677,6 +691,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     disabled_for(&st.doc, active, id)
 }
+
+#[cfg(test)]
+#[path = "select_no_layer_tests.rs"]
+mod select_no_layer_tests;
 
 #[cfg(test)]
 #[path = "fill_layer_transform_greying_tests.rs"]

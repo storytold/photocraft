@@ -26,8 +26,9 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.doc.selection.is_some()).map(|_| ()).ok_or_else(|| "no selection".into())
 }
-fn has_layer(s: &Session) -> std::result::Result<(), String> {
-    s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
+fn can_isolate(s: &Session) -> std::result::Result<(), String> {
+    let Some(st) = s.active() else { return Err("no document open".into()) };
+    if st.active_layer.is_some() || st.doc.selection.is_none() { Ok(()) } else { Err("no active layer".into()) }
 }
 fn f(p: &Value, k: &str, d: f64) -> f64 {
     p.get(k).and_then(Value::as_f64).unwrap_or(d)
@@ -279,7 +280,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Select"],
             shortcut: None,
             params: r##"{"on":bool? (default: toggle)} — Layers panel lists only the selected layers → {isolated, layers}"##,
-            enabled: has_layer,
+            enabled: can_isolate,
             run: isolate_layers,
             journal: false,
         },
@@ -415,8 +416,9 @@ mod tests {
         s.execute("select.isolateLayers", json!({})).unwrap();
         s.execute("select.deselectLayers", json!({})).unwrap();
         assert!(s.active().unwrap().active_layer.is_none());
-        assert!(!s.is_enabled("select.isolateLayers"), "the menu item needs an active layer");
-        assert!(s.execute("select.isolateLayers", json!({"on": true})).is_err());
+        assert!(s.is_enabled("select.isolateLayers"));
+        let empty = s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        assert_eq!(empty["isolated"], json!(false));
         let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
         assert_eq!(r["isolated"], json!(false));
         assert!(s.active().unwrap().isolated_layers.is_empty());
