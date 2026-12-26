@@ -23,7 +23,7 @@ const FIT_SLACK: f32 = 0.05;
 /// stays inside. Full-width characters, brackets, "!", "?" and single guillemets stay inside; how
 /// quotes and dashes a font draws full-width hang wasn't measured.
 pub(super) fn hang_share(text: &str) -> f32 {
-    let mut chars = text.chars();
+    let mut chars = text.trim_end_matches(unseen).chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return 0.0 };
     match c {
         '.' | ',' | '-' | '\'' | '"' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{AB}' | '\u{BB}' => 1.0,
@@ -32,10 +32,15 @@ pub(super) fn hang_share(text: &str) -> f32 {
     }
 }
 
+/// Whether `c` has no width of its own: joiners, direction marks and controls, variation selectors.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
 /// Whether a character `advance` wide stands at a line's edge: one without width doesn't, though
 /// tracking can give it an advance.
 pub(super) fn stands(text: &str, advance: f32) -> bool {
-    advance != 0.0 && !text.starts_with(['\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}'])
+    advance != 0.0 && !text.starts_with(unseen)
 }
 
 /// One cluster of the paragraph, as line breaking sees it.
@@ -176,7 +181,7 @@ impl Para<'_> {
         }
         let mut first: Option<(usize, f32)> = None;
         for run in line.runs() {
-            for c in run.clusters().filter(|c| c.advance() != 0.0) {
+            for c in run.clusters().filter(|c| stands(self.text_of(c.text_range()), c.advance())) {
                 let range = c.text_range();
                 if first.is_none_or(|(start, _)| range.start < start) {
                     first = Some((range.start, if c.is_rtl() == rtl { c.advance() * self.hang_share(range) } else { 0.0 }));

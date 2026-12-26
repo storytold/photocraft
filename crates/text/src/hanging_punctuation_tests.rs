@@ -184,6 +184,15 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     // A character without width before the mark doesn't keep it in.
     let l = lay(&mut e, "\u{200B}\u{201C}nn", SIDE, TextAlign::Left, true);
     assert!(near(l.clusters.iter().find(|c| c.range.start == 6).unwrap().x, 0.0), "{:?}", l.clusters);
+    // Nor does one that tracking gives an advance, behind the mark or in its cluster.
+    for text in ["nn.\u{2069}", "nn.\u{200D}"] {
+        let mut t = layer(text, SIDE, TextAlign::Left, true);
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 40.0, tracking: 50.0, ..Default::default() };
+        t.runs = vec![TextRun { len: text.len(), style }];
+        let natural = e.layout(&t, 72.0).lines[0].x1;
+        t.paragraphs[0].style.align = TextAlign::Right;
+        assert!(e.layout(&t, 72.0).lines[0].x0 > SIDE - natural + 1.0, "{text:?}");
+    }
     // One word filling the last line: its letters reach both edges.
     let l = lay(&mut e, "\u{201C}nnn. ", SIDE, TextAlign::JustifyAll, true);
     let c = &l.clusters;
