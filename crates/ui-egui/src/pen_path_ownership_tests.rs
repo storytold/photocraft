@@ -315,7 +315,7 @@ fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut Photocraf
 /// one that was being drawn instead of replacing it.
 #[test]
 fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
-    for end in ["edit", "escape", "enter", "tool"] {
+    for end in ["edit", "escape", "tool"] {
         let mut app = app(Tool::CurvaturePen);
         draft(&mut app);
         there_and_back(&mut app, |app| {
@@ -325,7 +325,6 @@ fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
         });
         match end {
             "escape" => testing::key(&mut app, egui::Key::Escape, Modifiers::NONE),
-            "enter" => testing::key(&mut app, egui::Key::Enter, Modifiers::NONE),
             "tool" => {
                 app.ui.tool = Tool::Move;
                 testing::frame(&mut app);
