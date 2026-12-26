@@ -241,12 +241,15 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
-    // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
-    // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
-    // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the Curvature Pen keeps its.
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document they
+    // list Shape and keep the entry enabled, but picking it leaves the tool in Path mode. Only a pick
+    // through this dropdown counts: a Shape mode that arrived another way (a tool preset, `penMode`)
+    // is not measured and keeps today's behaviour.
     if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
-        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+        || (matches!(tool, Tool::Pen | Tool::CurvaturePen)
+            && mode_before == VectorMode::Path
+            && app.ui.tool_options.vector_mode == VectorMode::Shape
+            && indexed_document(app))
     {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
