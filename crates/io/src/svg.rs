@@ -6,9 +6,10 @@
 //! images and text. Each path becomes a [`ShapeLayer`] (cubic Bézier knots, fill, stroke) and
 //! each group a layer group with its opacity and blend mode. What the shape model cannot hold,
 //! clip paths, masks, filters, pattern paints and embedded images, is rasterised by `resvg` into
-//! a pixel layer so the picture still looks right, with a warning. Linear gradients keep their
-//! stops and direction, and circular radial gradients keep their centre and radius. Gradient
-//! geometry the shape model cannot express is approximated with a warning.
+//! a pixel layer so the picture still looks right, with a warning. So are linear gradients that
+//! reflect or repeat inside their shape; the others keep their stops, direction, start and end.
+//! Circular radial gradients keep their centre and radius, and radial geometry the shape model
+//! cannot express is approximated with a warning.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -21,6 +22,7 @@ use photocraft_doc::vector::{FillRule, Knot, LineCap, LineJoin, Path, PathOp, Sh
 use photocraft_doc::{Document, Fill, Group, Layer, LayerContent, MAX_GROUP_DEPTH};
 use photocraft_geom::{Point, Rect, Size};
 use photocraft_raster::Surface;
+use photocraft_vector::Paint;
 
 use crate::{ImportResult, IoError};
 
@@ -1482,7 +1484,7 @@ impl Conv {
                         self.note("depth", "SVG: groups nested too deeply were rasterised".to_string());
                     }
                     let name = self.name(g.id(), 1);
-                    out.extend(self.raster_layer(node, name, parent));
+                    out.extend(self.raster_layer(node, name, parent, None));
                     return;
                 }
                 // A group that only carries a transform (baked into its paths by usvg) or that
@@ -1520,7 +1522,7 @@ impl Conv {
             usvg::Node::Image(i) => {
                 self.note("image", "SVG: embedded images are pixel layers".to_string());
                 let name = self.name(i.id(), 2);
-                out.extend(self.raster_layer(node, name, parent));
+                out.extend(self.raster_layer(node, name, parent, None));
             }
             usvg::Node::Text(t) => {
                 // The outlines are in the text element's own space.
@@ -1574,7 +1576,7 @@ impl Conv {
         if p.fill().is_some_and(|f| is_pattern(f.paint())) || p.stroke().is_some_and(|s| is_pattern(s.paint())) {
             self.note("pattern", "SVG: pattern paints were rasterised, so those shapes are not editable".to_string());
             let name = self.name(p.id(), 0);
-            return self.raster_layer(node, name, parent);
+            return self.raster_layer(node, name, parent, None);
         }
         // A path has no transform of its own: its data is in its parent's space.
         let ts = parent.post_concat(self.global);
@@ -1588,6 +1590,26 @@ impl Conv {
             _ => FillRule::NonZero,
         };
         let path = Path { subpaths, fill_rule, inverted: false };
+        let mut name = None;
+        if !self.holds_gradients(p, ts, &path, data.bounds()) {
+            let label = self.name(p.id(), 0);
+            let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
+            // The box its optional cache would cover, as that cache is sized below.
+            let cache = self.cache_pixels(data.bounds(), p.stroke().map_or(0.0, |s| stroke_width(s.width().get(), ts)));
+            if let Some(layer) = self.raster_layer(node, label.clone(), parent, Some(cache)) {
+                self.note(
+                    "gradient",
+                    "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
+                );
+                return Some(layer);
+            }
+            // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
+            self.warnings.truncate(warnings);
+            self.noted.truncate(noted);
+            self.content_omitted = omitted;
+            self.note("gradient-approximated", "SVG: a linear gradient was approximated to fit the editable shape model".to_string());
+            name = Some(label);
+        }
         let fill = p.fill().map(|f| self.paint(f.paint(), f.opacity().get(), ts, &path));
         let stroke = p.stroke().map(|s| {
             // Stroke widths are in drawing units; under a non-uniform scale they take the
@@ -1596,8 +1618,8 @@ impl Conv {
             if (kx - ky).abs() > 0.01 * kx.max(ky) {
                 self.note("stroke-scale", "SVG: strokes under a non-uniform scale keep one averaged width".to_string());
             }
-            let k = (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6);
-            let width = (s.width().get() * k).max(0.01);
+            let k = stroke_scale(ts);
+            let width = stroke_width(s.width().get(), ts);
             ShapeStroke {
                 width,
                 paint: self.paint(s.paint(), 1.0, ts, &path),
@@ -1622,17 +1644,7 @@ impl Conv {
         // The pixel cache is optional, so it is charged like any other retained raster and left
         // out (the shape renders from its path) once the budget is spent: compact geometry can
         // cover the whole canvas in every one of thousands of shapes.
-        let b = data.bounds();
-        let reach = sh.stroke.as_ref().map_or(0.0, |s| s.width);
-        let area = Rect::new(
-            (b.left() - reach).floor() as i32,
-            (b.top() - reach).floor() as i32,
-            (b.right() + reach).ceil() as i32,
-            (b.bottom() + reach).ceil() as i32,
-        )
-        .intersect(&self.canvas);
-        // Whole tiles, as the cache stores them: a narrow shape keeps far more than its area.
-        let pixels = area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
+        let pixels = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
         if self.can_retain_pixels(pixels, pixels) {
             let cache = photocraft_vector::render_shape(&sh, self.fmt, self.canvas);
             // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
@@ -1641,7 +1653,48 @@ impl Conv {
             self.pixel_budget = self.pixel_budget.saturating_sub(bytes);
             self.retained_pixel_bytes += bytes;
         }
-        Some(Layer::new(self.name(p.id(), 0), LayerContent::Shape(sh)))
+        let name = name.unwrap_or_else(|| self.name(p.id(), 0));
+        Some(Layer::new(name, LayerContent::Shape(sh)))
+    }
+
+    /// The whole-tile pixels a shape's optional cache would keep: its path `bounds` widened by the
+    /// full stroke width `reach`, on the canvas. A narrow shape keeps far more than its area.
+    fn cache_pixels(&self, b: tiny_skia::Rect, reach: f32) -> u64 {
+        let area = Rect::new(
+            (b.left() - reach).floor() as i32,
+            (b.top() - reach).floor() as i32,
+            (b.right() + reach).ceil() as i32,
+            (b.bottom() + reach).ceil() as i32,
+        )
+        .intersect(&self.canvas);
+        area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2)
+    }
+
+    /// Whether the shape model can show the linear gradients of `p`, whose outline on the canvas
+    /// is `path` with the box `bounds`.
+    fn holds_gradients(&self, p: &usvg::Path, ts: tiny_skia::Transform, path: &Path, bounds: tiny_skia::Rect) -> bool {
+        // `painted` is the canvas-aligned box of what is drawn; `tight` the box of the shape itself
+        // in the path's own space, which a rotation or a curve's handles do not enlarge.
+        let holds = |paint: &usvg::Paint, painted: Option<tiny_skia::Rect>, tight: tiny_skia::Rect| {
+            let usvg::Paint::LinearGradient(g) = paint else { return true };
+            let Some(b) = painted else { return true };
+            let c = self.canvas;
+            let area = (
+                f64::from(b.left()).max(f64::from(c.x0)),
+                f64::from(b.top()).max(f64::from(c.y0)),
+                f64::from(b.right()).min(f64::from(c.x1)),
+                f64::from(b.bottom()).min(f64::from(c.y1)),
+            );
+            // Nothing of it is on the canvas.
+            if area.0 >= area.2 || area.1 >= area.3 {
+                return true;
+            }
+            LinearRamp::new(g, ts).is_some_and(|ramp| {
+                (g.spread_method() == usvg::SpreadMethod::Pad || ramp.spans(area) || ramp.spans_shape(ts, tight)) && ramp.fits(frame(path), area)
+            })
+        };
+        p.fill().is_none_or(|f| holds(f.paint(), Some(bounds), p.bounding_box()))
+            && p.stroke().is_none_or(|s| holds(s.paint(), p.stroke_bounding_box().transform(ts), p.stroke_bounding_box()))
     }
 
     /// A paint as a layer fill. `ts` maps the paint's space onto the canvas.
@@ -1652,15 +1705,8 @@ impl Conv {
         match paint {
             usvg::Paint::Color(c) => Fill::Solid(color(*c, opacity)),
             usvg::Paint::LinearGradient(g) => {
-                self.note("gradient", "SVG: gradient paints keep their stops and direction, not their exact geometry".to_string());
-                let gt = g.transform().post_concat(ts);
-                let mut a = tiny_skia::Point::from_xy(g.x1(), g.y1());
-                let mut b = tiny_skia::Point::from_xy(g.x2(), g.y2());
-                gt.map_point(&mut a);
-                gt.map_point(&mut b);
-                // Photoshop's angle: 0° left → right, counter-clockwise positive (y points down).
-                let angle = (-(b.y - a.y)).atan2(b.x - a.x).to_degrees();
-                Fill::gradient(stops(g), if angle.is_finite() { angle } else { 0.0 }, 1.0, GradientStyle::Linear, false)
+                let (angle, scale, offset) = LinearRamp::new(g, ts).map_or((0.0, 1.0, (0.0, 0.0)), |ramp| ramp.layout(frame(path)));
+                linear_fill(stops(g), angle, scale, offset)
             }
             usvg::Paint::RadialGradient(g) => self.radial_gradient(g, stops(g), ts, path),
             // Pattern paints are rasterised before we get here.
@@ -1681,8 +1727,7 @@ impl Conv {
         let circular = (x_axis - y_axis).abs() <= tolerance && (sx * kx + ky * sy).abs() <= tolerance * max_axis;
 
         // The shape renderer places both fills and strokes in the fractional path frame.
-        let (x0, y0, x1, y1) = path.control_bounds().unwrap_or_default();
-        let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        let (x0, y0, w, h) = frame(path);
         let offset = (((f64::from(centre.x) - x0) / w - 0.5) as f32, ((f64::from(centre.y) - y0) / h - 0.5) as f32);
         // At zero angle a radial shape fill uses half the frame width as its unscaled radius.
         let scale = (f64::from(g.r().get()) * (x_axis + y_axis) / w) as f32;
@@ -1698,14 +1743,17 @@ impl Conv {
         fill
     }
 
-    /// The node rendered by resvg into a pixel layer over its bounding box, clipped to the canvas.
-    /// `parent` is the absolute transform of the node's parent group.
-    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform) -> Option<Layer> {
+    /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
+    /// `parent` is the absolute transform of the node's parent group. A node with a
+    /// `fallback_cache` (a shape that can stay editable, given the whole-tile pixels its optional
+    /// cache would keep) is refused where that cache would be left out: it must not take
+    /// allowance, which later artwork may need, that the shape would not have taken.
+    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, fallback_cache: Option<u64>) -> Option<Layer> {
         // Where the node lands, from its box in its parent's space (as usvg computes its absolute
         // box, but through `parent`, which is right inside text too).
         let bb = match node {
             usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
-            _ => node.bounding_box().to_non_zero_rect()?.transform(parent)?,
+            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
         };
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
@@ -1727,6 +1775,12 @@ impl Conv {
         // The layer keeps whole tiles over its box, however narrow the box.
         let logical = pixels;
         let pixels = Rect::new(x0, y0, x1, y1).tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
+        if let Some(cache) = fallback_cache {
+            // Where that cache would have been left out, the shape stays as it is and charges nothing.
+            if !self.can_retain_pixels(cache, cache) {
+                return None;
+            }
+        }
         if !self.can_retain_pixels(pixels, logical) {
             self.content_omitted = true;
             return None;
@@ -1774,6 +1828,123 @@ impl Conv {
         self.pixel_budget -= bytes;
         self.retained_pixel_bytes += bytes;
         Some(layer)
+    }
+}
+
+/// The factor by which `ts` scales a stroke's width and dashes.
+fn stroke_scale(ts: tiny_skia::Transform) -> f32 {
+    (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6)
+}
+
+/// The width on the canvas of a stroke `width` wide in drawing units.
+fn stroke_width(width: f32, ts: tiny_skia::Transform) -> f32 {
+    (width * stroke_scale(ts)).max(0.01)
+}
+
+/// The frame (`x, y, w, h`) the shape renderer lays gradients out in: the path's bounds, at least
+/// a pixel a side.
+fn frame(path: &Path) -> (f64, f64, f64, f64) {
+    let (x0, y0, x1, y1) = path.control_bounds().unwrap_or_default();
+    (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+}
+
+fn linear_fill(stops: Vec<(f32, Color)>, angle: f32, scale: f32, offset: (f32, f32)) -> Fill {
+    let mut fill = Fill::gradient(stops, angle, scale, GradientStyle::Linear, false);
+    if let Fill::Gradient { offset: shift, .. } = &mut fill {
+        *shift = offset;
+    }
+    fill
+}
+
+/// A linear gradient on the canvas: its position is 0 at `start` and grows by `slope` per pixel.
+/// Under a skew or a non-uniform scale (a diagonal in object units on a wide shape) the bands of
+/// one colour are no longer square to the line from start to end, but always square to `slope`.
+struct LinearRamp {
+    start: (f64, f64),
+    slope: (f64, f64),
+}
+
+impl LinearRamp {
+    /// `ts` maps the paint's space onto the canvas. `None` when that leaves no finite ramp.
+    fn new(g: &usvg::LinearGradient, ts: tiny_skia::Transform) -> Option<Self> {
+        let gt = g.transform().post_concat(ts);
+        let mut start = tiny_skia::Point::from_xy(g.x1(), g.y1());
+        gt.map_point(&mut start);
+        let (dx, dy) = (f64::from(g.x2()) - f64::from(g.x1()), f64::from(g.y2()) - f64::from(g.y1()));
+        let (sx, ky, kx, sy) = (f64::from(gt.sx), f64::from(gt.ky), f64::from(gt.kx), f64::from(gt.sy));
+        let k = (dx * dx + dy * dy) * (sx * sy - kx * ky);
+        let slope = ((sy * dx - ky * dy) / k, (sx * dy - kx * dx) / k);
+        let ramp = LinearRamp { start: (f64::from(start.x), f64::from(start.y)), slope };
+        let length = ramp.length();
+        (length.is_finite() && length > 0.0 && start.is_finite()).then_some(ramp)
+    }
+
+    /// Pixels from start to end, square to the bands.
+    fn length(&self) -> f64 {
+        self.slope.0.hypot(self.slope.1).recip()
+    }
+
+    fn at(&self, x: f64, y: f64) -> f64 {
+        (x - self.start.0) * self.slope.0 + (y - self.start.1) * self.slope.1
+    }
+
+    /// The `(angle, scale, offset)` of the layer gradient with this ramp in the frame.
+    fn layout(&self, (x, y, w, h): (f64, f64, f64, f64)) -> (f32, f32, (f32, f32)) {
+        let length = self.length();
+        let (c, s) = (self.slope.0 * length, self.slope.1 * length);
+        // Photoshop's angle: 0° left → right, counter-clockwise positive (y points down).
+        let angle = (-s).atan2(c).to_degrees();
+        // At 100 % a linear gradient spans the frame's chord along its angle.
+        let chord = (w / c.abs().max(1e-6)).min(h / s.abs().max(1e-6)).max(1.0);
+        let shift = (0.5 - self.at(x + w / 2.0, y + h / 2.0)) * length;
+        (angle as f32, (length / chord) as f32, ((shift * c / w) as f32, (shift * s / h) as f32))
+    }
+
+    /// Whether `area` (`x0, y0, x1, y1`) lies between start and end, so that spreading past them
+    /// never shows.
+    fn spans(&self, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
+        self.spans_corners([(x0, y0), (x1, y0), (x0, y1), (x1, y1)])
+    }
+
+    /// Whether the box `tight` (in the space `ts` maps onto the canvas) lies between start and end
+    /// once placed on the canvas. The ramp is affine, so the corners of that placed box are its
+    /// extremes, and a rotated box is judged by its own corners, not by the upright box around it.
+    fn spans_shape(&self, ts: tiny_skia::Transform, tight: tiny_skia::Rect) -> bool {
+        let mut corners = [
+            tiny_skia::Point::from_xy(tight.left(), tight.top()),
+            tiny_skia::Point::from_xy(tight.right(), tight.top()),
+            tiny_skia::Point::from_xy(tight.left(), tight.bottom()),
+            tiny_skia::Point::from_xy(tight.right(), tight.bottom()),
+        ];
+        ts.map_points(&mut corners);
+        self.spans_corners(corners.map(|c| (f64::from(c.x), f64::from(c.y))))
+    }
+
+    fn spans_corners(&self, corners: [(f64, f64); 4]) -> bool {
+        // A hundredth of a pixel for rounding: a share of the ramp would be whole pixels on a long one.
+        let slack = 0.01 / self.length();
+        corners.iter().all(|&(x, y)| (-slack..=1.0 + slack).contains(&self.at(x, y)))
+    }
+
+    /// Whether the shape renderer draws this ramp where it belongs in `area`. It snaps the end
+    /// points to whole pixels, which turns a short ramp across a long shape visibly.
+    fn fits(&self, frame: (f64, f64, f64, f64), (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
+        let (angle, scale, offset) = self.layout(frame);
+        // A probe whose alpha is the position along the ramp.
+        let probe = linear_fill(vec![(0.0, Color::rgba(0.0, 0.0, 0.0, 0.0)), (1.0, Color::BLACK)], angle, scale, offset);
+        let bounds = (frame.0, frame.1, frame.0 + frame.2, frame.1 + frame.3);
+        let paint = Paint::from_fill(&probe, bounds, bounds);
+        // The difference peaks at a corner, or where the start, middle or end band leaves the area.
+        let mut points = vec![(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+        for t in [0.0, 0.5, 1.0] {
+            points.extend([y0, y1].map(|y| (self.start.0 + (t - (y - self.start.1) * self.slope.1) / self.slope.0, y)));
+            points.extend([x0, x1].map(|x| (x, self.start.1 + (t - (x - self.start.0) * self.slope.0) / self.slope.1)));
+        }
+        points.into_iter().filter(|&(x, y)| x >= x0 && x <= x1 && y >= y0 && y <= y1).all(|(x, y)| {
+            let [.., drawn] = paint.at(x, y);
+            let off = (self.at(x, y).clamp(0.0, 1.0) - f64::from(drawn)).abs();
+            off <= 0.05 || off * self.length() <= 2.0
+        })
     }
 }
 
@@ -1880,3 +2051,6 @@ mod tests;
 
 #[cfg(test)]
 mod optional_image_review_tests;
+
+#[cfg(test)]
+mod gradient_spread_tests;

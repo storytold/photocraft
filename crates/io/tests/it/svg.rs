@@ -174,7 +174,7 @@ fn transforms_curves_and_fill_rules_are_in_the_knots() {
 }
 
 #[test]
-fn gradients_are_approximated_with_a_warning() {
+fn a_linear_gradient_across_a_shape_is_its_editable_fill() {
     let r = open(&format!(
         "<svg {NS} width=\"100\" height=\"20\">\
            <defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\
@@ -188,7 +188,7 @@ fn gradients_are_approximated_with_a_warning() {
     assert_eq!(stops.len(), 2);
     assert!((stops[1].1.alpha - 0.5).abs() < 1e-6);
     assert!(angle.abs() < 1e-3, "left to right is 0°, got {angle}");
-    assert!(r.warnings.iter().any(|w| w.contains("gradient")), "{:?}", r.warnings);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     // Red on the left, bluish on the right.
     let (l, rr) = (px(&r.document, 2, 10), px(&r.document, 97, 10));
     assert!(l[0] > 0.8 && l[2] < 0.2, "{l:?}");
