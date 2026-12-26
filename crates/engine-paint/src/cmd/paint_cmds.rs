@@ -3,8 +3,8 @@
 mod deep_mask_ramp;
 
 use photocraft_algo::paint::{
-    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient_inks, sample_stops,
-    smooth_black_to_white_in_linear_light,
+    BucketMatch, FillMode, GradientDither, GradientShape, bucket_fill_found, bucket_fill_inks, bucket_fill_region_inks, bucket_find, in_linear_light,
+    paint_gradient_inks, sample_stops, smooth_black_to_white_in_linear_light,
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
@@ -236,8 +236,23 @@ fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
             let sel = doc.selection.clone();
             let ink = crate::channel_cmds::is_spot_target(doc, p);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-            // An ink channel stores ink: the fill goes over its tone (#28466).
-            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored)).transpose()?;
+            // An ink channel stores ink: the fill goes over its tone (#28466). The flood is found on the tone read tile by tile,
+            // and only the tiles under the region are turned over to paint on, so a small fill costs what it covers.
+            let mut reach = area;
+            let mut found = None;
+            if ink {
+                if let Some(r) = &region {
+                    reach = r.bbox.intersect(&area);
+                } else if !all {
+                    let img = crate::channel_cmds::tone_rgba8(stored, area)?;
+                    let f = bucket_find(stored, &img, area, (x, y), BucketMatch { tolerance: tol, contiguous, anti_alias: aa }, lock);
+                    reach = f.as_ref().map_or(photocraft_geom::Rect::EMPTY, |f| f.region.bbox.intersect(&area));
+                    found = Some(f);
+                } else {
+                    reach = photocraft_geom::Rect::EMPTY;
+                }
+            }
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::within(stored, reach)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
@@ -252,20 +267,32 @@ fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
                     bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
                     true
                 } else {
-                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                    match &found {
+                        Some(f) => f.as_ref().is_some_and(|f| {
+                            bucket_fill_found(surf, f, opacity, sel.as_ref(), src, None, mode);
+                            true
+                        }),
+                        None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode),
+                    }
                 }
             } else if let Some(region) = &region {
                 bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
+                match &found {
+                    Some(f) => f.as_ref().is_some_and(|f| {
+                        bucket_fill_found(surf, f, opacity, sel.as_ref(), foreground, inks, mode);
+                        true
+                    }),
+                    None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode),
+                }
             };
             if let (Some(t), Some(pre)) = (&table, &pre) {
-                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, reach);
             }
             surf.prune();
             if let Some(tone) = tone {
-                tone.store(stored, area)?;
+                tone.store(stored, reach)?;
             }
             Ok(ok)
         })
@@ -1427,12 +1454,14 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014), and an ink
-/// channel is named as pixels are (#27163); every other target (an alpha channel, Quick Mask; not measured)
-/// keeps the command's own name.
+/// The History step `p` makes: a drag names its target, pixels or layer mask (#12014), and on a layer mask
+/// also its mode, Gradient (`"classic": false`) or Classic (#32949). The Quick Mask (#32949) and an ink
+/// channel (#27163) are named as pixels are; every other target (an alpha channel, a filter mask; not
+/// measured) keeps the command's own name.
 pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
-        crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::QuickMask => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Mask if p.get("classic") == Some(&Value::Bool(false)) => GRADIENT_MODE_MASK_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
         _ if s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p)) => GRADIENT_PIXELS_STEP,
         _ => GRADIENT_STEP,
@@ -1443,8 +1472,10 @@ pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
 pub(crate) const GRADIENT_STEP: &str = "Gradient";
 /// The Classic gradient's step on a layer's own pixels (#12014).
 pub(crate) const GRADIENT_PIXELS_STEP: &str = "Draw classic gradient";
-/// The Classic gradient's step on a layer mask (#17519, #12014).
+/// The Classic gradient's step on a layer mask (#12014).
 pub(crate) const GRADIENT_MASK_STEP: &str = "Draw classic gradient on mask";
+/// Gradient mode's step on a layer mask (#17519, #32949).
+pub(crate) const GRADIENT_MODE_MASK_STEP: &str = "Draw gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
@@ -1541,7 +1572,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose History step on a layer mask and refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = Classic mode's step and the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,

@@ -115,7 +115,7 @@ pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, s
     if inactive_source(app).is_some() {
         return None;
     }
-    if eyedropper_mask_source(app, source).is_some() || super::paint_target(app) != json!("pixels") {
+    if eyedropper_mask_source(app, source).is_some() || !picks_in_colour(app) {
         return None;
     }
     native_color(app, at, size, source)
@@ -154,21 +154,24 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
+    // Each plane, and whether it stores ink (a spot channel) rather than the grey it shows.
     let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
     {
-        Some(&channel.surface)
+        Some((&channel.surface, false))
     } else if mask_source && let Some((mask, _)) = shown_mask {
-        Some(&mask.surface)
+        Some((&mask.surface, false))
     } else {
         match view.target {
-            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| &channel.surface),
-            ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface),
+            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| (&channel.surface, channel.spot.is_some())),
+            ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| (&mask.surface, false)),
             _ => None,
         }
     };
-    if let Some(plane) = plane {
-        return sample_gray_plane(plane, st.doc.bounds(), at, size).map(|gray| (gray, None));
+    if let Some((plane, ink)) = plane {
+        // Ink is picked as the tone it reads and paints as: solid ink is black (#28466).
+        let tone = |v: f32| if ink { (1.0 - v).clamp(0.0, 1.0) } else { v };
+        return sample_gray_plane(plane, st.doc.bounds(), at, size).map(|gray| (gray.map(tone), None));
     }
     if matches!(view.target, ChannelTarget::Alpha(_) | ChannelTarget::VectorMask) {
         return None;
@@ -206,8 +209,15 @@ fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize,
     }
 }
 
+/// Whether a pick from the image keeps its colour: the paint target is pixels, or an adjustment layer's own content,
+/// which only painting sends on to the layer's mask (#32923). A selected colour channel still picks a grey.
+fn picks_in_colour(app: &PhotocraftApp) -> bool {
+    super::paint_target(app) == json!("pixels")
+        || (crate::brush_refusal::adjustment_content_targeted(app) && app.session.active().is_some_and(|st| st.channel_view.target == ChannelTarget::Composite))
+}
+
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
-/// source applies, else the colour (grey unless the paint target is pixels).
+/// source applies, else the colour (grey unless [`picks_in_colour`]).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     let eyedropper = app.ui.tool == Tool::Eyedropper;
     pick_for(app, at, size, source, eyedropper)
@@ -222,8 +232,7 @@ pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source:
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
-    sample_color(app, at, size, source)
-        .map(|rgb| if super::paint_target(app) == json!("pixels") { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
+    sample_color(app, at, size, source).map(|rgb| if picks_in_colour(app) { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
 }
 
 /// Whether document point `at` lies off the active document's image, on the pasteboard around it.

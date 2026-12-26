@@ -209,6 +209,48 @@ fn an_outline_fill_across_tiles_paints_them_and_spares_the_rest() {
     assert!((ink(100, 100) - 0.2).abs() < 0.01 && (ink(400, 200) - 0.4).abs() < 0.01, "the pixels around it are as they were");
 }
 
+/// The Paint Bucket finds its flood on the tone of the channel but turns over only the tiles under the region it fills:
+/// it fills what it fills on an alpha channel that holds the tone, and the tiles beside it keep their very tiles.
+#[test]
+fn a_paint_bucket_turns_only_the_tiles_under_its_region_and_fills_as_on_the_whole_tone() {
+    for (extra, at) in
+        [(json!({}), 100), (json!({"tolerance": 150, "contiguous": false, "antiAlias": false}), 300), (json!({"contents": "foreground", "opacity": 50}), 100)]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 768, "height": 300, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+        s.execute("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 50})).unwrap();
+        s.execute("channel.new", json!({"name": "Tone"})).unwrap();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        for (i, tx) in [0, 256, 512].into_iter().enumerate() {
+            let r = photocraft_geom::Rect::new(tx, 0, tx + 256, 512);
+            let ink = 0.2 + 0.2 * i as f32;
+            doc.channels[0].surface.fill_rect(r, &[ink]);
+            doc.channels[1].surface.fill_rect(r, &[1.0 - ink]);
+        }
+        let original = s.active().unwrap().doc.channels[0].surface.clone();
+        let mut p = json!({"x": at, "y": 100, "color": "#303030"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let with = |channel: usize| {
+            let mut p = p.clone();
+            p["target"] = json!({"channel": channel});
+            p
+        };
+        s.execute("paint.bucket", with(0)).unwrap();
+        s.execute("paint.bucket", with(1)).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let (ink, tone) = (&doc.channels[0].surface, &doc.channels[1].surface);
+        assert!(ink.changed_rect(&original).is_some_and(|r| !r.is_empty()), "{extra}: the fill paints");
+        for (c, tile) in ink.tiles() {
+            let same = tile.bytes().iter().zip(tone.tile(*c).unwrap().bytes().iter()).all(|(ink, tone)| *ink == !*tone);
+            assert!(same, "{extra}: tile {c:?}");
+        }
+        let far = photocraft_geom::TileCoord::new(2, 0);
+        if at == 100 {
+            assert!(std::sync::Arc::ptr_eq(ink.tile(far).unwrap(), original.tile(far).unwrap()), "{extra}: a tile far off");
+        }
+    }
+}
+
 /// The Pencil's working-Gray conversion is for the inks of a Multichannel document: its Quick Mask keeps the colour
 /// it had before, so a non-grey colour writes what the Quick Mask of an RGB document does.
 #[test]

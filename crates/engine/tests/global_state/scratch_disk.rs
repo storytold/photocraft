@@ -187,6 +187,8 @@ fn a_live_stroke_on_an_ink_channel_refuses_unreadable_scratch_tiles() {
     channel.spot = Some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.5));
     doc.channels.push(channel);
     session.add_document(doc, None);
+    // The document has no layer: the channel is what the stroke paints on, as the Channels panel targets it.
+    session.execute("channel.target", serde_json::json!({"channel": {"alpha": 0}})).unwrap();
     let doc = session.active().unwrap().doc.clone();
     spill::configure_for_tests(&dir, 1).unwrap();
     spill::settle();

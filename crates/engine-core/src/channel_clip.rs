@@ -198,14 +198,8 @@ pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
 pub(crate) fn cut_target(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, r) = lift_channel(s, p).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
     let bg = s.tools.background;
-    s.edit("Cut Pixels", |doc, _| {
-        let spot = crate::channel_cmds::is_spot_target(doc, p);
-        let fmt = crate::channel_cmds::target_surface(doc, None, p)?.0.format();
-        // A spot channel stores ink: the fill is the ink that shows the background's gray.
-        let gray = photocraft_raster::from_rgba(&fmt, [bg[0], bg[1], bg[2], 1.0]).first().copied().unwrap_or(0.0);
-        let ink = 1.0 - gray;
-        crate::channel_cmds::clear_channel(doc, p, if spot { [ink, ink, ink, 1.0] } else { bg })
-    })?;
+    // A spot channel or ink stores ink: `clear_channel` turns the background into it.
+    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_channel(doc, p, bg))?;
     *s.clipboard = Some(clip);
     Ok(r)
 }

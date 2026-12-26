@@ -101,6 +101,13 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
     let before = app.session.tools.foreground;
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, before, "the adjustment alone has no image pixels");
+    // The colour shown, red inverted, not its grey (#32923).
+    for mode in ["all", "currentAndBelow"] {
+        set_source(&mut app, mode);
+        app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+        click(&mut app, 4.5, 4.5, Modifiers::NONE);
+        assert_eq!(app.session.tools.foreground, [0.0, 1.0, 1.0, 1.0], "{mode}");
+    }
 
     let mut app = app_with_mask(false);
     app.run("channel.target.composite", json!({})).unwrap();
@@ -202,5 +209,37 @@ fn inactive_shown_mask_obeys_sample_source() {
         let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
         assert!(inks.is_none());
+    }
+}
+
+/// A spot channel or Multichannel ink stores ink, and another document's pick reads it as the tone it shows and
+/// paints (#28466); an alpha channel's pick is its stored grey.
+#[test]
+fn inactive_spot_channel_picks_its_tone() {
+    for (mode, kind, solid, empty) in [("rgb", "spot", 0.0, 1.0), ("multichannel", "spot", 0.0, 1.0), ("rgb", "alpha", 1.0, 0.0)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        if mode == "multichannel" {
+            app.run("image.mode.multichannel", json!({})).unwrap();
+        }
+        app.run("channel.new", json!({"name": "Sampled"})).unwrap();
+        let index = app.session.active().unwrap().doc.channels.len() - 1;
+        app.session
+            .edit("Set up channel", |doc, _| {
+                let channel = &mut doc.channels[index];
+                channel.spot = (kind == "spot").then_some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 1.0));
+                channel.surface.fill_rect(Rect::new(0, 0, 8, 8), &[0.0]);
+                channel.surface.fill_rect(Rect::new(0, 0, 4, 8), &[1.0]);
+                Ok(())
+            })
+            .unwrap();
+        app.run("channel.target", json!({"channel": {"alpha": index}})).unwrap();
+        let sampled = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        for (at, want) in [([1.5, 1.5], solid), ([6.5, 1.5], empty)] {
+            let (rgb, inks) = super::inactive_pick(&app, sampled, at).unwrap();
+            assert_eq!(rgb, [want; 3], "{mode} {kind} at {at:?}");
+            assert!(inks.is_none());
+        }
     }
 }

@@ -224,6 +224,41 @@ pub fn turned_over_within(s: &Surface, area: Rect) -> Result<Surface> {
     Ok(InkTone::within(s, area)?.before)
 }
 
+/// The tone of `area` of an ink channel as straight RGBA8, for a tool that has to look at the canvas before it knows
+/// which tiles it paints (the Paint Bucket's flood). Each tile is turned over, read and let go, so no tone tile is kept
+/// and only one is held at a time; a tile that can't be read back or allocated is an error, not invented pixels.
+pub fn tone_rgba8(ink: &Surface, area: Rect) -> Result<Vec<[u8; 4]>> {
+    crate::allocation::checkpoint("painting an ink channel")?;
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut img = vec![[0u8; 4]; w.saturating_mul(h)];
+    let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+    let paper = Surface::with_default(ink.format(), &blank);
+    let mut turned = TurnedTiles::default();
+    let mut part = Vec::new();
+    for c in area.tiles() {
+        let r = c.rect().intersect(&area);
+        if r.is_empty() {
+            continue;
+        }
+        // A missing tile reads as the blank paper's default, which is the turned default of the ink.
+        let mut one = paper.clone();
+        if let Some(tile) = ink.tile(c) {
+            turned.0.retain(|k, _| *k == std::sync::Arc::as_ptr(tile) as usize);
+            one.put_tiles([(c, turned.of(&paper, tile)?)]);
+        }
+        let rw = r.width() as usize;
+        part.clear();
+        part.resize(rw * r.height() as usize, [0u8; 4]);
+        one.read_rgba8_into(r, &mut part);
+        for (row, from) in part.chunks_exact(rw).enumerate() {
+            let at = (r.y0 - area.y0) as usize + row;
+            let o = at * w + (r.x0 - area.x0) as usize;
+            img[o..o + rw].copy_from_slice(from);
+        }
+    }
+    Ok(img)
+}
+
 /// Tiles turned over once each: coordinates that share a tile keep sharing it. The sources outlive the map, so an
 /// address (a number, so that a live stroke can move to its thread) stands for one tile.
 #[derive(Default)]
