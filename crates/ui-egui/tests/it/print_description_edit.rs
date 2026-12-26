@@ -157,7 +157,10 @@ fn text_typed_for_one_document_is_written_to_that_document_only() {
     type_over(&mut h, "Lamps at night");
     click(&mut h, "OK");
     activate(&mut h, other);
+    let last_print = h.state().session.file_menu.last_print.clone();
+    h.state_mut().session.file_menu.last_print = None;
     click(&mut h, "Print");
+    assert!(last_print.is_some() && h.state().session.file_menu.last_print.is_none(), "Done remembered its settings, the refused print none");
     assert!(h.state().framework.dialogs.get::<HostedPrint>().is_none(), "Print answers the dialog");
     assert!(h.state().ui.status_error && h.state().ui.status.contains("nothing was printed"), "the print is not sent: {}", h.state().ui.status);
     assert_eq!(description(&h), "Other's own", "the active document is not written to");
@@ -237,6 +240,8 @@ fn a_clients_field_edit_and_a_refused_print_leave_the_description_unwritten() {
     h.run_steps(3);
     click(&mut h, "OK");
     assert_eq!(staged(&h).as_deref(), Some("Set by the client"), "OK takes the client's text");
+    h.state_mut().ui.status.clear();
     click(&mut h, "Done");
+    assert!(h.state().ui.status.contains("command denied"), "the policy refused the write: {}", h.state().ui.status);
     assert_eq!(description(&h), "Harbour at dawn", "a person's OK does not give the client's text the local user's authority");
 }
