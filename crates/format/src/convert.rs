@@ -777,7 +777,7 @@ impl Loader<'_> {
         for p in &m.paths {
             paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)?, symmetry: p.symmetry.clone() });
         }
-        let mut patterns = Vec::with_capacity(m.patterns.len());
+        let mut patterns: Vec<Pattern> = Vec::with_capacity(m.patterns.len());
         // Every stored id is reserved up front: a remapped pattern must not take an id a
         // later pattern legitimately holds, or references to that id would re-point.
         let stored_ids: std::collections::HashSet<&str> = m.patterns.iter().map(|p| p.id.as_str()).collect();
