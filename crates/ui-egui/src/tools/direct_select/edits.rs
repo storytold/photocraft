@@ -840,6 +840,9 @@ mod delete_anchor_delete_key_tests;
 #[path = "../anchor_tools/delete_anchor_drag_segment_tests.rs"]
 mod delete_anchor_drag_segment_tests;
 #[cfg(test)]
+#[path = "../anchor_tools/delete_anchor_enter_tests.rs"]
+mod delete_anchor_enter_tests;
+#[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_escape_tests.rs"]
 mod delete_anchor_escape_tests;
 #[cfg(test)]

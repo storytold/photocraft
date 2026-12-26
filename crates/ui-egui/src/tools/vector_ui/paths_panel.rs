@@ -469,6 +469,10 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let size = kurbo::Size::new(doc.size.width.max(1) as f64, doc.size.height.max(1) as f64);
 
+    // Whether the panel's list (the id `PathsPanel` gives it) has the keyboard, read before the panel shows: the Enter
+    // that commits a rename gives it back to the list in this pass.
+    let list = ui.scope_id().with("paths-rows");
+    let on_list = craft::ui::runtime::focus::is_focused(ui.ctx(), list);
     let menu_app: &PhotocraftApp = app;
     let events = PathsPanel::new(&rows, size)
         .can_fill(can_fill)
@@ -479,5 +483,17 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .events;
     for event in events {
         apply(app, event);
+    }
+    // The list has no use for a bare Enter, so with Delete Anchor Point it is the tool's (#33466).
+    let enter =
+        |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none());
+    if on_list
+        && app.ui.tool == crate::state::Tool::DeleteAnchorPoint
+        && !crate::canvas::tools::in_gesture(app)
+        && craft::ui::runtime::keys::pass_events(ui.ctx()).iter().any(|(_, event)| enter(event))
+        && super::host::put_targeted_path_away(app)
+    {
+        // The rows were laid out with the path still selected.
+        ui.ctx().request_repaint();
     }
 }
