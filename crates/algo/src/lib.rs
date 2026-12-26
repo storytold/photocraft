@@ -640,7 +640,7 @@ impl FilterParams {
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             // The kernel clamps Surface Blur's radius to the dialog maximum: size the
             // source window by what it uses, not by a stored radius past it.
-            FilterParams::SurfaceBlur { radius, .. } => Halo::Radius((radius.max(0.0).min(blur::MAX_SURFACE_RADIUS).ceil() as i32).saturating_add(1)),
+            FilterParams::SurfaceBlur { radius, .. } => Halo::Radius((radius.clamp(0.0, blur::MAX_SURFACE_RADIUS).ceil() as i32).saturating_add(1)),
             FilterParams::BoxBlur { radius }
             | FilterParams::Median { radius }
             | FilterParams::DustAndScratches { radius, .. }

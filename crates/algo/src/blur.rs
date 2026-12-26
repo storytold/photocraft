@@ -716,8 +716,9 @@ fn surface_8bit(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32, reach: usize)
 pub(crate) const MAX_SURFACE_RADIUS: f32 = 100.0;
 
 pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
-    // `max` before `min`, not `clamp`: `f32::clamp` propagates NaN, `max` maps it to 0 (identity), as the uncapped code did.
-    let r = radius.max(0.0).min(MAX_SURFACE_RADIUS).round() as i32;
+    // `clamp` propagates NaN, but the NaN then casts to a 0 radius (identity),
+    // as `max` gave before the cap.
+    let r = radius.clamp(0.0, MAX_SURFACE_RADIUS).round() as i32;
     let t = (threshold.max(1.0) / 255.0) * 2.5;
     // Levels within the threshold of the centre (the only ones with any weight), on each side.
     let reach = ((t * 255.0).ceil() as usize).min(255);
@@ -907,7 +908,7 @@ fn surface_blur_radius_is_held_to_the_dialog_maximum() {
         let params = FilterParams::SurfaceBlur { radius, threshold: 15.0 };
         assert_eq!(params.halo(), crate::Halo::Radius(MAX_SURFACE_RADIUS as i32 + 1), "halo for radius {radius}");
     }
-    // NaN maps to a 0 radius (identity), not through `clamp` to a NaN cast.
+    // NaN maps to a 0 radius (identity): `clamp` propagates it and the cast is 0.
     assert_eq!(surface(&img, rect, &ctx, f32::NAN, 15.0), surface(&img, rect, &ctx, 0.0, 15.0));
     assert_eq!(FilterParams::SurfaceBlur { radius: f32::NAN, threshold: 15.0 }.halo(), crate::Halo::Radius(1));
 }
