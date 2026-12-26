@@ -140,38 +140,39 @@ fn divide(a: i64, b: i64) -> i64 {
     (2 * a + b).div_euclid(2 * b)
 }
 
-/// Composite-signal limits (fractions of the 7.5–100 IRE luma range): broadcast-safe
-/// is −20…120 IRE, i.e. Y ± C within these bounds.
-const NTSC_MAX: f32 = (120.0 - 7.5) / 92.5;
-const NTSC_MIN: f32 = (-20.0 - 7.5) / 92.5;
+/// NTSC Colors chroma limit, measured (#30254): a colour changes only when the chroma of its
+/// gamma-encoded YIQ signal exceeds this.
+const NTSC_LIMIT: f32 = 0.541_36;
+/// The chroma a changed colour is scaled toward.
+const NTSC_TARGET: f32 = 0.541_04;
+/// Gamma of the signal the chroma is measured on.
+const NTSC_GAMMA: f32 = 2.2;
+/// Exponent of the scale factor `(NTSC_TARGET / chroma)^NTSC_POWER`.
+const NTSC_POWER: f32 = 2.212_3;
 
-/// NTSC Colors: scales chroma (in YIQ) so the composite signal Y ± C stays
-/// within broadcast limits; hue and luma are kept.
+/// NTSC Colors: darkens strongly saturated colours toward black. Each pixel is
+/// gamma-encoded (`x^(1/2.2)`) and its YIQ chroma `C = √(I² + Q²)` measured; above
+/// [`NTSC_LIMIT`] all three stored channels are multiplied by `(NTSC_TARGET / C)^NTSC_POWER`
+/// (< 1), so hue and channel ratios stay and no channel gets brighter. Everything else,
+/// and the alpha, is left untouched. Values outside 0..1 (32-bit) are encoded with their
+/// sign kept, so the result stays finite.
 pub(crate) fn ntsc(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let native = ctx.mode == ColorMode::Rgb;
+    let encode = |x: f32| x.signum() * x.abs().powf(1.0 / NTSC_GAMMA);
     let mut res = src.crop(out);
     for px in res.chunks_exact_mut(n) {
         let c = if native { [px[0], px[1], px[2], 1.0] } else { rgba(ctx, px) };
-        let yy = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-        let ii = 0.595_716 * c[0] - 0.274_453 * c[1] - 0.321_263 * c[2];
-        let qq = 0.211_456 * c[0] - 0.522_591 * c[1] + 0.311_135 * c[2];
-        let chroma = (ii * ii + qq * qq).sqrt();
-        if chroma <= 1e-7 {
+        let t = [encode(c[0]), encode(c[1]), encode(c[2])];
+        let ii = 0.595_9 * t[0] - 0.274_6 * t[1] - 0.321_3 * t[2];
+        let qq = 0.211_5 * t[0] - 0.522_7 * t[1] + 0.311_2 * t[2];
+        let chroma = ii.hypot(qq);
+        // Also skips a NaN or infinite chroma: nothing finite to scale by.
+        if !(chroma > NTSC_LIMIT && chroma.is_finite()) {
             continue;
         }
-        let mut k: f32 = 1.0;
-        if yy + chroma > NTSC_MAX {
-            k = k.min(((NTSC_MAX - yy) / chroma).max(0.0));
-        }
-        if yy - chroma < NTSC_MIN {
-            k = k.min(((yy - NTSC_MIN) / chroma).max(0.0));
-        }
-        if k >= 1.0 {
-            continue;
-        }
-        let (i2, q2) = (ii * k, qq * k);
-        let rgb = [yy + 0.956_3 * i2 + 0.621_0 * q2, yy - 0.272_1 * i2 - 0.647_4 * q2, yy - 1.107_0 * i2 + 1.704_6 * q2];
+        let k = (NTSC_TARGET / chroma).powf(NTSC_POWER);
+        let rgb = [c[0] * k, c[1] * k, c[2] * k];
         if native {
             px[..3].copy_from_slice(&rgb);
         } else {
@@ -317,39 +318,33 @@ mod tests {
     fn ntsc_safe_colours_and_alpha_are_bit_exact_at_all_depths() {
         let b = Rect::new(0, 0, 1, 5);
         for depth in DEPTHS {
-            let src = rows(depth, b, &[[0.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.5, 0.25], [1.0, 1.0, 1.0, 0.75], [0.2, 0.3, 0.4, 1.0], [1.0, 0.0, 1.0, 1.0]]);
+            let src = rows(depth, b, &[[0.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.5, 0.25], [1.0, 1.0, 1.0, 0.75], [0.2, 0.3, 0.4, 1.0], [0.0, 0.0, 1.0, 1.0]]);
             let out = apply(&src, &FilterParams::NtscColors, b, b, None);
             assert_eq!(out.read_region(b), src.read_region(b), "{depth:?}");
         }
     }
 
-    fn luma_chroma(p: &[f32]) -> (f32, f32) {
-        let y = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-        let i = 0.595716 * p[0] - 0.274453 * p[1] - 0.321263 * p[2];
-        let q = 0.211456 * p[0] - 0.522591 * p[1] + 0.311135 * p[2];
-        (y, i.hypot(q))
-    }
-
     #[test]
-    fn ntsc_saturated_colours_keep_luma_alpha_and_meet_composite_limits() {
-        // Independent signal checks: -20..120 IRE relative to the 7.5..100 IRE luma range.
-        let (lo, hi) = ((-20.0 - 7.5) / 92.5, (120.0 - 7.5) / 92.5);
+    fn ntsc_saturated_colours_scale_toward_black_and_keep_alpha() {
+        // #30254, measured: red and cyan are scaled by 0.70837 and 0.7083 (8 bit: 181),
+        // blue and yellow stay as they are.
         let colours = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.25], [1.0, 1.0, 0.0, 0.5], [0.0, 1.0, 1.0, 0.75]];
+        let factors = [0.70837, 1.0, 1.0, 0.7083];
         let b = Rect::new(0, 0, 1, colours.len() as i32);
         for depth in DEPTHS {
             let src = rows(depth, b, &colours);
             let out = apply(&src, &FilterParams::NtscColors, b, b, None);
-            // The rounded YIQ inverse contributes < 0.0003; integer writes add one sample step.
-            let eps = 0.0003 + 2.0 * tolerance(depth);
-            for y in b.y0..b.y1 {
+            for (y, factor) in (b.y0..b.y1).zip(factors) {
                 let (before, after) = (src.pixel(0, y), out.pixel(0, y));
-                let (y0, c0) = luma_chroma(&before);
-                let (y1, c1) = luma_chroma(&after);
-                assert!(y0 - c0 < lo || y0 + c0 > hi, "fixture must require correction");
-                assert!(c1 < c0, "chroma not reduced: {depth:?} {after:?}");
-                assert!((y1 - y0).abs() <= eps, "luma changed: {depth:?} {before:?} -> {after:?}");
-                assert!(y1 - c1 >= lo - eps && y1 + c1 <= hi + eps, "signal out of gamut: {depth:?} {after:?}");
-                assert!(after[..3].iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+                if factor == 1.0 {
+                    assert_eq!(after, before, "{depth:?}");
+                    continue;
+                }
+                let eps = 0.0005f32.max(tolerance(depth));
+                for c in 0..3 {
+                    assert!((after[c] - before[c] * factor).abs() <= eps, "{depth:?} {before:?} -> {after:?}");
+                    assert!(after[c] <= before[c], "brighter: {depth:?} {before:?} -> {after:?}");
+                }
                 assert_eq!(after[3], before[3], "alpha changed: {depth:?}");
             }
         }

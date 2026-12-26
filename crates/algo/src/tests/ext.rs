@@ -781,11 +781,11 @@ fn deinterlace_rebuilds_a_field() {
 fn ntsc_limits_saturated_colours_only() {
     let gray = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(run(&gray, &FilterParams::NtscColors).pixel(3, 3), gray.pixel(3, 3));
+    // #30254, measured: yellow stays, red is scaled toward black by 0.70837.
     let yellow = flat(SampleType::F32, R, [1.0, 1.0, 0.0, 1.0]);
-    let y = run(&yellow, &FilterParams::NtscColors).pixel(3, 3);
-    assert!(y[2] > 0.05, "yellow desaturated: {y:?}");
-    let l = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-    assert!((l(&y) - l(&[1.0, 1.0, 0.0])).abs() < 1e-3, "luma kept");
+    assert_eq!(run(&yellow, &FilterParams::NtscColors).pixel(3, 3), yellow.pixel(3, 3));
+    let red = run(&flat(SampleType::F32, R, [1.0, 0.0, 0.0, 1.0]), &FilterParams::NtscColors).pixel(3, 3);
+    assert!((red[0] - 0.70837).abs() <= 0.0005 && red[1] == 0.0 && red[2] == 0.0, "red: {red:?}");
 }
 
 #[test]

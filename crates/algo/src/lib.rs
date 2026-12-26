@@ -65,6 +65,8 @@ pub mod magnetic;
 pub mod matting;
 mod noise;
 pub mod nonlocal;
+#[cfg(test)]
+mod ntsc_colors_result_tests;
 mod oil;
 mod other;
 mod other2;
