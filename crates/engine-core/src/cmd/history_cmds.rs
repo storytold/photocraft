@@ -216,13 +216,28 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "snapshot": snap.id, "name": name }))
 }
 
-/// Deleting a snapshot; the document and its history are unchanged.
+/// Deleting a snapshot. With `selected` (it is the History panel's selected snapshot) the snapshot
+/// above it becomes current and the document returns to it, as a click on that row does (#30344).
+/// Otherwise, and for the topmost snapshot, the document and its history are unchanged.
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
+    let selected = match p.get("selected") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`selected` must be true or false")),
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = st.snapshots().get(i).map(|snap| snap.id).ok_or_else(|| bad(CMD, "no such snapshot"))?;
+    let above = if selected { i.checked_sub(1).and_then(|j| st.snapshots().get(j)).map(|snap| snap.id) } else { None };
+    // The return comes first: when it can't happen (a background job), nothing is deleted.
+    if let Some(above) = above {
+        select_snapshot(s, &json!({ "snapshot": above }))?;
+    }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let i = st.snapshots().iter().position(|snap| snap.id == id).ok_or_else(|| bad(CMD, format!("no snapshot {id}")))?;
     let snap = st.snapshots_mut().remove(i);
-    Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len() }))
+    Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len(), "selected": above }))
 }
 
 /// A state other than the oldest exists to delete: a past or the current one, and with Allow
@@ -326,10 +341,14 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id} → {snapshot,snapshots}: the document and its history are unchanged"##,
+            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does; otherwise (and for the topmost snapshot) the document and its history are unchanged"##,
             enabled: has_doc,
             run: delete_snapshot,
             journal: true,
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "../history_delete_snapshot_tests.rs"]
+mod history_delete_snapshot_tests;

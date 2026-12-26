@@ -232,17 +232,23 @@ fn snapshot_rows_select_rename_and_delete() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
-/// Clicking a snapshot selects it, and the trash then deletes the snapshot instead of a state (#5324). Any
-/// other step deselects it, and the trash deletes the current state again.
+/// Clicking a snapshot selects it, and the trash then deletes the snapshot instead of a state (#5324); the
+/// snapshot above it becomes the selected one and the document returns to it (#30344). Any other step
+/// deselects it, and the trash deletes the current state again.
 #[test]
 fn the_trash_deletes_the_selected_snapshot() {
     let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
     let event = HistoryEvent::Select(HistoryKey::Snapshot(last_snapshot(&app)));
     apply(&mut app, event);
     let before = steps(&app);
     apply(&mut app, HistoryEvent::Delete(None));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(snapshots(&app), 1, "the trash deleted the snapshot, leaving the first one");
-    assert_eq!(steps(&app), before, "and left the states alone");
+    // The states stay; the return to the first snapshot adds one, as a click on it does.
+    assert_eq!(steps(&app), before + 1, "and kept the states");
+    assert_eq!(selected_snapshot(&app), Some(first), "the first snapshot is selected");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 1, "the document is back as opened");
 
     // An edit after the click deselects the snapshot: the trash deletes the state.
     let mut app = with_snapshot();
@@ -254,6 +260,39 @@ fn the_trash_deletes_the_selected_snapshot() {
     apply(&mut app, HistoryEvent::Delete(None));
     assert_eq!(snapshots(&app), 2, "the snapshot is kept, after the first one");
     assert_eq!(steps(&app), before - 1, "the current state is deleted");
+}
+
+/// Not measured in the reference (#30344): the selected snapshot is the topmost one. The trash only takes it off
+/// the list; the document and its states stay, and no snapshot is selected.
+#[test]
+fn the_trash_on_the_selected_topmost_snapshot_keeps_the_document() {
+    let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(first)));
+    let (before, layers) = (steps(&app), app.session.active().unwrap().doc.layers.len());
+    apply(&mut app, HistoryEvent::Delete(None));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(snapshots(&app), 1, "only the first snapshot is gone");
+    assert_eq!(steps(&app), before);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
+    assert_eq!(selected_snapshot(&app), None);
+}
+
+/// Not measured (#30344): a snapshot that is not the selected one, dragged onto the trash while another is
+/// selected. Only it goes; the selected snapshot, the document and the states stay.
+#[test]
+fn dragging_another_snapshot_onto_the_trash_keeps_the_selection() {
+    let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let id = last_snapshot(&app);
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    let (before, pixel) = (steps(&app), top_pixel(&app));
+    apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(first))));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(snapshots(&app), 1);
+    assert_eq!(steps(&app), before);
+    assert_eq!(top_pixel(&app), pixel);
+    assert_eq!(selected_snapshot(&app), Some(id));
 }
 
 /// A snapshot or a past state dragged onto the trash is deleted (#5324); the oldest state is not deletable.
