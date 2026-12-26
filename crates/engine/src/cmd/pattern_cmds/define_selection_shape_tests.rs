@@ -38,6 +38,9 @@ fn elliptical_feathered_and_multi_part_selections_disable_and_reject_define() {
 #[test]
 fn single_sharp_rectangle_and_clipped_selection_and_explicit_rect_succeed() {
     let mut s = new_filled_doc(120, 80);
+    for (x, y) in [(60, 30), (100, 60), (5, 5)] {
+        crate::tests::fill_active(&mut s, Some(Rect::new(x, y, x + 1, y + 1)), "#ffffff");
+    }
 
     assert!(s.is_enabled("edit.definePattern"));
     let whole = s.execute("edit.definePattern", json!({"name": "Whole"})).unwrap();

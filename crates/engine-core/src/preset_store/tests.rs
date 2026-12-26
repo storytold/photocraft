@@ -1080,6 +1080,7 @@ fn a_malformed_stored_colour_table_is_refused() {
 fn define_pattern(s: &mut Session, name: &str, color: &str, width: u32) {
     s.execute("file.new", json!({"width": width, "height": 6})).unwrap();
     crate::tests::fill_active(s, None, color);
+    crate::tests::fill_active(s, Some(photocraft_geom::Rect::new(0, 0, 1, 1)), "#ffffff");
     s.execute("edit.definePattern", json!({"name": name})).unwrap();
 }
 
