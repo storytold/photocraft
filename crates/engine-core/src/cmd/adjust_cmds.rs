@@ -1445,10 +1445,14 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
             let layer = p.get("sourceLayer").and_then(Value::as_u64);
             let (px, mask) = stats_pixels(&d.doc, layer, p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false))?;
             source_sel = mask.is_some();
-            Some(tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?)
+            let stats = tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?;
+            Some((stats, d.doc.depth == photocraft_color::SampleType::U8))
         }
         _ => None,
     };
+    // The opponent-space transfer is measured on 8-bit documents only (#25763); 16- and 32-bit
+    // sources or targets keep the Lab transfer.
+    let target_8bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
     // Source "None" with default options matches the image to its own statistics: a no-op, as in
     // Photoshop (Neutralize / Luminance / Color Intensity still act).
     // Target statistics: the layer itself, restricted to the selection when asked.
@@ -1467,7 +1471,10 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
         };
-        transfer(px, &target, source.as_ref(), &o);
+        match &source {
+            Some((source, true)) if target_8bit && o.source_transfer_measured() => tone::match_color_to_source(px, &target, source, &o),
+            _ => transfer(px, &target, source.as_ref().map(|(stats, _)| stats), &o),
+        }
     })
 }
 
