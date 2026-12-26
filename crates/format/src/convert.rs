@@ -171,7 +171,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
-            fractional_widths: (!t.fractional_widths).then_some(false),
+            fractional_widths: (!t.fractional_widths || t.psd_raw.as_ref().is_some_and(|raw| tysh_fractional_widths(raw) == Some(false)))
+                .then_some(t.fractional_widths),
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
@@ -898,6 +899,38 @@ pub(crate) fn reserve_ids_through(max: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_widths_edits_override_the_stored_type_block() {
+        use craft_psd::descriptor::{Descriptor, Value};
+        use craft_psd::text::envelope::{TySh, write_tysh};
+
+        let block = |enabled: bool| {
+            let engine = format!("<< /EngineDict << /UseFractionalGlyphWidths {enabled} >> >>");
+            let text = Descriptor::new("TxLr").with("EngineData", Value::RawData(engine.into_bytes()));
+            Arc::new(write_tysh(&TySh { transform: photocraft_geom::Affine::IDENTITY.m, text, warp: None, bounds: [0.0; 4] }).unwrap())
+        };
+        let widths = |doc: &Document| {
+            let LayerContent::Text(t) = &doc.layers[0].content else { panic!("expected type") };
+            t.fractional_widths
+        };
+        for (stored, edited, flag) in [(Some(false), true, Some(true)), (Some(true), false, Some(false)), (Some(true), true, None), (None, true, None)] {
+            let mut doc = Document::new("Type", photocraft_geom::Size::new(8, 8), photocraft_color::ColorMode::Rgb, SampleType::U8);
+            let layer = TextLayer { text: "AV".into(), psd_raw: stored.map(block), fractional_widths: edited, ..Default::default() };
+            doc.layers.push(Layer::new("AV", LayerContent::Text(layer)));
+            let bytes = crate::save_to_bytes(&doc, &crate::SaveOptions::default()).unwrap();
+            assert_eq!(widths(&crate::load_from_bytes(&bytes).unwrap()), edited);
+
+            // Older manifests have no explicit flag. Their retained TySh still supplies the setting.
+            let source = crate::store::ZipSource::new(&bytes).unwrap();
+            let opts = crate::LoadOptions::default();
+            let mut legacy = crate::store::read_manifest(&source, &opts).unwrap();
+            let ContentM::Text { fractional_widths, .. } = &mut legacy.document.layers[0].content else { panic!("expected type") };
+            assert_eq!(fractional_widths.take(), flag);
+            let (old, _) = crate::store::load_manifest(&source, &opts, &legacy).unwrap();
+            assert_eq!(widths(&old), stored.unwrap_or(true));
+        }
+    }
 
     #[test]
     fn unhex_rejects_leading_plus() {
