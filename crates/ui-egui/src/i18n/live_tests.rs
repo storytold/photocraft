@@ -234,11 +234,11 @@ fn first_launch_renders_the_system_language_without_overwriting_auto() {
         (&["sw-KE", "is-IS"], "en"),
     ];
     for (tags, code) in cases {
-        assert_eq!(system::with_system_tags(tags, || Lang::from_pref("auto")), lang(code), "{tags:?}");
+        assert_eq!(with_system_tags(tags, || Lang::from_pref("auto")), lang(code), "{tags:?}");
     }
     let drawn: [(&[&str], &str); 3] = [(&["fr-CA"], "fr"), (&["ja-JP"], "ja"), (&["ru-RU"], "ru")];
     for (tags, code) in drawn {
-        system::with_system_tags(tags, || {
+        with_system_tags(tags, || {
             with_language(Lang::EN, || {
                 let h = harness();
                 assert_eq!(h.state().session.prefs().interface.language, "auto");
@@ -255,7 +255,7 @@ fn an_explicit_language_survives_restart_on_a_different_system_language() {
         return;
     }
     let files = Arc::new(MemoryFiles::new());
-    system::with_system_tags(&["ja-JP"], || {
+    with_system_tags(&["ja-JP"], || {
         with_language(Lang::EN, || {
             let mut h = harness_with_services(services_on(&files));
             assert_eq!(current(), lang("ja"));
@@ -266,7 +266,7 @@ fn an_explicit_language_survives_restart_on_a_different_system_language() {
             assert_eq!(saved_language(&files), "ko");
         })
     });
-    system::with_system_tags(&["fr-FR"], || {
+    with_system_tags(&["fr-FR"], || {
         with_language(Lang::EN, || {
             let h = harness_with_services(services_on(&files));
             assert_eq!(h.state().session.prefs().interface.language, "ko");
@@ -315,6 +315,8 @@ fn tool_rail_tooltip_and_flyout_follow_the_selected_language() {
         h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
         // The plain label is what this test reads; Rich Tooltips (on by default, #17389) would show the tool's card.
         h.state_mut().run("prefs.set", json!({"path": "notifications.richTooltips", "value": false})).unwrap();
+        // A slot whose flyout is open under the pointer shows no tooltip (#28430).
+        h.state_mut().run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
         for code in ["en", "ja", "zh-hans", "en"] {
             h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": code})).unwrap();
             h.run_steps(3);
