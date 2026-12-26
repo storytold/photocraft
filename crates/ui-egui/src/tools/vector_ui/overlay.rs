@@ -45,7 +45,7 @@ pub(crate) fn selected_saved_path_index(app: &PhotocraftApp) -> Option<(usize, P
 
 /// View › Show › Target Path (under Extras) hides the paths; the Pen's path in progress stays.
 /// Free Transform Path draws the path through its box instead (transform_tool).
-fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
+pub(crate) fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
     app.ui.view.shows(app.document_show(doc).target_path) && app.ui.transform.as_ref().is_none_or(|t| t.path.is_none())
 }
 
@@ -141,6 +141,9 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods, lent: bool) -> (BezierTool,
 
 /// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
 fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
+    if tool == BezierTool::Anchors && crate::direct_select::work_anchors_hidden(app) {
+        return PathSelection::new(Some(PathRef::Work.key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
     let mut selection = crate::direct_select::selection(app, tool);
     if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
         return selection;

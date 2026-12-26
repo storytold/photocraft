@@ -1,6 +1,6 @@
 //! #12833: ↩ right after a Freeform Pen stroke deselects the Work Path, as in Photoshop: no
-//! outline is drawn, the Make buttons are greyed, and the next stroke replaces it. Esc keeps it
-//! selected and the next stroke joins it. In every other case ↩ changes nothing (not measured).
+//! outline is drawn, the Make buttons are greyed, and the next stroke replaces it. Esc hides its
+//! anchors and the next stroke joins it; a second Esc deselects it as ↩ does (#33955). In every other case ↩ changes nothing (not measured).
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -14,6 +14,7 @@ use super::super::{PathRow, path_rows, work_path_shown};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
+use craft::draw::ui::pen::AnchorsShown;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -28,6 +29,12 @@ fn sine() -> Vec<[f32; 2]> {
 fn overlaid(h: &H) -> usize {
     let doc = h.state().session.active().unwrap().doc.id;
     overlay_paths(h.state(), doc).len()
+}
+
+/// Whether each path the canvas overlay shows has its anchors.
+fn anchors(h: &H) -> Vec<AnchorsShown> {
+    let doc = h.state().session.active().unwrap().doc.id;
+    overlay_paths(h.state(), doc).into_iter().map(|(_, _, anchors)| anchors).collect()
 }
 
 /// A click on the Work Path's row in the Paths panel: it selects the Work Path and shows it again.
@@ -86,15 +93,28 @@ fn enter_deselects_the_work_path_and_the_next_stroke_replaces_it() {
 }
 
 #[test]
-fn escape_keeps_the_work_path_selected_and_the_next_stroke_joins_it() {
+fn escape_hides_the_anchors_then_deselects_the_work_path() {
     let mut h = harness(Tool::FreeformPen);
     drag(&mut h, &LINE, None);
+    assert_eq!(anchors(&h), [AnchorsShown::All]);
+    let (before, canvas) = (state(&h), crate::panels::region_versions::canvas(h.state()));
     press(&mut h, Key::Escape);
-    assert_eq!(state(&h).0.as_deref(), Some("work"));
-    assert!(overlaid(&h) > 0, "the outline stays");
+    assert_eq!(state(&h), before, "still selected and drawn, with no History step");
+    assert_eq!(anchors(&h), [AnchorsShown::Hidden]);
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), canvas, "the canvas is drawn again");
     assert_eq!(make_enabled(&h), [true; 2]);
     drag(&mut h, &sine(), None);
     assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "a second subpath");
+    assert_eq!(anchors(&h), [AnchorsShown::All], "the stroke shows the anchors again");
+
+    let (_, _, steps, label) = state(&h);
+    press(&mut h, Key::Escape);
+    press(&mut h, Key::Escape);
+    assert_eq!(state(&h), (None, false, steps, label), "the second Esc deselects it, with no History step");
+    assert_eq!(overlaid(&h), 0);
+    assert_eq!(make_enabled(&h), [false; 2]);
+    drag(&mut h, &LINE, None);
+    assert_eq!(work_starts(&h), [[20.0, 20.0]], "the next stroke replaces the Work Path");
 }
 
 /// Delete right after ↩ reaches Delete Layer, as after ↩ with the Pen (#12892), instead of

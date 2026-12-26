@@ -134,6 +134,10 @@ pub struct DirectSelection {
     /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_tool: Option<Tool>,
+    /// The document and its revision when the Freeform Pen's first Escape hid the Work Path's anchors (#33955): see
+    /// [`work_anchors_hidden`].
+    #[serde(skip)]
+    pub(crate) escape_work: Option<(photocraft_doc::DocId, u64)>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
@@ -284,6 +288,14 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+/// Whether the Freeform Pen's first Escape hid the anchors of the selected Work Path (#33955): the next one deselects it.
+/// Another tool, document or path, any change to the document and picking an anchor end it.
+pub(crate) fn work_anchors_hidden(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::FreeformPen
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.session.active().is_some_and(|st| app.ui.direct_selection.escape_work == Some((st.doc.id, st.revision)))
+}
+
 /// The saved path whose handles the current tool's first Escape hid, while it stays targeted.
 pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     let index = app.ui.direct_selection.escape_hidden?;
@@ -299,6 +311,9 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
     if app.ui.direct_selection.escape_hidden.is_none() {
         app.ui.direct_selection.escape_tool = None;
+    }
+    if !work_anchors_hidden(app) {
+        app.ui.direct_selection.escape_work = None;
     }
 }
 

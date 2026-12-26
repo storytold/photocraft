@@ -64,6 +64,29 @@ pub(super) fn freeform_enter(app: &mut PhotocraftApp) {
     }
 }
 
+/// Whether Esc with the Freeform Pen now acts on the Work Path (#33955): it is selected, drawn and what the next stroke
+/// joins, with no trace waiting. A saved path, a layer's path and a targeted vector mask were not measured.
+pub(crate) fn freeform_escapes_work_path(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::FreeformPen
+        && app.ui.pen.is_none()
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.session.active().is_some_and(|st| st.doc.work_path.is_some() && super::overlay::paths_shown(app, Some(st.doc.id)))
+        && super::path_ops::targeted_vector_mask_id(app).is_none()
+}
+
+/// Esc while [`freeform_escapes_work_path`]: the first hides the anchors and keeps the path selected, the next deselects
+/// it as ↩ after a stroke does. Neither adds a History step.
+pub(crate) fn freeform_escape(app: &mut PhotocraftApp) {
+    if crate::direct_select::work_anchors_hidden(app) {
+        app.ui.freeform_enter_ready = None;
+        app.ui.direct_selection = Default::default();
+        deselect_finished_work_path(app);
+    } else {
+        let escape_work = app.session.active().map(|st| (st.doc.id, st.revision));
+        app.ui.direct_selection = crate::direct_select::DirectSelection { escape_work, ..Default::default() };
+    }
+}
+
 /// Finish the draft as [`pen_commit`] does. On failure the draft stays as it was, marked
 /// `commit_failed`, and the error is shown and returned.
 pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<(), String> {
