@@ -99,30 +99,37 @@ fn a_targeted_mask_or_channel_in_32_bit_rgb_keeps_its_behaviour() {
     }
 }
 
-/// A call that names the layer's pixels is judged on them even while the Channels panel targets an
-/// alpha channel or the Quick Mask: the 32-bit RGB refusal applies, in the query and at admission.
+/// A call that edits the layer's pixels (naming them, or the filter mask, which Liquify doesn't
+/// paint into) is judged on them even while the Channels panel targets a layer mask, an alpha
+/// channel or the Quick Mask: the 32-bit RGB refusal applies, in the query and at admission.
 #[test]
 fn an_explicit_pixel_target_in_32_bit_rgb_is_refused_while_a_channel_is_targeted() {
+    let mut mask = doc("rgb", 32);
+    mask.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    mask.execute("channel.target", json!({"channel": "mask"})).unwrap();
     let mut alpha = doc("rgb", 32);
     alpha.execute("channel.new", json!({"name": "Alpha"})).unwrap();
     let mut quick = doc("rgb", 32);
     quick.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    for (name, mut s) in [("alpha channel", alpha), ("Quick Mask", quick)] {
-        let mut params = strokes();
-        params["target"] = json!("pixels");
-        assert!(!s.is_enabled_with(LIQUIFY, &params), "{name}: query");
-        assert!(s.disabled_reason_with(LIQUIFY, &params).is_some_and(|why| why.contains("32-bit")), "{name}: reason");
-        let before = s.active().unwrap().doc.clone();
-        let steps = s.active().unwrap().history.past_len();
-        let e = s.execute(LIQUIFY, params).unwrap_err().to_string();
-        assert!(e.contains("32-bit"), "{name}: {e}");
-        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{name}: document changed");
-        assert_eq!(s.active().unwrap().history.past_len(), steps, "{name}");
+    for (name, mut s) in [("layer mask", mask), ("alpha channel", alpha), ("Quick Mask", quick)] {
+        for target in ["pixels", "filterMask"] {
+            let mut params = strokes();
+            params["target"] = json!(target);
+            assert!(!s.is_enabled_with(LIQUIFY, &params), "{name} {target}: query");
+            assert!(s.disabled_reason_with(LIQUIFY, &params).is_some_and(|why| why.contains("32-bit")), "{name} {target}: reason");
+            let before = s.active().unwrap().doc.clone();
+            let steps = s.active().unwrap().history.past_len();
+            let e = s.execute(LIQUIFY, params).unwrap_err().to_string();
+            assert!(e.contains("32-bit"), "{name} {target}: {e}");
+            assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{name} {target}: document changed");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{name} {target}");
+        }
     }
 }
 
-/// With a smart object holding a Liquify filter and a plain layer in a 32-bit RGB document, the
-/// query and admission agree for a call that names either one, whichever is active.
+/// With a smart object holding a Liquify filter and a plain layer in a 32-bit RGB document (both
+/// filterable), the query and admission agree on the 32-bit refusal for a call that names either
+/// one while the other is active, with no target or a `filterMask` one.
 #[test]
 fn the_query_and_admission_agree_for_a_named_layer_in_32_bit_rgb() {
     let mut s = smart_liquify_in_32_bit();
@@ -132,10 +139,15 @@ fn the_query_and_admission_agree_for_a_named_layer_in_32_bit_rgb() {
     // The plain layer is active and the call names the smart object, then the other way round.
     for (active, named, allowed) in [(plain, smart, true), (smart, plain, false)] {
         s.execute("layer.select", json!({"layer": active.0})).unwrap();
-        let mut params = strokes();
-        params["layer"] = json!(named.0);
-        assert_eq!(s.is_enabled_with(LIQUIFY, &params), allowed, "query naming {}", named.0);
-        assert_eq!(s.execute(LIQUIFY, params).is_ok(), allowed, "admission naming {}", named.0);
+        for target in [None, Some("filterMask")] {
+            let mut params = strokes();
+            params["layer"] = json!(named.0);
+            if let Some(target) = target {
+                params["target"] = json!(target);
+            }
+            assert_eq!(s.is_enabled_with(LIQUIFY, &params), allowed, "query naming {} with {target:?}", named.0);
+            assert_eq!(s.execute(LIQUIFY, params).is_ok(), allowed, "admission naming {} with {target:?}", named.0);
+        }
     }
 }
 

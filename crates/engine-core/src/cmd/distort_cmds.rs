@@ -733,8 +733,9 @@ fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
     liquify_depth_refusal(d, d.active_layer)
 }
 
-/// [`liquify_enabled`] for a call whose own target is the layer's pixels (`"target":"pixels"`, or
-/// none with no channel targeted in the Channels panel): the 32-bit RGB refusal applies even
+/// [`liquify_enabled`] for a call that edits the layer's pixels (`"target":"pixels"`,
+/// `"filterMask"`, which Liquify doesn't paint into, or none with no channel targeted in the
+/// Channels panel): the 32-bit RGB refusal applies even
 /// while the panel targets a mask or channel, and is judged on the layer the call names (`"layer"`),
 /// which is the one it edits. Called through `channel_cmds::mask_target_enabled`, so a call that
 /// names a mask or channel keeps its own check.
