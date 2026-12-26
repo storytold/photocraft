@@ -30,7 +30,7 @@ fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_empty() {
             ("half transparent blue", 11, 3, [0.0, 0.0, 1.0, 1.0]),
             ("the gap between them", 8, 3, [1.0; 4]),
             ("the canvas outside the content", 18, 10, [1.0; 4]),
-            ("a colour stored under a clear pixel", 15, 3, [0.0, 1.0, 0.0, 1.0]),
+            ("a clear pixel that stores a colour", 15, 3, [1.0; 4]),
         ] {
             assert_eq!(surf.rgba(x, y), want, "{at} at {depth} bits");
         }
@@ -39,4 +39,39 @@ fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_empty() {
             assert!(a[3] == 0.0 || (0..3).all(|c| (a[c] - b[c]).abs() < 0.005), "colour changed at {depth} bits: {a:?} -> {b:?}");
         }
     }
+}
+
+/// A flat layer can hold its colour as the surface's default pixel, with no tile stored.
+#[test]
+fn from_transparency_shows_a_layer_whose_opaque_colour_is_its_default_pixel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &blue);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px()[0], blue);
+}
+
+/// An aligned Gradient Overlay spans the layer's bounds: the fill must not stretch it.
+#[test]
+fn from_transparency_keeps_the_look_of_an_aligned_gradient_overlay() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 8, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::from_xywh(4, 2, 10, 4), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.gradientOverlay", json!({"angle": 0.0})).unwrap();
+    let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+    assert_ne!(before[3 * 40 + 5], before[3 * 40 + 12], "the overlay is drawn");
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px(), before);
 }

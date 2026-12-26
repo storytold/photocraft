@@ -219,32 +219,44 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
-/// over the whole canvas. Pixels that held nothing turn white, whatever the background colour (#30516).
+/// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
         let (depth, canvas) = (doc.depth, doc.bounds());
+        // Effects laid out over the layer's bounds (an aligned Gradient Overlay) would stretch with
+        // a canvas-wide fill and change the picture, so such a layer keeps its bounds.
+        let keep_bounds = doc.layer(id).is_some_and(photocraft_compose::effects::spans_frame);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
-        let r = surf.content_bounds();
+        let mut r = surf.content_bounds();
+        // An opaque default pixel is content too, although no tile stores it.
+        if !surf.default_is_clear() {
+            r = r.union(&canvas);
+        }
         let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
         let fmt = surf.format();
-        let blank = to_rgba(&fmt, &surf.default_pixel());
-        let mut px = read_rgba(surf, r);
-        surf.fill_rect(canvas, &photocraft_raster::from_rgba(&fmt, [1.0; 4]));
+        let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
+        // The layer's own channels, so that no colour goes through RGB and back.
+        let mut px = surf.read_region(r);
+        if !keep_bounds {
+            surf.fill_rect(canvas, &white);
+        }
         if !r.is_empty() {
-            let alpha: Vec<f32> = px.iter().map(|q| q[3]).collect();
+            let mut alpha = Vec::with_capacity(px.len() / fmt.channels());
+            for q in px.chunks_exact_mut(fmt.channels()) {
+                let a = q[q.len() - 1];
+                alpha.push(a);
+                if a <= 0.0 {
+                    q.copy_from_slice(&white);
+                } else if let Some(a) = q.last_mut() {
+                    *a = 1.0;
+                }
+            }
             mask.surface.write_region(r, &alpha);
             mask.surface.prune();
-            for q in &mut px {
-                // A clear pixel that still stores a colour keeps it.
-                if q[3] == 0.0 && *q == blank {
-                    *q = [1.0; 4];
-                }
-                q[3] = 1.0;
-            }
-            write_rgba(surf, r, &px);
+            surf.write_region(r, &px);
         }
         crate::extra_cmds::background_to_layer_for_mask(doc, id);
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
