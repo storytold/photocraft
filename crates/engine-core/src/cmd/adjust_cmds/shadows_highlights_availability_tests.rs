@@ -113,8 +113,10 @@ fn an_empty_layer_refuses_before_a_floating_selection_is_dropped() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let st = s.active().unwrap();
     let (before, revision) = (steps(&s), st.revision);
     let err = s.execute(SH, params()).unwrap_err().to_string();

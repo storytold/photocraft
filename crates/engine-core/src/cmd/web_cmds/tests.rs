@@ -1756,7 +1756,7 @@ fn two_slices() -> (Session, u64, u64) {
 /// writer is) leaves a floating move in place.
 fn assert_refused(s: &mut Session, dir: &str, p: Value, expect: &str) {
     s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    s.execute("select.float", json!({"dx": 32})).unwrap();
+    s.execute("select.float", json!({"dx": 32, "copy": true})).unwrap();
     let mut written = Vec::new();
     let err = save_for_web_with_writer(s, &p, &mut |path, _| {
         written.push(path.to_string());
@@ -1932,7 +1932,7 @@ fn save_for_web_embeds_the_working_rgb_only_when_preserving_document_colours() {
     s.execute("edit.colorSettings", json!({"workingRgb": profile_path.to_string_lossy()})).unwrap();
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();
@@ -1995,7 +1995,7 @@ fn quick_webp_without_conversion_embeds_the_untagged_working_rgb() {
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "convertToSrgb": false, "webpLossless": true})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();
