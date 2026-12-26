@@ -79,6 +79,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Save As changes file identity outside history, as Edit › Undo keeps it.
     st.keep_file_identity(&mut doc);
+    crate::print_cmds::carry_print_settings(&start, &mut doc);
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
     let view_only = std::sync::Arc::ptr_eq(&start, &doc);
     *st.doc_mut() = doc;

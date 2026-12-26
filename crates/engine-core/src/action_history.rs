@@ -208,19 +208,23 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
+        let print_changed = st.doc.print_settings.unwrap_or_default() != before.doc.print_settings.unwrap_or_default();
+        let mut before_doc = before.doc.clone();
+        crate::print_cmds::carry_print_settings(&st.doc, &mut before_doc);
         let samplers_changed =
             st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
-            *st.doc_mut() = before.doc.clone();
+        if st.doc.as_ref() == before_doc.as_ref() && !symmetry_step && !samplers_changed {
+            *st.doc_mut() = before_doc.clone();
             st.coalesce = before.coalesce.clone();
-            if before.clean && st.saved_revision == before.saved_revision {
+            // An out-of-History Print change is still an unsaved file change.
+            if before.clean && !print_changed && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
             }
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
             let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
-            history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
+            history.record_with_color_samplers(format!("Action: {}", group.name), before_doc, st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }

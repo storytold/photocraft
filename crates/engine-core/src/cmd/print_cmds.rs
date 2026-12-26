@@ -20,7 +20,9 @@
 
 use std::io::Write as _;
 
+mod per_document;
 mod windows_marks;
+pub(crate) use per_document::{DeferredPrintSettings, apply_unlocked_print_settings, carry as carry_print_settings};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
@@ -1234,20 +1236,31 @@ struct Recheck {
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 /// `recheck` is set when a session's printer list could not be read without waiting.
 fn do_print(s: &mut Session, p: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
-    do_print_remembering(s, p, p, cmd, recheck)
+    do_print_remembering(s, p, p, cmd, recheck, Vec::new(), true)
 }
 
 /// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
-fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
+fn do_print_remembering(
+    s: &mut Session,
+    p: &Value,
+    remembered: &Value,
+    cmd: &str,
+    recheck: Option<Recheck>,
+    borrowed_layout: Vec<&'static str>,
+    remember_document_layout: bool,
+) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     if !dry && !send && output.is_none() {
         return Err(bad(cmd, "send: false needs an output path or dryRun: true"));
     }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let d = s.active_tracked().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    let doc_source = d.source();
+    let print_settings_at_start = doc.print_settings;
+    let print_settings_generation = d.print_settings_generation;
     let label_text = label_text(d, p);
     let mut worker_params = p.clone();
     let mut remembered = remembered.clone();
@@ -1278,12 +1291,23 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text).map(|result| (result, remembered))
             },
             move |s, (result, remembered)| {
-                // The settings the job remembers: without a printer the job found removed.
-                remember_print(s, &remembered);
-                // A user can switch tabs while printing. Hooks belong to the source document;
-                // a closed source has no document left to modify, as for background saves.
+                // Native files keep their DocId after closing and reopening. A completion belongs
+                // only to the original open instance, even if the persisted id has been reused.
+                let original = s.documents().iter().find(|st| st.doc.id == doc_id && st.source() == doc_source);
+                let document = original.map(|st| st.doc.id);
+                // The job's settings describe what was printed, not a newer layout saved while it spooled.
+                let settings_target = original
+                    .filter(|st| {
+                        remember_document_layout
+                            && st.print_settings_generation == print_settings_generation
+                            && st.doc.print_settings == print_settings_at_start
+                    })
+                    .map(|st| st.doc.id);
+                per_document::printed(s, settings_target, &remembered, &borrowed_layout)?;
+                // A user can switch tabs while printing. Hooks belong to the same open source;
+                // global successful choices are remembered even if that source has closed.
                 let viewed = s.active().map(|st| st.doc.id);
-                if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                if let Some(index) = document.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                     let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
@@ -1297,7 +1321,8 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, &remembered);
+    // A diagnostic preview can update shared repeat preferences but cannot claim or change document layout.
+    per_document::printed(s, (!dry && remember_document_layout).then_some(doc_id), &remembered, &borrowed_layout)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1531,40 +1556,47 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
-/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the desktop
-/// passed. That is the title of the document printed then; played on another document, the label is its own.
+/// Record the layout, but not display units, output or machine-specific preferences from Done.
+/// A replayed Print also gets its label from the document it is run on, not the one recorded on.
 pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
-    if matches!(id, "file.print" | "file.printOneCopy")
-        && let Some(o) = p.as_object_mut()
-    {
-        o.remove("labelText");
+    let Some(fields) = p.as_object_mut() else { return };
+    match id {
+        "file.print.remember" => {
+            fields.remove("rememberLocalPreferences");
+            if let Some(settings) = fields.get_mut("settings").and_then(Value::as_object_mut) {
+                settings.retain(|key, _| per_document::KEYS.contains(&key.as_str()));
+            }
+        }
+        "file.print" | "file.printOneCopy" => {
+            fields.remove("labelText");
+        }
+        _ => {}
     }
 }
 
 /// Where the settings of the last print are kept in Preferences' remembered dialog settings.
 pub const REMEMBERED: &str = "file.print";
 
-/// Print One Copy repeats these, and Print opens with them. They are kept in the preferences as
-/// well, so they survive a relaunch, as Photoshop's do (#7410).
-pub fn remember_print(s: &mut Session, p: &Value) {
-    let mut remembered = p.clone();
-    if let Some(o) = remembered.as_object_mut() {
-        o.remove("output");
-        o.remove("dryRun");
-        // Output and dry-run choices are not remembered, so a send override must not survive them.
-        o.remove("send");
-        // The driver's printable area belongs to the printer and paper chosen now: the dialog
-        // reads it again, and a later print to PDF or another printer must not inherit it.
-        o.remove("printable");
-        // The label is the title of the document that was printed, not a setting: the next print
-        // of another document must label that document's own title.
-        o.remove("labelText");
+/// Remember a successful Print or Done, marking only a changed document layout modified.
+/// The last-job snapshot remains available for Print One Copy; dialogs use [`print_dialog_settings`].
+pub fn remember_print(s: &mut Session, p: &Value) -> Result<()> {
+    let document = s.active().map(|st| st.doc.id);
+    per_document::remember(s, document, p)
+}
+
+fn remember_print_command(s: &mut Session, p: &Value) -> Result<Value> {
+    let settings = p.get("settings").filter(|value| value.is_object()).ok_or_else(|| bad("file.print.remember", "expected a Print layout object"))?;
+    if p.get("rememberLocalPreferences").and_then(Value::as_bool) == Some(true) {
+        remember_print(s, settings)?;
+    } else {
+        per_document::remember_layout(s, settings)?;
     }
-    let kept = remembered.clone();
-    s.prefs.edit(|prefs| {
-        prefs.dialogs.insert(REMEMBERED.into(), kept);
-    });
-    s.file_menu.last_print = Some(remembered);
+    Ok(Value::Null)
+}
+
+/// Global choices overlaid with the active document's layout and marks, or document defaults.
+pub fn print_dialog_settings(s: &Session) -> Value {
+    per_document::seed(s)
 }
 
 /// Drops the `printer` of the settings `q` (and its driver settings) when the print server lists
@@ -1889,8 +1921,13 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     do_print(s, p, "file.print", None)
 }
 
+/// Whether the default One Copy job needs the active tab's title supplied by the shell.
+pub fn one_copy_uses_labels(s: &Session) -> bool {
+    per_document::seed_one_copy(s)["labels"].as_bool().unwrap_or(false)
+}
+
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut q = last_print(s).unwrap_or_else(|| json!({}));
+    let mut q = per_document::seed_one_copy(s);
     // A printer remembered from an earlier session may be gone: then the default takes the job,
     // as the Print dialog falls back (#7410). A list that can't be read decides nothing. The local
     // spooler's listing waits for the print job while another thread holds the spooler lock, so
@@ -1914,8 +1951,14 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         None if q.get("printer").and_then(Value::as_str).is_none_or(str::is_empty) => None,
         None => Some(Recheck { source: s.printer_source().cloned(), remembered: q.clone(), overrides: p.clone(), cmyk }),
     };
+    let has_document_layout = s.active().is_some_and(|state| state.doc.print_settings.is_some());
+    // A never-printed document may repeat the global job (#14152) without inheriting its layout.
+    // Explicit layout overrides and documents with their own settings retain their existing ownership.
+    let remember_document_layout = has_document_layout || per_document::KEYS.iter().any(|key| p.get(key).is_some());
+    // Only fields inherited implicitly from the document are kept out of the machine-wide fallback.
+    let borrowed_layout = if has_document_layout { per_document::KEYS.iter().copied().filter(|key| p.get(key).is_none()).collect() } else { Vec::new() };
     let (kept, fitted) = one_copy(q, p, cmyk);
-    do_print_remembering(s, &fitted, &kept, "file.printOneCopy", recheck)
+    do_print_remembering(s, &fitted, &kept, "file.printOneCopy", recheck, borrowed_layout, remember_document_layout)
 }
 
 /// The remembered settings `q` with the caller's `overrides` for one copy: what to remember, and
@@ -2606,6 +2649,15 @@ pub fn specs() -> Vec<CommandSpec> {
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
+        spec!(
+            "file.print.remember",
+            "Remember Print Layout",
+            &[],
+            None,
+            r#"{"settings":object (Print layout and marks: center, top/left in inches, scale in percent, scaleToFit, cornerCropMarks, centerCropMarks, registrationMarks, description, labels, emulsionDown, bleed in inches),"rememberLocalPreferences":bool=false (also remember any app-wide choices in settings, without recording them)} (sets the current document's layout without printing)"#,
+            native_doc,
+            remember_print_command
+        ),
         CommandSpec {
             id: "file.print.printers",
             label: "Printers",
@@ -2710,6 +2762,10 @@ mod package_psd_embedded_tests;
 #[cfg(test)]
 #[path = "print_cmds/label_text_tests.rs"]
 mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/per_document_tests.rs"]
+mod per_document_tests;
 
 #[cfg(test)]
 #[path = "print_cmds/border_tests.rs"]

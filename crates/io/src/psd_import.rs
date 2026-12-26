@@ -1607,7 +1607,11 @@ fn read_initial_metadata(
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),
-            ids::XMP => doc.metadata.xmp = Some(String::from_utf8_lossy(&resource.data).into()),
+            ids::XMP => {
+                let packet = String::from_utf8_lossy(&resource.data);
+                doc.print_settings = crate::print_settings_xmp::read(&packet);
+                doc.metadata.xmp = Some(packet.into());
+            }
             ids::EXIF => doc.metadata.exif = Some(Arc::new(resource.data.clone())),
             1032 => parse_guides(&resource.data, doc),
             ids::GLOBAL_ANGLE | ids::GLOBAL_ALTITUDE => {

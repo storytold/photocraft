@@ -16,14 +16,16 @@ fn app_with_print() -> Box<PhotocraftApp> {
     app_with_print_after(None)
 }
 
-/// As `app_with_print`, with `last` as the settings of the last print, which Print opens with.
+/// As `app_with_print`, with `last` remembered for this document before Print opens.
 fn app_with_print_after(last: Option<Value>) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
-    app.session.file_menu.last_print = last;
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() =
         Some(std::sync::Arc::new(|| vec![craft::print::Printer { name: "Test printer".into(), default: true, two_sided: None, description: String::new() }]));
     app.run("file.new", json!({"width": 600, "height": 400, "resolution": 300})).unwrap();
+    if let Some(last) = last {
+        photocraft_engine::print_cmds::remember_print(&mut app.session, &last).unwrap();
+    }
     photocraft_engine::print_cmds::with_spooler(|| photocraft_ui_egui::file_ui::open_print(&mut app));
     app
 }
@@ -103,7 +105,7 @@ fn set_field_of(app: &mut PhotocraftApp, key: &str, value: Value) {
 }
 
 /// Corner crop marks with a 0.1 in bleed: the printed image needs a side wider than 0.2 in. The dialog has no Bleed
-/// row, so both come with the settings of the last print, which Print opens with.
+/// row, so both come from this document's remembered Print settings.
 fn with_bleed() -> H {
     harness_of(app_with_print_after(Some(json!({"cornerCropMarks": true, "bleed": 0.1}))))
 }

@@ -39,7 +39,7 @@ fn hold_spooler() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) 
 }
 
 /// Compares signed-offset layout with actual PDF image operators and whole-page mirroring
-/// across scale/fit/orientation cases, while checking the source document stays unchanged.
+/// across scale/fit/orientation cases, while checking only Print metadata changes.
 #[test]
 fn negative_print_positions_match_pdf_without_changing_the_document() {
     let dir = tmp("negative-position");
@@ -52,7 +52,7 @@ fn negative_print_positions_match_pdf_without_changing_the_document() {
         let path = format!("{dir}/{scale}-{fit}-{landscape}-{mirrored}.pdf");
         let p = json!({"paper": "a4", "center": false, "left": -0.5, "top": -0.25,
             "scale": scale, "scaleToFit": fit, "orientation": if landscape {"landscape"} else {"portrait"},
-            "emulsionDown": mirrored, "output": path, "send": false, "dryRun": true});
+            "emulsionDown": mirrored, "output": path, "send": false});
         let preview = layout(&before, &p, "file.print").unwrap();
         let (x, y, w, h) = preview.rect;
         assert_eq!(x, -36.0);
@@ -71,7 +71,11 @@ fn negative_print_positions_match_pdf_without_changing_the_document() {
         assert!(content.contains(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q")));
         assert_eq!(content.contains(&format!("q -1 0 0 1 {:.2} 0 cm", preview.paper.0)), mirrored);
         let after = s.active().unwrap();
-        assert_eq!(after.revision, revision);
+        assert_eq!(after.revision, revision + 1);
+        assert!(after.is_dirty());
+        assert_eq!(after.last_damage, Some(photocraft_geom::Rect::EMPTY));
+        assert_eq!(after.doc.print_settings.unwrap().left, -0.5);
+        assert_eq!(after.doc.print_settings.unwrap().top, -0.25);
         assert_eq!(after.doc.size, before.size);
         assert_eq!(after.doc.resolution_dpi, before.resolution_dpi);
         assert_eq!(photocraft_compose::thumbnail(&before, 32).pixels, photocraft_compose::thumbnail(&after.doc, 32).pixels);
@@ -698,6 +702,39 @@ fn print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy() {
 }
 
 #[test]
+fn one_copy_rechecks_the_printer_without_remembering_borrowed_document_layout() {
+    if !in_child("cmd::print_cmds::tests::one_copy_rechecks_the_printer_without_remembering_borrowed_document_layout", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    remember_print(&mut s, &json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5", "scale": 75.0})).unwrap();
+    per_document::remember_layout(&mut s, &json!({"scale": 40.0})).unwrap();
+    let (release, holder) = hold_spooler();
+    let before = spooler_waits();
+    let started = s.start("file.printOneCopy", json!({}));
+    let waits = spooler_waits() - before;
+    let result = match started {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "One Copy must not wait for the printer list on the caller");
+    let result = result.unwrap();
+    assert_eq!(result["scale"], 40.0);
+    let jobs = seen.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].printer, None);
+    let kept = last_print(&s).unwrap();
+    assert!(kept.get("printer").is_none());
+    assert!(kept.get("printerSettings").is_none());
+    assert_eq!(kept["scale"], 75.0, "borrowed layout must not replace the legacy fallback");
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 40.0);
+}
+#[test]
 fn print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy() {
     if !in_child("cmd::print_cmds::tests::print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy", &[]) {
         return;
@@ -1269,7 +1306,7 @@ fn uncached_listings_do_not_wait(cache_other: bool) {
 /// Spooling tests run in a child process: `disable_printing` is process-wide and a test above
 /// sets it, and CI sets `PHOTOCRAFT_NO_PRINT` for the whole shell. True in the child, which runs
 /// the test body; the parent starts the child and checks that it passed.
-fn in_child(test: &str, envs: &[(&str, &str)]) -> bool {
+pub(super) fn in_child(test: &str, envs: &[(&str, &str)]) -> bool {
     const CHILD: &str = "PHOTOCRAFT_TEST_PRINT_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return true;

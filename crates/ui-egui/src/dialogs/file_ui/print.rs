@@ -132,12 +132,50 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
     fields.set("grayscale", FieldValue::Bool(settings.grayscale));
 }
 
-/// Opens the Print dialog seeded from the last print (also from an earlier session), filling
-/// missing fields with defaults. The printer list is asked for by the dialog's first pass
-/// (`take`). Returns the dialog's id without submitting a print job.
+const PRINT_DOCUMENT: &str = "print-origin-document";
+// Display-only units are a UI preference, not Print command/action parameters.
+const PRINT_UNIT_PREF: &str = "file.print.units";
+const PRINT_UNIT_PENDING: &str = "print-origin-unit";
+
+fn print_unit(fields: &DialogFields) -> Option<&str> {
+    fields.text("units").filter(|unit| matches!(*unit, "in" | "cm" | "mm" | "pt" | "pica"))
+}
+
+fn remember_unit(app: &mut PhotocraftApp, unit: &str) {
+    let value = json!(unit);
+    if app.session.prefs().dialogs.get(PRINT_UNIT_PREF) != Some(&value) {
+        app.session.prefs.edit(|prefs| {
+            prefs.dialogs.insert(PRINT_UNIT_PREF.into(), value);
+        });
+    }
+}
+
+/// A pending Print saves its captured display unit only after that exact job succeeds.
+/// Failed/cancelled jobs discard it; engine-only Print and One Copy never set this UI preference.
+pub(crate) fn completed_unit(app: &mut PhotocraftApp, job: u64, succeeded: bool) {
+    let key = egui::Id::unique(PRINT_UNIT_PENDING).with(job);
+    let unit = app.ctx().data_mut(|data| {
+        let unit = data.get_temp::<String>(key);
+        data.remove::<String>(key);
+        unit
+    });
+    if let Some(unit) = unit.filter(|_| succeeded) {
+        remember_unit(app, &unit);
+    }
+}
+
+/// Opens Print with global choices and this document's layout and marks. A fresh document
+/// starts with document defaults. No print job is submitted by opening the dialog.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
+    let origin = app.session.active().map(|state| state.doc.id);
+    app.ctx().data_mut(|data| {
+        data.remove::<photocraft_doc::DocId>(egui::Id::unique(PRINT_DOCUMENT));
+        if let Some(origin) = origin {
+            data.insert_temp(egui::Id::unique(PRINT_DOCUMENT), origin);
+        }
+    });
     let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
-    let mut last = photocraft_engine::print_cmds::last_print(&app.session);
+    let mut last = Some(photocraft_engine::print_cmds::print_dialog_settings(&app.session));
     if let Some(last) = &mut last {
         photocraft_engine::print_cmds::fit_color_handling(last, cmyk);
     }
@@ -191,6 +229,11 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         if !fields.contains(k) {
             fields.set(k, v);
         }
+    }
+    if let Some(unit) =
+        app.session.prefs().dialogs.get(PRINT_UNIT_PREF).and_then(Value::as_str).filter(|unit| matches!(*unit, "in" | "cm" | "mm" | "pt" | "pica"))
+    {
+        fields.set("units", FieldValue::Text(unit.to_owned()));
     }
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
@@ -1094,6 +1137,12 @@ mod print_description_edit;
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
+    let origin = app.ctx().data(|data| data.get_temp::<photocraft_doc::DocId>(egui::Id::unique(PRINT_DOCUMENT)));
+    if origin.is_some() && origin != app.session.active().map(|state| state.doc.id) {
+        app.ui.status = tl!("The document changed while Print was open. Reopen Print for the current document.").to_string();
+        app.ui.status_error = true;
+        return;
+    }
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
     // A Print an automation client answers is judged as `file.print` before the staged description is written: the
@@ -1116,7 +1165,17 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
                 app.ui.status_error = true;
             }
         }
-        PrintFinish::Done | _ => photocraft_engine::print_cmds::remember_print(&mut app.session, &print_params(&fields)),
+        PrintFinish::Done | _ => match app.run("file.print.remember", json!({"settings": print_params(&fields), "rememberLocalPreferences": true})) {
+            Ok(_) => {
+                if let Some(unit) = print_unit(&fields) {
+                    remember_unit(app, unit);
+                }
+            }
+            Err(e) => {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        },
     }
 }
 
@@ -1216,6 +1275,14 @@ pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result
         params["labelText"] = json!(title);
     }
     let r = app.run("file.print", params)?;
+    if let Some(unit) = print_unit(f) {
+        if let Some(job) = crate::jobs_ui::pending_job(&r) {
+            // At most the engine's admitted live Print jobs hold one small validated string.
+            app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PRINT_UNIT_PENDING).with(job.0), unit.to_owned()));
+        } else if r["pending"] != json!(true) {
+            remember_unit(app, unit);
+        }
+    }
     if r["pending"] != json!(true) {
         print_status(app, &r);
     }
@@ -1250,3 +1317,7 @@ mod scratch_tests {
         assert_ne!(super::picture(&ctx, &doc, 3, false).id, first, "the picture draws again after the transition");
     }
 }
+
+#[cfg(test)]
+#[path = "print_per_document_tests.rs"]
+mod print_per_document_tests;

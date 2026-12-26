@@ -984,6 +984,13 @@ fn stopped_with_report(e: &JobEvent) -> bool {
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
 }
 
+/// Commit a display unit only for its corresponding successful Print job.
+fn complete_print_unit(app: &mut PhotocraftApp, e: &JobEvent) {
+    if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {
+        crate::file_ui::print::completed_unit(app, e.id.0, matches!(&e.outcome, JobOutcome::Done(_)));
+    }
+}
+
 /// The weak-selection warning of a channel load that ran as a job, started by key or in the Channels panel.
 fn warn_weak_landed_load(app: &mut PhotocraftApp, command: &str, result: &Value, from_panel: bool) {
     crate::shortcut_dispatch::warn_weak_channel_load(app, command, result);
@@ -1037,6 +1044,7 @@ fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    complete_print_unit(app, &e);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
     let loads = app.jobs.panel_channel_loads.len();

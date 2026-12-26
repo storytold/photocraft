@@ -89,11 +89,11 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             Ok(opened(open_print(app)))
         }
         "file.printOneCopy" => {
-            let Some(settings) = photocraft_engine::print_cmds::last_print(&app.session) else {
+            if photocraft_engine::print_cmds::last_print(&app.session).is_none() {
                 app.session.active()?;
                 return Some(Ok(opened(open_print(app))));
-            };
-            let title = print::label_title(app, settings["labels"].as_bool().unwrap_or(false))?;
+            }
+            let title = print::label_title(app, photocraft_engine::print_cmds::one_copy_uses_labels(&app.session))?;
             app.run(id, json!({"labelText": title}))
         }
         "file.export.exportPreferences" => return crate::prefs_ui::invoke(app, ctx, "edit.preferences.export", &json!({})),

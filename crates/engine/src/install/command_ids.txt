@@ -1034,6 +1034,7 @@ file.scripts.statistics
 file.scripts.browse
 file.scripts.scriptEventsManager
 file.print
+file.print.remember
 file.print.printers
 file.print.page
 file.printers

@@ -174,6 +174,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     if keep_visibility {
         crate::carry_visibility(&st.doc, &mut d, &changed);
     }
+    crate::print_cmds::carry_print_settings(&st.doc, &mut d);
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
     let view_only = std::sync::Arc::ptr_eq(&d, &st.doc);
     let before = std::mem::replace(st.doc_mut(), d);

@@ -162,6 +162,7 @@ impl Session {
                 }
                 // Save As changes file identity outside history, just like the saved path.
                 st.keep_file_identity(&mut d);
+                crate::print_cmds::carry_print_settings(&st.doc, &mut d);
                 if keep_visibility {
                     carry_visibility(&st.doc, &mut d, &changed);
                     crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, true);
@@ -217,6 +218,7 @@ impl Session {
                     st.color_samplers = change.after().to_vec();
                 }
                 st.keep_file_identity(&mut d);
+                crate::print_cmds::carry_print_settings(&st.doc, &mut d);
                 if keep_visibility {
                     // The step being redone sets the visibility it changed again.
                     let changed = st.history.current_visibility().to_vec();
@@ -305,6 +307,7 @@ impl Session {
             st.color_samplers = change.before().to_vec();
         }
         st.keep_file_identity(&mut d);
+        crate::print_cmds::carry_print_settings(&st.doc, &mut d);
         if keep_visibility {
             carry_visibility(&st.doc, &mut d, &changed);
         }
