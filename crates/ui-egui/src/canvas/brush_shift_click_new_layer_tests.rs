@@ -149,6 +149,13 @@ fn an_earlier_converted_background_keeps_the_start_point_after_a_later_conversio
     app.run("layer.new.layerFromBackground", json!({})).unwrap();
     assert!(preview(&app).is_some(), "a layer converted twice keeps the start point");
 
+    // The same layer takes the free id back as the Background: it is still the layer that was there.
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, first);
+    assert!(preview(&app).is_some(), "the same layer under its earlier id keeps the start point");
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    assert!(preview(&app).is_some(), "and after one more conversion");
+
     // The id the converted layer had as the Background is free now. A layer added after the stroke takes it as its
     // Background, and what was recorded under that id for the old layer does not follow it.
     let converted = app.session.active().unwrap().active_layer.unwrap();
@@ -161,4 +168,48 @@ fn an_earlier_converted_background_keeps_the_start_point_after_a_later_conversio
     assert!(preview(&app).is_none(), "and so does the layer it becomes");
     app.run("layer.select", json!({"layer": converted.0})).unwrap();
     assert!(preview(&app).is_some(), "the layer converted earlier still keeps the start point");
+    // Undo brings back the old layer under the reused id, and Redo the new one.
+    for _ in 0..4 {
+        app.run("edit.undo", json!({})).unwrap();
+    }
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    assert!(preview(&app).is_some(), "undo brings the old layer's age back with it");
+    for _ in 0..3 {
+        app.run("edit.redo", json!({})).unwrap();
+    }
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    assert!(preview(&app).is_none(), "and redo the new layer's");
+}
+
+#[test]
+fn background_from_layer_keeps_the_age_of_the_layer_it_takes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120, "background": "transparent"})).unwrap();
+    assert!(app.session.active().unwrap().doc.background().is_none());
+    let old = app.session.active().unwrap().active_layer.unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    testing::shown(&mut app);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    let preview = |app: &PhotocraftApp| crate::stroke_constraint::line_preview_start(app, Tool::Brush, true);
+
+    // A layer added after the stroke leaves its id free by way of the Background, and the old layer takes it.
+    app.run("layer.new.layer", json!({})).unwrap();
+    let added = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": old.0})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, added);
+    assert!(preview(&app).is_some(), "an old layer under a newer id keeps the start point");
+
+    // And the other way round: a new layer takes the id of a Background that was painted on.
+    testing::click(&mut app, SECOND, Modifiers::NONE);
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, added);
+    assert!(preview(&app).is_none(), "a new layer under an older id starts afresh");
 }

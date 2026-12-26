@@ -1206,6 +1206,10 @@ pub struct Document {
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
+    /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
+    /// state of its history can hold a different layer under the same id. Not saved.
+    pub first_ids: std::collections::HashMap<LayerId, LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1285,6 +1289,7 @@ impl Document {
             timeline: None,
             file_encoding: FileEncoding::default(),
             from_artboard: Vec::new(),
+            first_ids: Default::default(),
         }
     }
 

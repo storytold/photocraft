@@ -589,6 +589,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
             *active = Some(id);
         }
         retarget_layer_refs(doc, old_id, id);
+        // The same layer under a new id (#32202).
+        let first_id = doc.first_ids.get(&old_id).copied().unwrap_or(old_id);
+        doc.first_ids.insert(id, first_id);
         Ok((old_id, id))
     })?;
     retarget_show_only_in_step(s, solo_before, old_id, id);
@@ -599,9 +602,6 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(st) = s.active_mut() {
         st.former_background = Some(old_id);
         st.layer_from_background = Some(id);
-        // A Background that is itself a converted layer passes on the id it had first (#32202).
-        let first_id = st.id_as_background(old_id).unwrap_or(old_id);
-        st.ids_as_background.insert(id, first_id);
     }
     Ok(json!({"layer": id.0}))
 }
