@@ -100,7 +100,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
-        .four_button_footer(!paragraph)
+        .four_button_footer(true)
+        // The Character Styles panel keeps New enabled without a document (#31556 covers the paragraph styles only).
+        .no_document(paragraph && app.session.active().is_none())
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();

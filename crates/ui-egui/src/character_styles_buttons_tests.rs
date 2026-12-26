@@ -19,7 +19,7 @@ const NEW: &str = "Create a character style";
 const DELETE: &str = "Delete the character style";
 
 /// The app with `panel` in a window of its own, over a type layer in the style "Loud" with a size of its own.
-fn harness(panel: &str) -> AppHarness {
+pub(crate) fn harness(panel: &str) -> AppHarness {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
@@ -39,12 +39,12 @@ fn harness(panel: &str) -> AppHarness {
 }
 
 /// The styles panel the harness opened.
-fn panel(h: &AppHarness) -> Node<'_> {
+pub(crate) fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
 /// The names of the buttons below the list, from left to right.
-fn bottom_buttons(h: &AppHarness) -> Vec<String> {
+pub(crate) fn bottom_buttons(h: &AppHarness) -> Vec<String> {
     let panel = panel(h);
     let list = panel.query_all_by_role(Role::ListItem).map(|row| row.rect().bottom()).fold(f32::MIN, f32::max);
     let mut buttons: Vec<_> = panel.query_all_by_role(Role::Button).filter(|button| button.rect().top() >= list).collect();
@@ -119,12 +119,4 @@ fn both_menus_still_open_style_options_and_duplicate_a_style() {
         pick(&mut h, row, "Duplicate Style");
         assert_eq!(styles(&h).len(), 2, "row menu: {row}");
     }
-}
-
-#[test]
-fn the_paragraph_styles_panel_keeps_its_six_buttons() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let buttons = bottom_buttons(&harness("paragraphStyles"));
-    assert_eq!(buttons.len(), 6, "{buttons:?}");
-    assert!(buttons.iter().any(|name| name == "Style Options…") && buttons.iter().any(|name| name == "Duplicate style"), "{buttons:?}");
 }
