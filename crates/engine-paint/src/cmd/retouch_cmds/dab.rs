@@ -254,8 +254,10 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
         /// of that group.
         group: f32,
         gid: u32,
+        /// Whether a later group than the pixel's first has reached it.
+        again: bool,
     }
-    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3], group: 0.0, gid: 0 };
+    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3], group: 0.0, gid: 0, again: false };
     let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
     // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
     // than a 16-bit level, and nothing in a float document, which stores finer steps.
@@ -297,6 +299,7 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                     // a dab that starts a group on this pixel (a pixel the group has not touched yet,
                     // also when the stroke's earlier centres have) has none before it.
                     let before = if p.gid == gid { p.group } else { 0.0 };
+                    p.again |= cov > 0.0 && p.gid != gid;
                     p.group = before + add * (1.0 - before);
                     p.gid = gid;
                     let from = p.now;
@@ -315,9 +318,10 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                         }
                         let share = if before > 0.0 { used[c] * (p.group - before) / (1.0 - used[c] * before).max(1e-6) } else { step[c] * add };
                         p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
-                        // The first dab keeps its own result: snapping it to a limit within a 16-bit
-                        // level could round it to another level than the curve gives.
-                        if share >= 1.0 || (cov > 0.0 && (p.limit[c] - p.now[c]).abs() < done) {
+                        // The pixel's first same-centre group (a click, also with Airbrush on) keeps
+                        // the curve's result, and a dab that adds nothing changes nothing: snapping
+                        // to a limit within a 16-bit level could round to another level.
+                        if share >= 1.0 || (p.again && share > 0.0 && (p.limit[c] - p.now[c]).abs() < done) {
                             p.now[c] = p.limit[c];
                         }
                     }

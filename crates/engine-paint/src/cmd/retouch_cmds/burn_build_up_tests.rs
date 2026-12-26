@@ -83,6 +83,25 @@ fn a_16_bit_first_dab_is_not_snapped_to_a_limit_within_a_level() {
 }
 
 #[test]
+fn a_16_bit_airbrush_click_is_not_snapped_to_a_limit_within_a_level() {
+    // The second dab an Airbrush press lays on the same centre adds nothing to a fully covered
+    // pixel, and only coverage to a partly covered one, at the rim of a hard tip or across a soft
+    // one. Neither may snap the pixel to the level below, as a click without Airbrush doesn't.
+    let level = 65335.0 / 65535.0;
+    for hardness in [100, 0] {
+        let mut s = session(80, 24, 16, "rgb");
+        paint_layer(&mut s, |_, _| [level, level, level, 1.0]);
+        s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
+        s.execute("paint.burn", json!({"points": [[40, 12]], "size": 20, "hardness": hardness, "exposure": 1, "range": "shadows", "protectTones": false}))
+            .unwrap();
+        for x in 28..=52 {
+            let px = rgba(&s, x, 12);
+            assert_eq!((px[0] * 65535.0).round(), 65335.0, "hardness {hardness}, x = {x}: the curve's result: {px:?}");
+        }
+    }
+}
+
+#[test]
 fn a_32_bit_burn_keeps_a_channel_whose_limit_is_not_finite() {
     // Protect Tones scales a colour above white by `v * nl / l`, which overflows to infinity for a
     // channel this large: the first dab leaves it alone, and so must the dabs after it.
