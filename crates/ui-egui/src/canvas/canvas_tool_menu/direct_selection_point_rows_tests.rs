@@ -273,6 +273,59 @@ fn stroke_subpath_confirms_only_the_selected_subpath() {
     assert_eq!(params["subpaths"], json!([0]));
 }
 
+/// A ring (one shape of two subpaths, the inner one joined) beside an independent square, with `anchor` selected.
+fn ring(anchor: [f64; 2]) -> Box<PhotocraftApp> {
+    let mut app = app(8, &[]);
+    app.run(
+        "path.set",
+        json!({"name": "Path 1", "path": {"subpaths": [
+            {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+            {"closed": true, "op": "Join", "knots": [[150, 350], [150, 450], [250, 450], [250, 350]]},
+            {"closed": true, "knots": [[500, 60], [600, 60], [600, 160], [500, 160]]}
+        ]}}),
+    )
+    .unwrap();
+    testing::click(&mut app, anchor, Modifiers::NONE);
+    app
+}
+
+/// Each subpath of the ring: the anchor to select, where to open the menu, and the subpath's index.
+const RING_ANCHORS: [([f64; 2], [f32; 2], usize); 2] = [([300.0, 300.0], [100.0, 300.0], 0), ([250.0, 350.0], [150.0, 350.0], 1)];
+
+#[test]
+fn fill_and_stroke_subpath_take_one_subpath_of_a_ring() {
+    for (anchor, menu_at, subpath) in RING_ANCHORS {
+        for (row, command) in [("Fill Subpath…", "path.fill"), ("Stroke Subpath…", "path.stroke")] {
+            let mut h = open(ring(anchor), menu_at);
+            menu_row(&h, row).unwrap().click();
+            h.run_steps(2);
+            let ctx = h.ctx.clone();
+            confirm_hosted(h.state_mut(), &ctx);
+            let params = h.state().session.journal.iter().rev().find(|(id, _)| id == command).map(|(_, p)| p.clone()).unwrap_or(Value::Null);
+            assert_eq!(params["subpaths"], json!([subpath]), "{command} {anchor:?}");
+        }
+    }
+}
+
+/// An anchor on either subpath of the ring makes Make Selection take both.
+#[test]
+fn make_selection_uses_the_whole_shape_of_the_selected_anchor() {
+    for (anchor, menu_at, _) in RING_ANCHORS {
+        let mut h = open(ring(anchor), menu_at);
+        menu_row(&h, "Make Selection…").unwrap().click();
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        confirm_hosted(h.state_mut(), &ctx);
+        let selection = h.state().session.active().unwrap().doc.selection.clone().expect("a selection");
+        let at = |x, y| selection.read_region(photocraft_geom::Rect::from_xywh(x, y, 1, 1))[0] > 0.99;
+        assert!(at(120, 320), "the ring is selected: {anchor:?}");
+        assert!(!at(200, 400), "the hole stays out: {anchor:?}");
+        assert!(!at(550, 110), "the independent subpath stays out: {anchor:?}");
+        let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.toSelection").map(|(_, p)| p.clone()).unwrap_or(Value::Null);
+        assert_eq!(params["subpaths"], json!([0, 1]), "{anchor:?}");
+    }
+}
+
 #[test]
 fn free_transform_points_uses_the_selected_anchor_box_and_one_history_step() {
     let mut h = open(app(8, &[[300.0, 300.0], [100.0, 500.0]]), [300.0, 300.0]);

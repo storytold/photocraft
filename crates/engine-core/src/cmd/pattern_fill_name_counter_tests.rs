@@ -83,11 +83,11 @@ fn next_layer_name_keeps_the_first_free_number() {
     let (id, _) = add_pattern_fill(&mut s);
     rename(&mut s, id, "Pattern Fill 5");
     assert_eq!(doc(&s).next_layer_name("Pattern Fill"), "Pattern Fill 1");
-    // Gradient Fill still uses `next_layer_name`.
+    // Gradient Fill counts from the highest number too (#27118).
     let r = s.execute("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff"})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
     rename(&mut s, id, "Gradient Fill 5");
     let r = s.execute("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff"})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
-    assert_eq!(doc(&s).layer(id).unwrap().name, "Gradient Fill 1");
+    assert_eq!(doc(&s).layer(id).unwrap().name, "Gradient Fill 6");
 }
