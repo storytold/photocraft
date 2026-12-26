@@ -159,12 +159,14 @@ fn filter_name(command: &str) -> String {
 }
 
 /// `raw` as parameters of filter `command`: the private keys dropped, checked as the filter
-/// command checks its own.
+/// command checks its own, and holding Minimum's radius as it runs.
 fn filter_params(cmd: &str, command: &str, raw: &Value) -> Result<Value> {
-    let params = Value::Object(crate::adjust_params::user_keys(raw));
+    let mut params = Value::Object(crate::adjust_params::user_keys(raw));
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;
+    // As a smart filter does, the layer holds the radius that runs (#30894).
+    crate::filters::store_run_radius(command, &mut params);
     Ok(params)
 }
 

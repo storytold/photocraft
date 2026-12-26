@@ -55,7 +55,8 @@ fn minimum_radius(p: &Value) -> f64 {
     p.get("radius").and_then(Value::as_f64).unwrap_or(1.0).clamp(smallest, 500.0)
 }
 
-/// Puts the radius that Minimum runs with in `params`, a smart filter's stored settings, in place of one out of range (#30894).
+/// Puts the radius that Minimum runs with in `params`, the stored settings of a smart filter or a filter layer, in place of one
+/// out of range (#30894).
 /// Any other filter, and a radius that is not a number, is left as it is.
 pub(crate) fn store_run_radius(id: &str, params: &mut Value) {
     if id != "filter.other.minimum" {
