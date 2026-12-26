@@ -3093,6 +3093,19 @@ fn color_range_menu_checks_the_document_mode_before_opening() {
     }
 }
 
+/// #29115: the menu handler itself, reached without the control dispatcher's availability check (a shortcut, the palette
+/// or the Mask properties button), refuses Color Range… on a Bitmap document and opens no dialog.
+#[test]
+fn color_range_menu_handler_refuses_bitmap_mode_itself() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "select.colorRange", json!({})).unwrap_err();
+    assert!(error.contains("Bitmap mode"), "{error}");
+    assert!(app.framework.dialogs.stack().top().is_none(), "no dialog opened");
+}
+
 /// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.
 #[test]
 fn color_range_replies_with_the_bare_dialog_id() {
