@@ -12,10 +12,13 @@ pub(crate) fn focus_editor(ctx: &egui::Context) {
 
 const FOCUS_WANTED: &str = "photocraft.type-editor-focus-wanted";
 
-/// Moves the keyboard to the editor just shown when a session start asked for it ([`focus_editor`]).
+/// Moves the keyboard to the editor just shown when something asked for it ([`focus_editor`]). The Commit and Cancel
+/// chords reach the editor only once it has been drawn with the keyboard, so another frame is asked for: with a still
+/// pointer none would come before the next key, and that key would be lost (#33032).
 pub(super) fn take_editor_focus(ctx: &egui::Context) {
     if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(FOCUS_WANTED))).is_some() {
         let _ = focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR));
+        ctx.request_repaint();
     }
 }
 
@@ -230,9 +233,8 @@ pub(super) fn selected_styles(t: &TextLayer, a: usize, b: usize) -> Vec<photocra
 }
 
 /// The character range the type editor's formatting keys act on: the selection, or the empty
-/// text's typing style. `None` for a collapsed caret in non-empty text: Photoshop would style the
-/// next characters typed, which the document model can't hold apart from the text, so the keys
-/// do nothing there (rather than restyle a word the user didn't select).
+/// text's typing style. `None` for a collapsed caret in non-empty text, where a key may only set the
+/// style of the characters typed next (`insertion_style`), never restyle a word the user didn't select.
 fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
     let t = text_layer(&app.session.active()?.doc, LayerId(ed.layer))?;
     let n = t.text.chars().count();
@@ -315,7 +317,10 @@ fn real_style(which: CharToggle, styles: &[photocraft_doc::text::CharStyle]) -> 
 /// then leave the faux flags alone ([`real_style`]).
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
-    let Some(range) = format_range(app, &ed) else { return };
+    let Some(range) = format_range(app, &ed) else {
+        super::insertion_style::toggle(app, |style| char_param(which, !char_on(which, style)));
+        return;
+    };
     let Some(styles) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| selected_styles(t, range.0, range.1)) else {
         return;
     };
@@ -392,6 +397,22 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
     }
     let on = !(any && all);
     set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
+}
+
+/// ⇧⌘L/C/R/J/F: aligns every paragraph of the edited layer, wherever the caret or the selection is, as measured in the
+/// reference application (#28586); the alignment buttons change only the caret's paragraph. It shares the typing
+/// session's history state, and a pending typing style at the caret outlives it.
+pub(super) fn align_paragraphs(app: &mut PhotocraftApp, align: craft::text::ui::character::TextAlign) {
+    let Some(align) = super::values::align_name(align) else { return };
+    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let Some(chars) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| t.text.chars().count()) else { return };
+    let kept = super::insertion_style::pending(app).cloned();
+    let props = json!({ "align": align });
+    set_style(app, &ed, (0, chars), props.clone(), false);
+    name_edit_history(app);
+    if let Some(kept) = kept {
+        super::insertion_style::rebase(app, kept, &props);
+    }
 }
 
 /// Preferences ▸ Type ▸ Automatic detection of Bulleted and Numbered lists while typing (#17396). When the space just
@@ -692,6 +713,9 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         app.ui.tool = tool;
     }
     if projects_glyphs {
+        // #28617: the reference application leaves the Type tool at None after this commit, and the
+        // next text in any document starts with it.
+        app.ui.tool_options.type_aa = "none".into();
         return;
     }
     let Some(text) = text else { return };
@@ -983,7 +1007,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_box_preview::discard(app);
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
-    app.recorded_type_edit = None;
+    let recorded = app.recorded_type_edit.take();
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -993,10 +1017,29 @@ pub fn cancel(app: &mut PhotocraftApp) {
     if ed.mask {
         cancel_mask(app, &ed);
     } else {
+        if let Some((_, rows)) = recorded.filter(|(key, _)| *key == ed.session) {
+            undo_recorded_steps(app, &ed, &rows);
+        }
         undo_session(app, &ed);
     }
     if ed.created {
         super::chosen_preset::new_text_gone(app, &ed.session);
+    }
+}
+
+/// Undo the history states `rows` that an edit of an existing layer recorded
+/// ([`remember_history_step`]), newest first, for as long as the current state is one of them: the
+/// session's typing and its formatting keys can be states of their own (#28583). States from before
+/// the session are not in `rows`, and another command's state made during it ends the walk.
+fn undo_recorded_steps(app: &mut PhotocraftApp, ed: &TextEdit, rows: &[u64]) {
+    // Row ids count per document.
+    if ed.document.is_some_and(|doc| active_doc_id(app) != Some(doc)) {
+        return;
+    }
+    for _ in rows {
+        if !current_row_id(app).is_some_and(|row| rows.contains(&row)) || app.run("edit.undo", json!({})).is_err() {
+            break;
+        }
     }
 }
 
@@ -1087,6 +1130,10 @@ mod auto_list_detection_tests;
 #[cfg(test)]
 #[path = "bare_caret_pending_style_tests.rs"]
 mod bare_caret_pending_style_tests;
+
+#[cfg(test)]
+#[path = "edit_cancel_formatting_tests.rs"]
+mod edit_cancel_formatting_tests;
 
 /// #12041: what the Type tool's commit does in a document whose colour mode has no type layers to
 /// keep. The engine side - the mode check, the conversion it reuses and the step's name - is pinned
@@ -1373,6 +1420,11 @@ mod indexed_commit_tests {
             // rename each do (the delete had already ended the typing session's coalesce group).
             assert_eq!(states(&app), states_before + 2, "{mode}: states after the refused commit: {:?}", states(&app));
         }
+    }
+
+    /// #28617: the Type tool's stored anti-aliasing method after these commits.
+    mod indexed_commit_anti_alias_tests {
+        include!("indexed_commit_anti_alias_tests.rs");
     }
 }
 

@@ -760,6 +760,10 @@ pub struct ToolOptions {
     /// path colour and the line thickness.
     #[serde(default)]
     pub path_options: PathOptionsSettings,
+    /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
+    /// only stores its value: what it changes while dragging was not measured.
+    #[serde(default)]
+    pub path_constrain_dragging: bool,
     /// The Rectangular and the Elliptical Marquee's own Style, Width and Height (#33536); read them through
     /// [`Self::marquee`].
     #[serde(default)]
@@ -1275,6 +1279,7 @@ impl Default for ToolOptions {
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
+            path_constrain_dragging: false,
             rect_marquee: MarqueeOptions::default(),
             ellipse_marquee: MarqueeOptions::default(),
             slice_style: default_marquee_style(),
