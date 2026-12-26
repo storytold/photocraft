@@ -42,7 +42,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
         options = options.recalled().zero_width();
     }
     let dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
-    // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
+    // Create Ellipse's size alerts carry the dialog's own title, "Create Ellipse", as the reference's do (#13230, #33982).
     // The other kinds' alerts weren't measured and keep the app's name.
     let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
     Some(app.framework.dialogs.open(dialog))

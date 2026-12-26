@@ -7,6 +7,7 @@ use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::LiveShape;
 use serde_json::json;
 
 use crate::state::Tool;
@@ -16,8 +17,13 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A new document, a click with `tool` and the Create dialog it opens, shown through `dialogs::run`.
 fn dialog(tool: Tool) -> H {
+    dialog_at(tool, 72)
+}
+
+/// [`dialog`] in a document of `ppi`.
+fn dialog_at(tool: Tool, ppi: u32) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "resolution": ppi, "background": "white"})).unwrap();
     app.ui.tool = tool;
     crate::canvas::testing::click(&mut app, [50.0, 50.0], egui::Modifiers::NONE);
     let mut h = Harness::builder()
@@ -31,8 +37,8 @@ fn dialog(tool: Tool) -> H {
     h
 }
 
-/// Types `text` into the number field named `name` and leaves it with Tab.
-fn type_into(h: &mut H, name: &str, text: &str) {
+/// Types `text` over the number field named `name`.
+fn type_text(h: &mut H, name: &str, text: &str) {
     h.query_all_by_role(Role::SpinButton)
         .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == name))
         .unwrap_or_else(|| panic!("the {name} field"))
@@ -41,6 +47,11 @@ fn type_into(h: &mut H, name: &str, text: &str) {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
+}
+
+/// Types `text` over the number field named `name` and leaves it with Tab.
+fn type_into(h: &mut H, name: &str, text: &str) {
+    type_text(h, name, text);
     h.key_press(egui::Key::Tab);
     h.run_steps(4);
 }
@@ -89,19 +100,26 @@ fn a_size_typed_past_the_range_alerts_once_under_the_dialogs_own_title() {
     }
 }
 
-/// #33982: `3 cm` converts at the document's 72 ppi, and text that is no number brings that width back with one alert.
+/// #33982: `3 cm` converts at the document's resolution, text that is no number brings that width back with one alert,
+/// and Enter over a typed unit makes the ellipse in that size.
 #[test]
 fn a_typed_unit_converts_and_text_that_is_no_number_alerts_and_restores() {
-    let mut h = dialog(Tool::EllipseShape);
+    let mut h = dialog_at(Tool::EllipseShape, 144);
     type_into(&mut h, "Width", "3 cm");
     let width = size(&h, "width");
-    assert_eq!(width.round(), 85.0, "3 cm at 72 ppi is about 85 px: {width}");
+    assert!((width - 3.0 / 2.54 * 144.0).abs() < 0.01, "3 cm at 144 ppi: {width}");
     assert!(alert_titles(&h).is_empty(), "a unit raises no alert");
     type_into(&mut h, "Width", "abc");
     assert_eq!(alert_titles(&h), ["Create Ellipse"]);
-    assert!(messages(&h).iter().any(|m| m.contains("Restored last valid value")), "{:?}", messages(&h));
+    let said = messages(&h).join(" ");
+    assert!(said.contains("Invalid numeric entry") && said.contains("Restored last valid value"), "{said}");
     ok_on_the_alert(&mut h);
     assert_eq!(size(&h, "width"), width, "the last valid width is back, with Create Ellipse still open");
+    type_text(&mut h, "Width", "1 in");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let ellipse = super::tests::live(h.state());
+    assert!(matches!(ellipse, LiveShape::Ellipse { rect: [_, _, w, _] } if (w - 144.0).abs() < 0.01), "1 in at 144 ppi: {ellipse:?}");
 }
 
 #[test]
