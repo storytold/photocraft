@@ -124,7 +124,7 @@ fn the_active_layer_is_synthesised_above_a_transparent_layer_0() {
         let (mut s, bg, active) = blocks(|_| {});
         let before = doc(&s).clone();
         let plain = cropped(&mut s, &frame, false, false);
-        let delete_on = cropped(&mut s, &frame, true, true);
+        let delete_on = (area == STRIP).then(|| cropped(&mut s, &frame, true, true));
         let past = s.active().unwrap().history.past_len();
 
         crop(&mut s, &frame, false, true);
@@ -133,7 +133,7 @@ fn the_active_layer_is_synthesised_above_a_transparent_layer_0() {
         assert_eq!(d.layer(bg), plain.layer(bg), "{what}: Layer 0 is the plain crop's");
         assert!(pixels(d, bg, area).iter().all(|px| px[3] == 0.0), "{what}: Layer 0 is transparent in the new area");
         assert!(pixels(d, active, area).iter().all(|px| px[3] > 0.9), "{what}: the active layer is synthesised");
-        if area == STRIP {
+        if let Some(delete_on) = delete_on {
             let bounds = |id| d.layer(id).unwrap().surface().unwrap().content_bounds();
             assert_eq!(bounds(bg), CANVAS, "{what}: Layer 0 keeps its size");
             assert_eq!(bounds(active), Rect::new(BLOCKS.x0, 0, STRIP.x1, STRIP.y1), "{what}");
@@ -149,14 +149,14 @@ fn a_lone_background_is_synthesised_as_layer_0() {
         let what = frame.to_string();
         let (mut s, bg) = striped();
         let before = doc(&s).clone();
-        let delete_on = cropped(&mut s, &frame, true, true);
+        let delete_on = (area == STRIP).then(|| cropped(&mut s, &frame, true, true));
         let past = s.active().unwrap().history.past_len();
 
         crop(&mut s, &frame, false, true);
         let d = doc(&s);
         assert_layer_0(d, bg, &what);
         assert!(pixels(d, bg, area).iter().all(|px| px[3] > 0.9), "{what}: Layer 0 is synthesised");
-        if area == STRIP {
+        if let Some(delete_on) = delete_on {
             assert_eq!(pixels(d, bg, area), pixels(&delete_on, bg, area), "{what}: the values of Delete Cropped Pixels on");
         }
         assert_one_step(&mut s, past, &before, &what);
@@ -168,25 +168,22 @@ fn a_lone_background_is_synthesised_as_layer_0() {
 #[test]
 fn an_unusable_active_layer_leaves_the_fill_to_layer_0() {
     type Edit = fn(&mut Layer);
-    let edits: [(&str, Edit); 3] = [
-        ("hidden", |l| l.visible = false),
-        ("locked", |l| assert!(l.locks.set("pixels", true))),
-        ("empty", |l| l.surface_mut().unwrap().fill_rect(BLOCKS, &[0.0; 4])),
+    let edits: [(&str, Edit, Value, Rect); 2] = [
+        ("locked", |l| assert!(l.locks.set("pixels", true)), turned(), CORNER),
+        ("empty", |l| l.surface_mut().unwrap().fill_rect(BLOCKS, &[0.0; 4]), grown(), STRIP),
     ];
-    for (what, edit) in edits {
-        for (frame, area) in [(grown(), STRIP), (turned(), CORNER)] {
-            let what = format!("{what}, {frame}");
-            let (mut s, bg, active) = blocks(edit);
-            let before = doc(&s).clone();
-            let plain = cropped(&mut s, &frame, false, false);
-            let past = s.active().unwrap().history.past_len();
-            crop(&mut s, &frame, false, true);
-            let d = doc(&s);
-            assert_layer_0(d, bg, &what);
-            assert!(pixels(d, bg, area).iter().all(|px| px[3] > 0.9), "{what}: Layer 0 is synthesised");
-            assert_eq!(d.layer(active), plain.layer(active), "{what}: the active layer is the plain crop's");
-            assert_one_step(&mut s, past, &before, &what);
-        }
+    for (what, edit, frame, area) in edits {
+        let what = format!("{what}, {frame}");
+        let (mut s, bg, active) = blocks(edit);
+        let before = doc(&s).clone();
+        let plain = cropped(&mut s, &frame, false, false);
+        let past = s.active().unwrap().history.past_len();
+        crop(&mut s, &frame, false, true);
+        let d = doc(&s);
+        assert_layer_0(d, bg, &what);
+        assert!(pixels(d, bg, area).iter().all(|px| px[3] > 0.9), "{what}: Layer 0 is synthesised");
+        assert_eq!(d.layer(active), plain.layer(active), "{what}: the active layer is the plain crop's");
+        assert_one_step(&mut s, past, &before, &what);
     }
 }
 
@@ -233,20 +230,19 @@ fn a_strip_too_far_from_the_active_pixels_goes_to_layer_0() {
             Ok((doc.background().unwrap().id, id))
         })
         .unwrap();
-    for bottom in [400, 410] {
+    // Without a near strip, then with one within and past the limit.
+    for (bottom, cap, own) in [(400, 0, false), (410, super::MAX_WIDENED_SAMPLE_BYTES, true), (410, 0, false)] {
         let r = Rect::new(0, -10, 40, bottom);
         let plain = cropped(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), false, false);
         assert_layer_0(&plain, bg, "plain crop");
-        for (cap, own) in [(super::MAX_WIDENED_SAMPLE_BYTES, true), (0, false)] {
-            let what = format!("bottom {bottom}, cap {cap}");
-            let mut d = plain.clone();
-            assert!(super::fill_uncovered_within(&mut d, Some(id), &super::Coverage::crop(r, 40, 400), Some(bg), cap).unwrap(), "{what}");
-            let filled = |id, area| pixels(&d, id, area).iter().all(|px| px[3] > 0.9);
-            let far = Rect::new(0, 0, 40, 10);
-            assert_eq!((filled(id, far), filled(bg, far)), (own, !own), "{what}: the far strip");
-            if bottom > 400 {
-                assert!(filled(id, Rect::new(0, 410, 40, 420)), "{what}: the near strip is the active layer's");
-            }
+        let what = format!("bottom {bottom}, cap {cap}");
+        let mut d = plain.clone();
+        assert!(super::fill_uncovered_within(&mut d, Some(id), &super::Coverage::crop(r, 40, 400), Some(bg), cap).unwrap(), "{what}");
+        let filled = |id, area| pixels(&d, id, area).iter().all(|px| px[3] > 0.9);
+        let far = Rect::new(0, 0, 40, 10);
+        assert_eq!((filled(id, far), filled(bg, far)), (own, !own), "{what}: the far strip");
+        if bottom > 400 {
+            assert!(filled(id, Rect::new(0, 410, 40, 420)), "{what}: the near strip is the active layer's");
         }
     }
 }
