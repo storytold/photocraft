@@ -458,6 +458,12 @@ impl PcSelection {
         }
         probe
     }
+
+    /// Is document point `at` selected? Reads the selection surface itself, without the 100% zoom
+    /// hit-test shift of [`SelectionProbe::inside_selection`] (#18123).
+    fn selected_pixel(&self, at: Point) -> bool {
+        self.selection.as_ref().is_some_and(|sel| covers(sel, at, 0))
+    }
 }
 
 /// Does selection surface `sel` cover document point `at`, tested `shift` document pixels left and up?
@@ -648,13 +654,15 @@ impl SelectionPass<'_> {
 /// this one: the first row/column of a hard rectangle counts as selected here.
 fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
     let size = probe.size();
-    let Some(sel) = probe.selection.as_ref() else { return false };
+    if probe.selection.is_none() {
+        return false;
+    }
     if !at.x.is_finite() || !at.y.is_finite() || at.x < 0.0 || at.y < 0.0 || at.x >= f64::from(size.width) || at.y >= f64::from(size.height) {
         return false;
     }
     match kind {
-        MarqueeKind::SingleRow => (0..size.width).all(|x| covers(sel, Point::new(f64::from(x) + 0.5, at.y), 0)),
-        MarqueeKind::SingleColumn => (0..size.height).all(|y| covers(sel, Point::new(at.x, f64::from(y) + 0.5), 0)),
+        MarqueeKind::SingleRow => (0..size.width).all(|x| probe.selected_pixel(Point::new(f64::from(x) + 0.5, at.y))),
+        MarqueeKind::SingleColumn => (0..size.height).all(|y| probe.selected_pixel(Point::new(at.x, f64::from(y) + 0.5))),
         _ => false,
     }
 }
