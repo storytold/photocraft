@@ -383,7 +383,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let btn = ToggleButton::new(label(tip), Bind::given(shown_align == align)).icon(IconId::new(icon)).icon_only().show(ui);
         if btn.response.clicked() {
             app.ui.tool_options.type_align = align.into();
-            apply(app, json!({"align": align}), None);
+            let props = json!({"align": align});
+            if !super::values::presses_the_shown_paragraph_button(app, &props) {
+                apply(app, props, None);
+            }
         }
     }
 

@@ -18,7 +18,7 @@ use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
-use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{opentype_command, toggle_opentype};
@@ -805,11 +805,37 @@ fn run_command(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+/// A click on an alignment or direction button that every paragraph `type.setStyle` would style already has: it
+/// records no history state (#31464). Mixed paragraphs or layers still get the change. Without a type target the
+/// click sets the tool defaults, which records nothing anyway.
+pub(super) fn presses_the_shown_paragraph_button(app: &PhotocraftApp, props: &serde_json::Value) -> bool {
+    if !(only_key(props, "align") || only_key(props, "direction")) || formatting_params(app).is_none() {
+        return false;
+    }
+    let targets = formatting_targets(app);
+    // Without a layer to compare the command runs and reports why it cannot.
+    !targets.is_empty()
+        && targets.into_iter().all(|(t, range)| {
+            let (a, b) = range.map_or((0, t.text.len()), |[a, b]| (byte_of(&t.text, a), byte_of(&t.text, b)));
+            // The engine's own walk over the paragraphs, on a copy, so both agree on which ones the click reaches.
+            let changes = std::cell::Cell::new(false);
+            photocraft_engine::type_cmds::style_paragraphs(&mut t.clone(), a, b, &|style| {
+                let mut styled = style.clone();
+                photocraft_engine::type_cmds::apply_para_props(&mut styled, props);
+                changes.set(changes.get() || styled != *style);
+            });
+            !changes.get()
+        })
+}
+
 fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
     for (step, key) in pending {
         match step {
             Step::Style(props) => {
                 remember_defaults(app, &props);
+                if presses_the_shown_paragraph_button(app, &props) {
+                    continue;
+                }
                 if let Some(family) = props.get("font").and_then(serde_json::Value::as_str) {
                     photocraft_text::served::request(family);
                 }
@@ -914,3 +940,7 @@ mod character_panel_super_sub_tests;
 #[cfg(test)]
 #[path = "character_mixed_fields_tests.rs"]
 mod character_mixed_fields_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_pressed_alignment_tests.rs"]
+mod paragraph_panel_pressed_alignment_tests;
