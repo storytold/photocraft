@@ -67,10 +67,25 @@ fn a_faint_edge_is_followed_at_any_contrast() {
             assert!(off(*p).abs() < 1.0, "{level} at {contrast}: {p:?} in {path:?}");
         }
     }
-    // A line one pixel wide.
-    let mut f = image(|x, _| grey(if x == 20 { 235 } else { 255 }), &read);
-    let p = Tracer::new(Rect::new(0, 0, 40, 40)).snap(&mut f, [16.0, 20.0], Settings::default()).unwrap();
-    assert!((p[0] - 20.5).abs() <= 1.5, "{p:?}");
+    // Thin lines.
+    for width in 1..=3 {
+        let mut f = image(|x, _| grey(if (20..20 + width).contains(&x) { 235 } else { 255 }), &read);
+        let p = Tracer::new(Rect::new(0, 0, 40, 40)).snap(&mut f, [16.0, 20.0], Settings::default()).unwrap();
+        assert!((19.0..=f64::from(21 + width)).contains(&p[0]), "{width} wide: {p:?}");
+    }
+    // A two-pixel line between areas of two colours, where different channels step at its sides.
+    let mut f = image(|x, _| [[255, 235, 235, 255], grey(255), [235, 235, 255, 255]][usize::from(x >= 20) + usize::from(x >= 22)], &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 40, 40));
+    for (from, side) in [(16.0, 20.0), (26.0, 22.0)] {
+        let p = t.snap(&mut f, [from, 20.0], Settings::new(5.0, 0.1)).unwrap();
+        assert!((p[0] - side).abs() <= 1.0, "{side}: {p:?}");
+    }
+    // Steps and lines a pixel or two from the image's border.
+    for (from, to) in [(0, 1), (0, 2), (1, 3)] {
+        let mut f = image(|x, _| grey(if (from..to).contains(&x) { 255 } else { 235 }), &read);
+        let p = Tracer::new(Rect::new(0, 0, 64, 32)).snap(&mut f, [6.3, 10.5], Settings::default()).unwrap();
+        assert!(p[0] <= 4.0, "{from}..{to}: {p:?}");
+    }
 }
 
 #[test]
@@ -93,13 +108,30 @@ fn noise_floor_and_soft_gradients_are_not_faint_edges() {
 #[test]
 fn the_ends_of_a_soft_ramp_are_not_edges() {
     let read = Cell::new(0);
-    // A ramp of 3 levels per pixel from x = 20 to x = 40, on flat areas.
-    let mut f = image(|x, _| grey(((x - 20) * 3).clamp(0, 60) as u8), &read);
-    let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
-    for contrast in [0.1, 1.0] {
-        for p in [[17.0, 10.5], [30.3, 10.5], [43.0, 10.5]] {
-            assert_eq!(t.snap(&mut f, p, Settings::new(10.0, contrast)), Some(p), "contrast {contrast}");
+    // Ramps from x = 20 to x = 40 on flat areas, of 3 levels per pixel and of 1.3 and 1.7, which
+    // rounding to levels makes uneven; grey, and from red to blue.
+    for slope in [3.0, 1.3, 1.7] {
+        for colour in [false, true] {
+            let mut f = image(
+                |x, _| {
+                    let v = (f64::from((x - 20).clamp(0, 20)) * slope).round() as u8;
+                    if colour { [255 - v, 0, v, 255] } else { grey(v) }
+                },
+                &read,
+            );
+            let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
+            for contrast in [0.1, 1.0] {
+                for p in [[17.0, 10.5], [20.3, 10.5], [30.3, 10.5], [39.7, 10.5], [43.0, 10.5]] {
+                    assert_eq!(t.snap(&mut f, p, Settings::new(10.0, contrast)), Some(p), "slope {slope}, colour {colour}, contrast {contrast}");
+                }
+            }
         }
+    }
+    // A ramp that runs into the image's borders.
+    let mut f = image(|x, _| grey((f64::from(x) * 1.7).round() as u8), &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
+    for p in [[1.3, 10.5], [62.3, 10.5]] {
+        assert_eq!(t.snap(&mut f, p, Settings::new(10.0, 1.0)), Some(p));
     }
 }
 

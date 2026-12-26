@@ -287,8 +287,9 @@ struct Field {
     /// The pixel is the strongest across its edge (non-maximum suppression).
     ridge: Vec<bool>,
     /// The strength falls to a third or less two pixels away across the edge, on both sides (a step)
-    /// or on one side with a drop right away on the other (a thin line, whose other edge lies there):
-    /// not a stretch of a soft gradient, nor the end of one, where the strength stays level.
+    /// or on one side with a channel stepping back on the other (a thin line, whose other edge lies
+    /// there): not a stretch of a soft gradient, nor the end of one, where every channel keeps its
+    /// direction.
     sharp: Vec<bool>,
     /// The strength from which the pixel is on an edge ([`Field::set_limits`]).
     limit: Vec<f32>,
@@ -314,30 +315,41 @@ impl Field {
             let (x, y) = ((x - ext.x0).clamp(0, (ew - 1).max(0)), (y - ext.y0).clamp(0, (eh - 1).max(0)));
             ch.get(y as usize * ew.max(0) as usize + x as usize).copied().unwrap_or_default()
         };
-        // Gradients over the area plus two rings (`sharp` looks two pixels across the edge).
-        let g1 = area.inflate(2).intersect(&ext);
+        // Each channel's Sobel gradient.
+        let sobel = |x: i32, y: i32| -> [[f32; 2]; 4] {
+            let (nw, n, ne) = (at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1));
+            let (w, e) = (at(x - 1, y), at(x + 1, y));
+            let (sw, s, se) = (at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1));
+            std::array::from_fn(|c| {
+                let gx = (ne[c] + 2.0 * e[c] + se[c]) - (nw[c] + 2.0 * w[c] + sw[c]);
+                let gy = (sw[c] + 2.0 * s[c] + se[c]) - (nw[c] + 2.0 * n[c] + ne[c]);
+                [gx, gy]
+            })
+        };
+        // The steepest channel's gradient and its magnitude.
+        let steepest = |g: &[[f32; 2]; 4]| -> (f32, [f32; 2]) {
+            let mut best = (0.0f32, [0.0f32; 2]);
+            for v in g {
+                let m2 = v[0] * v[0] + v[1] * v[1];
+                if m2 > best.0 {
+                    best = (m2, *v);
+                }
+            }
+            (best.0.sqrt(), best.1)
+        };
+        let scaled = |mag: f32| (mag / 4.0).min(1.0);
+        // Gradients over the area plus one ring (the neighbours across an edge).
+        let g1 = area.inflate(1).intersect(&ext);
         let gw = g1.width() as usize;
         let mut st = vec![0.0f32; gw * g1.height() as usize];
         let mut gd = vec![[0.0f32; 2]; st.len()];
         for y in g1.y0..g1.y1 {
             for x in g1.x0..g1.x1 {
-                let (nw, n, ne) = (at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1));
-                let (w, e) = (at(x - 1, y), at(x + 1, y));
-                let (sw, s, se) = (at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1));
-                let mut best = (0.0f32, [0.0f32; 2]);
-                for c in 0..4 {
-                    let gx = (ne[c] + 2.0 * e[c] + se[c]) - (nw[c] + 2.0 * w[c] + sw[c]);
-                    let gy = (sw[c] + 2.0 * s[c] + se[c]) - (nw[c] + 2.0 * n[c] + ne[c]);
-                    let m2 = gx * gx + gy * gy;
-                    if m2 > best.0 {
-                        best = (m2, [gx, gy]);
-                    }
-                }
-                let mag = best.0.sqrt();
+                let (mag, g) = steepest(&sobel(x, y));
                 let i = (y - g1.y0) as usize * gw + (x - g1.x0) as usize;
                 if let (Some(sv), Some(gv)) = (st.get_mut(i), gd.get_mut(i)) {
-                    *sv = (mag / 4.0).min(1.0);
-                    *gv = if mag > 1e-6 { [best.1[0] / mag, best.1[1] / mag] } else { [0.0; 2] };
+                    *sv = scaled(mag);
+                    *gv = if mag > 1e-6 { [g[0] / mag, g[1] / mag] } else { [0.0; 2] };
                 }
             }
         }
@@ -374,13 +386,20 @@ impl Field {
                 let (dx, dy) = (q(g[0], g[1]), q(g[1], g[0]));
                 let (sm, sp) = (s_at(x - dx, y - dy), s_at(x + dx, y + dy));
                 if let Some(v) = f.sharp.get_mut(i) {
-                    // The image's border is not a side the strength falls on (a gradient reads half there).
-                    let inside = |x: i32, y: i32| s_at(x.clamp(g1.x0, g1.x1 - 1), y.clamp(g1.y0, g1.y1 - 1));
                     let third = s0 / 3.0;
-                    let (fm, fp) = (inside(x - 2 * dx, y - 2 * dy), inside(x + 2 * dx, y + 2 * dy));
-                    // The strength one pixel away drops below this one's (the end of a gradient stays level).
-                    let drops = |nx: i32, ny: i32| inside(nx, ny) + 1e-4 < s0;
-                    *v = (fm <= third && (fp <= third || drops(x + dx, y + dy))) || (fp <= third && drops(x - dx, y - dy));
+                    let here = sobel(x, y);
+                    // Two pixels away on one side: whether the strength falls there, and whether a
+                    // channel steps back there. The image's edge pixels repeat beyond its border, so
+                    // a gradient running into the border keeps its strength along it.
+                    let steep = |g: &[f32; 2]| scaled(g[0].hypot(g[1])) > third;
+                    let side = |sign: i32| {
+                        let far = sobel(x + 2 * sign * dx, y + 2 * sign * dy);
+                        let falls = scaled(steepest(&far).0) <= third;
+                        let back = here.iter().zip(&far).any(|(a, b)| a[0] * b[0] + a[1] * b[1] < 0.0 && steep(a) && steep(b));
+                        (falls, back)
+                    };
+                    let ((fall_m, back_m), (fall_p, back_p)) = (side(-1), side(1));
+                    *v = (fall_m && (fall_p || back_p)) || (fall_p && back_m);
                 }
                 if s0 > 0.0 && s0 >= sm && s0 >= sp {
                     if let Some(v) = f.ridge.get_mut(i) {
