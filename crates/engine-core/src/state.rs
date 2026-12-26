@@ -394,11 +394,14 @@ pub struct PatternLibrary {
     /// store reads the pixels ([`full`](crate::pattern_cmds::full)); everything that paints goes through
     /// [`resolve`](crate::pattern_cmds::resolve).
     pub stored: std::collections::HashMap<String, (u32, u32)>,
+    /// Ids [`upsert`](Self::upsert) added or replaced (an import): the preset store keeps such a
+    /// built-in when it attaches, though the user deleted it in an earlier session.
+    pub upserted: std::collections::HashSet<String>,
 }
 
 impl Default for PatternLibrary {
     fn default() -> Self {
-        PatternLibrary { items: builtin(), pixels_rev: 0, stored: Default::default() }
+        PatternLibrary { items: builtin(), pixels_rev: 0, stored: Default::default(), upserted: Default::default() }
     }
 }
 
@@ -406,6 +409,7 @@ impl PatternLibrary {
     /// Add `pat`, or replace the pattern with its id (marking the pixels changed).
     pub fn upsert(&mut self, pat: Pattern) {
         self.stored.remove(&pat.id);
+        self.upserted.insert(pat.id.clone());
         match self.items.iter_mut().find(|q| q.id == pat.id) {
             Some(q) => {
                 *q = pat;

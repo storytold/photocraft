@@ -208,3 +208,28 @@ fn a_reimported_builtin_is_back_after_a_restart() {
     let t = restart(&settings(&s), &store, false);
     assert!(library_names(&t).iter().any(|n| n == "Dots"), "{:?}", library_names(&t));
 }
+
+/// An import made while the store is still loading is the user's choice of today: attaching the
+/// store, which names the built-in as deleted, must not remove it.
+#[test]
+fn a_builtin_imported_before_the_store_attaches_is_kept() {
+    let store = MemBackend::default();
+    let mut s = first_start(&store);
+    let dir = std::env::temp_dir().join(format!("pc-31570-early-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dots.pat");
+    s.execute("pattern.export", json!({"path": file.to_string_lossy(), "patterns": ["Dots"]})).unwrap();
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Dots"})).unwrap();
+    assert!(!library_names(&s).iter().any(|n| n == "Dots"));
+
+    let mut t = crate::session();
+    t.load_saved_presets_json(settings(&s));
+    t.execute("pattern.import", json!({"path": file.to_string_lossy()})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = t.attach_preset_store(open(Box::new(store.clone())));
+    assert!(w.is_empty(), "{w:?}");
+    assert!(library_names(&t).iter().any(|n| n == "Dots"), "{:?}", library_names(&t));
+    // Still there once the store has saved (its index no longer names it as deleted).
+    let u = restart(&settings(&t), &store, false);
+    assert!(library_names(&u).iter().any(|n| n == "Dots"), "{:?}", library_names(&u));
+}

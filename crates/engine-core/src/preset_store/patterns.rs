@@ -388,11 +388,13 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
 }
 
 /// Remove the built-ins `files` names as deleted from `library` (attaching the store). A stored
-/// pattern under such an id is the user's own and stays.
+/// pattern under such an id is the user's own and stays, and so does one the session imported
+/// before the store attached (`upserted`): an import of a deleted built-in brings it back.
 pub(super) fn hide_deleted_builtins(library: &mut PatternLibrary, files: &PatternFiles, builtins: &[Pattern]) {
     let hidden = &files.hidden_builtins;
     if !hidden.is_empty() {
-        library.items.retain(|q| !(hidden.contains(&q.id) && crate::pattern_cmds::is_pristine_builtin(q, builtins)));
+        let upserted = &library.upserted;
+        library.items.retain(|q| !(hidden.contains(&q.id) && !upserted.contains(&q.id) && crate::pattern_cmds::is_pristine_builtin(q, builtins)));
     }
 }
 
