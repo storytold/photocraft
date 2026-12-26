@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation, ParagraphRun,
-    ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, CharacterDirection, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation,
+    ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -188,6 +188,11 @@ fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
         && v.as_str().and_then(digits_of).is_none()
     {
         return Err(format!("digits must be one of {DIGIT_NAMES}"));
+    }
+    if let Some(v) = p.get("characterDirection").filter(|v| !v.is_null())
+        && v.as_str().and_then(character_direction_of).is_none()
+    {
+        return Err("characterDirection must be \"default\", \"ltr\" or \"rtl\"".into());
     }
     for key in ["horizontalScale", "verticalScale"] {
         if let Some(v) = p.get(key) {
@@ -541,6 +546,10 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         s.digits = d;
         hit(true);
     }
+    if let Some(d) = p.get("characterDirection").and_then(Value::as_str).and_then(character_direction_of) {
+        s.character_direction = d;
+        hit(true);
+    }
     any
 }
 
@@ -587,6 +596,17 @@ fn digits_of(v: &str) -> Option<Digits> {
         "malayalam" => Digits::Malayalam,
         "arabicIndic" => Digits::ArabicIndic,
         "persian" => Digits::Persian,
+        _ => return None,
+    })
+}
+
+/// The character direction named `v` (the `characterDirection` key of the type commands; the
+/// paragraph's is `direction`).
+fn character_direction_of(v: &str) -> Option<CharacterDirection> {
+    Some(match v {
+        "default" => CharacterDirection::Default,
+        "ltr" => CharacterDirection::Ltr,
+        "rtl" => CharacterDirection::Rtl,
         _ => return None,
     })
 }
@@ -1468,7 +1488,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian","characterDirection":"default|ltr|rtl" (forces the order letters are drawn in; the text stays as typed)"##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

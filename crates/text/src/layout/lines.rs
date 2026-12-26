@@ -173,7 +173,9 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
             let prefix = c.text_range().end <= para.prefix.len();
+            let control = para.is_direction_control(&c.text_range());
             let blank = prefix
+                || control
                 || match &hidden {
                     Some(h) => h.binary_search(&c.text_range().start).is_ok(),
                     None => first.is_none() || c.is_space_or_nbsp(),
@@ -190,7 +192,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 rtl: c.is_rtl(),
                 blank,
                 // Point text already counts a visible ligature's continuation as drawn.
-                ink: !blank || (!prefix && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
+                ink: !blank || (!prefix && !control && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
                 upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
                 space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
@@ -589,11 +591,11 @@ impl Para<'_> {
         for j in 0..slots.len().saturating_sub(1) {
             let a = &slots[j];
             // A hyphenation point's soft hyphen isn't a character: the pair is the letters around it.
-            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range)) else {
+            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range) && !self.is_direction_control(&s.text_range)) else {
                 continue;
             };
             // No kerning after the direction mark or the list marker: they aren't the text's.
-            if a.start < self.lead() || self.is_soft_hyphen(&a.text_range) {
+            if a.start < self.lead() || self.is_soft_hyphen(&a.text_range) || self.is_direction_control(&a.text_range) {
                 continue;
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
@@ -1102,7 +1104,7 @@ impl Para<'_> {
                 {
                     owner.advance += a;
                 }
-            } else if r.end > self.lead() || self.lead() == 0 {
+            } else if !self.is_direction_control(&r) && (r.end > self.lead() || self.lead() == 0) {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,
@@ -1136,6 +1138,10 @@ impl Para<'_> {
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
+            }
+            if self.is_direction_control(&source_range) {
+                pen += g.advance;
+                continue;
             }
             let mut id = g.id;
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
