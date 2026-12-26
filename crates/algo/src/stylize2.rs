@@ -299,7 +299,7 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
         if !b.contains(x, y) {
             continue;
         }
-        let (fx, fy) = (x as f32 + 0.5 - b.x0 as f32, y as f32 + 0.5 - b.y0 as f32);
+        let (fx, fy) = ((x - b.x0) as f32 + 0.5, (y - b.y0) as f32 + 0.5);
         let (gx, gy) = ((fx / ts).floor() as i32, (fy / ts).floor() as i32);
         // Topmost tile (drawn last = highest row-major index) covering the pixel.
         let mut hit = None;
@@ -307,20 +307,20 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
             for dx in -1..=1 {
                 let (cx, cy) = (gx + dx, gy + dy);
                 let (ox, oy) = offset(cx, cy);
-                let (u, v) = (fx - ox - cx as f32 * ts, fy - oy - cy as f32 * ts);
-                if u >= 0.0 && v >= 0.0 && u < ts && v < ts && (cx as f32 * ts) < b.width() as f32 && (cy as f32 * ts) < b.height() as f32 && cx >= 0 && cy >= 0
-                {
+                let (sx, sy) = (fx - ox, fy - oy);
+                let (u, v) = (sx - cx as f32 * ts, sy - cy as f32 * ts);
+                // A partial tile can cover only the part that was inside the image before the shift.
+                if cx >= 0 && cy >= 0 && u >= 0.0 && v >= 0.0 && u < ts && v < ts && sx < b.width() as f32 && sy < b.height() as f32 {
                     let order = (cy, cx);
                     if hit.is_none_or(|(o, _, _)| order > o) {
-                        hit = Some((order, ox, oy));
+                        hit = Some((order, sx, sy));
                     }
                 }
             }
         }
         match hit {
-            Some((_, ox, oy)) => {
-                let (sx, sy) = ((x as f32 + 0.5 - ox).floor() as i32, (y as f32 + 0.5 - oy).floor() as i32);
-                let (sx, sy) = (sx.clamp(b.x0, b.x1 - 1), sy.clamp(b.y0, b.y1 - 1));
+            Some((_, sx, sy)) => {
+                let (sx, sy) = (b.x0 + sx.floor() as i32, b.y0 + sy.floor() as i32);
                 for (c, v) in px.iter_mut().enumerate() {
                     *v = src.get(sx, sy, c);
                 }
