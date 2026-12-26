@@ -509,6 +509,7 @@ fn on_gpu_canvas(g: &Gpu) -> bool {
 
 #[test]
 fn a_failed_compositor_build_replaces_the_temporary_reason_of_an_unchanged_document() {
+    use egui_kittest::kittest::Queryable;
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
     let gpu = g.harness.state().gpu.as_ref().expect("GPU canvas").clone();
@@ -526,6 +527,9 @@ fn a_failed_compositor_build_replaces_the_temporary_reason_of_an_unchanged_docum
     assert_eq!(g.harness.state().session.active().expect("document").revision, revision);
     assert_eq!(render_path_of(&g), Some("compositorBuild"));
     assert!(g.harness.state().perf.gpu_fallback.as_deref().is_some_and(|s| s.contains("simulated build failure")));
+    g.harness.get_by_label("CPU Rendering").hover();
+    g.harness.run_steps(40);
+    assert!(g.harness.query_by_label_contains("simulated build failure").is_some(), "the status bar's tooltip names the cause");
     assert_matches_synchronous(&mut g, doc);
 }
 
