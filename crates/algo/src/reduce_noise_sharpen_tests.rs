@@ -118,7 +118,8 @@ fn a_stronger_line_is_sharpened_more() {
     let drops = [0, 1, 2, 3].map(|i| lines[i].0 - gentle[i]);
     assert!(drops.windows(2).all(|pair| pair[0] < pair[1]), "a stronger line changes more: {drops:?}");
     let full = levels(100.0);
-    assert!(full[0] < gentle[0] && full[1..].iter().all(|&level| level < 1.0), "100 % makes the strong lines black: {full:?}");
+    // 101 in the reference application; the fit makes it darker.
+    assert!((60.0..110.0).contains(&full[0]) && full[1..].iter().all(|&level| level < 1.0), "100 % makes the strong lines black: {full:?}");
 }
 
 /// The hidden colour of transparent pixels (black here) must not draw a rim around a flat shape.
@@ -133,13 +134,29 @@ fn transparent_neighbours_draw_no_rim() {
 }
 
 #[test]
+fn an_evenly_transparent_layer_is_sharpened_like_an_opaque_one() {
+    let area = Rect::new(0, 0, 40, 12);
+    let line = |alpha: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        s.fill_rect(area, &[0.8, 0.8, 0.8, alpha]);
+        s.fill_rect(Rect::new(20, 0, 21, 12), &[0.6, 0.6, 0.6, alpha]);
+        apply(&s, &filter(50.0), area, area, None).pixel(20, 6)[0]
+    };
+    assert!(line(1.0) < 0.58, "the line is sharpened: {}", line(1.0));
+    assert_eq!(line(0.5), line(1.0));
+}
+
+#[test]
 fn the_effect_grows_from_nothing_as_measured() {
     let before = picture();
-    assert_eq!(noise(&run(&before, &filter(0.0))), noise(&before), "0 % changes nothing");
+    let mut last = noise(&before);
+    assert_eq!(noise(&run(&before, &filter(0.0))), last, "0 % changes nothing");
     // The noise in the reference application, which changes nothing yet at 5 %.
     for (sharpen, measured) in [(10.0, 17.8), (25.0, 20.1), (50.0, 32.2), (75.0, 65.7)] {
         let after = noise(&run(&before, &filter(sharpen)));
         assert!((after / measured - 1.0).abs() < 0.07, "{sharpen} %: {after}, not {measured}");
+        assert!(after > last, "{sharpen} %: {after} after {last}");
+        last = after;
     }
 }
 

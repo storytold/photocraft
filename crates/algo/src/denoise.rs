@@ -33,7 +33,7 @@ pub(crate) fn reach() -> f32 {
 /// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
 /// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
 /// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one until black or white
-/// cuts it off. A neighbour counts by its `alpha`, so the hidden colour of transparent pixels draws no rim.
+/// cuts it off. Neighbours count by their `alpha`, so this step draws no rim from the hidden colour of transparent pixels.
 fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amount: f32) {
     let share = 0.95 * amount.powf(2.2);
     let mut before = vec![0.0f32; luma.len()];
@@ -43,9 +43,21 @@ fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amo
             let (here, above, below) = (y * w, y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
             for (x, v) in row.iter_mut().enumerate() {
                 let middle = before[here + x];
-                let difference = |at: usize| (middle - before[at]) * alpha.map_or(1.0, |a| a[at]);
-                let sum = difference(above + x) + difference(below + x) + difference(here + x.saturating_sub(1)) + difference(here + (x + 1).min(w - 1));
-                *v += share * sum / 4.0;
+                let weight = |at: usize| alpha.map_or(1.0, |a| a[at]);
+                if weight(here + x) <= 0.0 {
+                    continue;
+                }
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for at in [above + x, below + x, here + x.saturating_sub(1), here + (x + 1).min(w - 1)] {
+                    let k = weight(at);
+                    if k > 0.0 {
+                        sum += k * (middle - before[at]);
+                        weights += k;
+                    }
+                }
+                if weights > 0.0 {
+                    *v += share * sum / weights;
+                }
             }
         }
     }
