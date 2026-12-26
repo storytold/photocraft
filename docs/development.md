@@ -192,7 +192,7 @@ git -C ../craft-i18n checkout "$(tr -d '[:space:]' < craft-i18n.rev)"
 CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 ```
 
-- Use an absolute path: `crates/ui-egui/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-egui/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
+- Use an absolute path: `crates/ui-base/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-base/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
 - The web build embeds the same catalogs, raw: they ship inside the gzipped wasm parts (`packaging/web/package.sh`), so only the download grows with them.
 - Tests that need a translation skip with a note when `CRAFT_I18N` is empty; CI builds with it, so they run there.
 - A PR here adds English only; translations are added in craft-i18n and reach PhotoCraft when `craft-i18n.rev` moves (a test keeps both flatpak manifests on the same commit). `cargo xtask i18n-report` lists what each language lacks.
@@ -200,6 +200,17 @@ CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 ## One instance per user
 
 On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.lock` in the config directory (0600 on Unix, narrowed on the next start if an earlier version left it readable; the directory is 0700 when single-instance creates it) and listens on a loopback port named in `instance.json` (with a fresh 256-bit token; the file is 0600 on Unix). Inside a Flatpak it listens on a Unix socket instead, `$XDG_RUNTIME_DIR/app/<app id>/instance.sock` (0600), because Flatpak isolates each sandbox's network namespace, loopback included, unless the app is granted `--share=network`, while that runtime directory is shared by all sandboxes of the app (#1540); the lock, token and protocol are the same. A later launch hands its file arguments there and exits, so files opened from Explorer or a file manager become tabs in the running window (#3708). The primary answers `ok` only once its UI has taken the files; a launch that gets anything else (the primary is starting, hung or closing) keeps retrying the lock for up to 10 s, becoming the primary itself once the old one lets go, and then starts a separate instance, so a file is never acknowledged and lost. When the event loop ends (and before the CPU-compatibility relaunch) the primary refuses new files, removes its `instance.json` (only while it still names this process) and then frees the lock. It applies only with the per-user settings folder: a portable copy (`PhotoCraftData` beside the executable) or `PHOTOCRAFT_CONFIG_DIR` may be shared between users, so those launches run separately. So do `--new-instance` (or `PHOTOCRAFT_NEW_INSTANCE=1`), every `--control` launch, and launches given a per-process option (`--safe-gpu`, `--present-mode`, `--frame-latency`, `--stroke-trace`, `--in-window-menus`, `--automation-*-root`). The CPU-compatibility relaunch is the exception: the `--safe-gpu` it adds itself (it also sets `PHOTOCRAFT_GPU_STARTUP_FAILURE`) doesn't count, so the relaunch takes over as the primary from the launch that failed; a `--safe-gpu` a person passes still runs separately. A `cargo run` while an installed PhotoCraft is running forwards to it: pass `--new-instance` or set `PHOTOCRAFT_CONFIG_DIR`. macOS gets the same behaviour from LaunchServices (`apple_events.rs`). On native Wayland the running window can't bring itself forward (that takes the launcher's `XDG_ACTIVATION_TOKEN`, and winit 0.30 can't activate an existing window with one), so it asks for attention instead and the taskbar highlights it; X11, XWayland and Windows bring it to the front. Code: `apps/photocraft/src/single_instance.rs`.
+
+## Performance reports from users
+
+Ask a user who reports lag for Help › Performance Report… and its saved file. The report (`schema` in the file, layout in `crates/engine/src/perf_report.rs`) has these parts:
+
+- `environment`: version, system, processor, memory, the scratch disk (`paused` means it is full or failing), the settings that differ from the defaults, PhotoCraft and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
+- `application`: the graphics adapter and driver, window and screen size, the brush in use, and the slow frames kept from before the run (what the user actually did when it lagged).
+- `engine`: fixed workloads on a 12 megapixel picture. `machine.oneCore`, `machine.allCores` and `machine.disk` say how fast the computer itself is, so compare the other rows with them before blaming our code.
+- `window`: the running window with a 24 megapixel document, per step. `time` is our work per frame, `betweenFrames` what the user sees, and `stages` where the work went. A long `betweenFrames` with a short `time` means waiting for the graphics driver or the screen.
+
+Nothing is sent, and the report must never identify anyone. A text setting is shown only when `CHOICES` in `perf_report/settings.rs` lists it, and only if its values come from a fixed list. Do not add file, document, layer or preset names, or error texts that quote them.
 
 ## Graphics startup and device loss
 
@@ -244,6 +255,7 @@ A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; fil
 
 | Variable | Effect |
 |---|---|
+| `PHOTOCRAFT_NO_SYSTEM_FONTS=1` | Draw text with the bundled fonts only, not the installed ones (any value counts). `photocraft-cli`'s subcommands that open documents take `--no-system-fonts` for the same |
 | `PHOTOCRAFT_GPU=1` (or `=0`) | Headless CLI: prefer GPU composition and flat export (0 to disable, empty to unset). Explicit `--gpu`/`--no-gpu` CLI flags override this variable. `file.export.quickExport` composites and encodes inside the engine, which has no renderer, so it always runs on the CPU; `run --gpu` prints a one-time warning when a step uses it |
 | `PHOTOCRAFT_CONTROL_PORT` | Same as `--control <port>`; also the port for `photocraft-cli serve --port` and `mcp --bridge` when the flag is absent. Empty is unset |
 | `PHOTOCRAFT_NO_PRINT` | Set to a non-empty value other than `0` (empty counts as unset): `file.print` / `file.printOneCopy` refuse to spool (`dryRun` still works) and `file.print.page` asks no printer driver. CI sets it, with `LPDEST=photocraft-no-such-printer` as a second net; set both when running the panic hunt or fuzzers locally |
@@ -483,12 +495,12 @@ intents, black point compensation). It ships CC0 built-in profiles, including a 
 
 ## Menu parity
 
-`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-egui/src/menu_catalog.rs`) with
+`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-base/src/menu_catalog.rs`) with
 the live command registry (`menus::is_live`) and rewrites [`docs/parity-checklist.md`](parity-checklist.md). The test
 `parity::tests::parity_does_not_regress` fails if the live count drops below `parity::FLOOR`.
 
 `cargo xtask i18n-report` prints the UI translation coverage for each language in the
-`crates/ui-egui/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
+`crates/ui-base/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
 `CRAFT_I18N_DIR` names (the one the build embeds; without it the report says it was skipped). Its
 English-key set is derived from UI `tl!` literals and `trn` forms, the menu catalog and UI command
 table, and menu command labels in the engine source; each key is looked up as the app does (the
@@ -777,7 +789,7 @@ except Place, which is a job that `poll_jobs` steps on the UI thread (a *coopera
 ## Indexed Color timings
 
 The stock Indexed Color dialog exposes Matte: None, Foreground Color, Background Color,
-White, Black, 50% Gray, Netscape Gray and Other… (the shared Color Picker). Choosing Other…
+White, Black, 50% Gray, Netscape Gray and Custom… (the shared Color Picker). Choosing Custom…
 opens the picker without replacing the current matte; Cancel leaves that choice unchanged, and
 OK commits the picked `#rrggbb` in document RGB coordinates. Automation accepts `matte` as
 `none`, `foreground`, `background`, `white`, `black`, `gray` (50% Gray, encoded

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::rulers::GuideKinds;
 
 /// The bit of a [`GuideKey`] that marks a vertical guide; the low bits hold the guide's index
 /// among the guides of its orientation, as the engine numbers them (`view.moveGuide {orientation, index}`).
@@ -44,7 +45,7 @@ pub struct SelectedGuide {
 }
 
 /// The selected guide's orientation and index in the active document, while guides can be
-/// interacted with (shown, unlocked) and the guide itself is drawn (not hidden on an inactive artboard).
+/// interacted with (shown, unlocked) and the guide itself is drawn (not of a hidden kind or hidden on an inactive artboard).
 pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     let sel = app.ui.selected_guide?;
     if !interactive(app) || app.session.active_index() != Some(sel.doc) {
@@ -58,10 +59,9 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     list.iter().position(|p| *p == sel.position).map(|i| (sel.vertical, i))
 }
 
-/// Guides take clicks only while they're shown and unlocked.
+/// Guides take clicks only while a kind of them is shown and they're unlocked.
 pub(crate) fn interactive(app: &PhotocraftApp) -> bool {
-    let show = app.active_show();
-    show.guides && app.ui.view.shows(show.canvas_guides) && !app.ui.extras.lock_guides
+    GuideKinds::shown(app, app.session.active().map(|st| st.doc.id)).any() && !app.ui.extras.lock_guides
 }
 
 /// Select guide `index` of the active document.
@@ -74,6 +74,14 @@ pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
 
 pub fn clear(app: &mut PhotocraftApp) {
     app.ui.selected_guide = None;
+}
+
+/// Lock Guides went on or off: locking deselects the active document's guide, so unlocking doesn't bring it back
+/// (#29716). A guide selected in another document stays selected there.
+pub fn lock_changed(app: &mut PhotocraftApp, locked: bool) {
+    if locked && app.ui.selected_guide.is_some_and(|guide| app.session.active_index() == Some(guide.doc)) {
+        clear(app);
+    }
 }
 
 /// Delete the selected guide (Delete, Clear Selected Guides). False when no guide is selected.

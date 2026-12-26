@@ -89,7 +89,8 @@ pub(super) fn isolated_curve_channel_at(st: &DocState, layers_panel_mask: bool, 
             Target::Pixels => None,
         };
     }
-    if (matches!(st.channel_view.target, ChannelTarget::Color(_)) || (st.channel_view.target == ChannelTarget::Composite && doc.quick_mask.is_none()))
+    if (matches!(st.channel_view.target, ChannelTarget::Color(_))
+        || (st.channel_view.target == ChannelTarget::Composite && !st.channel_view.quick_mask_takes_composite(doc)))
         && crate::mask_view_cmds::current(st).is_some_and(|v| v.filter)
     {
         return filter_mask_curve_channel_at(st, layer);
@@ -110,7 +111,7 @@ pub(super) fn isolated_curve_channel_at(st: &DocState, layers_panel_mask: bool, 
             translate: false,
             gray: Some(GraySurface::Alpha(i)),
         }),
-        ChannelTarget::Composite if doc.quick_mask.is_some() => Some(IsolatedCurveChannel {
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(doc) => Some(IsolatedCurveChannel {
             name: "Quick Mask".into(),
             components: None,
             key: "",
@@ -185,8 +186,20 @@ pub fn channel_format(doc: &Document) -> PixelFormat {
     PixelFormat::new(ColorMode::Grayscale, doc.depth, false)
 }
 
-/// Next free "`base` N" name (Alpha 1, Spot Color 2, …).
+/// The highest N of the channels named "Alpha N", 0 without one. A number too large for u64 is not counted.
+fn highest_alpha_number(doc: &Document) -> u64 {
+    let number = |name: &str| name.strip_prefix("Alpha ").filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok());
+    doc.channels.iter().filter_map(|c| number(&c.name)).max().unwrap_or(0)
+}
+
+/// The automatic name of a new channel. "Alpha N" is one above the highest number in use, gaps included (#31187); any
+/// other `base` takes the lowest free number (Spot Color 1, 2, …).
 pub fn next_alpha_name(doc: &Document, base: &str) -> String {
+    if base == "Alpha"
+        && let Some(next) = highest_alpha_number(doc).checked_add(1)
+    {
+        return format!("Alpha {next}");
+    }
     // `channels.len() + 1` candidates always include a free one.
     (1..=doc.channels.len() + 1).map(|n| format!("{base} {n}")).find(|n| !doc.channels.iter().any(|c| &c.name == n)).unwrap_or_else(|| base.to_string())
 }

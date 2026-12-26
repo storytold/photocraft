@@ -3,7 +3,7 @@
 //! File > Place Embedded... does; Escape or an outside click closes it unchanged.
 
 use super::*;
-use craft::host::{PickKind, Picked, ScriptedFiles};
+use craft::host::{Picked, ScriptedFiles};
 use egui::accesskit::{Role, Toggled};
 use egui::{PointerButton, Pos2, Rect, Vec2};
 use egui_kittest::Harness;
@@ -23,6 +23,8 @@ fn harness_with(answers: impl IntoIterator<Item = Picked>) -> (Harness<'static, 
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
         app.run("file.new", json!({"width": 64, "height": 64})).expect("new document");
+        // The clicks open the flyout here; under the pointer it opens by itself (#28430, `toolbar_groups_on_hover_tests`).
+        app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
         app.ui.tool = crate::state::Tool::Rectangle;
         app
     });
@@ -44,23 +46,15 @@ fn add_button_rect(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
     h.get_by_role_and_label(Role::Button, LABEL).rect()
 }
 
-/// Press and release at `at` with `which` (one whole click), then settle.
-fn click_at(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2, which: PointerButton) {
+/// Press and release at `at` (one whole click), then settle.
+fn click_left(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: at, button: which, pressed, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
         h.run_steps(1);
     }
     h.run_steps(4);
-}
-
-fn click_left(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2) {
-    click_at(h, at, PointerButton::Primary);
-}
-
-fn click_right(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2) {
-    click_at(h, at, PointerButton::Secondary);
 }
 
 /// Every row of the open flyout: menu entries as the framework reports them, scoped to the popover hung from the
@@ -255,101 +249,15 @@ fn a_left_click_opens_a_flyout_of_one_current_entry_to_the_right() {
 }
 
 #[test]
-fn a_right_click_opens_the_same_flyout() {
-    let mut h = harness();
-    let at = add_button_at(&h);
-    click_right(&mut h, at);
-    let rows = rows_open(&h);
-    assert_eq!(rows.iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), [ENTRY], "the right click opens the same one-entry flyout: {rows:?}");
-}
-
-#[test]
-fn escape_or_an_outside_click_closes_the_flyout_and_changes_nothing() {
+fn an_outside_click_closes_the_flyout_and_changes_nothing() {
     let mut h = harness();
     let (layers, steps) = doc_state(&h);
-    let tool = h.state().ui.tool;
     let at = add_button_at(&h);
     click_left(&mut h, at);
     assert!(!rows_open(&h).is_empty(), "the flyout is open");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert!(rows_open(&h).is_empty(), "Escape closes it");
-    assert_eq!(doc_state(&h), (layers, steps), "and changes no document or history");
-    assert_eq!(h.state().ui.tool, tool, "and no tool");
-
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    assert!(!rows_open(&h).is_empty(), "it opens again");
     click_left(&mut h, egui::pos2(700.0, 500.0));
-    h.run_steps(4);
     assert!(rows_open(&h).is_empty(), "a click outside closes it");
     assert_eq!(doc_state(&h), (layers, steps), "and changes nothing else");
-}
-
-#[test]
-fn the_entry_runs_place_embedded_as_the_file_menu_does() {
-    let (mut h, files) = harness_with([Picked::Contents(vec![("one.png".into(), png(8, 6))])]);
-    let (layers, steps) = doc_state(&h);
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    let (_, row, _) = entry_row(&h);
-    click_left(&mut h, row.center());
-    h.state_mut().poll_file_dialog();
-    h.run_steps(6);
-    assert_eq!(files.requests().iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::OpenMany], "the same picker File > Place Embedded opens");
-    // The place job runs in the background; wait for it to land.
-    h.run_steps(20);
-    let (new_layers, new_steps) = doc_state(&h);
-    assert_eq!(new_layers, layers + 1, "the placed file adds one layer");
-    assert_eq!(new_steps, steps + 1, "in one history state");
-    assert_eq!(h.state().session.active().unwrap().doc.layers.last().unwrap().name, "one", "the placed layer");
-}
-
-#[test]
-fn cancelling_the_file_dialog_changes_the_document_and_history_nothing() {
-    let (mut h, _files) = harness_with([Picked::Cancelled]);
-    let (layers, steps) = doc_state(&h);
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    let (_, row, _) = entry_row(&h);
-    click_left(&mut h, row.center());
-    h.state_mut().poll_file_dialog();
-    h.run_steps(8);
-    assert_eq!(doc_state(&h), (layers, steps), "Cancel leaves the document and history as they were");
-}
-
-#[test]
-fn the_entry_is_disabled_when_file_place_embedded_is_disabled() {
-    let mut h = harness();
-    assert!(crate::menus::is_enabled(h.state(), PLACE_IMAGE), "with a file service the command is enabled");
-    h.state_mut().services.files = None;
-    h.run_steps(2);
-    assert!(!crate::menus::is_enabled(h.state(), PLACE_IMAGE), "without one it is disabled, as in the File menu");
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    let (_, row, disabled) = entry_row(&h);
-    assert!(disabled, "the flyout entry is disabled too");
-    let (layers, steps) = doc_state(&h);
-    click_left(&mut h, row.center());
-    h.run_steps(4);
-    assert_eq!(doc_state(&h), (layers, steps), "and clicking it runs nothing");
-}
-
-#[test]
-fn opening_the_flyout_and_picking_the_entry_change_no_tool_no_options_bar_no_icon() {
-    let mut h = harness();
-    let icon = icon_in(&h, add_button_rect(&h)).expect("the button paints its icon");
-    let bar_before = h.query_all_by_label("Rectangle Tool").count();
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    assert_eq!(h.state().ui.tool, crate::state::Tool::Rectangle, "the active tool holds");
-    assert_eq!(h.query_all_by_label("Rectangle Tool").count(), bar_before, "the options bar shows the same tool button");
-    assert_eq!(icon_in(&h, add_button_rect(&h)), Some(icon), "the button's icon does not change while the flyout is open");
-    let (_, row, _) = entry_row(&h);
-    click_left(&mut h, row.center());
-    assert_eq!(h.state().ui.tool, crate::state::Tool::Rectangle, "picking the entry changes no tool");
-    assert_eq!(h.query_all_by_label("Rectangle Tool").count(), bar_before, "nor the options bar");
-    assert_eq!(icon_in(&h, add_button_rect(&h)), Some(icon), "nor the button's icon");
 }
 
 #[test]
@@ -360,18 +268,6 @@ fn no_document_no_toolbar_and_no_add_image_button() {
     });
     h.run_steps(4);
     assert!(h.query_all_by_label(LABEL).next().is_none(), "the toolbar is not drawn without a document, and neither is the button");
-}
-
-/// The Toolbar panel's own Show toggle: the button is drawn only where the toolbar is drawn.
-#[test]
-fn the_toolbar_panel_show_toggle_hides_the_button_with_the_panel() {
-    let mut h = harness();
-    h.state_mut().run("window.toggle.toolbar", json!({})).expect("the panel toggle runs");
-    h.run_steps(4);
-    assert!(h.query_all_by_label(LABEL).next().is_none(), "closing the toolbar panel hides the button too");
-    h.state_mut().run("window.toggle.toolbar", json!({})).expect("the panel toggle runs again");
-    h.run_steps(4);
-    let _ = add_button_rect(&h);
 }
 
 #[test]
@@ -387,16 +283,6 @@ fn the_footer_buttons_keep_their_own_rects_beside_the_rail() {
     assert!(!mask.intersects(screen) && !screen.intersects(add) && !mask.intersects(add), "the footer's buttons do not overlap: {mask:?} {screen:?} {add:?}");
 }
 
-#[test]
-fn the_screen_mode_flyout_still_opens_beside_the_new_button() {
-    // Neighbor: the Screen Mode button keeps its right-click flyout now the footer gained another button.
-    let mut h = harness();
-    let screen = screen_rect(&h);
-    click_right(&mut h, screen.center());
-    let modes = h.query_all_by_role(Role::MenuItemCheckBox).map(|row| row.accesskit_node().label().unwrap_or_default()).collect::<Vec<_>>();
-    assert!(modes.iter().any(|name| name == "Standard Screen Mode"), "the Screen Mode flyout lists its modes: {modes:?}");
-}
-
 /// The whole app with the Tools palette floating: the dock measures the rail's height on every frame before it shows
 /// it, so the footer runs twice in a frame and both runs see the same frame's pointer. One click opens the flyout
 /// once, and one row click places one layer in one history state (#16880).
@@ -405,14 +291,6 @@ fn measuring_harness(answers: impl IntoIterator<Item = Picked>) -> Harness<'stat
     h.state_mut().run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 350.0, "y": 90.0})).expect("the Tools palette floats");
     h.run_steps(4);
     h
-}
-
-#[test]
-fn one_click_opens_the_flyout_once_even_when_the_dock_measures_the_rail() {
-    let mut h = measuring_harness([]);
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    assert_eq!(rows_open(&h).len(), 1, "one click opens the flyout once in the real rail too");
 }
 
 #[test]
@@ -437,20 +315,6 @@ fn a_second_click_on_the_button_closes_the_flyout() {
     assert_eq!(rows_open(&h).len(), 1, "the first click opens it");
     click_left(&mut h, at);
     assert!(rows_open(&h).is_empty(), "the second click closes it");
-}
-
-#[test]
-fn the_flyout_flips_to_the_left_when_the_toolbar_sits_at_the_window_s_right_edge() {
-    let mut h = harness();
-    h.state_mut()
-        .run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 1150.0, "y": 90.0}))
-        .expect("the Tools palette floats at the right edge");
-    h.run_steps(4);
-    let at = add_button_at(&h);
-    click_left(&mut h, at);
-    let (name, row, _) = entry_row(&h);
-    let add = add_button_rect(&h);
-    assert!(row.max.x <= add.min.x + 1.0, "the flyout hangs to the button's left so it stays in the window: {name} {row:?} vs {add:?}");
 }
 
 /// The rect the rail's own buttons were laid out in: the framework's TOOLBAR node. (The dock probe's

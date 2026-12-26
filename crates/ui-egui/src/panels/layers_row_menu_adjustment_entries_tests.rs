@@ -1,3 +1,5 @@
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
@@ -7,6 +9,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::layers_panel_nodes::{click, layer_id, name_point};
+use crate::panels::layers_tree::{PhotoLayers, row_menu};
 
 const TARGET: &str = "Masked levels";
 const PIXEL: &str = "Underlying pixels";
@@ -84,6 +87,35 @@ fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
     menu_point(&h, "Blending Options…");
     for label in ["Edit Adjustment…", "Replace Adjustment"] {
         assert!(!h.query_all_by_label(label).any(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox)));
+    }
+}
+
+/// An open transform box greys the Layer menu (#27896), and with it Edit Adjustment… in the menu of the layer's thumbnail:
+/// the long one of a clipped layer and the short one. The menu of its name leaves out what can't run.
+#[test]
+fn an_open_transform_box_greys_edit_adjustment_in_the_row_menus() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    // Whether the menus of the layer's name and of its thumbnail offer the entry; `None` where it isn't listed.
+    let live = |app: &PhotocraftApp, layer| {
+        [None, Some(LayerPart::Pixels)].map(|part| {
+            let mut over = MenuTarget::new(Some(LayerRowKey::Layer(layer)));
+            over.part = part;
+            let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
+            row_menu(app, &tree, &over).iter().find(|entry| entry.label().as_str() == "Edit Adjustment…").map(|entry| entry.is_enabled())
+        })
+    };
+    for clipped in [true, false] {
+        let mut app = PhotocraftApp::new(session(), crate::Services::default());
+        let target = app.session.active().unwrap().active_layer.unwrap();
+        if !clipped {
+            app.run("layer.releaseClippingMask", json!({})).unwrap();
+        }
+        assert_eq!(app.session.active().unwrap().doc.layer(target).unwrap().clipped, clipped);
+        assert_eq!(live(&app, target), [Some(true); 2], "clipped: {clipped}");
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+        assert!(app.ui.transform.is_some(), "the box opens over the layer's mask");
+        assert_eq!(live(&app, target), [None, Some(false)], "clipped: {clipped}");
     }
 }
 

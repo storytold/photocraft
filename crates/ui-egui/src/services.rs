@@ -3,16 +3,17 @@ use super::FileDialogFn;
 use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF options before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
-/// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
+/// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
+/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
 /// Compatibility: Preferences › File Handling decides).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
     pub dds: Option<photocraft_io::DdsOptions>,
@@ -20,6 +21,8 @@ pub struct FormatChoices {
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
+    /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
+    pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
 }
 
 impl FormatChoices {
@@ -29,6 +32,7 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
+            pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
@@ -42,14 +46,15 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
+            pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
-    /// The export settings with these answers applied.
-    pub fn apply(self, settings: ExportSettings) -> ExportSettings {
+    /// The export settings with these answers applied, all but the PDF's.
+    pub fn apply(&self, settings: ExportSettings) -> ExportSettings {
         let settings = ExportSettings {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
@@ -68,7 +73,7 @@ impl FormatChoices {
     }
 
     /// Adds the answers to a recorded save step.
-    pub(crate) fn record(self, step: &mut Value) {
+    pub(crate) fn record(&self, step: &mut Value) {
         if let Some(bits) = self.tga_bits {
             step["tgaBits"] = bits.bits().into();
         }
@@ -86,6 +91,9 @@ impl FormatChoices {
         }
         if let Some(spot_plates) = self.pdf_spot_plates {
             step["pdfSpotPlates"] = spot_plates.into();
+        }
+        if let Some(pdf) = &self.pdf {
+            pdf.record(step);
         }
     }
 }
@@ -153,6 +161,8 @@ pub struct ExportSettings {
     pub psd_maximize_compatibility: bool,
     /// PDF: include spot channels as overprinting Separation plates.
     pub pdf_spot_plates: bool,
+    /// PDF: the PDF/X standard with its output condition and bleed; a plain PDF without one.
+    pub pdf: photocraft_io::PdfOptions,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
@@ -197,6 +207,7 @@ impl Default for ExportSettings {
             image_previews: true,
             psd_maximize_compatibility: true,
             pdf_spot_plates: true,
+            pdf: photocraft_io::PdfOptions::default(),
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
@@ -239,6 +250,7 @@ impl ExportSettings {
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
         opts.pdf_spot_plates = self.pdf_spot_plates;
+        opts.pdf = self.pdf.clone();
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
@@ -569,7 +581,7 @@ pub type OsEventsFn = Box<dyn FnMut() -> Vec<OsEvent>>;
 pub type CursorPosFn = Box<dyn FnMut(&egui::Context) -> Option<egui::Pos2>>;
 
 /// Whether Caps Lock is toggled on, read from the OS. `None` where the platform cannot
-/// report it (native Wayland): the cursor then follows the cursor preference (#1758).
+/// report it (the web): the cursor then follows the cursor preference (#1758).
 pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 
 /// Keeps an undecorated window's OS frame from offsetting its content and pointer (#2246).
@@ -584,6 +596,10 @@ pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
 /// its title bar runs in the OS (its hit test answers the caption), so the app never sees the press or the release;
 /// the button going up ends the move (#16415).
 pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// Whether the command key (Ctrl, Cmd on macOS) is down now, read from the OS, or `None` where the OS does not tell. A
+/// move of a floating document window runs in the OS, which gives the app no key events until it ends (#26018).
+pub type CommandDownFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
 
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
@@ -633,6 +649,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
+    /// written through (the files an export generates into a chosen folder).
+    pub write_entry: Option<WriteFn>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
@@ -654,6 +673,9 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    /// How often [`Self::set_automation`] installed the automation services: a reader that was
+    /// refused a read learns that the authority may answer differently now.
+    pub automation_generation: u64,
     pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
@@ -744,6 +766,9 @@ pub struct Services {
     pub shader_compiler: Option<String>,
     /// Photoshop's live keyboard shortcut set, imported once at first launch (`kys_import`).
     pub photoshop_shortcuts: Option<PhotoshopShortcutsFn>,
+    /// Whether Ctrl+Alt was held as the window was created, which opens Scratch Disk Preferences (#25984); `None`
+    /// where the held keys can't be read.
+    pub scratch_disk_keys_held: Option<bool>,
     /// The native window is connected directly to a Wayland compositor.
     pub is_wayland: bool,
     /// On Wayland, the shell command that starts this install under XWayland, where native file
@@ -768,7 +793,7 @@ pub struct Services {
     /// file drops carry none, and the window gets no pointer events during an OS drag (see
     /// `file_open::DropTarget`).
     pub cursor_pos: Option<CursorPosFn>,
-    /// Caps Lock toggled on (desktop; `None` on Wayland and the web). Read once per frame, so
+    /// Caps Lock toggled on (desktop; `None` on the web). Read once per frame, so
     /// the canvas can show the precise crosshair for painting tools, whatever the preference.
     pub caps_lock: Option<CapsLockFn>,
     /// Keeps the undecorated window borderless, so the content and the pointer stay aligned
@@ -785,6 +810,8 @@ pub struct Services {
     pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
+    /// The command key (Ctrl, Cmd on macOS) currently down: reverses whether an OS move of a floating document window docks it.
+    pub command_down: Option<CommandDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
@@ -809,6 +836,7 @@ pub struct Services {
 impl Services {
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
+        self.automation_generation = self.automation_generation.wrapping_add(1);
         self.automation_read = a.read;
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
