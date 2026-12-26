@@ -173,6 +173,10 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // The menu adds a vector mask only where there is none; it never replaces one (#30650).
+        "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
+            l.vector_mask.is_some()
+        }
         // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
         // Components acts on one shape layer's own components, so the active layer decides it.
         _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
@@ -287,7 +291,9 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
-    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else { return disabled_for(doc, active, id) };
+    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
+        return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
+    };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
     let any = match rule {
@@ -295,6 +301,19 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
     };
     !any
+}
+
+/// The Layer Mask menu adds a mask only to a layer without one (#30510).
+fn would_replace_mask(id: &str, layer: &Layer) -> bool {
+    layer.mask.is_some()
+        && matches!(
+            id,
+            "layer.layerMask.revealAll"
+                | "layer.layerMask.hideAll"
+                | "layer.layerMask.revealSelection"
+                | "layer.layerMask.hideSelection"
+                | "layer.layerMask.fromTransparency"
+        )
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
@@ -614,7 +633,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.layerMask.fromTransparency") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -971,6 +990,10 @@ mod fill_several_layers_greyed_tests;
 mod several_layers_distort_greyed_tests;
 
 #[cfg(test)]
+#[path = "../vector_mask_add_enabled_tests.rs"]
+mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
 mod transform_hidden_layer_enabled_tests;
 
@@ -997,3 +1020,7 @@ mod transform_position_locked_pixel_layer_tests;
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_existing_tests.rs"]
+mod layer_mask_existing_tests;

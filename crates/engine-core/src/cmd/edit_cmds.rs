@@ -1299,6 +1299,13 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Toggle Last State waits for a new step after Edit › Undo or Redo (#29663). With Use Legacy Undo Shortcuts it is the
+/// run's ⌘Z and only needs a document.
+fn can_toggle_last_state(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    if st.history.undo_or_redo_last() && !s.prefs().legacy_undo_keys { Err("no new step since the last Undo or Redo".into()) } else { Ok(()) }
+}
+
 fn toggle_last_state(s: &mut Session) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     // A run started with Use Legacy Undo Shortcuts gives ⌘Z this command: it toggles one step,
@@ -1307,7 +1314,7 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
         return Ok(json!(s.legacy_toggle()));
     }
     let redo = st.history.can_redo();
-    Ok(json!(if redo { s.redo() } else { s.undo() }))
+    Ok(json!(if redo { s.step_forward() } else { s.step_back() }))
 }
 
 /// The Edit menu's first entry in a run started with Use Legacy Undo Shortcuts, which runs
@@ -1779,7 +1786,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, p| auto_adjust(s, "color", p)),
-        spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", has_doc, |s, _| toggle_last_state(s)),
+        spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
             "edit.transform.againCopy",

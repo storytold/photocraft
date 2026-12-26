@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event, tool_event_response};
+use crate::menus::view_cmds::SnapTo;
 use crate::state::Tool;
 
 /// The measured test document: 1000 × 800 with layers A (100,100 to 300,260), C (400,100 to 500,200) and B
@@ -63,6 +64,18 @@ fn a_drawn_shape_stays_off_other_layers_centres() {
     let mut app = app();
     drag(&mut app, [420.0, 300.0], [453.0, 380.0]);
     assert_eq!(drawn_box(&mut app), [420.0, 300.0, 453.0, 380.0], "C's centre at x 450 does not pull the corner");
+}
+
+/// #32891: a press 4 px off the selection's corner starts the shape there, with every Snap To kind off and on.
+#[test]
+fn a_drawn_shape_stays_off_the_selection() {
+    for all in [false, true] {
+        let mut app = app();
+        app.ui.view.snap_to = SnapTo { guides: all, grid: all, layers: all, slices: all, document_bounds: all };
+        app.run("select.rect", json!({"x": 200, "y": 500, "width": 200, "height": 100})).unwrap();
+        drag(&mut app, [404.0, 604.0], [600.0, 700.0]);
+        assert_eq!(drawn_box(&mut app), [404.0, 604.0, 600.0, 700.0], "all {all}: the shape starts at the press");
+    }
 }
 
 /// A guide still pulls a corner within reach onto it.
