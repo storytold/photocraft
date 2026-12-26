@@ -231,6 +231,11 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
 
 /// Put `tool`'s fields of `o` back to their defaults, except those Reset Tool keeps.
 pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
+    reset_options_except(o, tool, kept_by_reset_tool(tool));
+}
+
+/// Put `tool`'s fields of `o` back to their defaults, except `kept`.
+pub(crate) fn reset_options_except(o: &mut ToolOptions, tool: Tool, kept: &[&str]) {
     if ToolOptions::has_selection_mode(tool) {
         o.set_selection_mode(tool, 0);
     }
@@ -241,7 +246,6 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
         o.set_selection_anti_alias(tool, true);
     }
     let keys = option_keys(tool);
-    let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
         return;
     }
