@@ -31,7 +31,14 @@ fn renamed(builtins: &mut Vec<photocraft_doc::Pattern>, name: &str) -> photocraf
 /// next two, and `Unfiled` belongs to no folder. The overlay command copies the pattern it uses into the document, so
 /// `Unfiled` is a pattern of the document and of the library at once.
 pub(super) fn app_with_patterns() -> Box<PhotocraftApp> {
-    let mut app = app_with_layer(16);
+    app_with_patterns_on(crate::Services::default())
+}
+
+/// [`app_with_patterns`] over `services`, for a test that watches the file dialogs the app asks for.
+pub(super) fn app_with_patterns_on(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 16, "height": 16})).expect("a document");
+    app.run("layer.new.layer", json!({})).expect("a layer");
     let mut builtins = photocraft_engine::pattern_cmds::builtin();
     let tiles: Vec<photocraft_doc::Pattern> = TILES.into_iter().map(|name| renamed(&mut builtins, name)).collect();
     app.session.patterns.items.clear();
