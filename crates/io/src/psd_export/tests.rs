@@ -517,7 +517,7 @@ fn light_adjustment_is_kept_verbatim_and_warned() {
     };
     let file = PsdFile::from_bytes(&document_to_psd(&doc).unwrap().to_bytes().unwrap()).unwrap();
     let (restored, warnings) = crate::psd_import::psd_to_document(&file);
-    assert!(warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("Light settings")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("Light settings") && w.contains("a setting is missing")), "{warnings:?}");
     // Saving again preserves both payloads and includes zero padding in the CgEd length.
     let again = PsdFile::from_bytes(&document_to_psd(&restored).unwrap().to_bytes().unwrap()).unwrap();
     cged.resize(cged.len().next_multiple_of(4), 0);
@@ -983,6 +983,7 @@ fn a_linked_fifo_is_not_read() {
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),
+        drawn_interpolation: None,
         perspective: None,
         vector_preview: None,
         svgz_as_vector: false,

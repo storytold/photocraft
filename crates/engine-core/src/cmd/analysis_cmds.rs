@@ -262,7 +262,7 @@ impl Checkpoint {
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let checkpoint = Checkpoint::of(s)?;
-    let r = f(s);
+    let r = s.with_inline_jobs(f);
     let v = match r {
         Ok(v) => v,
         Err(e) => {
