@@ -423,6 +423,8 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 /// paints; the Quick Mask and a filter mask were not measured and paint as before.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
+        // #33526: measured with two pixel layers only; the order and the mask target follow the Brush.
+        Tool::Dodge => tl!("dodge tool"),
         Tool::Brush => tl!("brush tool"),
         Tool::Eraser => tl!("eraser"),
         _ => return None,

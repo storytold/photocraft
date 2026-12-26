@@ -1,5 +1,5 @@
 //! #12685: when the Dodge tool can't work on the layer (a hidden target layer, Lock All, Lock Image
-//! Pixels, a group's pixels), a press opens the reference application's alert with OK and changes
+//! Pixels, a group's pixels, or several layers selected, #33526), a press opens the reference application's alert with OK and changes
 //! nothing. Lock position and Lock transparent pixels still dodge. The Brush keeps its alerts.
 
 use serde_json::json;
@@ -70,6 +70,20 @@ fn a_group_is_active() {
     let mut app = app(Tool::Dodge);
     app.run("layer.new.group", json!({})).unwrap();
     refused(&mut app, "Could not use the dodge tool because the pixels in a group cannot be edited without merging the group.");
+}
+
+/// #33526: with two layers selected the press dodged the active one without a word.
+#[test]
+fn two_layers_are_selected() {
+    let mut app = app(Tool::Dodge);
+    let first = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = active(&app);
+    app.run("layer.select", json!({"layers": [second, first]})).unwrap();
+    app.sync_views();
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the dodge tool because more than one layer is selected.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "no layer changed");
 }
 
 #[test]
