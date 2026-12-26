@@ -435,7 +435,7 @@ pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::L
     let doc = &app.session.active()?.doc;
     let shown = doc.path_of(layer).is_some_and(|path| doc.shown_at(&path));
     // The engine names the layer's kind before a running job, and a pending crop greys the item by itself.
-    if app.session.job_conflict_reason(id).is_some() || crate::crop_ui::blocks(app, id) {
+    if app.session.job_conflict_reason(id).is_some() || crate::crop_ui::blocks(app, id) || crate::perspective_crop_ui::blocks_menu(app, id) {
         return None;
     }
     if doc.selection.is_some() || !shown || doc.effective_locks(layer) != photocraft_doc::Locks::default() {
@@ -592,10 +592,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
 /// for (no opaque pixels) is refused before anything is written, so it stays editable.
 fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, layer: u64) -> Result<Value, String> {
     if pin_warp_needs(app, PUPPET).map(|id| id.0) != Some(layer) {
-        let job = app.session.job_conflict_reason(PUPPET);
-        return Err(
-            job.unwrap_or_else(|| "this type layer can't be warped now: the layer, the selection or an open edit changed, so nothing was rasterized".into())
-        );
+        return Err("nothing was rasterized: the layer, the selection or the target changed, or a job, a crop or another edit is open".into());
     }
     if let Some(doc) = app.session.active().map(|st| &st.doc)
         && let Some(photocraft_doc::LayerContent::Text(text)) = doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content)

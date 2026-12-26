@@ -100,14 +100,16 @@ fn ok_after_a_switch_to_another_layer_or_document_rasterizes_nothing() {
         let mut app = app_with(Kind::Type);
         menu(&mut app, PUPPET).unwrap();
         let id = prompt(&app).expect("the question opens");
+        let layer = app.session.active().unwrap().active_layer;
         if other_document {
             let bytes = photocraft_format::save_to_bytes(&app.session.active().unwrap().doc, &Default::default()).unwrap();
             app.session.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
         } else {
             app.run("type.create", json!({"x": 10, "y": 70, "text": "Other"})).unwrap();
         }
-        assert_eq!(active_content(&app), "Type");
-        assert!(menu(&mut app, PUPPET).is_err(), "a second question waits for the open one");
+        assert_eq!((active_content(&app), app.session.active().unwrap().active_layer == layer), ("Type", other_document));
+        assert_eq!(menu(&mut app, PUPPET), Err("answer the open question first".into()));
+        assert_eq!(prompt(&app), Some(id));
         let steps = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.revision).collect::<Vec<_>>();
         let before = steps(&app);
         answer(&mut app, id);
