@@ -1781,6 +1781,8 @@ pub struct ColorMatcher {
     has_transparent: bool,
     tree: ColorBvh,
     tol: f32,
+    /// Whether an opaque and a fully transparent pixel never match, whatever the tolerance.
+    apart: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1851,12 +1853,17 @@ impl ColorBvh {
         index
     }
 
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32) -> bool {
+    /// Points with an alpha of `skip`, 0 or 1, don't count.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(|p| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6)))
+                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
+                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
+                if skip.is_some_and(|alpha| min[3].clamp(0.0, 1.0) == alpha && max[3].clamp(0.0, 1.0) == alpha) {
+                    return false;
+                }
                 for c in 0..4 {
                     let d = if q[c] < min[c] {
                         min[c] - q[c]
@@ -1869,14 +1876,14 @@ impl ColorBvh {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol) || self.matches_node(*right, q, tol)
+                self.matches_node(*left, q, tol, skip) || self.matches_node(*right, q, tol, skip)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: f32) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol))
+    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip))
     }
 }
 
@@ -1929,7 +1936,13 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0) })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false })
+    }
+
+    /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
+    pub fn apart_from_transparent(mut self) -> Self {
+        self.apart = true;
+        self
     }
 
     /// Returns `true` if no colors (including transparent pixels) were provided.
@@ -1944,7 +1957,12 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
-        self.tree.matches(&q, self.tol)
+        let skip = match q[3].clamp(0.0, 1.0) {
+            0.0 if self.apart => Some(1.0),
+            1.0 if self.apart => Some(0.0),
+            _ => None,
+        };
+        self.tree.matches(&q, self.tol, skip)
     }
 }
 
