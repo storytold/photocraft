@@ -823,12 +823,14 @@ pub(crate) fn note_preset_change(app: &mut PhotocraftApp) {
 }
 
 /// The preset the Brush Tip Shape grid has yet to scroll to (#28355): the grid shows it once, and scrolling by hand
-/// afterwards stays. A measuring run draws nothing, so it leaves the request to the real one.
+/// afterwards stays. A measuring run draws nothing, so it leaves the request to the real one. While the tool shown has
+/// no preset, the request waits: it belongs to the tool whose pick it was and the grid has no tip to scroll to.
 fn newly_picked(app: &mut PhotocraftApp, ui: &Ui) -> Option<BrushKey> {
     if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
         return None;
     }
     note_preset_change(app);
+    current_key(&app.session.tools)?;
     app.ui.brush_tip_reveal.take()
 }
 

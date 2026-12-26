@@ -104,6 +104,25 @@ fn a_preset_picked_and_picked_back_while_another_page_shows_is_scrolled_to() {
 }
 
 #[test]
+fn a_pending_scroll_waits_while_the_tool_shown_has_no_preset() {
+    let mut h = rig();
+    switch_to(&mut h, Tool::Brush);
+    h.state_mut().ui.brush_section = 1;
+    h.run_steps(5);
+    pick(&mut h, "Dual Grain");
+    h.run_steps(5);
+
+    switch_to(&mut h, Tool::Eraser);
+    h.state_mut().ui.brush_section = 0;
+    h.run_steps(30);
+    assert_eq!(h.state().session.tools.current_preset, None, "the Eraser has no preset");
+    assert_eq!(tile(&h, "Dual Grain"), None, "the grid of a tool without a preset does not scroll");
+
+    switch_to(&mut h, Tool::Brush);
+    assert!(tile(&h, "Dual Grain").is_some(), "the Brush's pick is scrolled to when its grid shows");
+}
+
+#[test]
 fn a_tool_without_a_preset_and_back_keeps_a_hand_scroll() {
     let mut h = rig();
     switch_to(&mut h, Tool::Brush);
