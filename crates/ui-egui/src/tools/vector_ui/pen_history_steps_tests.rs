@@ -279,6 +279,18 @@ fn a_selected_saved_path_still_becomes_one_step_at_the_finish() {
     assert_eq!(added(&app, before), ["Save Path"], "one step for the finish, as today");
 }
 
+#[test]
+fn another_tool_keeps_its_own_step_names_over_the_pen_steps() {
+    let mut app = app();
+    triangle(&mut app);
+    key(&mut app, Key::Escape);
+    let before = steps(&app).len();
+    app.ui.tool = Tool::Rectangle;
+    testing::frame(&mut app);
+    drag(&mut app, [40.0, 140.0], [100.0, 180.0], Modifiers::NONE);
+    assert_eq!(added(&app, before), ["New Shape Layer"], "the Rectangle tool is unaffected");
+}
+
 /// The options bar replays its last render while its version holds (`panels::region_versions::options_bar`), so each
 /// thing that row works from has to move the version on its own. A Pen path drawn click by click (#12890) changes
 /// those with no History step, so nothing else would redraw the bar. Here every ingredient moves alone, with no
