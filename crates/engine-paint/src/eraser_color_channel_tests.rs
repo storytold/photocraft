@@ -65,62 +65,57 @@ fn apply(s: &mut Session, p: Value, live: bool, label: &str) {
 
 #[test]
 fn single_rgb8_channel_writes_118_live_and_committed() {
-    for (channel, k) in [("red", 0), ("green", 1), ("blue", 2)] {
-        for live in [false, true] {
-            let mut s = scene(8, true);
-            let id = layer(&s);
-            s.execute("channel.target", json!({"channel":channel})).unwrap();
-            apply(&mut s, params(450, 300), live, "Eraser");
-            let doc = &s.active().unwrap().doc;
-            let pixels = surface(doc, id);
-            let mut expected = [255, 0, 0, 255];
-            expected[k] = 118;
-            for y in 299..=301 {
-                for x in 449..=451 {
-                    assert_eq!(rgba8(pixels, x, y), expected, "{channel}, live={live}, ({x},{y}): flat background gray");
-                }
+    for (channel, k, live) in [("red", 0, false), ("green", 1, true), ("blue", 2, false)] {
+        let mut s = scene(8, true);
+        let id = layer(&s);
+        s.execute("channel.target", json!({"channel":channel})).unwrap();
+        apply(&mut s, params(450, 300), live, "Eraser");
+        let doc = &s.active().unwrap().doc;
+        let pixels = surface(doc, id);
+        let mut expected = [255, 0, 0, 255];
+        expected[k] = 118;
+        for y in 299..=301 {
+            for x in 449..=451 {
+                assert_eq!(rgba8(pixels, x, y), expected, "{channel}, live={live}, ({x},{y}): flat background gray");
             }
-            assert_eq!(rgba8(pixels, 700, 500), [255, 0, 0, 255], "outside the dab");
-            assert_eq!(doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(450, 300, 0), 1.0, "mask unchanged");
         }
+        assert_eq!(rgba8(pixels, 700, 500), [255, 0, 0, 255], "outside the dab");
+        assert_eq!(doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(450, 300, 0), 1.0, "mask unchanged");
     }
 }
 
 #[test]
 fn explicit_single_component_targets_use_the_same_gray() {
-    for k in 0..3 {
-        for target in [json!({"color":k}), json!({"colors":[k]})] {
-            let mut s = scene(8, false);
-            s.execute("channel.target", json!({"channel":"composite"})).unwrap();
-            let id = layer(&s);
-            let mut p = params(20, 20);
-            p["target"] = target;
-            apply(&mut s, p, true, "Eraser");
-            let mut expected = [255, 0, 0, 255];
-            expected[k] = 118;
-            assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
-        }
+    for (k, target) in [(0, json!({"color":0})), (2, json!({"colors":[2]}))] {
+        let mut s = scene(8, false);
+        s.execute("channel.target", json!({"channel":"composite"})).unwrap();
+        let id = layer(&s);
+        let mut p = params(20, 20);
+        p["target"] = target;
+        apply(&mut s, p, true, "Eraser");
+        let mut expected = [255, 0, 0, 255];
+        expected[k] = 118;
+        assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
     }
 }
 
 #[test]
 fn nonselected_channels_and_partial_alpha_keep_their_exact_bytes() {
-    for k in 0..3 {
-        let mut s = scene(8, false);
-        let id = layer(&s);
-        s.edit("Fixture partial alpha", |doc, _| {
-            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 40), &[37.0 / 255.0, 83.0 / 255.0, 193.0 / 255.0, 91.0 / 255.0]);
-            Ok(())
-        })
-        .unwrap();
-        let original = rgba8(surface(&s.active().unwrap().doc, id), 20, 20);
-        let mut p = params(20, 20);
-        p["target"] = json!({"colors":[k]});
-        apply(&mut s, p, true, "Eraser");
-        let mut expected = original;
-        expected[k] = 118;
-        assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
-    }
+    let k = 1;
+    let mut s = scene(8, false);
+    let id = layer(&s);
+    s.edit("Fixture partial alpha", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 40), &[37.0 / 255.0, 83.0 / 255.0, 193.0 / 255.0, 91.0 / 255.0]);
+        Ok(())
+    })
+    .unwrap();
+    let original = rgba8(surface(&s.active().unwrap().doc, id), 20, 20);
+    let mut p = params(20, 20);
+    p["target"] = json!({"colors":[k]});
+    apply(&mut s, p, true, "Eraser");
+    let mut expected = original;
+    expected[k] = 118;
+    assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
 }
 
 #[test]

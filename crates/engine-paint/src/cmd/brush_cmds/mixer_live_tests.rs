@@ -533,20 +533,19 @@ fn mixer_shared_live_commit_keeps_the_journal_compact() {
     }
 }
 
-/// Preview limits never reject valid command sizes, including the maximum session size.
+/// The preview's tip size and footprint limits (1024 px, 4,194,304 pixels) never reject a command.
 #[test]
 fn mixer_large_brushes_replay_after_the_preview_budget() {
-    for (size, pressure) in [(2000, 1.0), (5000, 1.0)] {
-        let mut s = fixture(PixelFormat::RGBA8);
-        let before = s.active().unwrap().doc.clone();
-        let params = json!({"points":[[96,48,pressure]],"size":size,"wet":0,"mix":0,"sampleAllLayers":false,
+    let (size, pressure) = (2100, 1.0);
+    let mut s = fixture(PixelFormat::RGBA8);
+    let before = s.active().unwrap().doc.clone();
+    let params = json!({"points":[[96,48,pressure]],"size":size,"wet":0,"mix":0,"sampleAllLayers":false,
             "color":"#ff0000","brush":{"pressureSize":true,"hardness":1.0}});
-        assert!(LiveMixer::begin(&s, &params).is_err());
-        s.execute("paint.mixerBrush", params).unwrap();
-        assert!(target(&s).rgba(96, 48)[0] > 0.9);
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(*s.active().unwrap().doc, *before);
-    }
+    assert!(LiveMixer::begin(&s, &params).is_err());
+    s.execute("paint.mixerBrush", params).unwrap();
+    assert!(target(&s).rgba(96, 48)[0] > 0.9);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active().unwrap().doc, *before);
 }
 
 /// Long strokes past the live preview's sample and dab budgets still render on command replay

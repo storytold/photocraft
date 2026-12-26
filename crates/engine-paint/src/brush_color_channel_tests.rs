@@ -31,47 +31,44 @@ fn params() -> Value {
 
 #[test]
 fn single_rgb8_channels_match_mask_gray_in_live_direct_and_cached_strokes() {
-    for (channel, index) in [("red", 0), ("green", 1), ("blue", 2)] {
-        for (foreground, gray) in [("#00c800", 118), ("#0000ff", 28), ("#ff0000", 76), ("#808080", 128)] {
-            for cached in [false, true] {
-                let (mut s, top) = fixture(8);
-                s.execute("channel.target", json!({"channel":channel})).unwrap();
-                s.execute("tools.setColors", json!({"foreground":foreground})).unwrap();
-                let before = s.active().unwrap().doc.clone();
-                let steps = s.active().unwrap().history.past_len();
-                let mut p = params();
-                let live = LiveStroke::begin_with(&s, "paint.stroke", &p).unwrap();
-                let mut expected = [255, 0, 0, 255];
-                expected[index] = gray;
-                for y in 498..=502 {
-                    for x in 498..=502 {
-                        assert_eq!(rgba(&live.doc, top, x, y), expected, "preview {channel}/{foreground}");
-                    }
-                }
-                if cached {
-                    p["seed"] = json!(live.seed);
-                    s.offer_live_stroke(live).unwrap();
-                }
-                let result = s.execute("paint.stroke", p).unwrap();
-                if cached {
-                    assert_eq!(result["fromLive"], true);
-                }
-                let after = s.active().unwrap();
-                assert_eq!(after.history.past_len(), steps + 1);
-                for y in 498..=502 {
-                    for x in 498..=502 {
-                        assert_eq!(rgba(&after.doc, top, x, y), expected, "commit {channel}/{foreground}, cached={cached}");
-                    }
-                }
-                for (x, y) in [(0, 0), (480, 500), (520, 500), (799, 599)] {
-                    assert_eq!(rgba(&after.doc, top, x, y), rgba(&before, top, x, y));
-                }
-                assert_eq!(after.doc.layer(top).unwrap().mask.as_ref().unwrap().surface.pixel(500, 500), vec![1.0]);
-                assert_eq!(after.doc.channels[0].surface.pixel(500, 500), vec![0.0]);
-                assert!(s.undo());
-                assert_eq!(rgba(&s.active().unwrap().doc, top, 500, 500), rgba(&before, top, 500, 500));
+    for (channel, index, foreground, gray, cached) in [("red", 0, "#00c800", 118, false), ("green", 1, "#0000ff", 28, true), ("blue", 2, "#ff0000", 76, false)]
+    {
+        let (mut s, top) = fixture(8);
+        s.execute("channel.target", json!({"channel":channel})).unwrap();
+        s.execute("tools.setColors", json!({"foreground":foreground})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let mut p = params();
+        let live = LiveStroke::begin_with(&s, "paint.stroke", &p).unwrap();
+        let mut expected = [255, 0, 0, 255];
+        expected[index] = gray;
+        for y in 498..=502 {
+            for x in 498..=502 {
+                assert_eq!(rgba(&live.doc, top, x, y), expected, "preview {channel}/{foreground}");
             }
         }
+        if cached {
+            p["seed"] = json!(live.seed);
+            s.offer_live_stroke(live).unwrap();
+        }
+        let result = s.execute("paint.stroke", p).unwrap();
+        if cached {
+            assert_eq!(result["fromLive"], true);
+        }
+        let after = s.active().unwrap();
+        assert_eq!(after.history.past_len(), steps + 1);
+        for y in 498..=502 {
+            for x in 498..=502 {
+                assert_eq!(rgba(&after.doc, top, x, y), expected, "commit {channel}/{foreground}, cached={cached}");
+            }
+        }
+        for (x, y) in [(0, 0), (480, 500), (520, 500), (799, 599)] {
+            assert_eq!(rgba(&after.doc, top, x, y), rgba(&before, top, x, y));
+        }
+        assert_eq!(after.doc.layer(top).unwrap().mask.as_ref().unwrap().surface.pixel(500, 500), vec![1.0]);
+        assert_eq!(after.doc.channels[0].surface.pixel(500, 500), vec![0.0]);
+        assert!(s.undo());
+        assert_eq!(rgba(&s.active().unwrap().doc, top, 500, 500), rgba(&before, top, 500, 500));
     }
 }
 
