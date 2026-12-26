@@ -277,7 +277,7 @@ fn next_block_or_semi(toks: &[Token], from: usize) -> Option<usize> {
     None
 }
 
-/// Drop every item under `#[cfg(test)]` (or a `cfg(all(test, …))`), keeping `cfg(not(test))`.
+/// Drop items that require `cfg(test)`, keeping those that can also ship on a target.
 fn strip_cfg_test(toks: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(toks.len());
     let mut i = 0;
@@ -309,8 +309,48 @@ fn is_test_attr(toks: &[Token], i: usize) -> bool {
         return false;
     }
     let close = matching(toks, i + 1);
-    let inner = toks.get(i + 3..close).unwrap_or_default();
-    inner.iter().any(|t| t.is_ident("test")) && !inner.iter().any(|t| t.is_ident("not"))
+    let Some([open, pred @ .., end]) = toks.get(i + 3..close) else { return false };
+    open.is_punct('(') && end.is_punct(')') && pred.iter().any(|t| t.is_ident("test")) && cfg_outside_tests(pred) == Some(false)
+}
+
+/// Evaluate a cfg predicate with `test` false. Targets, features and other unknown flags
+/// stay unknown even under `not`, so a possible production handler is still checked.
+fn cfg_outside_tests(pred: &[Token]) -> Option<bool> {
+    let pred = match pred {
+        [body @ .., comma] if comma.is_punct(',') => body,
+        _ => pred,
+    };
+    let [op, open, args @ .., end] = pred else {
+        return matches!(pred, [flag] if flag.is_ident("test")).then_some(false);
+    };
+    if !open.is_punct('(') || !end.is_punct(')') {
+        return None;
+    }
+    let all = match op.ident()? {
+        "not" => return Some(!cfg_outside_tests(args)?),
+        "all" => true,
+        "any" => false,
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    let parts = args.split(|t| {
+        match t.kind {
+            Kind::Punct('(') => depth += 1,
+            Kind::Punct(')') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && t.is_punct(',')
+    });
+    // One false term decides `all`, one true term decides `any`.
+    let mut result = Some(all);
+    for part in parts.filter(|p| !p.is_empty()) {
+        match cfg_outside_tests(part) {
+            Some(value) if value != all => return Some(value),
+            None => result = None,
+            _ => {}
+        }
+    }
+    result
 }
 
 /// `(body open, body close, name)` of every function with a body.
@@ -684,6 +724,23 @@ fn panel<'a>(app: &'a mut App, ui: &mut Ui) {
 }
 "#;
         assert_eq!(lines(src), vec![(4, "panel".into())]);
+    }
+
+    #[test]
+    fn mixed_cfg_keeps_production_handlers_and_skips_test_only_handlers() {
+        let src = r#"
+#[cfg(any(test, target_arch = "wasm32"))]
+fn web() { if r.clicked() { app.session.undo(); } }
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn native_test() { if r.clicked() { app.session.undo(); } }
+#[cfg(any(all(test, unix), all(windows, test),))]
+fn platform_test() { if r.clicked() { app.session.undo(); } }
+#[cfg(all(unix, any(test, feature = "preview")))]
+fn preview() { if r.clicked() { app.session.undo(); } }
+#[cfg(not(any(test, windows)))]
+fn release() { if r.clicked() { app.session.undo(); } }
+"#;
+        assert_eq!(lines(src), vec![(3, "web".into()), (9, "preview".into()), (11, "release".into())]);
     }
 
     #[test]
