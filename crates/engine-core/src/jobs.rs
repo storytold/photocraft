@@ -41,9 +41,14 @@ use crate::{EngineError, Result, Session};
 
 const MAX_BACKGROUND_JOBS: usize = 16;
 
-/// What the history key of the runs over every targeted ink starts with (`dispatch_on_each_ink`). The plate steps
-/// a recording keeps carry it, so playing them back can tell them from a stroke on one ink (#28468).
-pub(crate) const INK_RUN_KEY: &str = "inks:";
+/// What the generated history key of the runs over every targeted ink starts with (`dispatch_on_each_ink`).
+const INK_RUN_KEY: &str = "inks:";
+
+/// The param `dispatch_on_each_ink` puts on each Brush stroke it runs, which the recording keeps in the step, so
+/// playing the step back can tell it from a stroke on one ink (#28468). `dispatch` takes it off every request, and
+/// keeps it only for those runs and for a step played from an action; a caller's own history key or param cannot
+/// stand in for it.
+pub(crate) const INK_PLATE: &str = "_inkPlate";
 
 type Authorization = fn(&str, &Value) -> Result<()>;
 
@@ -1961,7 +1966,18 @@ impl Session {
     }
 
     /// Run the command `id`: inline, or (with `background`) as a job when it is one.
-    pub(crate) fn dispatch(&mut self, id: &str, params: Value, background: bool) -> Result<Started> {
+    pub(crate) fn dispatch(&mut self, id: &str, mut params: Value, background: bool) -> Result<Started> {
+        // The mark of a recorded plate step is no param of any command: it is taken off here, and honoured only in
+        // the runs over every ink and in an action's playback.
+        let marked = params.as_object_mut().and_then(|object| object.remove(INK_PLATE)).and_then(|mark| mark.as_bool()) == Some(true);
+        let plate = marked && (self.on_each_ink || self.recording.playing > 0);
+        let outer_plate = std::mem::replace(&mut self.ink_plate, plate);
+        let result = self.dispatch_unmarked(id, params, background);
+        self.ink_plate = outer_plate;
+        result
+    }
+
+    fn dispatch_unmarked(&mut self, id: &str, params: Value, background: bool) -> Result<Started> {
         // The offer belongs to this one dispatch. Early errors drop it locally, including
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
@@ -2183,6 +2199,12 @@ impl Session {
                 params = rewritten;
             }
         }
+        // The recorded step keeps the mark it came with.
+        if self.ink_plate
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert(INK_PLATE.into(), Value::Bool(true));
+        }
         let out = match (r, pending) {
             (Err(e), Some(job)) => {
                 job.ctx.cancel();
@@ -2288,6 +2310,10 @@ impl Session {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
             each["target"] = json!({ "channel": ink });
             each["coalesce"] = json!(key);
+            // Only a Brush stroke is judged on a hidden ink (`hidden_target`), so only it needs the mark.
+            if id == "paint.stroke" {
+                each[INK_PLATE] = Value::Bool(true);
+            }
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,
                 Started::Job(j) => *last = self.wait_job(j)?,

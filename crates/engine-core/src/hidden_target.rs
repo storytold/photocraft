@@ -145,14 +145,11 @@ fn hidden_channel_refusal(s: &Session, id: &str, params: &Value) -> Option<&'sta
     if !hidden_spot(st, index) {
         return (!fill && erases(&params) && hidden_alpha(st, index)).then_some(ERASER_ALPHA_HIDDEN);
     }
-    // Neither is a plate step of it recorded in an action (its history key tells), which is played one plate at a
-    // time. Only a Brush stroke on an ink of a Multichannel document is one: a spot channel of another mode, a fill and
-    // an erasing stroke are refused whatever their key.
-    let plate_step = s.recording.playing > 0
-        && st.doc.mode == photocraft_doc::ColorMode::Multichannel
-        && !fill
-        && !erases(&params)
-        && params.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::jobs::INK_RUN_KEY));
+    // Neither is a plate step of it recorded in an action, which is played one plate at a time. The step says so by
+    // the mark `dispatch_on_each_ink` recorded on it, not by its history key, which a caller can choose. Only a Brush
+    // stroke on an ink of a Multichannel document is one: a spot channel of another mode, a fill and an erasing
+    // stroke are refused whatever they carry.
+    let plate_step = s.ink_plate && st.doc.mode == photocraft_doc::ColorMode::Multichannel && !fill && !erases(&params);
     if plate_step {
         return None;
     }
