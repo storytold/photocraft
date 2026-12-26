@@ -13,8 +13,10 @@ fn a_curvature_drag_onto_a_circle_gives_the_circle() {
     let mut path = Path::new(vec![square]);
     move_anchors_curvature(&mut path, &[[0, 3]], [0.0, -60.0]).unwrap();
     for segment in path.subpaths[0].segments() {
-        let p: Point = eval(&segment, 0.5);
-        let radius = (p.x - 50.0).hypot(p.y - 50.0);
-        assert!((radius - 50.0 * 2f64.sqrt()).abs() < 0.5, "{radius}");
+        for t in [0.25, 0.5, 0.75] {
+            let p: Point = eval(&segment, t);
+            let radius = (p.x - 50.0).hypot(p.y - 50.0);
+            assert!((radius - 50.0 * 2f64.sqrt()).abs() < 0.5, "t={t} radius={radius}");
+        }
     }
 }
