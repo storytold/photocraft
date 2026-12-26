@@ -13,7 +13,7 @@ use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, Dynami
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Show as _, ShowContainer as _, Tracked};
+use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, ShowContainer as _, Tracked};
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -296,6 +296,22 @@ impl TipKey {
     }
 }
 
+/// The Dual Brush entry last clicked on Brush Tip Shape. The brush got its tip at the least size, where entries that differ
+/// only below that size are one brush, so the brush alone cannot tell which was clicked.
+#[derive(Clone)]
+struct PickedDual {
+    key: TipKey,
+    /// The library `key` points into.
+    library: Revision,
+    /// The current preset at the click.
+    current: Option<BrushKey>,
+}
+
+/// Where [`PickedDual`] is kept: each tool has a brush of its own.
+fn picked_dual_id(tool: Tool) -> egui::Id {
+    egui::Id::unique(("brush-tip-grid-picked-dual", tool))
+}
+
 /// The entries of the tip grids (#28352): each distinct tip once, first the presets' main tips and then their Dual Brush
 /// tips, both in the order the Brushes panel lists the presets.
 fn tip_entries(presets: &[BrushPreset]) -> Vec<TipKey> {
@@ -457,18 +473,32 @@ impl Pane<'_> {
     fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, highlight: Option<&BrushSettings>, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
         let tools = &self.app.session.tools;
         let source = PresetSource::new((&tools.presets, pencil), PresetFns::new(tip_rows));
+        let picked_id = picked_dual_id(self.app.ui.tool);
         let selected = highlight.and_then(|b| {
             let rows = source.rows(ui.ctx(), &Env::of(ui));
-            let entry = |tip: Tip<'_>, dual: bool| {
-                let mut keys = rows.iter().map(|row| row.key).filter(|key| key.dual == dual);
-                // A picked Dual Brush tip came into the brush at the least size, so it is matched at that size.
-                keys.find(|key| {
-                    let other = key.tip_in(&tools.presets);
-                    other.is_some_and(|other| same_entry(if dual { as_primary_tip(other) } else { other }, tip))
-                })
+            let entry = |dual: bool, matches: &dyn Fn(Tip<'_>) -> bool| {
+                rows.iter().map(|row| row.key).find(|key| key.dual == dual && key.tip_in(&tools.presets).is_some_and(matches))
             };
-            // A Dual Brush tip belongs to no preset that could be current, so it is found by the brush.
-            entry(main_tip(b), true).or_else(|| entry(main_tip(&current_key(tools)?.preset_in(&tools.presets)?.brush), false))
+            let brush = main_tip(b);
+            let current = current_key(tools);
+            // The clicked Dual Brush entry, until the brush, the library or the current preset is another.
+            let picked = ui.data(|data| data.get_temp::<PickedDual>(picked_id)).and_then(|picked| {
+                let tip = picked.key.tip_in(&tools.presets)?;
+                let holds = picked.library == tools.presets.revision() && picked.current == current && same_entry(as_primary_tip(tip), brush);
+                holds.then_some(picked.key)
+            });
+            if picked.is_none() {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_id));
+            }
+            let own = current.as_ref().and_then(|key| key.preset_in(&tools.presets)).map(|p| main_tip(&p.brush));
+            let own_entry = own.and_then(|own| entry(false, &|tip| same_entry(tip, own)));
+            // A Dual Brush tip belongs to no preset that could be current, so it is found by the brush: at its own size,
+            // or else at the least size, where the current preset's own tip comes before it.
+            picked
+                .or_else(|| entry(true, &|tip| same_entry(tip, brush)))
+                .or_else(|| own_entry.filter(|_| own.is_some_and(|own| same_entry(own, brush))))
+                .or_else(|| entry(true, &|tip| same_entry(as_primary_tip(tip), brush)))
+                .or(own_entry)
         });
         let mut state = PresetState::<TipKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
@@ -677,6 +707,12 @@ impl Pane<'_> {
             && let Some(tip) = key.tip_in(&tools.presets)
             && let Some(p) = tools.presets.get(key.preset)
         {
+            if key.dual {
+                let picked = PickedDual { key, library: tools.presets.revision(), current: current_key(tools) };
+                ui.data_mut(|data| data.insert_temp(picked_dual_id(tool), picked));
+            } else {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_dual_id(tool)));
+            }
             let tip_name = if key.dual { sampled_name(&tools.presets, tip.0).cloned() } else { p.brush.tip_name.clone() };
             let current = current_key(tools).and_then(|key| key.preset_in(&tools.presets));
             if !key.dual && !current.is_some_and(|c| same_entry(main_tip(&c.brush), tip)) {

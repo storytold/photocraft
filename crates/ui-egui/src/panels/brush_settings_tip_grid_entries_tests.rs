@@ -109,3 +109,37 @@ fn the_tip_grids_list_each_tip_once_and_a_dual_tip_can_be_picked() {
     assert_eq!((brush.size, brush.spacing), (17.0, 0.6), "the tip came with its own size and spacing");
     assert!(brush.tip.bitmap().is_some() && brush.dual_brush.enabled, "the bitmap is loaded, the sections stay");
 }
+
+/// Which of the entries named `name` the grid frames, one flag each in their order.
+fn framed(h: &Harness<'static, Box<PhotocraftApp>>, name: &str) -> Vec<bool> {
+    h.get_all_by_label(name).map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+}
+
+/// Dual Brush tips below the least brush size load at that size, where the brush cannot tell them apart.
+#[test]
+fn the_tip_grid_frames_the_clicked_dual_tip_below_the_least_size() {
+    let mut presets = vec![preset("Half", 0.5, &TipShape::Round), preset("Big", 30.0, &TipShape::Round), preset("Large", 40.0, &TipShape::Round)];
+    for (p, size) in presets.iter_mut().skip(1).zip([0.1, 0.2]) {
+        let dual = &mut p.brush.dual_brush;
+        (dual.enabled, dual.tip, dual.size, dual.spacing) = (true, TipShape::Round, size, BrushSettings::default().spacing);
+    }
+    // The labels show whole pixels: the preset's own 0.5 px reads 1, and both Dual Brush tips read 0, 0.1 px first.
+    let (own, dual) = ("Half, 1 px", "Hard Round, 0 px");
+    let mut h = harness(presets, TIP_SHAPE);
+    h.state_mut().run("brush.presets.setCurrent", serde_json::json!({ "name": "Half" })).unwrap();
+    h.run_steps(2);
+    assert_eq!((framed(&h, own), framed(&h, dual)), (vec![true], vec![false, false]), "the current preset's own entry comes first");
+
+    for clicked in [1, 0, 1] {
+        h.get_all_by_label(dual).nth(clicked).expect("a Dual Brush entry").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.tools.brush.size, 0.5);
+        assert_eq!((framed(&h, own), framed(&h, dual)), (vec![false], vec![clicked == 0, clicked == 1]), "a click on entry {clicked}");
+    }
+
+    for size in [12.0, 0.5] {
+        h.state_mut().run("tools.setBrush", serde_json::json!({ "size": size })).unwrap();
+        h.run_steps(2);
+    }
+    assert_eq!((framed(&h, own), framed(&h, dual)), (vec![true], vec![false, false]), "the click is forgotten once the brush has another tip");
+}
