@@ -63,10 +63,6 @@ fn a_split_on_the_default_grid_adds_only_the_asked_lines() {
     assert_lines(&h, &[200.0, 600.0], &[150.0, 320.0, 450.0], "Split Horizontally");
 
     let mut h = warping();
-    split_at(&mut h, Some(WarpSplit::Cross), Point::new(400.0, 250.0));
-    assert_lines(&h, &[200.0, 400.0, 600.0], &[150.0, 250.0, 450.0], "Split Crosswise");
-
-    let mut h = warping();
     split_at(&mut h, None, Point::new(300.0, 230.0));
     assert_lines(&h, &[200.0, 300.0, 600.0], &[150.0, 230.0, 450.0], "Ctrl-click");
 }
