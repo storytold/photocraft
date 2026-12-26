@@ -7156,6 +7156,44 @@ fn gradient_fill_step_with_unsorted_transparency_loads_back() {
     }
 }
 
+/// Smooth samples at k/96. A band between two samples disappears. A toolbox stop can also change alpha before playback.
+#[test]
+fn smooth_make_keeps_a_band_between_bake_samples_or_a_toolbox_stop_as_an_unsupported_step() {
+    let stop = |at, kind, hex| {
+        D::Descriptor(desc("Clrt").with("Lctn", D::Integer(at)).with("Type", enm("Clry", kind)).with("Clr ", D::Descriptor(color_desc(hex).unwrap())))
+    };
+    let black = |at| stop(at, "UsrS", "#000000");
+    for (kind, colour, half_width, safe) in [
+        ("UsrS", "#ffffff", 4, false),
+        ("UsrS", "#000000", 4, true),
+        ("UsrS", "#ffffff", 1024, true),
+        ("FrgC", "#ffffff", 1024, false),
+        ("BckC", "#ffffff", 1024, false),
+    ] {
+        let stops = vec![black(0), black(2048), stop(2048 + half_width, kind, colour), black(2048 + 2 * half_width)];
+        let grad = desc("Grdn").with("GrdF", enm("GrdF", "CstS")).with("Clrs", D::List(stops));
+        let plain = desc("gradientLayer").with("Grad", D::Descriptor(grad));
+        let smooth = plain.clone().with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", "Smoo"));
+        for (layer, plays) in [(plain, true), (smooth, safe)] {
+            let item = gradient_make(layer);
+            let mapped = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap());
+            if plays {
+                assert!(matches!(mapped, Mapped::Steps(_)), "{kind} {half_width} {colour}");
+            } else {
+                assert!(matches!(mapped, Mapped::Unsupported { harmless: false }), "{kind} {half_width} {colour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn smooth_make_keeps_a_band_that_would_disappear_out_of_a_strict_save() {
+    let mut params = json!({"stops": [[0, "#000000"], [0.5, "#000000"], [0.5009765625, "#ffffff"], [0.501953125, "#000000"], [1, "#000000"]]});
+    assert!(export_item("layer.newFillLayer.gradient", &params, "Band").is_some());
+    params["method"] = json!("smooth");
+    assert!(export_item("layer.newFillLayer.gradient", &params, "Band").is_none());
+}
+
 /// #10771: a Noise gradient, smoothness below 100 % or a transparency midpoint stay Photoshop
 /// steps rather than playing as a different fill.
 #[test]

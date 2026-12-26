@@ -495,13 +495,15 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
+/// The bake samples at k/96. A colour change between two samples can disappear (#27124).
+pub(crate) const SMOOTH_SAMPLE_STEP: f32 = 1.0 / 96.0;
+
 /// Whether Smooth draws the colours of `f` without loss. Its bake clamps them to 0..=1 and gives each point the alpha
 /// of the nearest stop, so a brighter colour would be cut off and a fade by alpha become a hard edge (#27124).
 pub(crate) fn smooth_keeps_colours(f: &Fill) -> bool {
     let Fill::Gradient { stops, .. } = f else { return false };
     let alpha = stops.first().map(|s| s.1.alpha);
-    // The bake samples at k/96. Keep plain stops if a colour change could fit between two samples and disappear.
-    stops.windows(2).all(|pair| pair[0].1 == pair[1].1 || pair[1].0 - pair[0].0 >= 1.0 / 96.0)
+    stops.windows(2).all(|pair| pair[0].1 == pair[1].1 || pair[1].0 - pair[0].0 >= SMOOTH_SAMPLE_STEP)
         && stops.iter().all(|(_, c)| Some(c.alpha) == alpha && c.c.iter().all(|v| (0.0..=1.0).contains(v)))
 }
 
