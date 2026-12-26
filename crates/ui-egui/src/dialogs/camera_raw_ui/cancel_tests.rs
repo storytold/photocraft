@@ -120,6 +120,38 @@ fn a_job_cancelled_while_its_frame_is_converted_publishes_nothing() {
     assert_eq!(source.developed().map(|d| d.revision), Some(shown), "and the frame of the replaced settings is not published");
 }
 
+/// While a proxy develop runs or waits, no refinement takes the cores from it, however long the settings rest; the
+/// refinement starts once the proxy is shown.
+#[test]
+fn a_refinement_waits_for_the_proxy() {
+    let app = app();
+    let source = source(&app);
+    let settings = step(0.3);
+    let proxy = source.preview(&RawPreviewRequest::new(1, settings.clone(), None, RasterRect::new(0, 0, 600, 400), 2.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    {
+        let mut detail = source.detail.lock().unwrap();
+        detail.refresh();
+        assert_eq!(detail.developing(), None, "the proxy of these settings is not shown yet");
+    }
+    proxy(&Cancel::new()).unwrap();
+    source.detail.lock().unwrap().wait_started();
+}
+
+/// While the before picture is shown, nothing reads the after picture: the passes that read the before picture start the
+/// refinement that waits for the settings to rest.
+#[test]
+fn a_refinement_starts_while_the_before_picture_is_shown() {
+    let app = app();
+    let source = source(&app);
+    let settings = step(0.3);
+    source.preview(&RawPreviewRequest::new(1, settings, None, RasterRect::new(0, 0, 600, 400), 2.0))(&Cancel::new()).unwrap();
+    assert_eq!(source.detail.lock().unwrap().developing(), None, "the settings have not rested yet");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    source.before().revision();
+    assert!(source.detail.lock().unwrap().developing().is_some(), "reading the before picture started the refinement");
+}
+
 /// New settings stop the refinement of the old ones at once: the refinement of the new settings starts without
 /// waiting for the old one to finish, and it is the one that lands.
 #[test]
@@ -130,6 +162,7 @@ fn new_settings_replace_the_running_refinement_at_once() {
     let ctx = egui::Context::default();
     let inputs = photocraft_algo::camera_raw::DevelopInputs::default();
     preview.want(&ctx, 1, &step(0.1), &inputs, area);
+    preview.wait_started();
     assert_eq!(preview.developing_order(), Some(1), "the first settings' refinement runs");
     preview.want(&ctx, 2, &step(0.2), &inputs, area);
     assert_eq!(preview.developing_order(), Some(2), "new settings start their refinement without waiting for the old one");
