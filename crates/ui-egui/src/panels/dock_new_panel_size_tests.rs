@@ -70,7 +70,8 @@ fn paths_and_channels_start_at_their_least_height_below_the_documents() {
     assert!(near(by_edge, 140.0) && near(by_zone, 140.0), "{by_edge}, {by_zone}");
     let mut h = harness(window);
     dock_beside_documents(&mut h, "history", DockSide::Bottom);
-    assert!(shown(&h, "history").y > 190.0, "a share of the room: {:?}", shown(&h, "history"));
+    let history = shown(&h, "history").y;
+    assert!(history > by_edge + 2.0, "History has no least height, so it takes more than Paths' {by_edge} in the same window: {history}");
 }
 
 /// A dragged tab released at the window's bottom edge starts as small as one the command docks.

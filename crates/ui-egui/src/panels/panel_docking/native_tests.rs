@@ -241,8 +241,6 @@ fn screen_mode_shortcuts_and_rows_work_with_the_keyboard_in_a_floating_panel() {
     desktop.key(viewport, Key::F, Modifiers::SHIFT);
     assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
 
-    assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
-
     let ctx = desktop.h.ctx.clone();
     for (id, mode) in [
         ("view.screenMode.fullScreenWithMenuBar", ScreenMode::FullScreenWithMenuBar),
@@ -264,6 +262,7 @@ fn screen_mode_shortcuts_and_rows_work_with_the_keyboard_in_a_floating_panel() {
         }
         assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "back in the main window");
     }
+    assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
     desktop.host.borrow_mut().focus = Some(viewport);
     desktop.steps(2);
 
