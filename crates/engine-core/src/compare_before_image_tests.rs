@@ -639,6 +639,17 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     }
 }
 
+/// A document can open with a selection, as Image > Duplicate makes one: it is not part of its picture.
+#[test]
+fn the_opened_selection_is_not_in_the_opened_before() {
+    let mut s = painted();
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "image.duplicate", json!({}));
+    assert!(s.active().unwrap().doc.selection.is_some(), "the duplicate opens with one");
+    run(&mut s, "document.openBefore", json!({}));
+    assert!(s.active().unwrap().doc.selection.is_none());
+}
+
 /// A layer that knocks out to the Background still does in "before", where that is a layer with transparent area and the
 /// knockout layer itself, whose masks can't take the canvas edge, is in a group.
 #[test]
@@ -681,6 +692,10 @@ fn a_knockout_still_shows_the_background_in_before() {
             assert_eq!(alpha(&copy, 90, 30), 0.0, "{knockout:?}, {width} wide, opened: the added area");
             run(&mut s, "document.activate", json!({"document": 0}));
         }
+        // It merges the layers.
+        run(&mut s, "image.perspectiveCrop", json!({"corners": [[2, 2], [78, 0], [80, 60], [0, 58]], "width": 80, "height": 60}));
+        let was = before(&s);
+        assert!(red(centre(&was)), "{knockout:?}, after a Perspective Crop: {:?}", centre(&was));
     }
 }
 
