@@ -4,8 +4,9 @@
 //! the layers there with `layer.copyToDocument` (one history step in the destination).
 //!
 //! Where the copies land: a Move-tool drag puts the pixel that was grabbed under the pointer, and
-//! a Layers panel drag centres the layers on it. With ⇧, or when released on the tab itself, they
-//! keep their place when both documents have the same pixel size and are centred otherwise
+//! a Layers panel drag centres the layers on it. A Move-tool drag of one whole layer that showed
+//! the destination through its tab also centres the layer on the drop point (#30970). With ⇧, or
+//! when released on the tab itself, they keep their place when both documents have the same pixel size and are centred otherwise
 //! (Photoshop's ⇧-drag). Dropping onto a floating window's frame centres the layers. With Window › Arrange
 //! tiling several documents, releasing over another document's tile drops there.
 //!
@@ -53,7 +54,17 @@ fn get(ctx: &egui::Context) -> Option<Transfer> {
 }
 
 fn clear(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<Transfer>(key()));
+    ctx.data_mut(|d| {
+        d.remove::<Transfer>(key());
+        d.remove::<bool>(via_tab_key());
+    });
+}
+
+/// Set while a Move-tool transfer has shown another document through its tab: a release on that
+/// document's canvas then centres the layer on the drop point, as Photoshop does, instead of keeping
+/// the grabbed point under the pointer (#30970). A drag straight onto another visible canvas never sets it.
+fn via_tab_key() -> egui::Id {
+    egui::Id::unique("pc-layer-transfer-via-tab")
 }
 
 /// The transfer under way: the Move tool's, else the Layers panel drag the runtime holds.
@@ -109,7 +120,10 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
         locked,
         background,
     };
-    ctx.data_mut(|d| d.insert_temp(key(), t));
+    ctx.data_mut(|d| {
+        d.insert_temp(key(), t);
+        d.remove::<bool>(via_tab_key());
+    });
     true
 }
 
@@ -343,6 +357,10 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
+    // The drag switches documents over a tab: remembered for a release on the canvas (`drop`).
+    if get(ctx).is_some_and(|t| t.source != view.doc) {
+        ctx.data_mut(|d| d.insert_temp(via_tab_key(), true));
+    }
     // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
     if crate::canvas::document_windows::active_key(app) != Some(view) {
         crate::canvas::document_windows::activate_view(app, view);
@@ -569,6 +587,7 @@ pub(crate) enum DropTarget {
 /// Copy the dragged layers into document `dest`, at target `target` (see the module docs).
 pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, target: DropTarget, shift: bool) {
     let Some(t) = transfer(app, ctx) else { return };
+    let via_tab = ctx.data(|d| d.get_temp::<bool>(via_tab_key())).unwrap_or(false);
     clear(ctx);
     let docs = app.session.documents();
     let Some(src) = docs.iter().position(|d| d.doc.id == t.source) else { return };
@@ -620,8 +639,13 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     let same_size = to.doc.size == docs[src].doc.size;
     let mut p = json!({"document": dest, "source": src, "layers": t.layers});
     p["selectionOnly"] = json!(t.selection_only);
+    // One whole layer (not selected pixels, several layers or a group: those keep the grabbed point) brought over
+    // another document's tab is centred on the drop point (#30970).
+    let one_layer = matches!(t.layers.as_slice(), [one] if docs[src].doc.layer(LayerId(*one)).is_some_and(|l| !l.is_group()));
+    let centre = via_tab && !t.selection_only && one_layer;
     match target {
         DropTarget::Canvas(at) if !shift => match t.grab {
+            Some(_) if centre => p["at"] = json!(at),
             Some(g) => p["offset"] = json!([(at[0] - g[0]).round(), (at[1] - g[1]).round()]),
             None => p["at"] = json!(at),
         },
