@@ -252,3 +252,17 @@ fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
     confirm(&mut app, id);
     assert!(warp(&app).is_some());
 }
+
+/// #32434: a recorded step can name an unlocked layer while a position-locked one is selected, so its editor opens.
+#[test]
+fn a_recorded_step_opens_its_editor_while_a_position_locked_layer_is_selected() {
+    let mut app = app_with_type();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 20, "y": 60, "text": "Locked", "size": 24})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let mut step = flag();
+    step["layer"] = json!(free.0);
+    let id = crate::panels::actions::open_recorded_editor(&mut app, "type.warpText", &step).expect("the step's editor opens");
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the editor, not an alert").fields().clone();
+    assert_eq!(shown(&fields), ("flag", -30.0, 20.0, -10.0, "vertical"));
+}

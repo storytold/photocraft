@@ -1499,7 +1499,21 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
+    // Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
+    if command == "type.warpText"
+        && let Some(targets) = crate::type_tool::formatting_params(app)
+        && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
+    {
+        crate::dialogs::alerts::alert(app, tl!(message));
+        return Err(message.into());
+    }
     open_as(app, command, previews(command), None)
+}
+
+/// Warp Text for a recorded step. The step can name another layer than the selected one, and Record Again only edits
+/// its settings, so the selection's position lock does not refuse the dialog; the run judges the step's own layer.
+pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_as(app, "type.warpText", previews("type.warpText"), None)
 }
 
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
@@ -1539,14 +1553,6 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
 }
 
 fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
-    // Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
-    if command == "type.warpText"
-        && let Some(targets) = crate::type_tool::formatting_params(app)
-        && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
-    {
-        crate::dialogs::alerts::alert(app, tl!(message));
-        return Err(message.into());
-    }
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
