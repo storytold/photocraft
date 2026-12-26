@@ -34,18 +34,35 @@ fn hat(z: f64) -> f64 {
 }
 
 /// Relative exposures (linear factors, the darkest = 1) estimated from the images themselves:
-/// consecutive images (sorted by brightness) are compared on pixels well exposed in both.
+/// consecutive images (sorted by visible brightness) are compared on pixels visible and well
+/// exposed in both. Fully transparent images keep a factor of 1 and do not set the baseline.
 pub fn estimate_exposures(imgs: &[&[[f32; 4]]]) -> Vec<f64> {
-    let n = imgs.len();
-    let mean: Vec<f64> = imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| mean[a].total_cmp(&mean[b]));
-    let mut ex = vec![1.0f64; n];
-    for k in 1..n {
-        let (a, b) = (order[k - 1], order[k]);
+    let mut order = Vec::with_capacity(imgs.len());
+    for (i, im) in imgs.iter().enumerate() {
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for p in im.iter().filter(|p| p[3] > 0.0) {
+            sum += f64::from(luma(*p));
+            count += 1;
+        }
+        if count > 0 {
+            order.push((i, sum / count as f64));
+        }
+    }
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut ex = vec![1.0f64; imgs.len()];
+    let mut lowest = 1.0f64;
+    for k in 1..order.len() {
+        let (a, b) = (order[k - 1].0, order[k].0);
+        let mut different_masks = false;
         let mut ratios: Vec<f64> = imgs[a]
             .iter()
             .zip(imgs[b].iter())
+            .filter(|(pa, pb)| {
+                let (va, vb) = (pa[3] > 0.0, pb[3] > 0.0);
+                different_masks |= va != vb;
+                va && vb
+            })
             .step_by(7)
             .filter_map(|(pa, pb)| {
                 let (la, lb) = (luma(*pa), luma(*pb));
@@ -53,8 +70,17 @@ pub fn estimate_exposures(imgs: &[&[[f32; 4]]]) -> Vec<f64> {
             })
             .collect();
         ratios.sort_by(f64::total_cmp);
-        let r = if ratios.is_empty() { 2.0 } else { ratios[ratios.len() / 2].max(1.0) };
-        ex[b] = ex[a] * r;
+        // Different visible regions can reverse the order of the means.
+        // Trust the shared pixels in that case, including ratios below one.
+        let r = ratios.get(ratios.len() / 2).copied().unwrap_or(2.0);
+        let r = if different_masks { r } else { r.max(1.0) };
+        ex[b] = (ex[a] * r).clamp(f64::MIN_POSITIVE, f64::MAX);
+        lowest = lowest.min(ex[b]);
+    }
+    if lowest < 1.0 {
+        for (i, _) in order {
+            ex[i] = (ex[i] / lowest).min(f64::MAX);
+        }
     }
     ex
 }
@@ -340,7 +366,11 @@ pub struct Merged {
 pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
     let p = imgs.len();
     let log_dt: Vec<f64> = opts.exposures.iter().map(|e| e.max(1e-12).ln()).collect();
-    let well = |im: &[[f32; 4]]| im.iter().step_by(3).filter(|q| (0.1..0.9).contains(&luma(**q))).count();
+    let well = |im: &[[f32; 4]]| {
+        let count = im.iter().step_by(3).filter(|q| q[3] > 0.0 && (0.1..0.9).contains(&luma(**q))).count();
+        // Even a completely clipped frame is preferable to a transparent one.
+        (count > 0 || im.iter().any(|q| q[3] > 0.0)).then_some(count)
+    };
     let base = opts.ghost_base.filter(|b| *b < p).unwrap_or_else(|| (0..p).max_by_key(|&j| well(imgs[j])).unwrap_or(0));
     let response = opts.response.clone().unwrap_or_else(|| {
         let mut order: Vec<usize> = (0..p).collect();
@@ -358,10 +388,14 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
     par_rows(&mut px, w, 1, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
             let i = y * w + x;
-            let mut alpha = 0.0f32;
+            let alpha = imgs.iter().fold(0.0f32, |a, im| a.max(im[i][3]));
+            if alpha == 0.0 {
+                continue;
+            }
+            let visible = (0..p).filter(|&j| imgs[j][i][3] > 0.0);
             for c in 0..3 {
                 let (mut num, mut den) = (0.0f64, 0.0f64);
-                for j in 0..p {
+                for j in visible.clone() {
                     let v = imgs[j][i][c];
                     let wt = hat(v.clamp(0.0, 1.0) as f64 * 255.0);
                     num += wt * (g_at(&resp[c], v) - log_dt[j]);
@@ -371,14 +405,13 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
                     num / den
                 } else {
                     // Saturated everywhere: darkest exposure if bright, brightest if dark.
-                    let bright = imgs.iter().map(|im| im[i][c]).sum::<f32>() / p as f32 > 0.5;
-                    let j = (0..p).min_by(|&a, &b| if bright { log_dt[a].total_cmp(&log_dt[b]) } else { log_dt[b].total_cmp(&log_dt[a]) }).unwrap_or(0);
+                    let (sum, count) = visible.clone().fold((0.0, 0usize), |(s, n), j| (s + imgs[j][i][c], n + 1));
+                    let bright = sum / count as f32 > 0.5;
+                    let j =
+                        visible.clone().min_by(|&a, &b| if bright { log_dt[a].total_cmp(&log_dt[b]) } else { log_dt[b].total_cmp(&log_dt[a]) }).unwrap_or(0);
                     g_at(&resp[c], imgs[j][i][c]) - log_dt[j]
                 };
                 out[c] = le.exp() as f32;
-            }
-            for im in imgs {
-                alpha = alpha.max(im[i][3]);
             }
             out[3] = alpha;
         }
@@ -459,7 +492,7 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
         .flat_map(|i| (0..3).map(move |c| (i, c)))
         .filter_map(|(i, c)| {
             let v = imgs[base][i][c];
-            ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
+            (imgs[base][i][3] > 0.0 && (0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
         })
         .collect();
     r.sort_by(f64::total_cmp);
@@ -673,6 +706,73 @@ mod tests {
 
     fn shoot(sc: &[[f32; 3]], dt: f32) -> Vec<[f32; 4]> {
         sc.iter().map(|r| [camera(r[0] * dt), camera(r[1] * dt), camera(r[2] * dt), 1.0]).map(|p| p.map(|v| (v * 255.0).round() / 255.0)).collect()
+    }
+
+    #[test]
+    fn exposure_estimation_ignores_transparent_padding_and_hidden_rgb() {
+        let dark = [[0.25, 0.25, 0.25, 1.0]; 21];
+        let mut light = [[0.5, 0.5, 0.5, 1.0]; 21];
+        // Keep the existing stride of seven on opaque inputs.
+        for row in light.as_chunks_mut::<7>().0 {
+            row[1..].fill([0.3, 0.3, 0.3, 1.0]);
+        }
+        let expected = [1.0, f64::from(srgb_to_linear(0.5)) / f64::from(srgb_to_linear(0.25))];
+        assert_eq!(estimate_exposures(&[&dark, &light]), expected);
+
+        // Transparent black would reverse the brightness order. Hidden grey would
+        // supply two of the three sampled ratios and pull the median down to 1.
+        for hidden in [[0.0; 4], [0.25, 0.25, 0.25, 0.0]] {
+            light[7..].fill(hidden);
+            assert_eq!(estimate_exposures(&[&dark, &light]), expected);
+        }
+    }
+
+    #[test]
+    fn exposure_estimation_samples_the_overlap_and_skips_empty_frames() {
+        let dark = [0.25, 0.25, 0.25, 1.0];
+        let light = [0.5, 0.5, 0.5, 0.5];
+        let clear = [0.0; 4];
+        let expected = estimate_exposures(&[&[dark], &[light]]);
+        assert!(expected[1] > 4.0);
+        // The only shared pixel is off the original sampling grid.
+        assert_eq!(estimate_exposures(&[&[clear, dark], &[light, light]]), expected);
+        assert_eq!(estimate_exposures(&[&[dark], &[clear], &[light]]), [1.0, 1.0, expected[1]]);
+        // Nonempty frames without overlap keep the one-stop fallback.
+        assert_eq!(estimate_exposures(&[&[dark, clear], &[clear, light]]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn exposure_estimation_trusts_the_overlap_when_visible_means_reverse() {
+        let grey = |v| [v, v, v, 1.0];
+        let clear = [0.0; 4];
+        let dark = [grey(0.25), grey(0.75), clear, clear, clear];
+        let light = [grey(0.5), clear, grey(0.25), grey(0.25), grey(0.25)];
+        // The light frame's mean is lower, but the one shared pixel is brighter.
+        let ex = estimate_exposures(&[&dark, &[clear; 5], &light]);
+        let expected = f64::from(srgb_to_linear(0.5)) / f64::from(srgb_to_linear(0.25));
+        assert_eq!(&ex[..2], &[1.0, 1.0]);
+        assert!((ex[2] - expected).abs() < 1e-12, "{ex:?}");
+
+        // On identical support the original monotone estimate still applies.
+        assert_eq!(estimate_exposures(&[&dark[..2], &[grey(0.5), grey(0.25)]]), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn merge_ignores_hidden_samples_in_radiance_and_saturated_fallback() {
+        let visible = [[0.5, 0.5, 0.5, 1.0], [0.5, 0.5, 0.5, 0.4], [1.0, 0.0, 1.0, 1.0], [0.0; 4]];
+        let hidden = [[0.25, 0.25, 0.25, 0.0], [0.75, 0.75, 0.75, 0.0], [0.0, 1.0, 0.0, 0.0], [0.5, 0.5, 0.5, 0.0]];
+        let run = |imgs: &[&[[f32; 4]]]| {
+            // Fix the camera curve so only the merge itself is under test.
+            let response = std::array::from_fn(|_| (0..256).map(|z| f64::from(z) / 255.0).collect());
+            let opts = MergeOptions { exposures: vec![1.0; imgs.len()], remove_ghosts: false, ghost_base: None, response: Some(response) };
+            merge(4, 1, imgs, &opts)
+        };
+        let expected = run(&[&visible]);
+        assert_eq!(run(&[&visible, &hidden]).px, expected.px);
+        // Equal exposures tie in the saturated fallback. The first, hidden
+        // sample must not win that tie, even at the fully clipped pixel.
+        assert_eq!(run(&[&hidden, &visible]).px, expected.px);
+        assert_eq!(expected.px[3], [0.0; 4]);
     }
 
     #[test]
