@@ -871,7 +871,16 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let step = if b(p, "polygonal", false) { "Polygonal Lasso" } else { named.unwrap_or("Lasso") };
-    polygon_selection(s, "select.lasso", step, &pts, p)
+    let mut reply = polygon_selection(s, "select.lasso", step, &pts, p)?;
+    // Automation reports what the Lasso gesture warns about, without opening UI (#34064).
+    let weak = s.active().is_some_and(|st| {
+        let mask = st.doc.selection.as_ref();
+        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
+    });
+    if weak {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
+    Ok(reply)
 }
 
 /// The History step name for `historyName` `n`: refused when it has a control or line-break
