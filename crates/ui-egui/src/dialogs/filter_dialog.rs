@@ -582,6 +582,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
+            if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") {
+                p = p.enabled_when("lighting", true);
+            }
             // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
             // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"

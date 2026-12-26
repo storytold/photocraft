@@ -1050,6 +1050,8 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
+mod oil_paint_lighting_rows_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
