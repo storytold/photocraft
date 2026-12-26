@@ -31,10 +31,19 @@ fn enabled(app: &mut PhotocraftApp) -> [bool; 2] {
     let ctx = app.ctx().clone();
     [FIT_LAYERS, FIT_ARTBOARD].map(|id| {
         let on = crate::menus::row(&crate::menus::menu_rows(app), id).expect("in the View menu").enabled;
-        for method in ["ui.menu.invoke", "engine.execute"] {
-            let (request, _) = ControlRequest::new(method, json!({"id": id}));
+        // A request that passes params is a call for the command, not a bare click: it is refused the same.
+        for (method, request_params) in [
+            ("ui.menu.invoke", json!({"id": id})),
+            ("engine.execute", json!({"id": id})),
+            ("ui.menu.invoke", json!({"id": id, "params": {"layer": null}})),
+            ("engine.execute", json!({"id": id, "params": {"layer": null}})),
+        ] {
+            let (request, _) = ControlRequest::new(method, request_params.clone());
             let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("{method} {id} replies immediately") };
-            assert_eq!(reply["ok"], on, "{method} {id}: {reply}");
+            assert_eq!(reply["ok"], on, "{method} {request_params}: {reply}");
+            if !on {
+                assert_eq!(reply["errorCode"], "command_disabled", "{method} {request_params}: {reply}");
+            }
         }
         on
     })
