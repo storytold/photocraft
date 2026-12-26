@@ -122,6 +122,7 @@ fn reduce_glare(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         stored,
         false,
+        false,
         move |surf, canvas| {
             // The size was checked above; a layer that grew since is left as it is.
             let (out, did) = glare_surface(surf, canvas.union(&surf.content_bounds()), &settings).unwrap_or_else(|_| (surf.clone(), UNKNOWN));
