@@ -119,7 +119,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
     let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus, app.held_erase);
-    let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
+    let hidden =
+        app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id), crate::direct_select::work_path_put_away(app)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
@@ -683,7 +684,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         &ui.selected_guide,
         &ui.direct_selection,
-        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
+        (&ui.hidden_work_path, ui.put_away_work.as_ref().map(|(doc, _)| doc.0), ui.put_away_shape.as_ref().map(|(doc, layer, _, _)| (doc.0, *layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (

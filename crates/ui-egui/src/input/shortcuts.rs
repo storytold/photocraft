@@ -510,7 +510,7 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
     handle_escape_and_view_keys(app, ctx, view);
 }
 
-/// Esc (reset a rotated view, else leave full screen, else deselect), the Add and Delete Anchor Point and Path
+/// Esc (reset a rotated view, else leave full screen, else deselect), the Add, Delete and Convert Point and Path
 /// Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
@@ -592,14 +592,14 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             return;
         }
     }
-    // Add Anchor Point on the active shape layer's own path (#33102): Esc deselects its anchors, then puts the path away.
-    // Only a bare Esc was measured.
+    // Add Anchor Point (#33102) and Convert Point (#12745) on the active shape layer's own path, and Convert Point on the
+    // Work Path: Esc deselects the anchors, then puts the path away. Only a bare Esc was measured.
     if !esc_taken
         && ctx.input(|i| i.modifiers.is_none())
-        && let Some(id) = crate::direct_select::escape_shape_target(app)
+        && let Some(target) = crate::direct_select::escape_put_away_target(app)
         && crate::window_keys::take_escape(ctx)
     {
-        crate::direct_select::escape_shape(app, id);
+        crate::direct_select::escape_put_away(app, target);
         return;
     }
     // Path Selection (#13287): with components of the saved path targeted in the Paths panel

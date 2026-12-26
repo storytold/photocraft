@@ -71,8 +71,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
 /// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
-/// point, not a line from the earlier click (#17669). And it brings back a shape path Escape put away (#33102) at once,
-/// so it returns even when Add Anchor Point is chosen again before the next frame.
+/// point, not a line from the earlier click (#17669). And it brings back a shape path or Work Path Escape put away
+/// (#33102, #12745) at once, so it returns even when the anchor tool is chosen again before the next frame.
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
     if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
@@ -80,6 +80,7 @@ pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     }
     app.last_stroke_end = None;
     app.ui.put_away_shape = None;
+    app.ui.put_away_work = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets

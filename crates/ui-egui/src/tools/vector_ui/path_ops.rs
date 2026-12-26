@@ -9,7 +9,8 @@ use craft::ui::runtime::env::{Label, UnitKind, Units};
 
 /// The path that path commands act on without a name: the one selected in the Paths panel, else
 /// the work path while it is shown (not after Make Selection hid it, #6079), else the selected
-/// layer's shape path or vector mask; `None` when there's none.
+/// layer's shape path or vector mask; `None` when there's none. A work path or shape path that
+/// Escape put away with the current tool is skipped too (#12745).
 pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     let rows = path_rows(&st.doc, st.active_layer);
@@ -20,15 +21,16 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     };
     let selected = app.ui.selected_path.as_deref().filter(|s| rows.iter().any(|r| key(r) == *s)).map(str::to_string);
     let work = rows.iter().find(|r| r.kind == PathRow::Work).filter(|_| work_path_shown(app)).map(key);
-    selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
+    let layer = || rows.iter().find(|r| r.kind == PathRow::Layer).filter(|_| crate::direct_select::escape_put_away_shape(app).is_none()).map(key);
+    selected.or(work).or_else(layer)
 }
 
 /// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
 /// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+/// It must not ask [`active_path_name`]: that asks [`work_path_shown`], which comes back here (#12745).
 pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
     app.ui.selected_path_saved
         && app.ui.selected_path.as_deref() == Some("layer")
-        && active_path_name(app).as_deref() == Some("layer")
         && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
 }
 
@@ -174,7 +176,7 @@ pub(crate) fn saved_path_components_selected(app: &PhotocraftApp) -> bool {
 /// Is the active document's Work Path drawn and edited on the canvas? Not after
 /// [`deselect_loaded_path`] hid it, until the Work Path is selected again in the Paths panel (which
 /// ends the hide; a saved path or a layer's path doesn't show it) or it changes (a new one drawn, Make Work Path,
-/// `path.set`…) (#6079).
+/// `path.set`…) (#6079), and not with Convert Point after its Escape put it away (#12745).
 pub(crate) fn work_path_shown(app: &PhotocraftApp) -> bool {
     app.session.active().is_none_or(|st| work_path_shown_in(app, &st.doc))
 }
@@ -186,6 +188,9 @@ pub(crate) fn work_path_shown_in(app: &PhotocraftApp, doc: &Document) -> bool {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     if active && app.ui.selected_path.as_deref() == Some("work") {
         return true;
+    }
+    if active && crate::direct_select::work_path_put_away(app) {
+        return false;
     }
     let Some((id, hidden)) = &app.ui.hidden_work_path else { return true };
     doc.id.0 != *id || doc.work_path.as_ref() != Some(hidden)
@@ -228,7 +233,7 @@ pub(crate) fn targeted_vector_mask(app: &PhotocraftApp) -> Option<(u64, Path)> {
     Some((id, mask.path.clone()))
 }
 
-pub(super) fn targeted_vector_mask_id(app: &PhotocraftApp) -> Option<u64> {
+pub(crate) fn targeted_vector_mask_id(app: &PhotocraftApp) -> Option<u64> {
     let st = app.session.active()?;
     let l = st.active_layer.and_then(|id| st.doc.layer(id))?;
     let targeted = app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask;
