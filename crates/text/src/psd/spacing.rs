@@ -77,7 +77,11 @@ pub(super) fn set_older(model: &mut E, layer: &TextLayer) -> Written {
 /// paragraph shows another's.
 fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
     let paragraphs = layer.paragraph_runs();
-    let mut written = Written { changed: false, complete: paragraphs.iter().all(|p| ranges(&p.style) == DEFAULTS) };
+    let plain = paragraphs.iter().all(|p| ranges(&p.style) == DEFAULTS);
+    let mut written = Written { changed: false, complete: plain };
+    if paragraphs.is_empty() {
+        return written;
+    }
     let [outer, inner] = shape.runs;
     let Some(E::Array(runs)) = model.get_mut(outer).and_then(|r| r.get_mut(inner)) else { return written };
     written.complete = true;
@@ -96,7 +100,7 @@ fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
     let (mut start, mut first) = (0i64, 0usize);
     for mut run in std::mem::take(runs) {
         let Some(len) = run.get(shape.len).and_then(E::as_i64).filter(|n| *n >= 0) else {
-            written.complete = false;
+            written.complete &= plain;
             out.push(run);
             continue;
         };
@@ -154,7 +158,8 @@ fn set_run(run: &mut E, want: &Ranges, shape: &Shape, written: &mut Written) {
     }
     let Some(sheet) = shape.properties.iter().try_fold(run, |v, key| v.get_mut(key)) else { return };
     for ((key, want), default) in shape.keys.into_iter().zip(want).zip(DEFAULTS) {
-        if sheet.get(key).map_or(Some(default), read) != Some(*want) {
+        // A value that can't be read counts as the default, as on import.
+        if sheet.get(key).and_then(read).unwrap_or(default) != *want {
             sheet.set(key, array(*want));
             written.changed = true;
         }
