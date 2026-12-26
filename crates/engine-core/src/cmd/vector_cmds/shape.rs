@@ -846,7 +846,16 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
         // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", or \"Modify Color Fill Layer\" with `fill`")),
+        // The Curvature Pen's clicks and arrow keys on the shape layer it is drawing (#12752, #33420).
+        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
+                CMD,
+                format!(
+                    "`stepName` must be \"Drag Paths\", \"Modify Color Fill Layer\" with `fill`, or a Pen step name: \"{}\"",
+                    super::paths::PEN_STEP_NAMES.join("\", \"")
+                ),
+            )
+        })?,
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {

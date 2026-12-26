@@ -125,6 +125,10 @@ pub struct DirectSelection {
     /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
     #[serde(skip)]
     pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
+    /// The Curvature Pen's press on an anchor of a finished path, until it drags or is released: a click there is a
+    /// History step of its own (#12752).
+    #[serde(skip)]
+    pub(crate) pressed_anchor: bool,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,

@@ -111,6 +111,28 @@ pub(crate) fn run(app: &mut PhotocraftApp, what: &str, id: &str, mut params: Val
     result
 }
 
+/// Runs `f`, a "Nudge Path" edit of the path parts `what` names, with `params` as part of the current run of nudges, or
+/// on its own when nudges aren't bundled.
+pub(crate) fn path_step<T, E>(
+    app: &mut PhotocraftApp,
+    what: &str,
+    mut params: Value,
+    f: impl FnOnce(&mut PhotocraftApp, Value) -> Result<T, E>,
+) -> Result<T, E> {
+    let (Some(pause), Some(st)) = (pause(app), app.session.active()) else {
+        app.nudge_bundle.reset();
+        return f(app, params);
+    };
+    let run = app.nudge_bundle.join(what, Seen::of(st), pause);
+    params["coalesce"] = json!(format!("nudge:{run}"));
+    let done = f(app, params);
+    match app.session.active().filter(|_| done.is_ok()) {
+        Some(st) => app.nudge_bundle.record(run, what, Seen::of(st)),
+        None => app.nudge_bundle.reset(),
+    }
+    done
+}
+
 /// A press on the canvas ends the run of nudges, even one that changes nothing in the document
 /// (#18141): the next nudge is a History state of its own.
 pub(crate) fn note_canvas_press(app: &mut PhotocraftApp) {

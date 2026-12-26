@@ -241,7 +241,9 @@ fn the_curvature_pen_off_an_anchor_still_draws_and_edits_its_own_path() {
     // While drawing, a press on an anchor of the path being drawn moves that one, not the work path's.
     drag(&mut app, [170.0, 170.0], [180.0, 160.0], Modifiers::NONE);
     assert_eq!(app.ui.pen.as_ref().and_then(|p| p.triples().get(1).map(|k| k[0])), Some([180.0, 160.0]));
-    assert_eq!(work(&app), before);
+    // Nothing is selected in the Paths panel, so the new path took the old one's place with its first anchor (#12752).
+    assert_ne!(work(&app), before);
+    assert_eq!((work(&app).subpaths.len(), anchor(&app, 1)), (1, Point::new(180.0, 160.0)));
 }
 
 #[test]

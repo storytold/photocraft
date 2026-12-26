@@ -404,6 +404,9 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
         params["fill"] = fill_param(app);
         params["stroke"] = stroke_param(app);
     }
+    if pen.curvature && pen.live_layer && closed {
+        params["stepName"] = json!("Close Path");
+    }
     if app.ui.tool_options.vector_mode == craft::draw::ui::shape::VectorMode::Shape {
         params["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
     }
@@ -411,18 +414,17 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
 }
 
 // ---------------------------------------------------------------------------------------------
-// The live shape layer (#12909): in Shape mode with New Layer the Pen's first anchor makes the shape layer, and the
+// The live shape layer (#12909, #12752): in Shape mode with New Layer the Pen's or Curvature Pen's first anchor makes the shape layer, and the
 // layer takes each anchor as it is placed, so its fill shows while the path is still open.
 
-/// Is `pen` a fresh Pen draft that makes its shape layer now: one anchor, drawn with the Pen (not the Curvature Pen),
-/// in Shape mode with New Layer, not carrying a path on?
+/// Is `pen` a fresh draft that makes its shape layer now: one anchor, drawn with the Pen or the Curvature Pen, in Shape
+/// mode with New Layer, not carrying a path on?
 fn starts_live_shape(app: &PhotocraftApp, pen: &PenPath) -> bool {
     pen.draft.knots.len() == 1
         && pen.resumes.is_none()
         && !pen.live_layer
-        && !pen.curvature
         && !pen.commit_failed
-        && app.ui.tool == Tool::Pen
+        && pen.drawn_with(app.ui.tool)
         && app.ui.tool_options.vector_mode == VectorMode::Shape
         && pen_path_op(&app.ui.tool_options).is_none()
 }
@@ -442,6 +444,19 @@ fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<
         crate::direct_select::keep_after_command(app, picked);
     }
     r
+}
+
+/// The step an arrow key makes of the Curvature Pen's live draft.
+const NUDGE_PATH: &str = "Nudge Path";
+
+/// [`run_beside_draft`] for the step `label` of the live draft; an arrow key's joins the run of nudges (#33420).
+fn run_live_step(app: &mut PhotocraftApp, id: &str, params: Value, label: Option<&str>) -> Result<Value, String> {
+    if label == Some(NUDGE_PATH) {
+        // A press on the canvas ends the run, so another anchor needs no name of its own here.
+        crate::nudge_bundle::path_step(app, "pen draft", params, |app, params| run_beside_draft(app, id, params))
+    } else {
+        run_beside_draft(app, id, params)
+    }
 }
 
 /// The draft's first anchor makes its shape layer, with the options bar's fill and the open path's stroke. The draft
@@ -508,11 +523,14 @@ pub(super) fn sync_live_layer_from_draft(app: &mut PhotocraftApp) {
     let Some((r, id)) = pen.resumes.as_ref().and_then(|r| Some((r, r.layer?))) else { return };
     let drawn = pen_path(pen);
     let Some(st) = app.session.active() else { return };
-    if live_subpath(&st.doc, pen).zip(drawn.subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b)) {
+    let both = live_subpath(&st.doc, pen).zip(drawn.subpaths.first());
+    if !pen.pressed_anchor && both.is_some_and(|(a, b)| same_subpath(a, b)) {
         return;
     }
+    // The Pen's steps keep the command's own name; the Curvature Pen's are measured (#12752).
+    let label = both.filter(|_| pen.curvature).and_then(|(path, drawing)| curvature_step_name(pen, path, drawing));
     let Some(path) = with_resumed_subpath(&st.doc, r, &path_json(&drawn)) else { return };
-    match run_beside_draft(app, "shape.edit", json!({"layer": id, "path": path})) {
+    match run_live_step(app, "shape.edit", json!({"layer": id, "path": path, "stepName": label}), label) {
         Ok(_) => follow_live_layer(app),
         Err(e) => {
             app.ui.status = e;
@@ -580,7 +598,12 @@ pub(super) fn sync_live_draft_from_layer(app: &mut PhotocraftApp) -> Option<Edit
 /// Rebuilds a live draft from its layer's or path's open subpath and hands it to the Pen, or drops it when the subpath
 /// is gone, closed or empty.
 fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
+    if before_the_carry_on(app) {
+        drop_carried_draft(app);
+        return None;
+    }
     let pen = app.ui.pen.as_ref().filter(|p| p.live_layer || p.live_path)?;
+    let (curvature, carried) = (pen.curvature, pen.carried.clone());
     let (owner, r, live_layer, live_path, kept, live_steps) =
         (pen.owner.clone(), pen.resumes.clone()?, pen.live_layer, pen.live_path, pen.kept, pen.live_steps.clone());
     let rebuilt = app.session.active().and_then(|st| {
@@ -588,6 +611,8 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
         let mut draft = resumed(r.doc, r.path.clone(), r.layer, r.index, sub, false);
         draft.live_layer = live_layer;
         draft.live_path = live_path;
+        draft.curvature = curvature;
+        draft.carried = carried;
         // The states the Pen's own clicks minted belong to the rebuilt draft too: Redo to the tip and the step after
         // it have to stay recognizable as the Pen's own work (#16686 review).
         draft.live_steps = live_steps;
@@ -608,17 +633,45 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
     let path = draft.draft.clone();
     app.ui.pen = Some(draft);
     follow_live_layer(app);
-    super::host::replace_draft(app, &path);
+    // As the document has it: solving a Curvature Pen draft again would undo what a ⌘/Ctrl-drag left (#12757).
+    super::host::replace_draft_as_moved(app, &path);
     Some(path)
 }
 
+/// Is the document back before the first step of a path the Curvature Pen carried on? Unlike the Pen, whose press on
+/// the endpoint is the step "Pick-up Path", its first step is the first new anchor, so nothing is being drawn there.
+fn before_the_carry_on(app: &PhotocraftApp) -> bool {
+    let (Some(pen), Some(st)) = (app.ui.pen.as_ref(), app.session.active()) else { return false };
+    let h = &st.history;
+    pen.carried.is_some() && !(0..=h.past_len()).any(|row| h.row_id(row).is_some_and(|id| pen.live_steps.contains(&id)))
+}
+
+/// Drops the draft of a carried-on path and selects the endpoint it was carried on from, as before its first anchor:
+/// the next click carries the path on again. Further back in History the path is another one, and nothing is selected.
+fn drop_carried_draft(app: &mut PhotocraftApp) {
+    let end = app.ui.pen.as_ref().and_then(|pen| {
+        let (knot, was) = pen.carried.as_ref()?;
+        live_subpath(&app.session.active()?.doc, pen).filter(|sub| *sub == was)?;
+        Some([pen.resumes.as_ref()?.index, *knot])
+    });
+    super::host::drop_draft(app);
+    if let Some(end) = end {
+        app.ui.direct_selection = crate::direct_select::DirectSelection {
+            target: Some(crate::direct_select::PathRef::Work),
+            anchors: vec![end],
+            owner: crate::direct_select::Owner::current(app),
+            ..Default::default()
+        };
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
-// The live Work Path (#12890): in Path mode the Pen's first anchor makes the Work Path, and the path takes every
+// The live Work Path (#12890, #12752): in Path mode the Pen's or Curvature Pen's first anchor makes the Work Path, and the path takes every
 // further click as a History step of its own, so one Undo takes back one click. The step names are the reference
 // application's (its measured rows); the draft keeps carrying that path's subpath, as a live shape layer's does.
 
-/// Is `pen` a fresh Pen draft that draws straight into the Work Path: one anchor, drawn with the Pen (not the Curvature
-/// Pen) in Path mode with a Path Operation that joins, nothing carried on, no vector mask targeted, and the Work Path
+/// Is `pen` a fresh Pen draft that draws straight into the Work Path: one anchor, drawn with the Pen or the
+/// Curvature Pen in Path mode with a Path Operation that joins, nothing carried on, no vector mask targeted, and the Work Path
 /// as the destination its finish would pick? A selected saved path and the other operations were not measured and keep
 /// today's draft-until-the-finish route. Which operations join this way follows #12890's measured configuration, the Pen
 /// in Path mode after Reset Tool: Combine while that was the default (#7648) and Exclude now that the default is
@@ -628,9 +681,8 @@ fn starts_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
         && pen.resumes.is_none()
         && !pen.live_layer
         && !pen.live_path
-        && !pen.curvature
         && !pen.commit_failed
-        && app.ui.tool == Tool::Pen
+        && pen.drawn_with(app.ui.tool)
         && app.ui.tool_options.vector_mode == VectorMode::Path
         && matches!(pen_path_op(&app.ui.tool_options), Some("combine" | "exclude"))
         && targeted_vector_mask(app).is_none()
@@ -682,18 +734,17 @@ pub(super) fn start_live_path(app: &mut PhotocraftApp) {
 }
 
 /// Is `pen` a draft carried on from the end point of an open subpath of the Work Path, drawn live like a fresh one
-/// (#12890)? The press that picked it up is the step "Pick-up Path". The Curvature Pen and Freeform Pen, a saved path,
+/// (#12890)? The Pen's press that picked it up is the step "Pick-up Path". The Freeform Pen, a saved path,
 /// a vector mask and the remaining Path Operations were not measured and keep today's route (the Path-mode
 /// default Combine and now Exclude both join this way, as #12890 measured after Reset Tool, see
 /// [`starts_live_path`]). A Work Path that a finish hid
 /// (#12892) is not drawn, so nothing can be carried on from it: `resume_target` refuses it the same way, and minting
 /// from it here would put a live path back beside a hidden one.
 fn carries_on_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
-    !pen.curvature
-        && !pen.live_layer
+    !pen.live_layer
         && !pen.live_path
         && !pen.commit_failed
-        && app.ui.tool == Tool::Pen
+        && pen.drawn_with(app.ui.tool)
         && app.ui.tool_options.vector_mode == VectorMode::Path
         && matches!(pen_path_op(&app.ui.tool_options), Some("combine" | "exclude"))
         && targeted_vector_mask(app).is_none()
@@ -703,8 +754,16 @@ fn carries_on_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
 
 /// The press on an open Work Path's end point: the path goes on being drawn live from there, and the press is its own
 /// step "Pick-up Path". The subpath takes the draft's order, as the finish of a carried-on path always did: picked up
-/// at its first anchor, the draft runs it backwards (#6593), and every further click compares with that order.
-pub(super) fn pick_up_live_path(app: &mut PhotocraftApp) {
+/// at its first anchor, the draft runs it backwards (#6593), and every further click compares with that order. The
+/// Curvature Pen carries on with the press that adds the next anchor (#10726), so its pick-up is no step of its own.
+pub(super) fn pick_up_live_path(app: &mut PhotocraftApp, knot: usize) {
+    if app.ui.pen.as_ref().is_some_and(|p| p.curvature && carries_on_live_path(app, p)) {
+        if let Some(pen) = app.ui.pen.as_mut() {
+            pen.live_path = true;
+            pen.carried = pen.resumes.as_ref().map(|r| (knot, r.was.clone()));
+        }
+        return;
+    }
     let Some(pen) = app.ui.pen.as_ref().filter(|p| carries_on_live_path(app, p)) else { return };
     let Some(r) = pen.resumes.as_ref() else { return };
     let drawn = path_json(&pen_path(pen));
@@ -764,6 +823,53 @@ fn live_step_name(path: &photocraft_doc::vector::Subpath, drawing: &photocraft_d
     (drawing.knots != path.knots).then_some("Drag Direction Point")
 }
 
+/// [`live_step_name`] for the Curvature Pen (#12752), as measured. Every new anchor changes the handles of the ones
+/// before it, so its edits are told apart by their anchors; the first step of a path carried on from its first anchor
+/// turns the subpath round. A press on an anchor is "Drag Anchor Point" even when nothing moved.
+fn curvature_step_name(pen: &PenPath, path: &photocraft_doc::vector::Subpath, drawing: &photocraft_doc::vector::Subpath) -> Option<&'static str> {
+    if drawing.closed && !path.closed {
+        return Some("Close Path");
+    }
+    let path = facing(path, drawing);
+    let (was, now) = (&path.knots, &drawing.knots);
+    if now.len() > was.len() && now.iter().zip(was).all(|(a, b)| a.anchor == b.anchor) {
+        return Some("New Anchor Point");
+    }
+    if now.len() < was.len() {
+        // Also several selected anchors deleted at once.
+        return Some("Delete Anchor Point");
+    }
+    if now.len() == was.len() {
+        if now.iter().zip(was).any(|(a, b)| a.smooth != b.smooth) {
+            return Some("Toggle Corner Point");
+        }
+        if pen.pressed_anchor {
+            return Some("Drag Anchor Point");
+        }
+        if pen.nudged {
+            return Some(NUDGE_PATH);
+        }
+        if now.iter().zip(was).all(|(a, b)| a.anchor == b.anchor) {
+            return (now != was).then_some("Drag Direction Point");
+        }
+    }
+    live_step_name(&path, drawing)
+}
+
+/// `path` run the way `drawing` is: a path the Curvature Pen carries on from its first anchor is drawn backwards, and
+/// the document has it the other way round until the first step.
+fn facing(path: &photocraft_doc::vector::Subpath, drawing: &photocraft_doc::vector::Subpath) -> photocraft_doc::vector::Subpath {
+    let mut turned = path.clone();
+    turned.knots.reverse();
+    for k in &mut turned.knots {
+        std::mem::swap(&mut k.in_ctrl, &mut k.out_ctrl);
+    }
+    let leads = |sub: &photocraft_doc::vector::Subpath| {
+        sub.knots.len() <= drawing.knots.len() && sub.knots.iter().zip(&drawing.knots).all(|(a, b)| a.anchor == b.anchor)
+    };
+    if !leads(path) && leads(&turned) { turned } else { path.clone() }
+}
+
 /// The live Work Path takes the draft's anchors as one step, when a click changed them and the change has a measured
 /// name (`host::drain`). A refused edit is reported; the anchors stay in the draft for the next click or the finish.
 pub(super) fn sync_live_path_from_draft(app: &mut PhotocraftApp) {
@@ -773,12 +879,13 @@ pub(super) fn sync_live_path_from_draft(app: &mut PhotocraftApp) {
     let Some(st) = app.session.active() else { return };
     let Some(path) = live_subpath(&st.doc, pen).cloned() else { return };
     let Some(drawing) = drawn.subpaths.first() else { return };
-    if same_subpath(&path, drawing) {
+    if !pen.pressed_anchor && same_subpath(&path, drawing) {
         return;
     }
-    let Some(label) = live_step_name(&path, drawing) else { return };
+    let name = if pen.curvature { curvature_step_name(pen, &path, drawing) } else { live_step_name(&path, drawing) };
+    let Some(label) = name else { return };
     let Some(full) = with_resumed_subpath(&st.doc, r, &path_json(&drawn)) else { return };
-    match run_beside_draft(app, "path.set", json!({"name": r.path.clone(), "path": full, "historyName": label})) {
+    match run_live_step(app, "path.set", json!({"name": r.path.clone(), "path": full, "historyName": label}), Some(label)) {
         Ok(_) => {
             record_live_step(app);
             follow_live_layer(app);
@@ -809,6 +916,14 @@ fn live_finish(app: &PhotocraftApp, pen: &PenPath) -> Option<LiveFinish> {
     let drawing = pen_path(pen).subpaths.first()?.clone();
     if same_subpath(path, &drawing) {
         return Some(LiveFinish::Skip);
+    }
+    if pen.curvature {
+        // Closing solves the whole curve again, and a path carried on without a new anchor yet may only run backwards.
+        return Some(match curvature_step_name(pen, path, &drawing) {
+            Some("Close Path") => LiveFinish::Close,
+            None if facing(path, &drawing).knots == drawing.knots => LiveFinish::Skip,
+            _ => LiveFinish::Rest,
+        });
     }
     Some(if path.knots == drawing.knots { LiveFinish::Close } else { LiveFinish::Rest })
 }
