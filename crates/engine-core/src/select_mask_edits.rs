@@ -422,17 +422,18 @@ mod tests {
         let mut small = Surface::new(photocraft_color::PixelFormat::GRAY8);
         small.fill_rect(Rect::new(10, 10, 20, 20), &[1.0]);
         let t = std::time::Instant::now();
-        let one = apply(&doc, None, Some(small.clone()), &[SelectionEdit::Invert]).expect("almost everything selected");
-        assert!(one.sample_channel(15, 15, 0) < 0.01 && one.sample_channel(99_999, 99_999, 0) > 0.99 && one.sample_channel(50_000, 5, 0) > 0.99);
         let odd = apply(&doc, None, Some(small.clone()), &vec![SelectionEdit::Invert; 4095]).expect("inverted");
-        assert!(odd.sample_channel(15, 15, 0) < 0.01 && odd.sample_channel(99_999, 99_999, 0) > 0.99);
+        assert!(odd.sample_channel(15, 15, 0) < 0.01 && odd.sample_channel(99_999, 99_999, 0) > 0.99 && odd.sample_channel(50_000, 5, 0) > 0.99);
         let even = apply(&doc, None, Some(small.clone()), &vec![SelectionEdit::Invert; 4096]).expect("the selection itself");
         assert!(even.sample_channel(15, 15, 0) > 0.99 && even.sample_channel(50_000, 50_000, 0) < 0.01);
-        // Runs split by another edit invert on each side of it.
-        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Clear, SelectionEdit::Invert];
-        let all = apply(&doc, None, Some(small), &split).expect("cleared, then everything");
+        let all = apply(&doc, None, Some(small.clone()), &[SelectionEdit::Clear, SelectionEdit::Invert]).expect("everything");
         assert!(all.sample_channel(15, 15, 0) > 0.99 && all.sample_channel(70_000, 3, 0) > 0.99);
         assert_huge_canvas_time(t);
+        // Runs split by another edit invert on each side of it; that needs no huge canvas.
+        let doc = Document::new("small", photocraft_doc::Size::new(100, 40), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Clear, SelectionEdit::Invert];
+        let all = apply(&doc, None, Some(small), &split).expect("cleared, then everything");
+        assert!(all.sample_channel(15, 15, 0) > 0.99 && all.sample_channel(70, 3, 0) > 0.99);
     }
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps

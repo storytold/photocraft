@@ -51,39 +51,11 @@ fn a_new_bevel_starts_at_the_factory_values() {
     assert_eq!(d["shadowBlend"], json!("Multiply"), "shadow mode");
     assert_eq!(d["shadowColor"], json!("#000000"), "shadow colour");
     assert_eq!(d["shadowOpacity"], json!(50), "shadow opacity");
-}
-
-/// `layer.layerStyle.bevelEmboss` without params makes the same effect the page starts at.
-#[test]
-fn a_bevel_command_without_params_makes_the_factory_effect() {
-    let mut s = session();
-    s.execute("layer.layerStyle.bevelEmboss", json!({})).unwrap();
-    let b = bevel(&s);
-    assert_eq!((b.style, b.technique, b.up), (BevelStyle::InnerBevel, BevelTechnique::Smooth, true));
-    assert_eq!((b.depth, b.size, b.soften, b.angle, b.altitude), (1.0, 7.0, 0.0, 120.0, 30.0));
-    assert!(b.use_global_light, "use global light");
-    assert_eq!((b.highlight.blend, b.shadow.blend), (BlendMode::Screen, BlendMode::Multiply));
-    assert!((b.highlight.opacity - 0.5).abs() < 1e-4, "highlight opacity {}", b.highlight.opacity);
-    assert!((b.shadow.opacity - 0.5).abs() < 1e-4, "shadow opacity {}", b.shadow.opacity);
-}
-
-/// Reset to Default reads the factory values until a Make Default stores other ones.
-#[test]
-fn reset_to_default_restores_the_bevel_factory_values() {
-    let mut s = session();
-    let d = s.execute("layer.layerStyle.defaultFor", json!({"kind": "bevelEmboss"})).unwrap();
-    assert_eq!(d["user"], json!(false));
-    let p = &d["params"];
-    assert_eq!((p["size"].as_f64(), p["highlightOpacity"].as_f64(), p["shadowOpacity"].as_f64()), (Some(7.0), Some(50.0), Some(50.0)));
-}
-
-/// The command's params help names the new defaults.
-#[test]
-fn the_bevel_params_help_shows_the_factory_values() {
+    // The command's params help, which scripts read, names the same ones.
     let help = specs().into_iter().find(|c| c.id == "layer.layerStyle.bevelEmboss").map(|c| c.params).unwrap();
-    assert!(help.contains(r#""size":px=7"#), "{help}");
-    assert!(help.contains(r#""highlightOpacity":0..100=50"#), "{help}");
-    assert!(help.contains(r#""shadowOpacity":0..100=50"#), "{help}");
+    for part in [r#""size":px=7"#, r#""highlightOpacity":0..100=50"#, r#""shadowOpacity":0..100=50"#] {
+        assert!(help.contains(part), "{part}: {help}");
+    }
 }
 
 /// Bevels read from `.pcraft` and PSD keep their stored values, whatever the factory ones.

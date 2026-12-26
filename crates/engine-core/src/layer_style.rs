@@ -1667,13 +1667,11 @@ mod glow_gradient_tests;
 mod inner_glow_jitter_tests;
 
 #[cfg(test)]
-mod drop_shadow_ranges_tests;
+mod shadow_ranges_tests;
 
 #[cfg(test)]
 mod inner_glow_defaults_tests;
 
-#[cfg(test)]
-mod inner_shadow_ranges_tests;
 #[cfg(test)]
 mod tests;
 

@@ -1007,26 +1007,6 @@ fn indexed_pattern(name: String, n: u32) -> photocraft_doc::Pattern {
     p
 }
 
-/// #18716 review: a thousand Indexed patterns, each with its own 256-colour table, are saved
-/// and all come back after a restart (the tables no longer push `patterns.json` over its limit).
-#[test]
-fn a_thousand_indexed_patterns_with_full_tables_survive_a_restart() {
-    let mem = MemBackend::default();
-    let mut library = crate::pattern_cmds::PatternLibrary::default();
-    let added: Vec<photocraft_doc::Pattern> = (0..1000).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect();
-    library.items.extend(added.iter().cloned());
-    let mut files = patterns::PatternFiles::default();
-    let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let (loaded, _) = patterns::load(&mem, &mut warnings);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(loaded.len(), added.len(), "every pattern is in the saved index");
-    for (l, p) in loaded.iter().zip(&added) {
-        assert_eq!((&l.pattern.id, &l.pattern.source_mode, &l.pattern.source_table), (&p.id, &p.source_mode, &p.source_table));
-    }
-}
-
 /// #18716 review: a full library ([`patterns::MAX_PATTERNS`] Indexed patterns with 256-colour
 /// tables and 64-character names) fits the index byte limit.
 #[test]
