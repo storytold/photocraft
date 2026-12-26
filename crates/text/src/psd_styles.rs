@@ -165,11 +165,11 @@ fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleA
     items.iter().filter_map(one).collect()
 }
 
-/// The paragraph attributes the named paragraph `sheet` sets, as [`SET_ATTRS`] names them; `None`
-/// for a sheet without that entry.
+/// The paragraph attributes the named paragraph `sheet` sets, as [`SET_ATTRS`] and [`MORE_ATTRS`]
+/// name them; `None` for a sheet without the first.
 fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
     let named = sheet.get(SET_ATTRS).and_then(E::as_array)?;
-    let mut read = para_attrs(&para_style(&[], sheet.get("Properties")?, k));
+    let mut read = para_attrs(&para_style(&[], sheet.get("Properties").unwrap_or(&E::dict()), k));
     let mut set: StyleAttrs = named.iter().filter_map(E::as_str).filter_map(|a| read.remove_entry(a)).collect();
     set.extend(valid_attrs(sheet.get(MORE_ATTRS), all_para_attrs).into_iter().filter(|(a, _)| not_in_properties(a)));
     Some(set)
@@ -178,6 +178,7 @@ fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
 /// Our own entry of a named character or paragraph sheet: the names of the attributes the style
 /// sets. The data alone does not tell them: one font name holds family, weight and slant, whichever
 /// are set, and a paragraph sheet holds every value, also the inherited ones.
+/// Those `Properties` has no place for are in [`MORE_ATTRS`] instead.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
 /// The attributes the character style of the named `sheet` sets, as [`SET_ATTRS`] names them.
@@ -234,7 +235,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let t = parse_tysh(tysh)?;
     let e = engine_data(&t.text)?;
     let k = k_of(dpi);
-    let res = e.get("ResourceDict").or_else(|| e.get("DocumentResources"))?;
+    let res = resources(&e)?;
     let fonts: Vec<String> = names(res.get("FontSet"));
     let sset = res.get("StyleSheetSet").and_then(E::as_array).unwrap_or(&[]);
     let pset = res.get("ParagraphSheetSet").and_then(E::as_array).unwrap_or(&[]);
@@ -287,18 +288,24 @@ fn remove_key(d: &mut E, key: &str) {
 
 /// Whether a `TySh` block carries named sheets beyond the normal ones.
 pub fn has_named_sheets(tysh: &[u8]) -> bool {
-    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| names_sheets(&e))
+    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| names_sheets(resources(&e)))
 }
 
 /// Whether a `TySh` block carries named sheets or says what Basic Paragraph sets.
 pub fn has_styles(tysh: &[u8]) -> bool {
-    let engine = parse_tysh(tysh).and_then(|t| engine_data(&t.text));
-    let basic = |e: &E| e.get("ResourceDict").or_else(|| e.get("DocumentResources")).is_some_and(|r| r.get(BASIC_PARAGRAPH_ATTRS).is_some());
-    engine.is_some_and(|e| names_sheets(&e) || basic(&e))
+    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| {
+        let res = resources(&e);
+        names_sheets(res) || res.is_some_and(|r| r.get(BASIC_PARAGRAPH_ATTRS).is_some())
+    })
 }
 
-fn names_sheets(engine: &E) -> bool {
-    let n = |k: &str| engine.path(&["ResourceDict", k]).and_then(E::as_array).map_or(0, <[E]>::len);
+/// The dictionary of the engine data that holds the style sheets.
+fn resources(engine: &E) -> Option<&E> {
+    engine.get("ResourceDict").or_else(|| engine.get("DocumentResources"))
+}
+
+fn names_sheets(res: Option<&E>) -> bool {
+    let n = |k: &str| res.and_then(|r| r.get(k)).and_then(E::as_array).map_or(0, <[E]>::len);
     n("StyleSheetSet") > 1 || n("ParagraphSheetSet") > 1
 }
 
@@ -479,6 +486,6 @@ mod tests {
             ("Character".into(), set(&[("size_pt", "1e300"), ("leading_pt", "1e300"), ("tracking", "\"x\""), ("underline", "true")])),
         ]))
         .unwrap();
-        assert_eq!((para.len(), chr.keys().collect::<Vec<_>>()), (0, vec!["underline"]));
+        assert_eq!((para.len(), chr.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["underline"]));
     }
 }

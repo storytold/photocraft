@@ -40,11 +40,13 @@ fn look(doc: &Document) -> (String, i32, TextAlign, i32) {
 #[test]
 fn basic_paragraph_keeps_what_it_sets() {
     let mut styles = TextStyles::default();
-    // Optical kerning and the direction have no place in the sheets of the text data.
+    // Optical kerning, the direction and the list have no place in the sheets of the text data.
     styles.basic.char_attrs = attrs(json!({"size_pt": 30.0, "kerning": "Optical"}));
-    styles.basic.para_attrs = attrs(json!({"align": "Center", "direction": "Rtl"}));
+    let bullets = json!({"marker": {"Bullet": {"marker": "*"}}, "tier": 0, "start": 1});
+    styles.basic.para_attrs = attrs(json!({"align": "Center", "direction": "Rtl", "list": bullets}));
     let mut named = styles.clone();
-    for (id, name, para_attrs) in [(1, "Inherits", json!({})), (2, "Left", json!({"align": "Left", "direction": "Ltr"}))] {
+    for (id, name, para_attrs) in [(1, "Inherits", json!({})), (2, "Left", json!({"align": "Left", "direction": "Ltr", "list": null, "space_after_pt": 36.0}))]
+    {
         named.paragraph.push(ParagraphStyleDef { id, name: name.into(), para_attrs: attrs(para_attrs), ..Default::default() });
     }
     for (styles, para) in [(styles, None), (named, Some(2))] {

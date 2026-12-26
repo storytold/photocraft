@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, StyleAttrs, char_attrs, diff_attrs, para_attrs};
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, diff_attrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 
 use crate::IoError;
@@ -45,7 +45,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
                 };
                 let mut char_attrs = cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char)).unwrap_or_default();
                 char_attrs.remove("postscript_name");
-                let para_attrs = set.clone().unwrap_or_else(|| sheet_attrs(para_attrs(p), &para_attrs(&sh.normal_para), &styles.basic.para_attrs));
+                let para_attrs = set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
                 styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
                 para_ids.insert(name.clone(), id);
                 id
@@ -56,14 +56,6 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     }
     doc.text_styles = styles;
     warnings
-}
-
-/// What a style sets whose sheet doesn't say it: the values that differ from the `normal` sheet's, or from what the
-/// style would take from Basic Paragraph instead. `all` is every attribute of the sheet.
-fn sheet_attrs(all: StyleAttrs, normal: &StyleAttrs, basic: &StyleAttrs) -> StyleAttrs {
-    // Sheets have no place for these: what they read as is no value of the style.
-    let held = |name: &str| !matches!(name, "direction" | "list" | "kerning");
-    all.into_iter().filter(|(name, value)| normal.get(name) != Some(value) || (held(name) && basic.get(name).is_some_and(|b| b != value))).collect()
 }
 
 /// Adds the named character sheets of one type layer to `styles`, a name already there keeping its style. Returns
@@ -83,7 +75,7 @@ fn merge_character_sheets(
                 warnings.push(format!("character style {name:?} was not imported: style id space exhausted"));
                 continue;
             };
-            let mut attrs = set.clone().unwrap_or_else(|| sheet_attrs(char_attrs(st), &char_attrs(&sh.normal_char), &styles.basic.char_attrs));
+            let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
             attrs.remove("postscript_name");
             styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
             ids.insert(name.clone(), id);
