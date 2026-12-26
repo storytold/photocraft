@@ -92,63 +92,62 @@ fn type_in(h: &mut H, label: &str, text: &str) {
 }
 
 #[test]
-fn custom_opens_the_dialog_at_three_by_three_and_ok_builds_four_by_two_as_one_step() {
-    let mut h = warping();
-    assert_eq!(grid(&h), (1, 1), "Warp opens on the default grid");
-    let id = pick_custom(&mut h);
-    assert_eq!((field(&h, id, "columns"), field(&h, id, "rows")), (Some(3.0), Some(3.0)), "the dialog opens at 3 × 3");
-    assert_eq!(grid(&h), (1, 1), "opening the dialog changes nothing yet");
-    set(&mut h, id, "columns", json!(4));
-    set(&mut h, id, "rows", json!(2));
-    let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    h.run_steps(4);
-    assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "OK closes the dialog");
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    assert_eq!(grid(&h), (4, 2), "four columns, two rows");
-    let w = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap();
-    assert_eq!(w.mesh.us, [0.0, 0.25, 0.5, 0.75, 1.0], "even columns");
-    assert_eq!(w.mesh.vs, [0.0, 0.5, 1.0], "even rows");
-    assert_eq!(reads(&h), WarpGridChoice::Custom, "the Grid menu reads Custom");
-    // One step of the session: a single undo is back on the default grid.
-    assert!(h.state_mut().ui.transform.as_mut().unwrap().session.undo());
-    assert_eq!(grid(&h), (1, 1), "one undo takes the whole grid change back");
-}
-
-#[test]
-fn cancel_changes_nothing() {
+fn custom_opens_at_three_by_three_and_only_ok_builds_the_grid_as_one_step() {
     let mut h = warping();
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warpGrid", json!({"size": 3})).unwrap();
     h.run_steps(2);
-    let before = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
-    let id = pick_custom(&mut h);
-    set(&mut h, id, "columns", json!(7));
-    set(&mut h, id, "rows", json!(2));
-    h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
-    h.run_steps(4);
-    assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "Cancel closes the dialog");
-    assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh, before, "the 3 × 3 grid stays");
-    assert_eq!(reads(&h), WarpGridChoice::Three);
+    let mesh = |h: &H| h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
+    let before = mesh(&h);
+    for ok in [false, true] {
+        let id = pick_custom(&mut h);
+        assert_eq!((field(&h, id, "columns"), field(&h, id, "rows")), (Some(3.0), Some(3.0)), "the dialog opens at 3 × 3");
+        set(&mut h, id, "columns", json!(4));
+        set(&mut h, id, "rows", json!(2));
+        assert_eq!(mesh(&h), before, "the open dialog changes nothing yet");
+        if ok {
+            crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        } else {
+            h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        }
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "OK and Cancel close the dialog");
+        if !ok {
+            assert_eq!(mesh(&h), before, "Cancel keeps the 3 × 3 grid");
+            assert_eq!(reads(&h), WarpGridChoice::Three);
+        }
+    }
+    assert_eq!(grid(&h), (4, 2), "four columns, two rows");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let w = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap();
+    assert_eq!(w.mesh.us, [0.0, 0.25, 0.5, 0.75, 1.0], "even columns");
+    assert_eq!(w.mesh.vs, [0.0, 0.5, 1.0], "even rows");
+    assert_eq!(reads(&h), WarpGridChoice::Custom, "the Grid menu reads Custom");
+    // One step of the session: a single undo is back on the 3 × 3 grid.
+    assert!(h.state_mut().ui.transform.as_mut().unwrap().session.undo());
+    assert_eq!(mesh(&h), before, "one undo takes the whole grid change back");
 }
 
 #[test]
 fn a_value_past_the_range_takes_the_closest_end_with_the_alert() {
-    for (label, key, typed, kept, built) in [("Columns", "columns", "0", 1.0, (1, 3)), ("Rows", "rows", "99", 50.0, (3, 50))] {
-        let mut h = warping();
-        let id = pick_custom(&mut h);
+    let mut h = warping();
+    let id = pick_custom(&mut h);
+    for (label, key, typed, kept) in [("Columns", "columns", "0", 1.0), ("Rows", "rows", "99", 50.0)] {
         type_in(&mut h, label, typed);
         assert_eq!(alerts(&h), [RANGE_ALERT], "{label} {typed}");
         let alert = h.get_by_role(Role::AlertDialog);
         assert!(alert.accesskit_node().label().is_some_and(|l| l.contains("Custom Grid Size")), "{label} {typed}: the alert carries the dialog's name");
         assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
+        if key == "columns" {
+            assert_eq!(field(&h, id, "rows"), Some(3.0), "the other field keeps its value");
+        }
         assert_eq!(grid(&h), (1, 1), "{label} {typed}: the warp waits for OK");
         alert.get_by_label("OK").click();
         h.run_steps(4);
         assert!(alerts(&h).is_empty(), "{label} {typed}: OK closes the alert");
-        let ctx = h.ctx.clone();
-        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-        h.run_steps(4);
-        assert_eq!(grid(&h), built, "{label} {typed}: OK builds the grid with the inserted value");
     }
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert_eq!(grid(&h), (1, 50), "OK builds the grid with the inserted values");
 }

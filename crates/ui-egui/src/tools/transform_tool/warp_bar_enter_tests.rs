@@ -51,6 +51,11 @@ fn grid(h: &H) -> (usize, usize) {
     (w.mesh.us.len() - 1, w.mesh.vs.len() - 1)
 }
 
+/// Whether the bar's list `list` has the key focus.
+fn focused(h: &H, list: &str) -> bool {
+    h.get_by_role_and_label(Role::ComboBox, list).is_focused()
+}
+
 fn click(h: &mut H, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
@@ -82,48 +87,25 @@ fn enter_applies(h: &mut H) {
 }
 
 #[test]
-fn enter_applies_a_style_picked_with_the_pointer() {
+fn enter_applies_after_picking_a_style_and_the_one_already_shown() {
     let mut h = warping();
     let before = steps(&h);
     pick(&mut h, "Warp", "Arc");
     assert_eq!(style(&h), "arc");
+    assert!(!focused(&h, "Warp"), "the pick gives the keys back");
+    pick(&mut h, "Warp", "Arc");
     enter_applies(&mut h);
     assert_eq!(steps(&h), before + 1, "one Warp step");
 }
 
-#[test]
-fn enter_applies_after_picking_the_style_already_shown() {
-    let mut h = warping();
-    pick(&mut h, "Warp", "Arc");
-    pick(&mut h, "Warp", "Arc");
-    enter_applies(&mut h);
-}
-
-#[test]
-fn enter_applies_a_style_picked_with_the_keyboard() {
-    let mut h = warping();
-    let at = h.get_by_role_and_label(Role::ComboBox, "Warp").rect().center();
-    click(&mut h, at);
-    press(&mut h, Key::ArrowDown);
-    assert_eq!(style(&h), "arc", "the arrow reaches Arc");
-    press(&mut h, Key::Enter);
-    assert!(is_open(&h), "the first Enter only closes the list");
-    press(&mut h, Key::Enter);
-    assert!(!is_open(&h), "the second applies the warp");
-}
-
+/// The Grid list's Custom… row opens a dialog first; Enter applies the warp after its OK as well.
 #[test]
 fn enter_closes_the_warp_after_a_grid_pick() {
     let mut h = warping();
     let before = steps(&h);
-    pick(&mut h, "Grid", "3 x 3");
-    assert_eq!(grid(&h), (3, 3), "the pick sets the grid");
-    enter_applies(&mut h);
-    assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
-
-    // The Custom… row opens a dialog first; its OK gives the keys back as well.
-    let mut h = warping();
-    let before = steps(&h);
+    pick(&mut h, "Grid", "4 x 4");
+    assert_eq!(grid(&h), (4, 4), "the pick sets the grid");
+    assert!(!focused(&h, "Grid"), "the pick gives the keys back");
     pick(&mut h, "Grid", "Custom…");
     let dialog = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
     let ctx = h.ctx.clone();
@@ -134,57 +116,54 @@ fn enter_closes_the_warp_after_a_grid_pick() {
     assert_eq!(steps(&h), before, "the unchanged mesh closes the session without a step");
 }
 
+/// Enter in the Bend field takes the value only; after a click on the orientation it applies the warp.
 #[test]
-fn enter_applies_after_a_click_on_the_orientation() {
+fn enter_takes_a_typed_bend_and_applies_after_a_click_on_the_orientation() {
     let mut h = warping();
     pick(&mut h, "Warp", "Arc");
     let before = steps(&h);
-    let vertical = |h: &H| h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).is_some_and(|w| w.warp.vertical);
-    let button = |h: &H| h.get_by_label("Change warp orientation").rect().center();
-    let at = button(&h);
+    let at = h.get_by_role_and_label(Role::SpinButton, "Bend").rect().center();
     click(&mut h, at);
-    assert!(vertical(&h), "the click turns the warp");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(Event::Text("-20".into()));
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    let warp = |h: &H| h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("the warp stays open").warp.clone();
+    assert_eq!(warp(&h).bend, -20.0);
+    let at = h.get_by_label("Change warp orientation").rect().center();
+    click(&mut h, at);
+    assert!(warp(&h).vertical, "the click turns the warp");
+    assert!(!h.get_by_label("Change warp orientation").is_focused(), "the click gives the keys back");
     enter_applies(&mut h);
     assert_eq!(steps(&h), before + 1);
 }
 
-/// Escape in a list and the arrows on the closed list leave a keyboard user where they are in the bar.
+/// Escape in a list and the arrows on the closed list leave a keyboard user where they are in the bar, and a press
+/// outside the list and the bar keeps the key focus where it lands. A row picked with Enter gives the keys back.
 #[test]
-fn the_keyboard_keeps_its_place_in_the_bar() {
+fn only_a_pick_takes_the_focus_from_the_bar() {
     let mut h = warping();
-    let focused = |h: &H, label: &str| h.get_by_role_and_label(Role::ComboBox, label).is_focused();
-    let at = h.get_by_role_and_label(Role::ComboBox, "Warp").rect().center();
-    click(&mut h, at);
+    let list = h.get_by_role_and_label(Role::ComboBox, "Warp").rect().center();
+    click(&mut h, list);
     press(&mut h, Key::Escape);
     assert!(is_open(&h) && focused(&h, "Warp"), "Escape closes the list and stays on it");
     press(&mut h, Key::ArrowDown);
     press(&mut h, Key::ArrowDown);
     assert_eq!(style(&h), "arcLower", "the closed list steps on");
     assert!(focused(&h, "Warp"));
-}
 
-#[test]
-fn enter_in_the_bend_field_only_takes_the_value() {
-    let mut h = warping();
-    pick(&mut h, "Warp", "Arc");
-    let at = h.get_by_role_and_label(Role::SpinButton, "Bend").rect().center();
-    click(&mut h, at);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.run_steps(1);
-    h.event(Event::Text("20".into()));
-    h.run_steps(2);
-    press(&mut h, Key::Enter);
-    let bend = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("the warp stays open").warp.bend;
-    assert_eq!(bend, 20.0);
-}
-
-/// A press outside the list and the bar closes the list without a pick: what was pressed keeps the key focus.
-#[test]
-fn a_press_elsewhere_keeps_the_focus_where_it_lands() {
-    let mut h = warping();
-    let at = h.get_by_role_and_label(Role::ComboBox, "Warp").rect().center();
-    click(&mut h, at);
-    let at = h.get_by_role_and_label(Role::Slider, "Hue").rect().center();
-    click(&mut h, at);
+    click(&mut h, list);
+    assert!(h.query_all_by_role(Role::ListBoxOption).next().is_some(), "the list is open");
+    let hue = h.get_by_role_and_label(Role::Slider, "Hue").rect().center();
+    click(&mut h, hue);
     assert!(h.get_by_role_and_label(Role::Slider, "Hue").is_focused(), "focus: {:?}", h.ctx.memory(|m| m.focused()));
+
+    click(&mut h, list);
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(style(&h), "arcUpper", "the arrow reaches the next style");
+    press(&mut h, Key::Enter);
+    assert!(is_open(&h), "the first Enter only closes the list");
+    press(&mut h, Key::Enter);
+    assert!(!is_open(&h), "the second applies the warp");
 }
