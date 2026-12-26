@@ -39,7 +39,7 @@ fn a_double_click_opens_the_dialog_on_its_pages_and_new_does_not() {
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
     assert!(set(&mut h, "page", json!("openType")).is_err(), "a page without settings is not there");
     set(&mut h, "page", json!("indents")).unwrap();
-    let fields = ["Alignment", "Left indent", "Right indent", "First line indent", "Space before", "Space after"];
+    let fields = ["Alignment", "Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
     let named = |n: &egui_kittest::Node<'_>, name: &str| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':').eq_ignore_ascii_case(name));
     let tops: Vec<f32> = fields
         .map(|field| {
