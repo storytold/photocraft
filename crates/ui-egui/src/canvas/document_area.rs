@@ -63,6 +63,8 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
     super::open_fit::each_pass(ctx);
+    // A Hand glide whose canvas is off screen ends here, also when no canvas runs a tool pass to see it go.
+    tools::each_pass_retire_hand_glide(app);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
@@ -318,6 +320,30 @@ pub(crate) fn canvas_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, w
                     .floating
                     .iter()
                     .any(|(group, _)| group.id == id && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|key| key.doc == doc))
+        }
+    }
+}
+
+/// [`canvas_is_shown`] for one view of the document: whether the canvas showing view `view` of `doc` in floating window
+/// `window` (`None`: the main document area) is on screen now. Another view of the same document in the same place
+/// does not count, nor does a minimized floating window.
+pub(crate) fn canvas_view_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, window: Option<u64>, view: u32) -> bool {
+    let is_it = |key: ViewKey| key.doc == doc && key.view == view;
+    match window {
+        None => match pane_views(app, app.last_canvas_rect) {
+            Some(panes) => panes.iter().any(|(key, _, _)| is_it(*key)),
+            None => single_canvas_key(app).is_some_and(is_it) && document_index(app, doc).is_some() && single_canvas_document(app) == document_index(app, doc),
+        },
+        Some(id) => {
+            !super::document_windows::full_screen_shows_active(app)
+                && document_index(app, doc).is_some()
+                && !super::document_windows::is_minimized(app.ctx(), id)
+                && app
+                    .ui
+                    .document_windows
+                    .floating
+                    .iter()
+                    .any(|(group, _)| group.id == id && group.shown.or_else(|| group.documents.first().copied()).is_some_and(is_it))
         }
     }
 }

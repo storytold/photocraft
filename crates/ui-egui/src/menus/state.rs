@@ -14,6 +14,9 @@ mod paste_enabled_by_clipboard_tests;
 #[path = "close_others_enabled_tests.rs"]
 mod close_others_enabled_tests;
 #[cfg(test)]
+#[path = "transform_type_selection_tests.rs"]
+mod transform_type_selection_tests;
+#[cfg(test)]
 #[path = "type_load_default_styles_tests.rs"]
 mod type_load_default_styles_tests;
 #[cfg(test)]
@@ -228,10 +231,10 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
-/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
-/// and tool ids, and the items whose own state decides.
+/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, waiting Remove
+/// strokes, the shortcut-only and tool ids, and the items whose own state decides.
 fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id) {
         return Some(false);
     }
     if id == "type.convertTextShape" {
@@ -287,7 +290,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return on;
     }
     // Waiting Remove strokes can be taken back even when the document has no History entries (#12544).
-    if id == "edit.undo" && app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty() {
+    if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::bar::strokes_wait(app) {
         return true;
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {

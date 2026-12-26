@@ -54,6 +54,9 @@ pub(crate) struct PerDocShow {
     /// Grid was turned on while View › Extras was off, so it shows without Extras (#18532) until Extras is next turned
     /// off (#28098).
     pub(crate) grid_over_extras: bool,
+    /// A selection was made while View › Extras was off, so its outline shows without Extras until Extras is next
+    /// turned off (#5597, #21684).
+    pub(crate) selection_over_extras: bool,
 }
 
 impl PerDocShow {
@@ -70,6 +73,7 @@ impl PerDocShow {
             canvas_guides: defaults.canvas_guides,
             artboard_guides: defaults.artboard_guides,
             grid_over_extras: defaults.grid_over_extras,
+            selection_over_extras: false,
         }
     }
 
@@ -86,6 +90,7 @@ impl PerDocShow {
             canvas_guides: s.canvas_guides,
             artboard_guides: s.artboard_guides,
             grid_over_extras: ui.document_show.grid_over_extras,
+            selection_over_extras: ui.document_show.selection_over_extras,
         }
     }
 
@@ -93,6 +98,7 @@ impl PerDocShow {
         ui.extras.grid = self.grid;
         ui.extras.guides = self.guides;
         ui.document_show.grid_over_extras = self.grid_over_extras;
+        ui.document_show.selection_over_extras = self.selection_over_extras;
         self.apply_to_show(&mut ui.view.show);
     }
 
@@ -117,15 +123,27 @@ pub(crate) struct DocumentShow {
     pub(crate) defaults: ShowDefaults,
     /// The active document's [`PerDocShow::grid_over_extras`].
     pub(crate) grid_over_extras: bool,
+    /// The active document's [`PerDocShow::selection_over_extras`].
+    pub(crate) selection_over_extras: bool,
 }
 
 impl DocumentShow {
-    /// View › Extras was turned off: it hides the grid of every document, however each was turned on.
+    /// View › Extras was turned off: it hides the grid and the selection outline of every document, also those shown
+    /// while it was off before.
     pub(crate) fn extras_turned_off(&mut self) {
+        self.hide_selections_over_extras();
         self.grid_over_extras = false;
         self.defaults.grid_over_extras = false;
         for show in self.values.values_mut() {
             show.grid_over_extras = false;
+        }
+    }
+
+    /// Hides every selection outline shown while View › Extras is off.
+    pub(crate) fn hide_selections_over_extras(&mut self) {
+        self.selection_over_extras = false;
+        for show in self.values.values_mut() {
+            show.selection_over_extras = false;
         }
     }
 }
