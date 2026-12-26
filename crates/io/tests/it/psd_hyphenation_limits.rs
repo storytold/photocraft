@@ -94,6 +94,8 @@ fn a_document_from_before_the_limits_takes_them_from_its_kept_type_data() {
     let mut edited = old.clone();
     let LayerContent::Text(t) = &mut edited.layers[0].content else { unreachable!() };
     t.paragraphs[0].style.hyphenate = false;
+    // An edit rebuilds the layer's type data from the model, where the Hyphenate switch is kept.
+    t.psd_raw = photocraft_text::psd::build_tysh(t, 72.0, None).map(std::sync::Arc::new);
     let back = limits(text_of(&through_psd(&edited)));
     assert_eq!(back[0].1, ParagraphStyle { hyphenate: false, ..wanted[0].1.clone() });
 }

@@ -92,10 +92,13 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     layer.sync_summary();
 }
 
-/// Applies the hyphenation settings (`/9` to `/15`) of the `Txt2` paragraph runs `runs` (`/5 /0`,
+/// Applies the hyphenation limits (`/10` to `/15`) of the `Txt2` paragraph runs `runs` (`/5 /0`,
 /// each `<< /0 << /0 << /0 () /5 <<properties>> >> >> /1 utf16-length >>`, #29151). EngineData
 /// lacks capitalized words (`/15`), and the reference writes "no limit" of hyphens in a row
-/// (`/13` 0) there as 8. A paragraph run they change inside is split there.
+/// (`/13` 0) there as 8. A paragraph run they change inside is split there. The Hyphenate switch
+/// (`/9`) is not read: the layer's own type data (`AutoHyphenate`) holds it, and every release
+/// writes the user's choice there on an edit, while the block's `/9` of a file saved by an earlier
+/// release may still be the one it was opened with.
 fn apply_txt2_hyphenation(layer: &mut TextLayer, text: &str, runs: &[E]) {
     let lens = utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>());
     let props = runs.iter().map(|r| r.path(&["0", "0", "5"]));
@@ -119,7 +122,6 @@ fn apply_txt2_hyphenation(layer: &mut TextLayer, text: &str, runs: &[E]) {
                 count("11", &mut style.hyphenate_after_first);
                 count("12", &mut style.hyphenate_before_last);
                 count("13", &mut style.hyphenate_limit);
-                style.hyphenate = p.get("9").and_then(E::as_bool).unwrap_or(style.hyphenate);
                 style.hyphenation_zone = p.get("14").and_then(hyphenation_zone).unwrap_or(style.hyphenation_zone);
                 style.hyphenate_capitalized = p.get("15").and_then(E::as_bool).unwrap_or(style.hyphenate_capitalized);
             }

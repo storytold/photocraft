@@ -162,6 +162,29 @@ fn psd_keeps_each_paragraphs_limits() {
     assert_eq!(edited[0].1.get("8").and_then(E::as_f64), Some(1.75));
 }
 
+/// The Hyphenate switch comes from the layer's own type data, which every release writes on an
+/// edit; the block's copy of it (`/9`) may be what an earlier release found in the file. The
+/// limits and capitalized words still come from the block.
+#[test]
+fn the_hyphenate_switch_is_read_from_the_layers_type_data_not_the_text_block() {
+    let off = ParagraphStyle { hyphenate: false, hyphenate_limit: 3, hyphenate_capitalized: false, ..Default::default() };
+    let layer = boxed("One", 20.0, 100.0, off.clone());
+    let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layer, 144.0, None).unwrap(), 0).unwrap();
+    let mut block = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], None)).unwrap();
+    let Some(E::Array(objects)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("paragraph runs") };
+    for run in runs.iter_mut() {
+        let props = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|s| s.get_mut("5")).unwrap();
+        assert_eq!(props.get("9").and_then(E::as_bool), Some(false));
+        props.set("9", E::Bool(true));
+    }
+    let mut opened = crate::psd::text_layer_from_tysh(&tysh, 144.0).unwrap();
+    crate::psd::apply_txt2(&mut opened, &tysh, &block);
+    let styles: Vec<_> = opened.paragraph_runs().iter().map(|r| r.style.clone()).collect();
+    assert!(!styles.is_empty());
+    assert!(styles.iter().all(|s| !s.hyphenate && s.hyphenate_limit == 3 && !s.hyphenate_capitalized), "{styles:?}");
+}
+
 /// A save that cannot rewrite the file's shared text block keeps it, with the hyphenation settings
 /// the layers have now: the layers' own type data is new, and the block's old settings would be
 /// read over it.
