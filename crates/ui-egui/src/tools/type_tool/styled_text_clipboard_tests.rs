@@ -235,6 +235,7 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
         text: "Hello".into(),
         runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
         character_styles: Vec::new(),
+        paragraph: None,
     });
     begin_edit(&mut app, LayerId(target));
     assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");
@@ -509,4 +510,42 @@ fn copies_made_by_automation_input_keep_their_styles() {
         canvas_tool_menu::choose(h.state_mut(), &ctx, PASTE_TEXT_ATTRIBUTES);
         assert_eq!(styled(h.state()), [true, true, true, true, true, false], "{case}: Paste Text Attributes");
     }
+}
+
+/// Paste Text Attributes at a caret gives its paragraph the attributes of the first copied character's paragraph
+/// (#28246), here from a copy that starts inside the first of two paragraphs. A font chosen at the caret stays chosen.
+#[test]
+fn paste_text_attributes_at_a_caret_styles_its_paragraph() {
+    use crate::canvas_tool_menu::{self, MenuKind, PASTE_TEXT_ATTRIBUTES};
+    let mut app = app();
+    let mut create = |text: &str| app.run("type.create", json!({"text": text, "size": 18, "x": 40, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    let (source, target) = (create("One\nTwo"), create("First\nSecond\nThird"));
+    app.run("type.setStyle", json!({"layer": source, "range": [0, 3], "align": "center", "startIndent": 9, "hyphenate": true})).unwrap();
+    app.run("type.setStyle", json!({"layer": source, "range": [4, 7], "align": "right"})).unwrap();
+
+    begin_edit(&mut app, LayerId(source));
+    super::remember_selection(&mut app, TextSelection::new(1, 6));
+    begin_edit(&mut app, LayerId(target));
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (8, 8);
+    assert!(super::set_font(&mut app, &json!({"font": "Inter", "fontStyle": "Bold"})));
+    let before = text_of(&app, LayerId(target)).char_runs();
+    assert!(canvas_tool_menu::open(&mut app, crate::state::Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(10.0, 10.0), [40.0, 60.0], None));
+    let ctx = app.ctx().clone();
+    canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+
+    let t = text_of(&app, LayerId(target));
+    let of = |at: usize| photocraft_engine::type_cmds::paragraph_style_at(t, at);
+    use photocraft_doc::text::TextAlign;
+    assert_eq!((of(8).align, of(8).start_indent_pt, of(8).hyphenate), (TextAlign::Center, 9.0, true));
+    assert_eq!([of(0).align, of(14).align], [TextAlign::Left; 2]);
+    assert_eq!(t.char_runs(), before);
+    assert!(super::pending(&app).is_some());
+
+    // A selection gives its paragraphs the same.
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (1, 3);
+    assert!(canvas_tool_menu::open(&mut app, crate::state::Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(10.0, 10.0), [40.0, 60.0], None));
+    canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+    assert_eq!(photocraft_engine::type_cmds::paragraph_style_at(text_of(&app, LayerId(target)), 0).align, TextAlign::Center);
 }
