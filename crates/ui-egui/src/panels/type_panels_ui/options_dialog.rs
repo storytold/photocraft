@@ -4,13 +4,15 @@
 
 use std::borrow::Cow;
 
-use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use craft::ui::dialog::{
+    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, PromptChoice, StackDialog, StandardPrompt, dialog_id,
+};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
@@ -18,7 +20,7 @@ use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
 use photocraft_doc::{DocId, TextStyles};
-use photocraft_engine::type_styles_cmds::edited_styles;
+use photocraft_engine::type_styles_cmds::{StyleNameFault, check_character_style_name, edited_styles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,6 +93,35 @@ impl DisplayOrder<Page> for Pages {
 
 impl ItemSource<Page> for Pages {}
 
+/// The message about a name OK refused, over the dialog.
+struct NameAlert(&'static str);
+
+impl StackDialog for NameAlert {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("photocraft.characterStyleName")
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some("characterStyleName")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
+        let shown =
+            StandardPrompt::custom(self.0).title(tl!("Character Style Options")).icon(IconId::new("info")).button(PromptChoice::Proceed, tl!("OK")).show(ui);
+        shown.closed.map(|_| DialogResult::Ok(()))
+    }
+
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<()> {
+        Some(())
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        Some(json!({ "title": tl!("Character Style Options"), "message": self.0 }))
+    }
+}
+
 /// The open dialog.
 pub(crate) struct CharacterStyleOptions {
     document: DocId,
@@ -112,6 +143,8 @@ pub(crate) struct CharacterStyleOptions {
     refusal: Option<String>,
     /// OK waits here for [`take`] to run the command, so a command that fails leaves the dialog open with its edits.
     held: HeldAnswer<CharacterStyleDef>,
+    /// Why the last OK refused the name, for automation: the window shows it in [`NameAlert`], not in the dialog.
+    name_refused: Option<&'static str>,
 }
 
 /// `pending` as an entry of `type.characterStyle.list`, resolved against `styles`.
@@ -138,14 +171,6 @@ fn edit(styles: &TextStyles, pending: &mut CharacterStyleDef, mut params: Value)
         *pending = def.clone();
     }
     Ok(())
-}
-
-/// Takes `name` as the pending name; an empty one leaves it, as the command does.
-fn rename(pending: &mut CharacterStyleDef, name: &str) {
-    let name = name.trim();
-    if !name.is_empty() {
-        name.clone_into(&mut pending.name);
-    }
 }
 
 impl CharacterStyleOptions {
@@ -261,7 +286,7 @@ impl StackDialog for CharacterStyleOptions {
                 });
                 for change in edits {
                     match change {
-                        Edit::Rename(name) => rename(pending, &name),
+                        Edit::Rename(name) => pending.name = name,
                         Edit::Set(params) => {
                             if let Err(error) = edit(styles, pending, params) {
                                 *refusal = Some(error);
@@ -292,7 +317,7 @@ impl StackDialog for CharacterStyleOptions {
     }
 
     fn held_state(&self) -> Option<HeldOk> {
-        self.held.state()
+        self.held.state().or_else(|| self.name_refused.map(|reason| HeldOk::Refused(reason.into())))
     }
 
     /// `name`, `page` (`basic`, `advanced`, `openType`), `preview` and `attrs`, the attributes the style sets, keyed
@@ -309,7 +334,7 @@ impl StackDialog for CharacterStyleOptions {
         match field {
             "name" => match value.as_str().map(str::trim) {
                 Some(name) if !name.is_empty() => {
-                    rename(&mut self.pending, name);
+                    name.clone_into(&mut self.pending.name);
                     Ok(())
                 }
                 _ => Err(FieldRefusal::Rejects(&value).message(field)),
@@ -372,6 +397,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         pick_color: false,
         refusal: None,
         held: HeldAnswer::new(),
+        name_refused: None,
     };
     Ok(app.framework.dialogs.open(dialog))
 }
@@ -396,8 +422,21 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// The message for a name in `params` that the document can't give the style. An OK that leaves the name as it was is
+/// never refused, also when a file gave two styles one name.
+fn name_fault(app: &PhotocraftApp, document: DocId, params: &Value) -> Option<&'static str> {
+    let name = params["name"].as_str()?;
+    let id = u32::try_from(params["id"].as_u64()?).ok()?;
+    let styles = &app.session.active().filter(|st| st.doc.id == document)?.doc.text_styles;
+    check_character_style_name(styles, id, name).err().map(|fault| match fault {
+        StyleNameFault::Empty => tl!("The style needs a name. Type one and try again."),
+        StyleNameFault::InUse => tl!("Another style already has this name. Type a different one."),
+    })
+}
+
 /// Stores what the pass changed in the font picker, opens the colour picker the Color row asked for and runs the
-/// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise.
+/// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise. A name
+/// the document can't take gets its message instead.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
@@ -412,11 +451,26 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let filed = app.framework.dialogs.get_mut::<CharacterStyleOptions>().and_then(|open| open.held.take().map(|_| (open.document, open.params())));
     if let Some((document, params)) = filed {
-        let ran = app.with_document(document, |app| app.run(SET, params));
+        let fault = name_fault(app, document, &params);
+        let ran = if fault.is_none() { app.with_document(document, |app| app.run(SET, params)).map(|_| ()) } else { Ok(()) };
         if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
-            open.held.answer(ran.map(|_| ()).map_err(Label::from));
+            open.name_refused = fault;
+            if fault.is_some() {
+                open.held.withdraw();
+            } else {
+                open.held.answer(ran.map_err(Label::from));
+            }
+        }
+        if let Some(message) = fault {
+            app.framework.dialogs.open_child(NameAlert(message), dialog_id(KEY));
         }
         ctx.request_repaint();
+    }
+    // The message carries no answer; once it is closed, OK is open again.
+    if app.framework.dialogs.take::<NameAlert>().is_some()
+        && let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>()
+    {
+        open.name_refused = None;
     }
     if app.framework.dialogs.take::<CharacterStyleOptions>().is_some() {
         app.text_style_preview = None;

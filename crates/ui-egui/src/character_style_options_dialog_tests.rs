@@ -397,3 +397,5 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     }
     assert_eq!(state(&h, layer).2, before + 2);
 }
+
+mod name_alert;
