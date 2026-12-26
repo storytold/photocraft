@@ -124,6 +124,8 @@ struct UiRuleFacts<'a> {
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
+    /// The undo steps' revision of the box Transform On Drop puts on a dropped patch.
+    dropped_patch: Option<u64>,
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
     /// Remove strokes waiting for Apply grey most rows.
@@ -299,6 +301,7 @@ impl<'a> RuleFacts<'a> {
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
+                dropped_patch: ui.cam_transform.as_ref().map(|t| t.session.revision()),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
                 remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),

@@ -103,11 +103,16 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// Drop the box when what it was made for changed: another tool, document or edit.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) {
     let Some(t) = &app.ui.cam_transform else { return };
-    let valid = app.ui.tool == Tool::ContentAwareMove
-        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some());
-    if !valid {
+    if !is_current(app, t) {
         cancel(app);
     }
+}
+
+/// Whether the box still belongs to the tool, document, edit and selection it was made for. [`cancel_stale`] drops a box
+/// that is not, and Undo's availability ignores one until then.
+fn is_current(app: &PhotocraftApp, t: &CamTransform) -> bool {
+    app.ui.tool == Tool::ContentAwareMove
+        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some())
 }
 
 /// `paint.contentAwareMove`'s params for the box's placement and the options bar.
@@ -135,6 +140,33 @@ pub(crate) fn commit(app: &mut PhotocraftApp) {
     if let Err(e) = app.run("paint.contentAwareMove", p) {
         crate::retouch_ui::content_aware_move_failed(app, e);
     }
+}
+
+/// While the box is open Undo and Redo step the box, not the document (#33337), as Free Transform's do. `Some(enabled)`
+/// for those commands, else `None` so the caller falls back to document history.
+pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let t = app.ui.cam_transform.as_ref().filter(|t| is_current(app, t))?;
+    let session = &t.session;
+    match id {
+        "edit.undo" => Some(session.can_undo()),
+        "edit.redo" => Some(session.can_redo()),
+        "edit.toggleLastState" => Some(false),
+        _ => None,
+    }
+}
+
+/// Answers the commands of [`is_enabled`] for every caller (menus, shortcuts, the control channel). Undo on an untouched
+/// box does nothing.
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    cancel_stale(app);
+    let session = &mut app.ui.cam_transform.as_mut()?.session;
+    match id {
+        "edit.undo" => session.undo(),
+        "edit.redo" => session.redo(),
+        "edit.toggleLastState" => return Some(Err(tl!("Commit or cancel the transform first").into())),
+        _ => return None,
+    };
+    Some(Ok(serde_json::Value::Null))
 }
 
 /// The selection's outline where the box puts it, and the box, in the canvas body after the document

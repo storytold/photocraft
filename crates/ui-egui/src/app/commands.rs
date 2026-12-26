@@ -508,6 +508,9 @@ impl PhotocraftApp {
         if let Some(r) = crate::crop_ui::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
+        if let Some(r) = crate::cam_transform::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
         // An open type edit takes back its own last change first (#16374).
         if let Some(r) = crate::type_tool::edit_steps::intercept(self, id) {
             return r.map_err(EngineError::Other);
