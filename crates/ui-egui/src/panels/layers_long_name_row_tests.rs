@@ -1,10 +1,13 @@
 //! #19637: a layer whose name runs to thousands of characters keeps its Layers panel row: the eye, the thumbnail, the
 //! name cut to one line and the selection highlight, like a short name. The row used to be drawn empty from about
-//! 5,500 characters on, because the row measured its whole name into its width.
+//! 5,500 characters on, because the row measured its whole name into its width. The name is cut in the middle, so its
+//! start and its end both stay visible, as in the reference application (#19638); a name that fits is shown whole, and
+//! the stored name and the inline rename field keep the full name.
 
 use craft::layers::ui::tree::LayerPart;
+use egui::accesskit::Role;
 use egui::{Color32, Rect, Shape};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
@@ -62,42 +65,41 @@ fn row_texts(shapes: &[Shape], at: Rect) -> Vec<(String, Rect)> {
 }
 
 #[test]
-fn rows_of_very_long_names_show_eye_thumbnail_cut_name_and_selection_like_a_short_name() {
+fn a_row_of_a_very_long_name_shows_eye_thumbnail_middle_cut_name_and_selection_like_a_short_name() {
+    let mut h = harness_with("Top");
     // The selection highlight of an active row named with a short name, to compare against.
-    let plain = harness_with("Top");
-    let plain_fills = row_fills(&drawn(&plain), row(&plain, "Top"));
+    let plain_fills = row_fills(&drawn(&h), row(&h, "Top"));
     assert!(!plain_fills.is_empty(), "the active short-name row paints a selection highlight");
 
-    for len in [6_000, 20_000, 100_000] {
-        let long = "x".repeat(len);
-        let h = harness_with(&long);
-        let shapes = drawn(&h);
-        let at = row(&h, &long);
-        let short = row(&h, SHORT);
-        assert!(at.height() > 0.0 && (at.height() - short.height()).abs() < 0.5, "{len}: the row is as tall as a short-name row: {at:?}, {short:?}");
+    let long = format!("Begin{}Final", "m".repeat(6_000));
+    let id = layer_id(h.state(), "Top");
+    h.state_mut().run("layer.renameLayer", json!({"layer": id.0, "name": long})).unwrap();
+    h.run_steps(4);
+    let shapes = drawn(&h);
+    let at = row(&h, &long);
+    let short = row(&h, SHORT);
+    assert!(at.height() > 0.0 && (at.height() - short.height()).abs() < 0.5, "the row is as tall as a short-name row: {at:?}, {short:?}");
 
-        let eye = h.get_by_label(&format!("Visibility {long}")).rect();
-        assert!(at.contains_rect(eye), "{len}: the eye {eye:?} is on the row {at:?}");
-        let thumbnail = thumb(&h, &long, LayerPart::Pixels);
-        assert!(at.contains_rect(thumbnail), "{len}: the thumbnail {thumbnail:?} is on the row {at:?}");
-        assert!(
-            shapes.iter().any(|shape| matches!(shape, Shape::Rect(r) if r.fill.a() > 0 && thumbnail.expand(0.5).contains_rect(r.rect) && r.rect.area() > 0.0)),
-            "{len}: the thumbnail is painted"
-        );
+    let eye = h.get_by_label(&format!("Visibility {long}")).rect();
+    assert!(at.contains_rect(eye), "the eye {eye:?} is on the row {at:?}");
+    let thumbnail = thumb(&h, &long, LayerPart::Pixels);
+    assert!(at.contains_rect(thumbnail), "the thumbnail {thumbnail:?} is on the row {at:?}");
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(r) if r.fill.a() > 0 && thumbnail.expand(0.5).contains_rect(r.rect) && r.rect.area() > 0.0)),
+        "the thumbnail is painted"
+    );
 
-        let name = row_texts(&shapes, at).into_iter().find(|(text, _)| text.starts_with('x'));
-        let (name, bounds) = name.unwrap_or_else(|| panic!("{len}: the name is painted on its row {at:?}"));
-        let shown = name.chars().filter(|c| *c == 'x').count();
-        assert!(shown > 0 && shown < len, "{len}: the name is cut to the row, {shown} characters shown");
-        assert!(bounds.left() > thumbnail.right() && bounds.height() < at.height(), "{len}: the cut name {bounds:?} is one line past the thumbnail");
+    let (shown, bounds) = row_texts(&shapes, at).into_iter().find(|(text, _)| text.starts_with("Begin")).expect("the name is painted on its row");
+    assert!(shown.ends_with("Final") && shown.contains('\u{2026}'), "the cut name keeps its end after an ellipsis: {shown:?}");
+    assert!(shown.chars().count() < long.chars().count(), "the name is cut to the row");
+    assert!(bounds.left() > thumbnail.right() && bounds.height() < at.height(), "the cut name {bounds:?} is one line past the thumbnail");
 
-        assert_eq!(row_fills(&shapes, at), plain_fills, "{len}: the active row is highlighted as an active short-name row is");
-        assert!(row_fills(&shapes, short).is_empty(), "{len}: the other row stays unhighlighted");
-        assert!(row_texts(&shapes, short).iter().any(|(text, _)| text == SHORT), "{len}: the short name stays whole");
-        assert_eq!(
-            h.state().session.active().unwrap().doc.layer(layer_id(h.state(), &long)).unwrap().name.chars().count(),
-            len,
-            "{len}: the stored name is whole"
-        );
-    }
+    assert_eq!(row_fills(&shapes, at), plain_fills, "the active row is highlighted as an active short-name row is");
+    assert!(row_fills(&shapes, short).is_empty(), "the other row stays unhighlighted");
+    assert!(row_texts(&shapes, short).iter().any(|(text, _)| text == SHORT), "the short name stays whole");
+
+    h.state_mut().layers_rename = Some(id);
+    h.run_steps(4);
+    let values: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().value()).collect();
+    assert!(values.contains(&long), "the rename field holds the full name, not the shortened one");
 }

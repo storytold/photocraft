@@ -478,32 +478,16 @@ mod chain_icon_tests;
 mod background_lock_hint_tests;
 
 #[cfg(test)]
-#[path = "layers_shape_transform_greyed_tests.rs"]
-mod shape_transform_greyed_tests;
+#[path = "layers_transform_hold_tests.rs"]
+mod transform_hold_tests;
 
 #[cfg(test)]
-#[path = "layers_transform_greyed_after_change_tests.rs"]
-mod transform_greyed_after_change_tests;
-
-#[cfg(test)]
-#[path = "layers_rename_shift_enter_tests.rs"]
-mod rename_shift_enter_tests;
-
-#[cfg(test)]
-#[path = "layers_rename_arrow_tests.rs"]
-mod rename_arrow_tests;
+#[path = "layers_rename_field_tests.rs"]
+mod rename_field_tests;
 
 #[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
 mod long_name_row_tests;
-
-#[cfg(test)]
-#[path = "layers_rename_spaces_tests.rs"]
-mod rename_spaces_tests;
-
-#[cfg(test)]
-#[path = "layers_name_middle_ellipsis_tests.rs"]
-mod name_middle_ellipsis_tests;
 
 #[cfg(test)]
 #[path = "layers_rename_tab_click_tests.rs"]

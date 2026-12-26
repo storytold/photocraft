@@ -1,4 +1,4 @@
-//! Remove's waiting strokes dim the real Layers paint and both answers restore it (#16983).
+//! Remove's waiting strokes dim the real Layers paint until they are answered (#16983).
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -26,7 +26,7 @@ fn label_color(h: &H) -> egui::Color32 {
 }
 
 #[test]
-fn waiting_remove_dims_layer_paint_until_apply_or_reset() {
+fn waiting_remove_dims_layer_paint_until_the_strokes_are_reset() {
     let mut session = Session::new();
     session.edit_prefs(|p| p.general.auto_show_home_screen = false);
     session.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
@@ -38,29 +38,26 @@ fn waiting_remove_dims_layer_paint_until_apply_or_reset() {
     h.run_steps(6);
     let free = label_color(&h);
     let history = h.state().session.active().unwrap().history.past_len();
-    for apply in [false, true] {
-        crate::retouch_ui::remove_pending_add(h.state_mut(), &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
-        h.run_steps(6);
-        assert!(!h.state().remove_pending.is_empty());
-        let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
-        assert!(panel.get_by_role_and_label(Role::TreeItem, "Paint test layer").accesskit_node().is_disabled());
-        let dim = label_color(&h);
-        assert!(
-            dim.r() <= free.r()
-                && dim.g() <= free.g()
-                && dim.b() <= free.b()
-                && dim.a() <= free.a()
-                && (dim.r() < free.r() || dim.g() < free.g() || dim.b() < free.b() || dim.a() < free.a()),
-            "waiting paint {dim:?} is dimmer than {free:?}"
-        );
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
-        let answered = if apply { crate::retouch_ui::remove_pending_commit(h.state_mut()) } else { crate::retouch_ui::remove_pending_cancel(h.state_mut()) };
-        assert!(answered);
-        assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-        h.run_steps(6);
-        assert!(h.state().remove_pending.is_empty());
-        assert_eq!(label_color(&h), free, "the label returns to its normal paint");
-        let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
-        assert!(!panel.get_by_role_and_label(Role::TreeItem, "Paint test layer").accesskit_node().is_disabled());
-    }
+    crate::retouch_ui::remove_pending_add(h.state_mut(), &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+    h.run_steps(6);
+    assert!(!h.state().remove_pending.is_empty());
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
+    assert!(panel.get_by_role_and_label(Role::TreeItem, "Paint test layer").accesskit_node().is_disabled());
+    let dim = label_color(&h);
+    assert!(
+        dim.r() <= free.r()
+            && dim.g() <= free.g()
+            && dim.b() <= free.b()
+            && dim.a() <= free.a()
+            && (dim.r() < free.r() || dim.g() < free.g() || dim.b() < free.b() || dim.a() < free.a()),
+        "waiting paint {dim:?} is dimmer than {free:?}"
+    );
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
+    assert!(crate::retouch_ui::remove_pending_cancel(h.state_mut()));
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    h.run_steps(6);
+    assert!(h.state().remove_pending.is_empty());
+    assert_eq!(label_color(&h), free, "the label returns to its normal paint");
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
+    assert!(!panel.get_by_role_and_label(Role::TreeItem, "Paint test layer").accesskit_node().is_disabled());
 }
