@@ -103,8 +103,9 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
         return None;
     }
     // Taking the Background along (`withBackground`, Transform Again) has no field in `Trnf`: the import would
-    // rebuild the step without it and a replay would refuse the Background or leave a linked one out.
-    if p.get("withBackground").is_some_and(|v| !v.is_null() && *v != json!(false)) {
+    // rebuild the step without it and a replay would refuse the Background or leave a linked one out. Without
+    // `keepRadii` (a size typed in Properties) it would scale the corners.
+    if ["withBackground", "keepRadii"].iter().any(|k| given(k) && p[*k] != json!(false)) {
         return None;
     }
     // Skew and warp still have no descriptor mapping (#7517, #7518, #7519).

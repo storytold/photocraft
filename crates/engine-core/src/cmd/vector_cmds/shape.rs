@@ -502,12 +502,15 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     sh.psd_raw = None;
 }
 
-/// The corner radii of a layer that is a live rectangle.
+/// The corner radii of a layer that is a live rectangle and has the outline they give. A stretched one has corners that no
+/// radius describes, and one with more outlines would lose them in a new drawing.
 pub(crate) fn corner_radii(layer: &Layer) -> Option<[f64; 4]> {
-    match &layer.content {
-        LayerContent::Shape(ShapeLayer { live: Some(LiveShape::Rect { radii, .. }), .. }) => Some(*radii),
-        _ => None,
-    }
+    let LayerContent::Shape(ShapeLayer { live: Some(live @ LiveShape::Rect { radii, .. }), path, .. }) = &layer.content else { return None };
+    let [outline] = path.subpaths.as_slice() else { return None };
+    let drawn = vector::shapes::live_path(live);
+    // A file holds rounded positions, and can start at another corner.
+    let near = |a: &photocraft_doc::Knot| drawn.subpaths.iter().flat_map(|s| &s.knots).any(|b| (a.anchor.x - b.anchor.x).hypot(a.anchor.y - b.anchor.y) < 0.1);
+    outline.knots.iter().all(near).then_some(*radii)
 }
 
 /// Gives a layer that still is a live rectangle these corner radii and draws it anew. Radii that don't fit are limited in

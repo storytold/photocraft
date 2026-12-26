@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::{LayerContent, LiveShape, ShapeLayer};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
 
@@ -76,8 +76,11 @@ fn other_transforms_scale_the_radii_as_before() {
     let mut h = harness(true);
     h.state_mut().run("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
     assert_eq!(rectangle(&h).1, RADII.map(|r| r * 2.0), "Free Transform");
-    let wrong: Value = json!({"scaleX": 50, "keepRadii": "yes"});
-    assert!(h.state_mut().run("edit.transform", wrong).is_err());
+    let before = shape(&h);
+    for wrong in [json!({"scaleX": 50, "keepRadii": "yes"}), json!({"scaleX": 200, "scaleY": 200, "rotate": 45, "keepRadii": true})] {
+        assert!(h.state_mut().run("edit.transform", wrong).is_err());
+    }
+    assert_eq!(shape(&h), before, "a refused transform changes nothing");
 }
 
 #[test]
@@ -98,6 +101,14 @@ fn only_the_transformed_shapes_keep_their_radii() {
     assert_eq!((radii, shape(&h)), (RADII, active.clone()), "the listed one, and not the active one");
     h.state_mut().run("edit.transform", json!({"scaleX": 100, "scaleY": 100, "keepRadii": true})).unwrap();
     assert_eq!(shape(&h), active, "nothing to transform");
+    // No radius describes the squeezed corners, so they scale as they do without the option.
+    let wider = |h: &mut H, keep: bool| {
+        h.state_mut().run("edit.transform", json!({"scaleX": 200, "scaleY": 100, "keepRadii": keep})).unwrap();
+        let after = shape(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        after
+    };
+    assert_eq!(wider(&mut h, true), wider(&mut h, false));
 
     h.state_mut()
         .session
