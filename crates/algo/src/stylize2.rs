@@ -366,17 +366,17 @@ pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper
     res
 }
 
-/// Longest streak (or stagger shift) of a Wind method, px.
+/// Longest streak in pixels. Stagger uses the full bounds instead.
 pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     match method {
         WindMethod::Wind => 16.0,
         WindMethod::Blast => 40.0,
-        WindMethod::Stagger => 12.0,
+        WindMethod::Stagger => 0.0,
     }
 }
 
 /// Wind: streaks trail downwind from edges (Blast: longer and denser);
-/// Stagger shifts random row segments along the wind.
+/// Stagger rotates whole rows along the wind.
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
 }
@@ -394,18 +394,38 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         luma(ctx, &buf[..n])
     };
     let w = out.width() as usize;
+    if method == WindMethod::Stagger {
+        let b = ctx.bounds;
+        if b.is_empty() || out.is_empty() {
+            return res;
+        }
+        let width = i64::from(b.width());
+        for (y, row) in (out.y0..out.y1).zip(res.chunks_exact_mut(w * n)) {
+            if y < b.y0 || y >= b.y1 {
+                continue;
+            }
+            // Scan the entire row even when this tile contains only the light side.
+            let drops = (b.x0 + 1..b.x1).any(|x| {
+                let delta = lum(x, y, &mut tmp) - lum(x - 1, y, &mut tmp2);
+                if from_right { delta > 0.0 } else { delta < 0.0 }
+            });
+            if !drops {
+                continue;
+            }
+            let fraction = 0.27 + 0.08 * hash01(0, y, 43, seed);
+            let shift = (fraction * width as f32).round() as i64 * i64::from(d);
+            for (x, px) in (out.x0..out.x1).zip(row.chunks_exact_mut(n)) {
+                if x >= b.x0 && x < b.x1 {
+                    let offset = (i64::from(x) - i64::from(b.x0) - shift).rem_euclid(width);
+                    let source = (i64::from(b.x0) + offset) as i32;
+                    read_px(src, source, y, px);
+                }
+            }
+        }
+        return res;
+    }
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        if method == WindMethod::Stagger {
-            // Rows split into segments of 8–40 px, each shifted downwind by 0–lmax px.
-            let seg_len = 8 + (hash01(0, y, 41, seed) * 32.0) as i32;
-            let phase = (hash01(1, y, 42, seed) * seg_len as f32) as i32;
-            let seg = (x * d + phase).div_euclid(seg_len);
-            let shift = (hash01(seg, y, 43, seed).powi(2) * lmax as f32) as i32;
-            read_px(src, x - d * shift, y, &mut tmp[..n]);
-            px.copy_from_slice(&tmp[..n]);
-            continue;
-        }
         let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };
         let mut best = (0.0f32, x);
         for k in 1..=lmax {
