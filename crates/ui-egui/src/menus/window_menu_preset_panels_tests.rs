@@ -56,7 +56,9 @@ fn choosing_a_panel_item_shows_it_when_hidden_and_hides_it_when_shown() {
         assert!(crate::panel_docking::is_front(&a, panel), "{panel} shows");
         assert_eq!(item(&mut a, panel)["checked"], true, "{panel}: checked while it shows");
         crate::menus::invoke(&mut a, &ctx, &id, json!({})).unwrap();
-        assert!(!crate::panel_docking::is_shown(&a, panel), "{panel} hides");
+        // Glyphs keeps its icon (#30298); the others leave the layout.
+        assert!(!crate::panel_docking::is_front(&a, panel), "{panel} hides");
+        assert_eq!(crate::panel_docking::is_shown(&a, panel), panel == "glyphs", "{panel} in the layout");
         assert_eq!(item(&mut a, panel)["checked"], false, "{panel}: unchecked once hidden");
     }
 }
