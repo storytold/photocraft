@@ -59,14 +59,19 @@ fn thumbnail_loads_are_named_as_their_kind() {
     assert_eq!(step(&mut s, "select.loadSelection", params), "Selection Change", "vector mask");
 }
 
-/// Select › Load Selection names no layer, and keeps its names.
+/// Select › Load Selection names no layer and uses one name for all operations.
 #[test]
-fn the_menu_load_keeps_its_names() {
+fn the_menu_load_uses_load_selection_for_layer_channels() {
     let mut s = session();
     let layer = pixel_layer(&mut s);
     s.execute("layer.layerMask.revealAll", json!({"layer": layer})).unwrap();
-    assert_eq!(step(&mut s, "select.loadSelection", json!({"channel": "transparency"})), "Load Transparency");
-    assert_eq!(step(&mut s, "select.loadSelection", json!({"channel": "mask"})), "Load Layer Mask");
+    for channel in ["transparency", "mask"] {
+        assert_eq!(step(&mut s, "select.loadSelection", json!({"channel": channel})), "Load Selection");
+        for operation in ["new", "add", "subtract", "intersect"] {
+            let params = json!({"channel": channel, "operation": operation});
+            assert_eq!(step(&mut s, "select.loadSelection", params), "Load Selection", "{channel}, {operation}");
+        }
+    }
 }
 
 /// ⇧-click on a mask and the chain say which way they went; the Vector Mask menu does too (#30659).
@@ -77,8 +82,8 @@ fn mask_toggles_and_chains_name_their_direction() {
     s.execute("layer.layerMask.revealAll", json!({"layer": layer})).unwrap();
     s.execute("layer.vectorMask.revealAll", json!({"layer": layer})).unwrap();
     let cases = [
-        ("layer.layerMask.enabled", "enabled", ["Disable Layer Mask", "Enable Layer Mask"], "Enable/Disable Layer Mask"),
-        ("layer.layerMask.linked", "linked", ["Unlink Mask", "Link Mask"], "Link/Unlink Layer Mask"),
+        ("layer.layerMask.enabled", "enabled", ["Disable Layer Mask", "Enable Layer Mask"], "Disable Layer Mask"),
+        ("layer.layerMask.linked", "linked", ["Unlink Mask", "Link Mask"], "Unlink Mask"),
         ("layer.vectorMask.enabled", "enabled", ["Disable Vector Mask", "Enable Vector Mask"], "Disable Vector Mask"),
         ("layer.vectorMask.linked", "linked", ["Unlink Vector Mask", "Link Vector Mask"], "Unlink Vector Mask"),
     ];
