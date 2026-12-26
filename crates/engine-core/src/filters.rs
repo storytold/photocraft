@@ -662,6 +662,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let FilterParams::Blur { transparency_locked } = &mut fp {
                 *transparency_locked = locks.transparency;
             }
+            if locks.transparency && surf.format().alpha && let FilterParams::Median { radius } = fp {
+                fp = FilterParams::MedianLocked { radius };
+            }
             prepare_kernel(&mut fp)?;
             if let Some(colors) = colors {
                 if changes_alpha {

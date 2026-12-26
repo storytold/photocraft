@@ -280,6 +280,10 @@ pub enum FilterParams {
     Median {
         radius: f32,
     },
+    /// Median on a layer whose transparency is locked.
+    MedianLocked {
+        radius: f32,
+    },
     DustAndScratches {
         radius: f32,
         threshold: f32,
@@ -658,6 +662,7 @@ impl FilterParams {
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
             | FilterParams::Median { radius }
+            | FilterParams::MedianLocked { radius }
             | FilterParams::DustAndScratches { radius, .. }
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
@@ -773,7 +778,7 @@ impl FilterParams {
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
-            FilterParams::Median { .. } => "Median",
+            FilterParams::Median { .. } | FilterParams::MedianLocked { .. } => "Median",
             FilterParams::DustAndScratches { .. } => "Dust & Scratches",
             FilterParams::Minimum { .. } => "Minimum",
             FilterParams::Maximum { .. } => "Maximum",
@@ -923,6 +928,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
+        FilterParams::MedianLocked { radius } => noise::median_locked(src, out, *radius, ctx.alpha),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
