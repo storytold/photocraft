@@ -33,9 +33,9 @@ fn with_nothing_to_delete_a_message_opens_instead_of_the_list() {
                 super::delete(&mut app, builtin).unwrap();
             }
             if saved {
-                // Essentials can go once another workspace is current.
                 // The only saved workspace is the current one.
                 save(&mut app, "Only").unwrap();
+                // Essentials can go once another workspace is current.
                 super::delete(&mut app, "essentials").unwrap();
             }
             assert!(delete_enabled(&app), "saved: {saved}");

@@ -2502,9 +2502,10 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
-    /// The ids of the built-in workspaces the user deleted, until Restore Default Workspaces.
+    /// The built-in workspaces the user deleted, by id: `true` until Restore Default Workspaces. One key per workspace
+    /// so saves of two running instances merge workspace by workspace.
     #[serde(default)]
-    pub deleted_workspaces: Vec<String>,
+    pub deleted_workspaces: BTreeMap<String, bool>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,

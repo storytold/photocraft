@@ -219,6 +219,18 @@ fn a_confirm_over_control_names_the_question_and_the_reopened_dialog() {
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();
     let reopened = control(&mut h, "ui.dialog.cancel", json!({"dialog": question}))["result"]["dialog"].clone();
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();
+    // Yes is refused while its workspace is the current one, and judged by the policy as the deletion.
+    invoke(h.state_mut(), "window.workspace.motion", json!({})).unwrap();
+    let refused = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    assert!(refused["ok"] == false && asked(&h), "{refused}");
+    invoke(h.state_mut(), "window.workspace.essentials", json!({})).unwrap();
+    h.state_mut().services.automation_command = Some(Box::new(|command, params| {
+        let judged = command == "window.workspace.deleteWorkspace" && params == &json!({"name": "Motion"});
+        if judged { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+    }));
+    let denied = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    assert!(denied["ok"] == false && lists(h.state(), "motion"), "{denied}");
+    h.state_mut().services.automation_command = None;
     let yes = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
     assert!(yes["ok"] == true && yes["result"].is_null() && !lists(h.state(), "motion"), "{yes}");
 }
@@ -294,13 +306,35 @@ fn a_deletion_merged_from_another_instance_is_the_live_list_and_survives_the_nex
 }
 
 #[test]
+fn two_instances_that_each_delete_a_workspace_keep_both_deletions() {
+    use craft::settings::testing::MemoryFiles;
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    use photocraft_engine::prefs::SavedPrefs;
+
+    let files = std::sync::Arc::new(MemoryFiles::new());
+    let open = || {
+        let options = OpenOptions::new(Location::Dir("/memory/photocraft".into())).files(files.clone());
+        let services = Services { settings: Some(SettingsStore::<SavedPrefs>::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+    let (mut first, mut second) = (open(), open());
+    for (app, name) in [(&mut first, "Motion"), (&mut second, "Painting")] {
+        invoke(app, "window.workspace.deleteWorkspace", json!({"name": name})).unwrap();
+        prefs_ui::save_preferences(app).unwrap();
+    }
+    for id in ["motion", "painting"] {
+        assert!(!lists(&second, id) && !lists(&open(), id), "{id}");
+    }
+}
+
+#[test]
 fn a_restore_while_the_deleted_workspace_is_in_use_keeps_its_floating_options_bar() {
     let mut app = app();
     invoke(&mut app, "window.workspace.motion", json!({})).unwrap();
     invoke(&mut app, "window.optionsBar.float", json!({"x": 10, "y": 20})).unwrap();
     // What a merged deletion of another instance leaves: the id in the list, the extras gone.
     app.session.prefs.edit(|prefs| {
-        prefs.deleted_workspaces.push("motion".into());
+        prefs.deleted_workspaces.insert("motion".into(), true);
         prefs.workspace_extras.remove("motion");
     });
     super::adopt_deleted(&mut app);
@@ -313,7 +347,7 @@ fn a_restore_while_the_deleted_workspace_is_in_use_keeps_its_floating_options_ba
 
 /// Whether the preferences of `app` list `id` as deleted.
 fn deleted(app: &PhotocraftApp, id: &str) -> bool {
-    app.session.prefs().deleted_workspaces.iter().any(|deleted| deleted == id)
+    app.session.prefs().deleted_workspaces.contains_key(id)
 }
 
 /// Whether the preferences of `app` still hold a changed layout of workspace `id`, or anything kept for it.

@@ -15,6 +15,7 @@ fn with_saved_workspace() -> Session {
             }],
             "current": "retouch"
         });
+        prefs.deleted_workspaces.insert("motion".into(), true);
         prefs
             .workspace_extras
             .insert("retouch".into(), json!({"toolbar": prefs.toolbar, "shortcuts": prefs.shortcuts, "menus": {"colors": {"edit.fill": "red"}}}));
@@ -35,6 +36,7 @@ fn full_reset_keeps_saved_workspaces_and_captures_after_reload() {
     assert_eq!(reset["toolbar"], defaults["toolbar"]);
     assert_eq!(reset["shortcuts"], defaults["shortcuts"]);
     assert_eq!(reset["workspaceSet"], before["workspaceSet"]);
+    assert_eq!(reset["deletedWorkspaces"], json!({"motion": true}));
     assert_eq!(reset["workspaceExtras"], before["workspaceExtras"]);
 
     reloaded.load_prefs_json(&session.prefs_to_json()).unwrap();

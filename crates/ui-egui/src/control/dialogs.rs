@@ -385,6 +385,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // Yes on the question before a built-in workspace is deleted is judged as that deletion.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::workspace_ui::delete_question_command(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
@@ -617,8 +623,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
     // question open with the refusal as the reply, as a command that fails does.
+    // Yes on the delete question does the same once its workspace is the current one.
     if !answers_cancel(app, id)
-        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
+        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id).or_else(|| crate::workspace_ui::delete_question_refusal(app, id))
     {
         return err(refusal);
     }
