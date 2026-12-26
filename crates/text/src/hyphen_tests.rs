@@ -435,7 +435,7 @@ fn a_stretched_line_end_hyphen_stays_with_its_letter() {
 
 /// A font that joins the letters `a` and `b` into one glyph, as Inter would with an "ff" ligature
 /// of its own: Inter with its substitutions replaced by one `liga` lookup.
-fn ligature_font(a: char, b: char) -> Vec<u8> {
+pub(crate) fn ligature_font(a: char, b: char) -> Vec<u8> {
     use skrifa::MetadataProvider;
     let mut bytes = crate::fonts::INTER_REGULAR.to_vec();
     // The joined glyph is the one of "m": wider than either letter.

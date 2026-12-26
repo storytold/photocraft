@@ -137,6 +137,7 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
         d::Kerning::Off => Kerning::Manual(style.kern),
     });
     values.tracking = Some(style.tracking);
+    values.tsume = Some(style.tsume * 100.0);
     values.vertical_scale = Some(style.vertical_scale * 100.0);
     values.horizontal_scale = Some(style.horizontal_scale * 100.0);
     values.baseline_shift = Some(style.baseline_shift_pt);

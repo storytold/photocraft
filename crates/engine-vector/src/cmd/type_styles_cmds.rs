@@ -99,6 +99,7 @@ fn perturbed_char() -> CharStyle {
         size_pt: -1.0,
         color: photocraft_doc::Color::rgba(0.123, 0.456, 0.789, 0.5),
         tracking: -12345.0,
+        tsume: -1.0,
         leading_pt: Some(-1.0),
         baseline_shift_pt: -1.0,
         horizontal_scale: -1.0,
@@ -236,6 +237,12 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
     }
     if let Some(kerning) = obj.get("kerning") {
         check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    // The model field and the `type.setStyle` key share this name: a style takes the model's value.
+    if let Some(v) = obj.get("tsume")
+        && !v.as_f64().is_some_and(|share| (0.0..=1.0).contains(&share))
+    {
+        return Err("tsume in a style must be a share between 0 and 1 (0.6 is 60 %)".into());
     }
     Ok(())
 }
@@ -1115,7 +1122,7 @@ macro_rules! target_doc {
 }
 macro_rules! attrs_doc {
     () => {
-        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
+        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center","tsume":0..=1,…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
     };
 }
 

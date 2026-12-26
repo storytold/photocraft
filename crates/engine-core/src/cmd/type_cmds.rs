@@ -189,6 +189,11 @@ fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
             _ => return Err(format!("tracking must be between {TRACKING_MIN} and {TRACKING_MAX} (1/1000 em)")),
         }
     }
+    if let Some(v) = p.get("tsume")
+        && !v.as_f64().is_some_and(|share| (0.0..=100.0).contains(&share))
+    {
+        return Err("tsume must be between 0 and 100 %".into());
+    }
     if let Some(v) = p.get("leading") {
         let (min, max) = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
         match v {
@@ -531,6 +536,10 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
     }
     if let Some(v) = f32p(p, "tracking") {
         s.tracking = v;
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "tsume") {
+        s.tsume = v.clamp(0.0, 100.0) / 100.0;
         hit(true);
     }
     match p.get("leading") {
@@ -1601,7 +1610,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"tsume":0..=100 % (blank taken from both sides of each character),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

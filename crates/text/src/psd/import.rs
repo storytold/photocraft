@@ -355,10 +355,14 @@ pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("
 /// (`ss01`..`ss20`).
 pub const TXT2_STYLISTIC_SETS: &str = "85";
 
+/// The `Txt2` style key of tsume, a share of 0 to 1 as EngineData's `Tsume`.
+pub(super) const TXT2_TSUME: &str = "36";
+
 /// Sets in `style` the OpenType features a `Txt2` style dictionary turns on ([`TXT2_FEATURES`]
 /// and the Stylistic Sets mask). A feature the style already sets keeps its value. A flag that is
 /// off changes nothing, except Contextual Alternates: shapers apply `calt` by default, Photoshop
 /// only when it is on (its default is off), so off is written as `calt` 0.
+/// Tsume counts as it stands here, like the kerning mode, whatever EngineData says.
 fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     let mut set = |tag: String, value: u16| {
         if !style.features.iter().any(|f| f.tag == tag) {
@@ -371,6 +375,9 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
             Some(false) if tag == "calt" => set(tag.to_string(), 0),
             _ => {}
         }
+    }
+    if let Some(tsume) = txt2_style.get(TXT2_TSUME).and_then(E::as_f64).filter(|v| v.is_finite()) {
+        style.tsume = tsume.clamp(0.0, 1.0) as f32;
     }
     // A mask beyond the 20 sets is not Photoshop's: ignore it.
     let sets = txt2_style.get(TXT2_STYLISTIC_SETS).and_then(E::as_i64).filter(|m| (0..1 << 20).contains(m)).unwrap_or(0);
@@ -814,6 +821,7 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
         s.leading_pt = Some(v);
     }
     s.tracking = numk("Tracking", 1.0).unwrap_or(0.0);
+    s.tsume = numk("Tsume", 1.0).unwrap_or(0.0).clamp(0.0, 1.0);
     s.baseline_shift_pt = numk("BaselineShift", k).unwrap_or(0.0);
     s.horizontal_scale = numk("HorizontalScale", 1.0).unwrap_or(1.0);
     s.vertical_scale = numk("VerticalScale", 1.0).unwrap_or(1.0);

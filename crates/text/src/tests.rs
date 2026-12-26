@@ -2190,6 +2190,11 @@ fn style_only_edit_restyles_the_kept_txt2_object() {
         }
         assert!(object.get("21").is_none(), "{what}: pen positions of the old style are dropped");
     }
+    // Tsume reaches the object too, though the file's run has none (#32330).
+    let t = styled("AV", CharStyle { tsume: 0.5, ..style });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64) == Some(0.5)), "{runs:?}");
 }
 
 /// A type layer the file's `Txt2` has no object for (one added before the save, #7698) gets an

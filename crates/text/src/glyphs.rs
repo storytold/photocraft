@@ -255,6 +255,7 @@ pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u
     st.underline = false;
     st.strikethrough = false;
     st.tracking = 0.0;
+    st.tsume = 0.0;
     st.baseline_shift_pt = 0.0;
     let layer = TextLayer { runs: vec![TextRun { len: text.len(), style: st }], text, ..Default::default() };
     let layout = engine.layout(&layer, 72.0);
