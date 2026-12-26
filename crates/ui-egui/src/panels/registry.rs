@@ -213,7 +213,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
-    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, crate::tools::analysis::notes_panel::body),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,

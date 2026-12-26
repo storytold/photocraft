@@ -33,7 +33,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .placeholder(Label::from(tl!("Click a note to view or edit")))
         .doc_key(NOTE_TEXT)
         .enabled(current.is_some());
-    let events = field.show(ui).events;
+    let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let size = egui::vec2(ui.available_width(), (ui.available_height() - footer).max(0.0));
+    let events = ui.allocate_ui(size, |ui| field.sizing(craft::ui::contract::Sizing::Fill).show(ui).events).inner;
     if current.is_some() && app.ui.analysis.focus_note_text && crate::panel_docking::focus_panel_body(app, ui, NOTES, NOTE_TEXT) {
         app.ui.analysis.focus_note_text = false;
     }
