@@ -41,6 +41,8 @@ fn a_vector_mask_greys_the_add_entries_only() {
     app.run("layer.vectorMask.linked", json!({"linked": false})).unwrap();
     assert_eq!(enabled(&app, &ADD), [""; 0], "disabled and unlinked");
     app.run("layer.vectorMask.delete", json!({})).unwrap();
+    // The mask's own path was the selected one; Current Path needs the Work Path selected again (#30657).
+    app.ui.selected_path = Some("work".into());
     assert_eq!(enabled(&app, &ADD), before);
 }
 

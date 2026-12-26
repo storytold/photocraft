@@ -49,6 +49,31 @@ pub fn selected_document_path(app: &PhotocraftApp) -> Option<String> {
     listed.then(|| sel.to_string())
 }
 
+/// The params with which Layer › Vector Mask › Current Path names its path (#30657): the Work Path while the Pen draws
+/// it, else the work or saved path selected in the Paths panel. `None` greys the entry. A layer's own path is none,
+/// also when a saved path is called "layer" too.
+pub(crate) fn current_path_params(app: &PhotocraftApp) -> Option<Value> {
+    if app.ui.pen.as_ref().is_some_and(|pen| pen.live_path) {
+        return Some(json!({"name": "work"}));
+    }
+    match selected_document_path(app)? {
+        name if name != "layer" => Some(json!({ "name": name })),
+        name => app.ui.selected_path_saved.then(|| json!({"name": name, "saved": true})),
+    }
+}
+
+/// `params` with the path of [`current_path_params`], unless the caller names one or gives a path.
+pub(crate) fn with_current_path(app: &PhotocraftApp, params: Value) -> Value {
+    if params.get("name").is_some() || params.get("path").is_some() {
+        return params;
+    }
+    let Some(Value::Object(mut named)) = current_path_params(app) else { return params };
+    if let Value::Object(given) = params {
+        named.extend(given);
+    }
+    Value::Object(named)
+}
+
 /// New fill and adjustment layers take the path selected in the Paths panel as their vector mask,
 /// as in Photoshop (#1419): the command gets it as `"path"` unless the caller set one (`null`
 /// opts out). Only an explicitly selected work or saved path counts; deselect it by clicking the
