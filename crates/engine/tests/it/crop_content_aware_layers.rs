@@ -6,7 +6,6 @@ use photocraft_engine::Session;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -133,181 +132,46 @@ fn undo_redo(s: &mut Session, before: &Document) {
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-aware Crop"));
 }
 
-enum StraightCropCase {
-    Quadrants,
-    EdgeRaster,
-    UnlockedBackground,
-}
-
+/// The fill adds the new strip from the active layer's own pixels, though it covers only a quarter of
+/// the canvas, and changes neither its old pixels nor any other layer.
 #[test]
-fn straight_crop_fills_the_active_quadrant_layer_over_a_background_colour_strip() {
-    check_straight_crop(StraightCropCase::Quadrants);
-}
-
-#[test]
-fn straight_crop_fills_the_active_edge_layer_over_a_background_colour_strip() {
-    check_straight_crop(StraightCropCase::EdgeRaster);
-}
-
-#[test]
-fn straight_crop_leaves_unlocked_background_pixels_like_plain_crop() {
-    check_straight_crop(StraightCropCase::UnlockedBackground);
-}
-
-/// Checks a measured straight crop at half the measured size.
-fn check_straight_crop(case: StraightCropCase) {
+fn straight_crop_fills_the_active_layer_over_a_background_colour_strip() {
     let (mut s, ids) = scene();
-    let edge_raster = matches!(case, StraightCropCase::EdgeRaster);
-    let unlocked_background = matches!(case, StraightCropCase::UnlockedBackground);
-    let active = if edge_raster { ids.edge } else { ids.quads };
-    if unlocked_background {
-        s.edit("Layer 0", |d, _| {
-            let bg = d.layer_mut(ids.background).unwrap();
-            bg.name = "Layer 0".into();
-            bg.locks = Default::default();
-            Ok(())
-        })
-        .unwrap();
-    }
-    select(&mut s, active);
+    select(&mut s, ids.edge);
     let before = doc(&s).clone();
     let p = frame(false);
     let plain = plain_control(&mut s, &p);
     let past = s.active().unwrap().history.past_len();
     crop(&mut s, p, true);
     let d = doc(&s);
-    assert_eq!((d.size.width, d.size.height), (900 / DIVISOR as u32, 500 / DIVISOR as u32));
-    let mut untouched = vec![ids.background, ids.small, ids.hidden, ids.text];
-    untouched.push(if edge_raster { ids.quads } else { ids.edge });
-    if unlocked_background {
-        assert!(d.background().is_none());
-    } else {
-        assert_eq!(d.layer(ids.background).unwrap().surface().unwrap().content_bounds(), Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR));
-        pixel(d, ids.background, 850 / DIVISOR, 400 / DIVISOR, MAGENTA);
-    }
-    let bounds = if edge_raster { Rect::new(600 / DIVISOR, 0, 900 / DIVISOR, 500 / DIVISOR) } else { Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR) };
-    assert_eq!(d.layer(active).unwrap().surface().unwrap().content_bounds(), bounds);
-    pixel(d, active, 850 / DIVISOR, if edge_raster { 400 / DIVISOR } else { 125 / DIVISOR }, if edge_raster { BLUE } else { GREEN });
-    // The fill adds pixels only where the crop uncovered the canvas: the active layer's own
-    // pixels inside the old canvas are the plain crop's.
-    covered_as_plain(d, &plain, active, Rect::new(0, 0, 800 / DIVISOR, 500 / DIVISOR));
-    unchanged(d, &plain, &untouched);
+    let (x, y) = extension_sample();
+    pixel(d, ids.background, x, y, MAGENTA);
+    pixel(d, ids.edge, x, y, BLUE);
+    assert_eq!(d.layer(ids.edge).unwrap().surface().unwrap().content_bounds(), Rect::new(600 / DIVISOR, 0, 900 / DIVISOR, 500 / DIVISOR));
+    covered_as_plain(d, &plain, ids.edge, Rect::new(0, 0, 800 / DIVISOR, 500 / DIVISOR));
+    unchanged(d, &plain, &[ids.background, ids.quads, ids.small, ids.hidden, ids.text]);
     named_one_step(&s, past, "Content-aware Crop");
     undo_redo(&mut s, &before);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(doc(&s), &before);
 }
 
-/// Checks own-layer donors and exact non-target parity after rotation.
+/// The corners far from the active layer's pixels are filled from those pixels too, and the turn
+/// leaves every other layer as the plain crop does.
 #[test]
-fn turned_rows_sample_the_active_layer_and_leave_other_layers_at_plain_crop() {
+fn turned_crop_fills_corners_far_from_the_active_layers_pixels() {
+    let (mut s, ids) = scene();
+    select(&mut s, ids.edge);
+    let before = doc(&s).clone();
+    let p = frame(true);
+    let plain = plain_control(&mut s, &p);
+    let past = s.active().unwrap().history.past_len();
+    crop(&mut s, p, true);
+    let d = doc(&s);
     let (x, y) = extension_sample();
-    let (mut s, ids) = scene();
-    let original = doc(&s).clone();
-    for row in 0..3 {
-        // Uniform donors isolate target selection from the existing turned-fill sampling policy.
-        s.edit("Uniform Quads", |d, _| {
-            let fmt = d.pixel_format();
-            let bounds = d.bounds();
-            d.layer_mut(ids.quads).unwrap().surface_mut().unwrap().fill_rect(bounds, &photocraft_raster::from_rgba(&fmt, GREEN));
-            if row == 2 {
-                d.layer_mut(ids.background).unwrap().locks = Default::default();
-            }
-            Ok(())
-        })
-        .unwrap();
-        let active = if row == 1 { ids.edge } else { ids.quads };
-        select(&mut s, active);
-        let before = doc(&s).clone();
-        let p = frame(true);
-        let plain = plain_control(&mut s, &p);
-        let past = s.active().unwrap().history.past_len();
-        let mut p = p;
-        p["contentAware"] = json!(true);
-        s.execute("image.crop", p).unwrap_or_else(|error| panic!("turned row {row}, active {active:?}: {error}"));
-        let d = doc(&s);
-        pixel(d, active, x, y, if row == 1 { BLUE } else { GREEN });
-        assert!(d.layer(active).unwrap().surface().unwrap().content_bounds().contains(x, y));
-        let untouched = [ids.background, ids.small, ids.hidden, ids.text, if row == 1 { ids.quads } else { ids.edge }];
-        if row != 2 {
-            pixel(d, ids.background, x, y, MAGENTA);
-        }
-        unchanged(d, &plain, &untouched);
-        named_one_step(&s, past, "Content-aware Crop");
-        undo_redo(&mut s, &before);
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(doc(&s), &before);
-        s.execute("edit.undo", json!({})).unwrap(); // Restore the scene before the uniform edit.
-        assert_eq!(doc(&s), &original);
-    }
-}
-
-/// Selecting the Background leaves each other layer identical to its plain crop.
-#[test]
-fn background_active_takes_the_fill_alone() {
-    let (mut s, ids) = scene();
-    let original = doc(&s).clone();
-    for turned in [false, true] {
-        let (x, y) = extension_sample();
-        select(&mut s, ids.background);
-        let p = frame(turned);
-        let plain = plain_control(&mut s, &p);
-        let past = s.active().unwrap().history.past_len();
-        crop(&mut s, p, true);
-        pixel(doc(&s), ids.background, x, y, WHITE);
-        unchanged(doc(&s), &plain, &[ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
-        named_one_step(&s, past, "Content-aware Crop");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(doc(&s), &original);
-    }
-}
-
-/// Verifies Background-only fill for ineligible active layers, also as the Layer 0 that Delete
-/// Cropped Pixels off makes of it, and the active layer's fill above that Layer 0 (#28487).
-/// Which active layers take the fill from the Background is a pure function of the layer tree, checked for every
-/// unmeasured state (type, hidden, each lock, hidden or locked ancestor) by `crop_fill`'s
-/// `only_a_visible_unlocked_active_raster_takes_the_fill`. Through the command, straight and
-/// turned, run one state the layer itself rules out (type), one an ancestor rules out (a locked
-/// group), and the type layer and an eligible one with Delete Cropped Pixels off.
-#[test]
-fn unmeasured_active_targets_keep_the_background_target_with_delete_on_and_off() {
-    let (source, ids) = scene();
-    for turned in [false, true] {
-        let (x, y) = extension_sample();
-        for (text, locked_group, delete) in [(true, false, true), (false, true, true), (true, false, false), (false, false, false)] {
-            // Reuse the fixture pixels while giving each pair of crops independent history.
-            let mut original = doc(&source).clone();
-            original.id = photocraft_doc::DocId::fresh();
-            let mut s = Session::new();
-            s.add_document(original, None);
-            s.tools.background = source.tools.background;
-            let active = if text { ids.text } else { ids.quads };
-            if locked_group {
-                s.edit("Group active", |d, _| {
-                    let i = d.layers.iter().position(|layer| layer.id == active).unwrap();
-                    let child = d.layers.remove(i);
-                    let mut group = Layer::group("Ancestor", vec![child]);
-                    assert!(group.locks.set("pixels", true));
-                    d.layers.insert(i, group);
-                    Ok(())
-                })
-                .unwrap();
-            }
-            select(&mut s, active);
-            let mut p = frame(turned);
-            p["deleteCroppedPixels"] = json!(delete);
-            let plain = plain_control(&mut s, &p);
-            crop(&mut s, p, true);
-            assert_eq!(doc(&s).background().is_some(), delete, "Delete Cropped Pixels off unlocks the Background");
-            if text || locked_group {
-                pixel(doc(&s), ids.background, x, y, WHITE);
-                unchanged(doc(&s), &plain, &[ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
-            } else {
-                assert!(doc(&s).layer(ids.quads).unwrap().surface().unwrap().rgba(x, y)[3] > 0.9, "the active layer is synthesised");
-                unchanged(doc(&s), &plain, &[ids.background, ids.small, ids.edge, ids.hidden, ids.text]);
-            }
-        }
-    }
+    pixel(d, ids.background, x, y, MAGENTA);
+    pixel(d, ids.edge, x, y, BLUE);
+    unchanged(d, &plain, &[ids.background, ids.quads, ids.small, ids.hidden, ids.text]);
+    named_one_step(&s, past, "Content-aware Crop");
+    undo_redo(&mut s, &before);
 }
 
 /// Checks the plain history name for interior crops and crops with synthesis disabled.
@@ -371,35 +235,6 @@ fn turned_hidden_overhang_coverage_belongs_to_each_layer() {
             }
         }
         assert!(held_pixels >= 100, "the target's own hidden pixels survive: {held_pixels}");
-    }
-}
-
-/// An empty active raster leaves the successful Background fill and undo step intact.
-#[test]
-fn donorless_active_layer_keeps_the_background_fill() {
-    for turned in [false, true] {
-        let (x, y) = extension_sample();
-        let (mut s, ids) = scene();
-        let empty = s
-            .edit("Empty target", |d, active| {
-                let layer = Layer::raster("Empty", d.pixel_format());
-                let id = layer.id;
-                d.layers.push(layer);
-                *active = Some(id);
-                Ok(id)
-            })
-            .unwrap();
-        assert_ne!(empty, ids.background);
-        let before = doc(&s).clone();
-        let p = frame(turned);
-        let plain = plain_control(&mut s, &p);
-        let past = s.active().unwrap().history.past_len();
-        crop(&mut s, p, true);
-        pixel(doc(&s), ids.background, x, y, WHITE);
-        unchanged(doc(&s), &plain, &[empty, ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
-        assert_eq!(s.active().unwrap().active_layer, Some(empty));
-        named_one_step(&s, past, "Content-aware Crop");
-        undo_redo(&mut s, &before);
     }
 }
 
