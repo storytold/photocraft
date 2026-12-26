@@ -110,3 +110,49 @@ fn a_layer_with_pixels_is_kept_at_low_alpha_and_at_zero_opacity() {
     assert_eq!(delete_empty(&mut s), 0);
     assert!(has(&s, faint) && has(&s, transparent));
 }
+
+/// Artboard, 32-bit and Lab documents are unmeasured and keep the older rule: a mask or effects keep an empty layer.
+#[test]
+fn a_masked_or_styled_empty_layer_is_kept_in_artboard_32_bit_and_lab_documents() {
+    type Setup = fn(&mut Session);
+    let setups: [(&str, Setup); 3] = [
+        ("artboard", |s| {
+            s.execute("layer.new.artboard", json!({"rect": [0, 0, 8, 8], "name": "board"})).unwrap();
+        }),
+        ("32-bit", |s| {
+            s.execute("image.mode.bits32", json!({})).unwrap();
+        }),
+        ("Lab", |s| {
+            s.execute("image.mode.lab", json!({})).unwrap();
+        }),
+    ];
+    for (name, setup) in setups {
+        let mut s = session();
+        setup(&mut s);
+        let masked = new_layer(&mut s, "masked");
+        edit_layer(&mut s, masked, with_mask);
+        let styled = new_layer(&mut s, "styled");
+        edit_layer(&mut s, styled, with_effect);
+        let plain = new_layer(&mut s, "plain");
+        assert_eq!(delete_empty(&mut s), 1, "{name}");
+        assert!(has(&s, masked) && has(&s, styled) && !has(&s, plain), "{name}");
+    }
+}
+
+/// An Indexed document takes no new layers, so the mode is set on a document that already has them.
+#[test]
+fn a_masked_or_styled_empty_layer_is_kept_in_an_indexed_document() {
+    let mut s = session();
+    let masked = new_layer(&mut s, "masked");
+    edit_layer(&mut s, masked, with_mask);
+    let styled = new_layer(&mut s, "styled");
+    edit_layer(&mut s, styled, with_effect);
+    let plain = new_layer(&mut s, "plain");
+    s.edit("test setup", |doc, _| {
+        doc.mode = photocraft_color::ColorMode::Indexed;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(delete_empty(&mut s), 1);
+    assert!(has(&s, masked) && has(&s, styled) && !has(&s, plain));
+}

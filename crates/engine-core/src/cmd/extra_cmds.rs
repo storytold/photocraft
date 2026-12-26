@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use photocraft_algo::selection as sel;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba_into, to_rgba};
@@ -971,28 +972,32 @@ fn hidden_layers(doc: &Document) -> Vec<LayerId> {
 
 /// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
 fn empty_layers(doc: &Document) -> Vec<LayerId> {
-    fn rec(ls: &[Layer], out: &mut Vec<LayerId>) {
+    fn rec(ls: &[Layer], keep_styled: bool, out: &mut Vec<LayerId>) {
         for l in ls {
-            if is_empty_layer(l) {
+            if is_empty_layer(l, keep_styled) {
                 out.push(l.id);
             }
             if let LayerContent::Group(g) = &l.content
                 && !l.locks.all
             {
-                rec(&g.children, out);
+                rec(&g.children, keep_styled, out);
             }
         }
     }
+    // Artboards and 32-bit, Lab and Indexed documents keep the older rule: a mask or effects keep an
+    // empty pixel layer (#30021 leaves these unmeasured).
+    let keep_styled = doc.has_artboards() || doc.depth == SampleType::F32 || matches!(doc.mode, ColorMode::Lab | ColorMode::Indexed);
     let mut out = Vec::new();
-    rec(&doc.layers, &mut out);
+    rec(&doc.layers, keep_styled, &mut out);
     out
 }
 
-/// Nothing in the layer, and no Lock All that keeps it (#30018). A mask or effects are not content (#30021). A group without any layer goes even when locked.
-fn is_empty_layer(l: &Layer) -> bool {
+/// Nothing in the layer, and no Lock All that keeps it (#30018). A mask or effects are not content (#30021), unless `keep_styled`
+/// (artboard, 32-bit, Lab and Indexed documents), where they still keep an empty pixel layer. A group without any layer goes even when locked.
+fn is_empty_layer(l: &Layer, keep_styled: bool) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty(),
-        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
+        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && (!keep_styled || (l.mask.is_none() && l.effects.items.is_empty())),
+        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(|c| is_empty_layer(c, keep_styled))),
         _ => false,
     }
 }
