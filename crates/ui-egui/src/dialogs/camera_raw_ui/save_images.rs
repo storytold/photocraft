@@ -13,7 +13,7 @@ use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
 use super::filmstrip::{first_settings, resume_settings, tile_sidecar_start};
 use super::open::document_index;
-use super::sidecar::read_configured_sidecar;
+use super::sidecar::{may_develop, read_configured_sidecar};
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
 
 /// A Save Images job that is running.
@@ -143,6 +143,13 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
         .collect()
 }
 
+/// [`may_develop`] of each of the raws at `raws`: one that may not be developed is not saved with other settings.
+fn may_develop_all(app: &mut PhotocraftApp, raws: &[usize]) -> Result<(), String> {
+    let Some(shown) = app.raw.as_ref().and_then(|session| session.raw_open.clone()) else { return Ok(()) };
+    let order = raws_in_order(app, &shown);
+    raws.iter().filter_map(|index| order.get(*index)).try_for_each(|raw| may_develop(app, raw))
+}
+
 /// Starts saving raws `raws` with `options`: in the background where the app has workers, else at once. A refusal
 /// (an automation policy, an option PhotoCraft can't honour) ends the save in the workspace and is the error.
 pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImagesOptions) -> Result<Value, String> {
@@ -153,6 +160,10 @@ pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImages
     }
     if app.raw_save.is_some() {
         return Err(tl!("A Save Images is still running").to_string());
+    }
+    if let Err(error) = may_develop_all(app, raws) {
+        end(app, Label::from(crate::i18n::fmt(tl!("Save Images failed: {error}"), &[("error", &error)])));
+        return Err(error);
     }
     let inputs = inputs(app, raws);
     let count = inputs.len();

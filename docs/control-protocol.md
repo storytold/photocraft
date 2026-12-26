@@ -783,14 +783,35 @@ least one level apart. Commit dispatches one `filter.cameraRaw` engine command; 
 keeps the dialog open for correction. Nothing else writes document history.
 
 A raw file opened from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`, Camera
-Raw's `crs:` settings) into the open-time dialog, and Open writes changed settings back
-(Preferences › Camera Raw Defaults › Write xmp sidecars). It never writes beside a DNG, over a
-sidecar another application wrote (a notice says it was kept), or for a control or MCP request.
+Raw's `crs:` settings) into the open-time dialog; it is read once, when the photo joins the dialog. Open writes changed
+settings back; Done and Open save the user's changes also with Preferences › Camera Raw Defaults › Write xmp sidecars
+off. A sidecar
+already there, whichever application wrote it, is edited in place, and is found as `IMG_0001.xmp` or
+`IMG_0001.CR2.xmp`. Only what the user changed is written; a value another program changed there since the photo was
+opened is not overwritten. A photo whose change can't be written stays in the dialog instead of opening. A save that fails is undone at once where it can
+be checked that the earlier version is back; otherwise it counts as interrupted. An interrupted
+earlier save is undone when the photo is next opened, but only where that save alone can have left the file as it is:
+the same file, empty or holding a start of the new bytes that is not complete XML. Otherwise the file stays as it is,
+both versions are kept, and a notice says where they are. Auto's settings are only put in a new sidecar. No sidecar is
+created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
+or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are saved,
+the raw closes and the reply names it in `notTrashed`. A file that is not the one the dialog opened when it is checked,
+just before the move, stays where it is, and nothing is written beside it, whether the raw is marked or not. The same
+holds for a file rewritten in place, one that is gone and one that could not be identified when it was opened: its
+changes stay in the dialog. Auto's settings of a raw nobody changed are not saved beside such a file either; that raw
+closes, with a notice. Where the system does not tell a rewrite with the old modification time (Windows), the file
+is read again to compare it. The check and the move, or the write, are not one step, as both go by the file's name: a
+file put in its place between them may be moved to the trash, where it can be put back, or get the sidecar.
+Done, Open and Cancel act only on the photos the dialog shows; a raw that arrives after it opened waits for the next
+dialog. Open first saves every changed raw of the filmstrip, selected or not, then opens exactly the selected ones; it is
+refused, and the dialog stays, when a save fails or a change can't be kept; with Ignore XMP Sidecars on, that includes
+any change to a raw file.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
 resolution is set when the file opens. With "Open in Camera Raw" off the sidecar and the defaults
-apply without the dialog. A sidecar's crop (`crs:HasCrop="True"` with `CropTop` / `CropLeft` /
+apply without the dialog; a sidecar with an unresolved write, or one that cannot be read, is not
+applied there, and the raw opens at the default settings with a notice. A sidecar's crop (`crs:HasCrop="True"` with `CropTop` / `CropLeft` /
 `CropBottom` / `CropRight`, fractions of the raw as stored, before its Orientation) crops the
 document as Open re-develops it, before the Camera Raw step; the dialog previews the whole frame.
 A straightened crop (`CropAngle` not 0) is named as not supported and not applied.

@@ -66,6 +66,7 @@ use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
+pub(crate) use sidecar::settle_interrupted;
 
 /// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
 /// for any other job.
@@ -658,6 +659,9 @@ pub(crate) struct RawSession {
     pub(crate) target: Target,
     /// Set for the open-time dialog ([`Target::OpenRaw`]).
     pub(crate) raw_open: Option<RawOpen>,
+    /// How many tiles the open-time dialog's filmstrip got: the first places of the shelf. Kept here, as the workspace
+    /// is already gone when a Cancel is acted on.
+    pub(crate) tiles: usize,
     /// Settings when the dialog opened (stored settings of an edited smart filter): what OK validates against.
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.
@@ -902,7 +906,7 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
             // shown at a Done, or at an Open once that raw has opened (`open_all`).
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings, &raw, &original);
+                let reply = filmstrip::done(app, settings, &raw, &original, &result.selected);
                 // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
@@ -974,3 +978,7 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod contract_tests;

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::convert::open_pixels;
 use super::open::{Coverage, Target, document_index, open_raw};
-use super::sidecar::{existing_sidecar_is_ours, read_bounded};
+use super::sidecar::read_bounded;
 use super::*;
 use crate::PhotocraftApp;
 
@@ -576,6 +576,7 @@ fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<Photoc
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
         files,
+        sidecar_backups: Some(std::env::temp_dir().join(format!("photocraft-test-backups-{}", std::process::id()))),
         ..Default::default()
     };
     let (w, h) = (48, 32);
@@ -898,10 +899,10 @@ fn a_raw_that_fails_to_open_stays_in_the_filmstrip_with_its_settings() {
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().is_err());
     assert_eq!(app.raw_shelf.len(), 2, "both raws stay in the filmstrip");
     assert!(app.raw.is_some(), "and the dialog stays open");
-    // Cancel still closes every raw in it.
+    // Cancel closes every raw in it; four joined after it opened, has no tile and waits for the next dialog.
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
-    assert!(app.raw_shelf.is_empty());
-    assert_eq!(app.session.documents().len(), 2, "one and three stay open");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["four.dng"]);
+    assert_eq!(app.session.documents().len(), 3, "one and three stay open, four waits");
 }
 
 /// A raw that can't be shown leaves things as they were: the dialog stays on the raw being left,
@@ -1042,6 +1043,12 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        sidecar_saved: None,
+        sidecar_seen: None,
+        sidecar_unread: None,
+        unconfirmed: None,
+        file: None,
+        content: None,
         trash: false,
         original_from_sidecar: false,
     };
@@ -1092,6 +1099,12 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 initial_auto: None,
                 marks: Default::default(),
                 read_marks: Default::default(),
+                sidecar_saved: None,
+                sidecar_seen: None,
+                sidecar_unread: None,
+                unconfirmed: None,
+                file: None,
+                content: None,
                 trash: false,
                 original_from_sidecar: false,
             }
@@ -1161,7 +1174,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     type Written = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
     let written: Written = Arc::default();
     let sink = written.clone();
-    app.services.write = Some(Box::new(move |p: &str, b: &[u8]| {
+    app.services.write_new = Some(Box::new(move |p: &str, b: &[u8]| {
         sink.lock().unwrap().push((p.to_string(), b.to_vec()));
         Ok(())
     }));
@@ -1169,6 +1182,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     app.open_bytes("IMG_0008.cr2", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
     raw.path = Some(raw_path.clone());
+    (raw.file, raw.content) = file_at(&raw_path, &dng);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     assert_eq!((current.exposure, current.shadow_tint), (1.5, 20.0), "the sidecar fills the dialog");
@@ -1179,32 +1193,45 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     );
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}}})).unwrap().unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    let w = written.lock().unwrap().clone();
-    assert_eq!(w.len(), 1, "Open writes the sidecar once: {:?}", w.iter().map(|(p, _)| p).collect::<Vec<_>>());
-    assert_eq!(w[0].0, sidecar_path(&raw_path));
-    let text = String::from_utf8(w[0].1.clone()).unwrap();
-    assert!(text.contains("crs:Exposure2012=\"+1.50\"") && text.contains("crs:Contrast2012=\"+15\"") && text.contains("crs:ShadowTint=\"+20\""), "{text}");
-    // A DNG keeps its settings inside: no sidecar beside it. And the preference turns writing off.
+    assert!(written.lock().unwrap().is_empty(), "the sidecar there is is edited, not replaced");
+    let text = std::fs::read_to_string(sidecar_path(&raw_path)).unwrap();
+    assert!(
+        text.contains("crs:Exposure2012=\"+1.50\"") && text.contains("<crs:Contrast2012>+15</crs:Contrast2012>") && text.contains("crs:ShadowTint=\"20\""),
+        "{text}"
+    );
+    assert!(text.contains("crs:Temperature=\"5500\""), "a setting without a control is kept: {text}");
+    // A DNG keeps its settings inside: no sidecar beside it, so its edit is refused. The preference turns writing off.
     written.lock().unwrap().clear();
     let dng_path = dir.join("IMG_0009.dng").to_string_lossy().into_owned();
     std::fs::write(&dng_path, &dng).unwrap();
     app.open_bytes("IMG_0009.dng", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
+    (raw.file, raw.content) = file_at(&dng_path, &dng);
     raw.path = Some(dng_path);
     open_raw(&mut app, &ctx, raw).unwrap();
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}, "commit": true}})).unwrap().unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}, "commit": true}})).unwrap();
+    assert!(refused.is_err() && app.raw.is_some(), "{refused:?}");
     assert!(written.lock().unwrap().is_empty(), "no sidecar for a DNG");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
     app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     app.open_bytes("IMG_0008.cr2", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
     raw.path = Some(raw_path.clone());
+    (raw.file, raw.content) = file_at(&raw_path, &dng);
+    // As the open reads it when it has the path from the start.
+    raw.sidecar_seen = super::sidecar::sidecar_bytes(&raw_path);
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "the preference stops the write");
+    let text = std::fs::read_to_string(sidecar_path(&raw_path)).unwrap();
+    assert!(text.contains("<crs:Contrast2012>+30</crs:Contrast2012>"), "Open saves a changed raw with automatic writing off, as Done does: {text}");
+    assert!(written.lock().unwrap().is_empty());
     // Without the dialog, the sidecar still develops the file.
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
     let before = app.session.documents().len();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert!(app.raw_shelf.is_empty());
     assert_eq!(app.session.documents().len(), before + 1);
     let st = app.session.active().unwrap();
@@ -1263,6 +1290,15 @@ const LIGHTROOM_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="
 </x:xmpmeta>
 "#;
 
+/// Makes `path` read-only; returns the permissions to put back.
+pub(super) fn read_only(path: &str) -> std::fs::Permissions {
+    let before = std::fs::metadata(path).unwrap().permissions();
+    let mut after = before.clone();
+    after.set_readonly(true);
+    std::fs::set_permissions(path, after).unwrap();
+    before
+}
+
 /// `raw_app` whose `write` service records what it is asked to write, and a raw file in a fresh
 /// folder with `sidecar` beside it when given. Returns the app, the raw's bytes, the folder,
 /// the raw's path and the recorded writes.
@@ -1286,11 +1322,25 @@ fn raw_with_sidecar_and_files(
     }
     let written: Written = Default::default();
     let sink = written.clone();
-    app.services.write = Some(Box::new(move |p: &str, b: &[u8]| {
+    app.services.write_new = Some(Box::new(move |p: &str, b: &[u8]| {
         sink.lock().unwrap().push((p.to_string(), b.to_vec()));
-        Ok(())
+        std::fs::write(p, b).map_err(|e| e.to_string())
     }));
     (app, dng, dir, raw_path, written)
+}
+
+/// The file at `path`, which holds `bytes`, as an open that reads it notes it.
+fn file_at(path: &str, bytes: &[u8]) -> (Option<super::sidecar::FileMark>, Option<photocraft_io::ContentDigest>) {
+    let file = photocraft_io::OpenedFile::read(std::path::Path::new(path)).ok().and_then(|(_, file)| file);
+    file.filter(|file| file.held(bytes)).map(|file| (file.identity, file.content)).unzip()
+}
+
+/// Opens the raw at `path`, which holds `bytes`, as File › Open does without background jobs: the read of the file says
+/// which one it is.
+pub(super) fn open_read(app: &mut PhotocraftApp, path: &str, bytes: &[u8]) {
+    let (read, file) = photocraft_io::OpenedFile::read(std::path::Path::new(path)).unwrap();
+    assert!(read == bytes && file.is_some(), "{path}");
+    app.open_file_placed(path, &read, file, None, None).unwrap();
 }
 
 /// Opens the raw at `raw_path` in the open-time dialog, as File › Open does.
@@ -1298,6 +1348,9 @@ fn open_dialog_at(app: &mut PhotocraftApp, ctx: &egui::Context, dng: &[u8], raw_
     app.open_bytes("IMG_0100.cr2", dng).unwrap();
     let mut raw = take_queued(app).unwrap();
     raw.path = Some(raw_path.to_string());
+    // As the open reads it when it has the path from the start.
+    raw.sidecar_seen = super::sidecar::sidecar_bytes(raw_path);
+    (raw.file, raw.content) = file_at(raw_path, dng);
     open_raw(app, ctx, raw).unwrap();
 }
 
@@ -1306,39 +1359,94 @@ fn notice_titles(app: &PhotocraftApp) -> Vec<String> {
     app.ui.notices.iter().map(|n| n.title.clone()).filter(|t| t.contains(".xmp")).collect()
 }
 
-/// A Lightroom or Bridge sidecar holds settings PhotoCraft can't keep (crop, masks, rating,
-/// keywords): Open uses its develop settings but never writes over it, and says so.
+/// A sidecar another application wrote is edited where it is: what PhotoCraft has no control for
+/// stays, the file keeps its creation time, and no second sidecar appears (the io tests compare the
+/// file's identity).
 #[test]
-fn a_foreign_sidecar_is_never_overwritten() {
+fn a_foreign_sidecar_is_edited_in_place() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("foreign", Some(LIGHTROOM_SIDECAR));
+    let sidecar = sidecar_path(&raw_path);
+    let created = std::fs::metadata(&sidecar).unwrap().created().ok();
     let ctx = app.ctx().clone();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     assert_eq!(shown(&app).exposure, 1.0, "the sidecar's settings fill the dialog");
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}}})).unwrap().unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "nothing written over Lightroom's sidecar");
-    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), LIGHTROOM_SIDECAR);
-    let titles = notice_titles(&app);
-    assert!(titles.iter().any(|t| t.contains("IMG_0100.xmp") && t.contains("another application")), "{titles:?}");
+    assert!(written.lock().unwrap().is_empty(), "nothing replaces the file");
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    for kept in ["xmp:Rating=\"4\"", "crs:Exposure2012=\"+1.00\"", "crs:Sharpness=\"40\"", "crs:CropTop=\"0.1\"", "<rdf:li>harbour</rdf:li>"] {
+        assert!(text.contains(kept), "lost {kept}: {text}");
+    }
+    assert!(text.contains("<crs:Contrast2012>+15</crs:Contrast2012>"), "{text}");
+    assert_eq!(std::fs::metadata(&sidecar).unwrap().created().ok(), created);
+    let sidecars = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp"))).count();
+    assert_eq!(sidecars, 1);
+    assert!(notice_titles(&app).is_empty(), "{:?}", notice_titles(&app));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Bridge writes a sidecar with only a rating (no Camera Raw settings): it is not PhotoCraft's
-/// to replace, with or without a change in the dialog.
+/// Bridge writes a sidecar with only a rating (no Camera Raw settings): settings are added to it
+/// and the rating stays.
 #[test]
-fn a_rating_only_sidecar_is_left_alone() {
+fn a_rating_only_sidecar_gains_the_settings() {
     let bridge = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>"#;
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("rating", Some(bridge));
     let ctx = app.ctx().clone();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "Open with no change writes nothing");
-    assert!(notice_titles(&app).is_empty(), "and has nothing to report: {:?}", notice_titles(&app));
+    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), bridge, "Open with no change writes nothing");
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 10}, "commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "nor with a change");
-    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), bridge);
+    assert!(written.lock().unwrap().is_empty());
+    let text = std::fs::read_to_string(sidecar_path(&raw_path)).unwrap();
+    assert!(text.contains("xmp:Rating=\"5\"") && text.contains("<crs:Contrast2012>+10</crs:Contrast2012>"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A partial Open keeps the raw that failed and the raws not selected, each with its settings,
+/// until a retry opens every selected raw.
+#[test]
+fn a_partial_open_keeps_the_failed_and_unselected_recipes_until_retry() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for name in ["one.dng", "two.dng", "three.dng"] {
+        app.open_bytes(name, &dng).unwrap();
+    }
+    let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
+    let unselected = cr!(exposure: 0.5);
+    app.raw_shelf[2].kept = Some((unselected.clone(), CameraRaw::default()));
+    // The unselected raw has a file, so its edit can be saved beside it.
+    let dir = std::env::temp_dir().join(format!("photocraft-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let three = dir.join("three.nef").to_string_lossy().into_owned();
+    std::fs::write(&three, &dng).unwrap();
+    (app.raw_shelf[2].raw.file, app.raw_shelf[2].raw.content) = file_at(&three, &dng);
+    app.raw_shelf[2].raw.path = Some(three);
+    app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"exposure": 0.75}})).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    let edited = shown(&app);
+    // The shown raw can no longer be developed; its filmstrip entry keeps the good file for the retry.
+    let shown_raw = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()).expect("a raw is shown");
+    shown_raw.bytes = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    shown_raw.decoded = None;
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(1), "two opens: {r}");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    assert_eq!(app.raw_shelf[0].kept.as_ref().map(|(p, _)| p), Some(&edited));
+    assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&unselected));
+    assert!(document_index(&app, ids[2]).is_some(), "the unselected raw stays open");
+
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app), edited);
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["redeveloped"], json!(true), "the retried exposure is developed: {r}");
+    assert!(app.raw_shelf.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(app.session.documents().len(), 2);
+    assert!(document_index(&app, ids[1]).is_some(), "the raw opened the first time is not opened again");
+    assert!(document_index(&app, ids[2]).is_none(), "the unselected raw closes once every selected raw opens");
 }
 
 /// #9985: the crop of a Lightroom sidecar crops the opened raw (with the dialog's Open and
@@ -1359,7 +1467,7 @@ fn a_sidecar_crop_crops_the_opened_raw() {
     assert_eq!(st.saved_revision, st.revision, "the crop is part of opening: unmodified");
     assert!(written.lock().unwrap().is_empty(), "Lightroom's sidecar is kept");
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert_eq!(size(&app), Some((24, 16)), "without the dialog too");
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
     // Straightened: the rectangle is measured on the turned frame, so nothing is cropped.
@@ -1374,10 +1482,9 @@ fn a_sidecar_crop_crops_the_opened_raw() {
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}, "commit": true}})).unwrap().unwrap();
     assert_eq!(size(&app), Some((24, 16)));
-    let w = written.lock().unwrap().clone();
-    assert_eq!(w.len(), 1);
+    assert!(written.lock().unwrap().is_empty());
     let mut back = CameraRaw::default();
-    let r = photocraft_io::camera_raw_xmp::load(&mut back, &w[0].1).unwrap();
+    let r = photocraft_io::camera_raw_xmp::load(&mut back, &std::fs::read(sidecar_path(&raw_path)).unwrap()).unwrap();
     assert_eq!((back.contrast, r.crop), (15.0, Some(crop)));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1394,9 +1501,9 @@ fn filmstrip_raws_open_with_their_sidecar_crops() {
         std::fs::write(sidecar_path(p), lightroom).unwrap();
     }
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     for p in &paths {
-        app.open_file(p, &dng).unwrap();
+        open_read(&mut app, p, &dng);
     }
     assert_eq!(app.raw_shelf.len(), 3);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
@@ -1415,7 +1522,7 @@ fn filmstrip_raws_open_with_their_sidecar_crops() {
 fn opening_without_the_dialog_does_not_rewrite_the_sidecar() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("nodialog", Some(LIGHTROOM_SIDECAR));
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert!(app.raw_shelf.is_empty());
     assert_eq!(app.session.documents().len(), 1);
     assert!(written.lock().unwrap().is_empty(), "just opening never writes the sidecar");
@@ -1447,15 +1554,15 @@ fn a_control_request_never_writes_the_sidecar() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A sidecar that can't be written is reported in a notice that outlasts the status line the
-/// develop and the Camera Raw step write after it.
+/// A sidecar that can't be written is reported in a notice, and Open keeps the dialog.
 #[test]
 fn a_sidecar_write_error_stays_reported() {
     let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("readonly", None);
-    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only volume".to_string())));
+    app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Err("read-only volume".to_string())));
     let ctx = app.ctx().clone();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 0.5, "contrast": 15}, "commit": true}})).unwrap().unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 0.5, "contrast": 15}, "commit": true}})).unwrap();
+    assert!(refused.is_err() && app.raw.is_some(), "{refused:?}");
     let errors: Vec<_> = app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).map(|n| n.title.clone()).collect();
     assert!(errors.iter().any(|t| t.contains("IMG_0100.xmp") && t.contains("read-only volume")), "{errors:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1545,6 +1652,25 @@ fn two_raws_opened_back_to_back_both_finish_their_open() {
     }
 }
 
+/// Invalid input forces a lookup error even on a writable test machine.
+#[test]
+fn done_keeps_edits_when_sidecar_lookup_fails() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("lookup", None);
+    let ctx = app.ctx().clone();
+    let invalid = format!("{raw_path}\0.cr2");
+    assert_ne!(std::fs::symlink_metadata(sidecar_path(&invalid)).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    open_dialog_at(&mut app, &ctx, &dng, &invalid);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert_eq!(app.raw.as_ref().map(|_| shown(&app).contrast), Some(20.0));
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(std::fs::read(raw_path).unwrap(), dng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sidecar is read only from a regular file of at most `MAX_XMP_BYTES`: a folder, or a file
 /// one byte larger, is not read (a pipe or device named like one would never end).
 #[test]
@@ -1561,9 +1687,6 @@ fn sidecars_are_read_from_small_regular_files_only() {
     assert_eq!(read_bounded(&s(larger.clone())), None);
     assert_eq!(read_bounded(&s(dir.join("folder.xmp"))), None);
     assert_eq!(read_bounded(&s(dir.join("missing.xmp"))), None);
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("folder.xmp"))), Some(false), "something is there: never written over");
-    assert_eq!(existing_sidecar_is_ours(&s(larger)), Some(false));
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("missing.xmp"))), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1637,6 +1760,91 @@ fn save_and_load_settings_round_trip_through_xmp_files() {
     assert_eq!(shown(&app).clarity, 25.0);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn done_does_not_republish_an_identical_packet_but_writes_a_later_edit() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("same-packet", None);
+    let ctx = app.ctx().clone();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    // Wait for ordinary retirement, without dismissing or clearing it ourselves.
+    let settle = |app: &mut PhotocraftApp| {
+        for _ in 0..12 {
+            frame(app);
+            if app.raw.is_none() && hosted(app).is_none() {
+                return;
+            }
+        }
+        panic!("Done did not retire the previous RAW workspace");
+    };
+    let sidecar = sidecar_path(&raw_path);
+    let stamp = |path: &str| (std::fs::read(path).unwrap(), std::fs::metadata(path).unwrap().modified().unwrap());
+    let original = stamp(&raw_path);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(&sidecar, &packet).unwrap();
+    let existing = stamp(&sidecar);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    let reply = done(&mut app, &ctx).unwrap();
+    assert_eq!(reply["saved"], json!([]));
+    assert!(written.lock().unwrap().is_empty());
+    assert!(!app.ui.status_error);
+    settle(&mut app);
+    assert_eq!(stamp(&sidecar), existing);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    assert!(written.lock().unwrap().is_empty(), "the sidecar there is is edited, not replaced");
+    let changed = std::fs::read(&sidecar).unwrap();
+    assert_ne!(changed, packet);
+    let mut decoded = CameraRaw::default();
+    photocraft_io::camera_raw_xmp::load(&mut decoded, &changed).unwrap();
+    assert_eq!(decoded.contrast, 35.0);
+    assert_eq!(stamp(&raw_path), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An unchanged sidecar beside a raw that can't keep one is not a failed save: the first raw's
+/// settings are on disk.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn done_with_an_unchanged_and_a_skipped_raw_reports_no_error() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("unchanged-skip", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    for _ in 0..12 {
+        frame(&mut app);
+        if app.raw.is_none() && hosted(&app).is_none() {
+            break;
+        }
+    }
+    assert!(app.raw.is_none() && hosted(&app).is_none(), "Done did not retire the previous RAW workspace");
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(sidecar_path(&raw_path), &packet).unwrap();
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
+
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let reply = done(&mut app, &ctx).unwrap();
+
+    assert_eq!((reply["done"].clone(), reply["saved"].clone()), (json!(true), json!([])), "{reply}");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.ui.status, tl!("RAW Develop settings are already saved"));
+    assert!(written.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(sidecar_path(&raw_path)).unwrap(), packet);
+    assert_eq!(std::fs::read_to_string(sidecar_path(&foreign)).unwrap(), LIGHTROOM_SIDECAR);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Done keeps the settings in the raw's sidecar and opens nothing,
 /// even with the preference that writes sidecars on Open turned off.
 #[test]
@@ -1678,9 +1886,10 @@ fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
     let foreign_sidecar = sidecar_path(&foreign);
     std::fs::write(&foreign, &dng).unwrap();
     std::fs::write(&foreign_sidecar, LIGHTROOM_SIDECAR).unwrap();
+    let writable = read_only(&foreign_sidecar);
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&foreign, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
     filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
@@ -1700,6 +1909,133 @@ fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
     let mut saved = CameraRaw::default();
     photocraft_io::camera_raw_xmp::load(&mut saved, &writes[0].1).unwrap();
     assert_eq!(saved.contrast, 20.0);
+    std::fs::set_permissions(&foreign_sidecar, writable).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A value another program changed after the photo opened is not overwritten, one the user did not
+/// touch is kept, and a sidecar removed meanwhile is not replaced.
+#[test]
+fn done_does_not_overwrite_what_changed_in_the_sidecar_since_opening() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("since-open", Some(LIGHTROOM_SIDECAR));
+    let sidecar = sidecar_path(&raw_path);
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    let contrast = LIGHTROOM_SIDECAR.replace("crs:Sharpness=", "crs:Contrast2012=\"+40\" crs:Sharpness=");
+    std::fs::write(&sidecar, &contrast).unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), contrast);
+    assert!(notice_titles(&app).iter().any(|t| t.contains("Contrast2012")), "{:?}", notice_titles(&app));
+
+    std::fs::remove_file(&sidecar).unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    assert!(!std::path::Path::new(&sidecar).exists() && written.lock().unwrap().is_empty());
+
+    std::fs::write(&sidecar, LIGHTROOM_SIDECAR.replace("xmp:Rating=\"4\"", "xmp:Rating=\"1\"")).unwrap();
+    done(&mut app, &ctx).unwrap();
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    assert!(text.contains("xmp:Rating=\"1\"") && text.contains("<crs:Contrast2012>+20</crs:Contrast2012>"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Done that only partly succeeds has already written some sidecars: a value put back to what it
+/// opened with afterwards is written too, not left as the failed Done saved it.
+#[test]
+fn a_value_reverted_after_a_partly_failed_done_is_saved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("done-revert", Some(LIGHTROOM_SIDECAR));
+    let other = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&other, &dng).unwrap();
+    std::fs::write(sidecar_path(&other), LIGHTROOM_SIDECAR).unwrap();
+    let writable = read_only(&sidecar_path(&other));
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &other, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let saved = |path: &str| {
+        let mut settings = CameraRaw::default();
+        photocraft_io::camera_raw_xmp::load(&mut settings, &std::fs::read(sidecar_path(path)).unwrap()).unwrap();
+        settings.contrast
+    };
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    assert_eq!(saved(&raw_path), 20.0);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 0}}})).unwrap().unwrap();
+    std::fs::set_permissions(sidecar_path(&other), writable).unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!((saved(&raw_path), saved(&other)), (0.0, 35.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same through Open: the failed Open saved one raw, whose value is then put back and which is
+/// then left unselected.
+#[test]
+fn a_value_reverted_after_a_partly_failed_open_is_saved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("open-partly", Some(LIGHTROOM_SIDECAR));
+    let other = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&other, &dng).unwrap();
+    std::fs::write(sidecar_path(&other), LIGHTROOM_SIDECAR).unwrap();
+    let writable = read_only(&sidecar_path(&other));
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &other, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let saved = || {
+        let mut settings = CameraRaw::default();
+        photocraft_io::camera_raw_xmp::load(&mut settings, &std::fs::read(sidecar_path(&raw_path)).unwrap()).unwrap();
+        settings.contrast
+    };
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap();
+    assert!(refused.is_err() && app.raw.is_some(), "{refused:?}");
+    assert_eq!(saved(), 20.0);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 0}}})).unwrap().unwrap();
+    std::fs::set_permissions(sidecar_path(&other), writable).unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"select": [1]}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!((saved(), app.session.documents().len()), (0.0, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Open wrote the sidecar, then its background develop failed and the raw came back: a value put
+/// back to what it opened with is written, not left as that Open saved it.
+#[test]
+fn a_value_reverted_after_a_failed_background_develop_is_saved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("develop-revert", Some(LIGHTROOM_SIDECAR));
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let saved = || {
+        let mut settings = CameraRaw::default();
+        photocraft_io::camera_raw_xmp::load(&mut settings, &std::fs::read(sidecar_path(&raw_path)).unwrap()).unwrap();
+        settings.exposure
+    };
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 2.0}}})).unwrap().unwrap();
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!((reply["pending"].as_bool(), saved()), (Some(true), 2.0), "{reply}");
+    let failed = photocraft_engine::jobs::JobEvent {
+        id: app.raw_redevelop[0].job,
+        command: String::new(),
+        label: String::new(),
+        document: None,
+        outcome: photocraft_engine::jobs::JobOutcome::Failed("injected".to_string()),
+        error: None,
+    };
+    assert!(super::open::on_redevelop_event(&mut app, &failed));
+    app.background_jobs = false;
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(saved(), 1.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1709,7 +2045,7 @@ fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
 fn done_keeps_the_raws_open_when_a_sidecar_write_fails() {
     let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("done-fails", None);
     let ctx = app.ctx().clone();
-    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only volume".to_string())));
+    app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Err("read-only volume".to_string())));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let docs = app.session.documents().len();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
@@ -1936,3 +2272,86 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+/// Invalid input forces a lookup error even on a writable test machine.
+#[test]
+fn done_keeps_a_rating_when_sidecar_lookup_fails() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("lookup-rating", None);
+    let ctx = app.ctx().clone();
+    let invalid = format!("{raw_path}\0.cr2");
+    assert_ne!(std::fs::symlink_metadata(sidecar_path(&invalid)).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    open_dialog_at(&mut app, &ctx, &dng, &invalid);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 4}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert!(app.raw.is_some(), "lookup refusal must retain the rating-only review");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(4));
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(std::fs::read(raw_path).unwrap(), dng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_identical_packet_does_not_hide_a_skipped_rating_edit() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("mixed-skip-rating", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    for _ in 0..12 {
+        frame(&mut app);
+        if app.raw.is_none() && hosted(&app).is_none() {
+            break;
+        }
+    }
+    assert!(app.raw.is_none() && hosted(&app).is_none(), "Done did not retire the previous RAW workspace");
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(sidecar_path(&raw_path), &packet).unwrap();
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
+    let writable = read_only(&sidecar_path(&foreign));
+
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+    assert_eq!(describe(&app)["photos"][1]["rating"], json!(2));
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(sidecar_path(&raw_path)).unwrap(), packet);
+    assert_eq!(std::fs::read_to_string(sidecar_path(&foreign)).unwrap(), LIGHTROOM_SIDECAR);
+    assert!(result.is_err() && app.ui.status_error, "{result:?}: {}", app.ui.status);
+    assert!(app.raw.is_some());
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(describe(&app)["photos"][1]["rating"], json!(2));
+    std::fs::set_permissions(sidecar_path(&foreign), writable).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw that arrives after the dialog opened has no tile: Done, Open and Cancel leave it for the next dialog.
+#[test]
+fn a_raw_the_dialog_does_not_show_waits_for_the_next_dialog() {
+    for action in ["done", "commit", "cancel"] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        app.open_bytes("late.dng", &dng).unwrap();
+        let mut request = serde_json::Map::new();
+        request.insert(action.into(), json!(true));
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": request})).unwrap().unwrap();
+        // Done's reply lands on a later frame.
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["late.dng"], "{action}");
+        let late = app.raw_shelf[0].raw.document;
+        assert!(document_index(&app, late).is_some(), "{action}: its document stays open");
+    }
+}
