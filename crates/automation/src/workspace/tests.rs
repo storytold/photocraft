@@ -1648,6 +1648,9 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
     let params = if matches!(id, "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit")
     {
         params.replace("\"presetPath\":[names]? (exact row path)", "")
+    } else if id == "shape.presets.place" {
+        // A History step name (#31961). Remove only that value before checking for other paths.
+        params.replace("\"Make Shape from Path\"", "")
     } else {
         params.to_owned()
     };
@@ -1741,6 +1744,15 @@ fn inline_preset_row_paths_do_not_hide_filesystem_parameters() {
         assert!(documents_filesystem_path_params(id, &with_file), "{id}");
     }
     assert!(documents_filesystem_path_params("other.command", r#""presetPath":[names]? (exact row path)"#));
+}
+
+#[test]
+fn a_history_step_name_does_not_hide_filesystem_parameters() {
+    let step = r#""historyName":"Make Shape from Path""#;
+    assert!(!documents_filesystem_path_params("shape.presets.place", step));
+    let with_file = format!(r#"{step},"filePath":string"#);
+    assert!(documents_filesystem_path_params("shape.presets.place", &with_file));
+    assert!(documents_filesystem_path_params("other.command", step));
 }
 
 #[test]
