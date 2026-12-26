@@ -332,6 +332,12 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     // The resized copy is needed for a pixel layer, and for a smart object only when clipping may
     // cut it: an unclipped smart object embeds the file and its transform without resampling.
     let raster = matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    if raster || clip {
+        // Fill and Conform scale a thin image by the target's size over its own: the resized copy
+        // is checked before it is made, as it is far larger than the target the result is clipped to.
+        let scaled = Rect::new(0, 0, sw.ceil().min(f64::from(i32::MAX)) as i32, sh.ceil().min(f64::from(i32::MAX)) as i32);
+        crate::allocation::check_dense(scaled, 2 * 4 * fmt.channels() as u64, "Pixel Replacement")?;
+    }
     let placed = (raster || clip).then(|| {
         let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
         translate_surface(&scaled, dx, dy)

@@ -1098,3 +1098,19 @@ fn adding_to_a_selection_past_the_canvas_edge_matches_the_full_canvas_path() {
         }
     }
 }
+
+#[test]
+fn preparing_a_channel_for_a_filter_checks_the_canvas_first() {
+    let mut s = session();
+    s.execute("channel.new", json!({})).unwrap();
+    // A canvas whose dense channel is far past the working-memory budget: refused before any
+    // pixel is read (the channel itself is empty, so nothing large is ever allocated).
+    let mut big = (*doc(&s)).clone();
+    big.size = photocraft_geom::Size::new(200_000, 200_000);
+    let Err(err) = crate::channel_cmds::channel_surface_for_filter(&mut big, None, &json!({"target": {"channel": 0}})) else {
+        panic!("the canvas should be refused")
+    };
+    assert!(err.to_string().contains("working memory"), "{err}");
+    let mut small = (*doc(&s)).clone();
+    assert!(crate::channel_cmds::channel_surface_for_filter(&mut small, None, &json!({"target": {"channel": 0}})).unwrap().is_some());
+}
