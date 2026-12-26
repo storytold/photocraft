@@ -1685,6 +1685,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     } else {
         // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
         let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
+        let dither = mode == ColorMode::Grayscale && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && s.color().settings.dither;
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
             if flatten {
@@ -1693,7 +1694,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
             let lost = crate::adjust_params::light_loss(doc, mode);
-            convert_document_from(doc, &untagged, &dst, intent, bpc)?;
+            if dither {
+                profile_dither::grayscale(doc, &untagged, &dst, intent, bpc)?;
+            } else {
+                convert_document_from(doc, &untagged, &dst, intent, bpc)?;
+            }
             Ok(lost)
         };
         crate::jobs::edit_job(s, label, edit, |lost| crate::adjust_params::with_warnings(reply, lost))
@@ -3028,3 +3033,6 @@ mod convert_profile_adjustment_tests;
 
 #[cfg(test)]
 mod extract_channel_tests;
+
+#[cfg(test)]
+mod mode_grayscale_dither_tests;
