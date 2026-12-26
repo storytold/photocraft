@@ -19,16 +19,18 @@ pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
 mod dynamic_text;
+pub(crate) mod edit_marks;
 pub mod edit_steps;
 mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
 pub(crate) mod insertion_style;
+mod keyboard_return;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::{apply_defaults, remember_opentype_result};
+pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
@@ -51,11 +53,13 @@ pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, end_empty_mask_before,
-    end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, paste_from_menu, step_bare_caret_size,
-    typing_mask_rows,
+    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
+    end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_text_edit_open,
+    paste_from_menu, step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
+#[cfg(test)]
+pub(crate) use editing::{record_text_edit_open, text_edit_open};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -65,6 +69,7 @@ pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
+pub(crate) use keyboard_return::return_keyboard;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;
@@ -123,6 +128,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod anti_alias_follows_layer_tests;
+
+#[cfg(test)]
 mod baseline_shift_overlay_tests;
 
 #[cfg(test)]
@@ -173,7 +181,12 @@ mod layout_cache_tests;
 mod tab_key_tests;
 
 #[cfg(test)]
+mod keyboard_return_tests;
+#[cfg(test)]
 mod keypad_enter_commit_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod ctrl_shift_delete_keys_tests;
 
 #[cfg(test)]
 mod tests;
@@ -255,3 +268,6 @@ mod mask_nested_query_tests;
 
 #[cfg(test)]
 mod mask_overlay_colour_tests;
+
+#[cfg(test)]
+mod traditional_points_tests;

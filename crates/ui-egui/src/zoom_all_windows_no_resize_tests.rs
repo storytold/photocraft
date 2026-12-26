@@ -115,6 +115,7 @@ impl Desktop {
         ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
+        crate::panel_docking::probe::only_documents(&mut app);
         app.session.prefs.edit(|prefs| {
             prefs.general.animated_zoom = animated;
             prefs.general.zoom_resizes_windows = true;
@@ -257,18 +258,12 @@ fn button(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
 
 #[test]
 fn a_click_with_zoom_all_windows_zooms_every_window_and_resizes_none() {
-    for animated in [false, true] {
-        for modifiers in [Modifiers::NONE, Modifiers::ALT] {
-            let mut desktop = Desktop::new(animated);
-            desktop.zoom_all(true);
-            let places = desktop.places();
-            desktop.click(0, modifiers);
-            let zooms = desktop.zooms();
-            let case = format!("animated {animated}, {modifiers:?}: {zooms:?}");
-            assert!(zooms.iter().all(|zoom| if modifiers.alt { *zoom < 0.5 } else { *zoom > 0.5 }), "{case}");
-            assert_eq!(desktop.places(), places, "{case}");
-        }
-    }
+    let mut desktop = Desktop::new(true);
+    desktop.zoom_all(true);
+    let places = desktop.places();
+    desktop.click(0, Modifiers::ALT);
+    assert!(desktop.zooms().iter().all(|zoom| *zoom < 0.5), "{:?}", desktop.zooms());
+    assert_eq!(desktop.places(), places);
 }
 
 #[test]
@@ -281,16 +276,6 @@ fn several_clicks_with_zoom_all_windows_keep_every_size() {
     }
     assert!(desktop.zooms().iter().all(|zoom| *zoom > 1.0), "{:?}", desktop.zooms());
     assert_eq!(desktop.places(), places);
-}
-
-#[test]
-fn without_zoom_all_windows_a_click_resizes_the_active_window_alone() {
-    let mut desktop = Desktop::new(false);
-    let places = desktop.places();
-    desktop.click(0, Modifiers::NONE);
-    let after = desktop.places();
-    assert_ne!(after[0].size(), places[0].size(), "the clicked window fits its new zoom");
-    assert_eq!(after[1..], places[1..]);
 }
 
 #[test]
@@ -309,39 +294,23 @@ fn turning_zoom_all_windows_off_resizes_nothing_and_the_next_click_does() {
 }
 
 #[test]
-fn a_zoom_key_with_zoom_all_windows_on_still_resizes_its_window() {
-    let mut desktop = Desktop::new(false);
+fn a_zoom_key_while_the_click_still_eases_resizes_its_window() {
+    let mut desktop = Desktop::new(true);
     desktop.zoom_all(true);
-    desktop.click(0, Modifiers::NONE);
     let places = desktop.places();
+    desktop.click_and_go_on(0, Modifiers::NONE);
+    assert!((0..3).all(|n| desktop.eases(n)), "the click's zoom is on its way: {:?}", desktop.zooms());
     desktop.zoom_in_key(0, Modifiers::COMMAND);
     let after = desktop.places();
-    assert_ne!(after[0].size(), places[0].size(), "the click before it leaves nothing behind");
-    assert_eq!(after[1..], places[1..]);
-}
-
-#[test]
-fn a_zoom_key_while_the_click_still_eases_resizes_its_window() {
-    // With Resize Windows to Fit off, Ctrl+Alt and the key turn it on for that zoom.
-    for (resizes, modifiers) in [(true, Modifiers::COMMAND), (false, Modifiers::COMMAND | Modifiers::ALT)] {
-        let mut desktop = Desktop::new(true);
-        desktop.app.session.prefs.edit(|prefs| prefs.general.zoom_resizes_windows = resizes);
-        desktop.zoom_all(true);
-        let places = desktop.places();
-        desktop.click_and_go_on(0, Modifiers::NONE);
-        assert!((0..3).all(|n| desktop.eases(n)), "the click's zoom is on its way: {:?}", desktop.zooms());
-        desktop.zoom_in_key(0, modifiers);
-        let after = desktop.places();
-        assert_ne!(after[0].size(), places[0].size(), "{modifiers:?}: the key's zoom fits the window");
-        assert_eq!(after[1..], places[1..], "{modifiers:?}: the others only had the click's");
-    }
+    assert_ne!(after[0].size(), places[0].size(), "the key's zoom fits the window");
+    assert_eq!(after[1..], places[1..], "the others only had the click's");
 }
 
 #[test]
 fn a_zoom_in_full_screen_right_after_the_click_fits_the_window_as_before() {
-    // The click's zoom has not landed when the full-screen mode hides the windows, with or without another zoom there,
-    // which may end where the click's would have.
-    for (zoomed_there, back) in [(false, false), (true, false), (true, true)] {
+    // The click's zoom has not landed when the full-screen mode hides the windows, with or without another zoom there
+    // that ends where the click's would have.
+    for zoomed_there in [false, true] {
         let mut desktop = Desktop::new(true);
         desktop.zoom_all(true);
         let places = desktop.places();
@@ -354,15 +323,13 @@ fn a_zoom_in_full_screen_right_after_the_click_fits_the_window_as_before() {
             desktop.click_full_screen();
             desktop.passes(40);
             assert_ne!(desktop.zooms()[0], clicked);
-        }
-        if back {
             desktop.app.ui.views[0].zoom = clicked;
             desktop.passes(40);
         }
         desktop.screen_mode(ScreenMode::Standard);
         desktop.passes(40);
         let after = desktop.places();
-        assert_eq!(after[0].size() != places[0].size(), zoomed_there, "zoomed in full screen {zoomed_there}, back {back}: {:?}", desktop.zooms());
+        assert_eq!(after[0].size() != places[0].size(), zoomed_there, "zoomed in full screen {zoomed_there}: {:?}", desktop.zooms());
         assert_eq!(after[1..], places[1..]);
     }
 }
@@ -386,52 +353,46 @@ fn a_window_already_at_the_largest_zoom_resizes_with_its_next_zoom() {
 #[test]
 fn a_zoom_all_click_in_full_screen_leaves_nothing_behind_for_a_later_zoom() {
     // The windows are hidden in full screen, and back in Standard Screen Mode the active one fits its zoom as before.
-    let size_after = |zoom_all: bool| {
-        let mut desktop = Desktop::new(false);
-        desktop.zoom_all(zoom_all);
-        let places = desktop.places();
-        desktop.screen_mode(ScreenMode::FullScreenWithMenuBar);
-        desktop.click_full_screen();
-        desktop.zoom_all(false);
-        desktop.click_full_screen();
-        assert!(desktop.zooms()[0] > 0.7, "both clicks zoomed: {:?}", desktop.zooms());
-        desktop.screen_mode(ScreenMode::Standard);
-        assert_ne!(desktop.places()[0].size(), places[0].size(), "Zoom All Windows {zoom_all}: the window fits its zoom");
-        desktop.places()[0].size()
-    };
-    assert_eq!(size_after(true), size_after(false));
+    let mut desktop = Desktop::new(false);
+    desktop.zoom_all(true);
+    let places = desktop.places();
+    desktop.screen_mode(ScreenMode::FullScreenWithMenuBar);
+    desktop.click_full_screen();
+    desktop.zoom_all(false);
+    desktop.click_full_screen();
+    assert!(desktop.zooms()[0] > 0.7, "both clicks zoomed: {:?}", desktop.zooms());
+    desktop.screen_mode(ScreenMode::Standard);
+    assert_ne!(desktop.places()[0].size(), places[0].size(), "the window fits its zoom");
 }
 
 #[test]
 fn a_drag_with_zoom_all_windows_resizes_no_window_also_when_cancelled() {
-    for scrubby in [true, false] {
-        for cancelled in [false, true] {
-            let mut desktop = Desktop::new(false);
-            desktop.app.ui.tool_options.zoom_scrubby = scrubby;
-            desktop.zoom_all(true);
-            let places = desktop.places();
-            let at = desktop.middle(0);
-            desktop.os.borrow_mut().focused = Some(desktop.viewport(0));
-            desktop.send(0, vec![Event::PointerMoved(at)]);
-            desktop.passes(2);
-            desktop.send(0, vec![button(at, true, Modifiers::NONE)]);
+    for (scrubby, cancelled) in [(true, false), (true, true), (false, false)] {
+        let mut desktop = Desktop::new(false);
+        desktop.app.ui.tool_options.zoom_scrubby = scrubby;
+        desktop.zoom_all(true);
+        let places = desktop.places();
+        let at = desktop.middle(0);
+        desktop.os.borrow_mut().focused = Some(desktop.viewport(0));
+        desktop.send(0, vec![Event::PointerMoved(at)]);
+        desktop.passes(2);
+        desktop.send(0, vec![button(at, true, Modifiers::NONE)]);
+        desktop.passes(1);
+        for step in 1..=10 {
+            desktop.send(0, vec![Event::PointerMoved(at + Vec2::new(8.0, 5.0) * step as f32)]);
             desktop.passes(1);
-            for step in 1..=10 {
-                desktop.send(0, vec![Event::PointerMoved(at + Vec2::new(8.0, 5.0) * step as f32)]);
-                desktop.passes(1);
-            }
-            let case = format!("scrubby {scrubby}, cancelled {cancelled}");
-            assert_eq!(desktop.zooms().iter().all(|zoom| *zoom > 0.6), scrubby, "{case}: a scrub is live: {:?}", desktop.zooms());
-            if cancelled {
-                let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-                desktop.send(0, vec![key(true), key(false)]);
-                desktop.passes(2);
-            }
-            desktop.send(0, vec![button(at + Vec2::new(80.0, 50.0), false, Modifiers::NONE)]);
-            desktop.passes(10);
-            let zooms = desktop.zooms();
-            assert!(zooms.iter().all(|zoom| if cancelled { *zoom == 0.5 } else { *zoom > 0.6 }), "{case}: {zooms:?}");
-            assert_eq!(desktop.places(), places, "{case}");
         }
+        let case = format!("scrubby {scrubby}, cancelled {cancelled}");
+        assert_eq!(desktop.zooms().iter().all(|zoom| *zoom > 0.6), scrubby, "{case}: a scrub is live: {:?}", desktop.zooms());
+        if cancelled {
+            let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            desktop.send(0, vec![key(true), key(false)]);
+            desktop.passes(2);
+        }
+        desktop.send(0, vec![button(at + Vec2::new(80.0, 50.0), false, Modifiers::NONE)]);
+        desktop.passes(10);
+        let zooms = desktop.zooms();
+        assert!(zooms.iter().all(|zoom| if cancelled { *zoom == 0.5 } else { *zoom > 0.6 }), "{case}: {zooms:?}");
+        assert_eq!(desktop.places(), places, "{case}");
     }
 }

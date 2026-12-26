@@ -15,16 +15,14 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 const MAKE: [&str; 3] = ["Selection…", "Mask", "Shape"];
 
-fn triangle(mode: VectorMode) -> H {
-    let mut h = harness(Tool::Triangle);
-    h.state_mut().ui.tool_options.shape_mode = mode;
-    h.run_steps(3);
-    h
+/// The button labelled `label`: the Custom Shape bar's picker shares the Make button's name, so only buttons count.
+fn button<'a>(h: &'a H, label: &'a str) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_label(label).find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
 }
 
 /// Whether each Make button is there and enabled; `None` when it isn't shown.
 fn make_buttons(h: &H) -> Vec<Option<bool>> {
-    MAKE.iter().map(|label| h.query_by_label(label).map(|n| !n.accesskit_node().is_disabled())).collect()
+    MAKE.iter().map(|label| button(h, label).map(|n| !n.accesskit_node().is_disabled())).collect()
 }
 
 /// A drag on the canvas from `a` to `b` (document points).
@@ -51,26 +49,22 @@ fn shape_layers(h: &H) -> usize {
 }
 
 #[test]
-fn path_mode_shows_the_make_buttons_greyed_without_a_path() {
-    let h = triangle(VectorMode::Path);
+fn the_make_buttons_need_a_path_and_shape_makes_a_shape_layer() {
+    let mut h = harness(Tool::Triangle);
+    assert_eq!(make_buttons(&h), vec![None; 3], "Shape mode has no Make row");
+    h.state_mut().ui.tool_options.shape_mode = VectorMode::Path;
+    h.run_steps(3);
     assert!(h.query_by_label("Make:").is_some(), "the Make: label");
     assert_eq!(make_buttons(&h), vec![Some(false); 3], "all three greyed with no path");
-}
-
-#[test]
-fn a_drawn_path_enables_them_and_shape_makes_a_shape_layer() {
-    let mut h = triangle(VectorMode::Path);
     drag(&mut h, [40.0, 20.0], [140.0, 80.0]);
     assert!(h.state().session.active().unwrap().doc.work_path.is_some(), "the Triangle drew a path");
     assert_eq!(make_buttons(&h), vec![Some(true); 3], "enabled with a path");
+    // The Custom Shape tool's bar has the same row (#13471), beside its Shape picker.
+    h.state_mut().ui.tool = Tool::CustomShape;
+    h.run_steps(3);
+    assert_eq!(make_buttons(&h), vec![Some(true); 3], "with the Custom Shape tool");
     let before = shape_layers(&h);
-    h.get_by_label("Shape").click();
+    button(&h, "Shape").expect("the Make: Shape button").click();
     h.run_steps(3);
     assert_eq!(shape_layers(&h), before + 1, "Make: Shape made a shape layer from the path");
-}
-
-#[test]
-fn shape_mode_has_no_make_row() {
-    let h = triangle(VectorMode::Shape);
-    assert_eq!(make_buttons(&h), vec![None; 3]);
 }
