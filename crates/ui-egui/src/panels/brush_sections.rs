@@ -26,6 +26,7 @@ use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
+use photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
 use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
@@ -688,6 +689,8 @@ impl Pane<'_> {
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
             }
             let (shape, size, hardness, angle, roundness, spacing) = tip;
+            // A Dual Brush tip shrinks with its brush below the least size of a main tip, which `tools.setBrush` refuses.
+            let size = size.max(MIN_BRUSH_SIZE);
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) =
                 (shape.clone().into(), tip_name, size, hardness, angle, roundness, spacing);
             return;

@@ -35,3 +35,17 @@ fn the_frame_follows_the_brush_tip() {
     h.run_steps(3);
     assert_eq!(resize(&mut h, 77.0), ["Leaf, 40 px"], "a resized bitmap tip keeps its entry");
 }
+
+#[test]
+fn a_dual_tip_smaller_than_a_brush_can_be_picked() {
+    let mut presets = library();
+    presets[0].brush.dual_brush.size = 0.2;
+    let mut h = harness(presets, TIP_SHAPE);
+    let entry = h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).find(|l| l.starts_with("Sampled Brush, "));
+    let entry = entry.expect("the dual tip is listed");
+    h.get_by_label(&entry).click();
+    h.run_steps(3);
+    let brush = &h.state().session.tools.brush;
+    assert!(brush.tip.bitmap().is_some(), "the tip is loaded");
+    assert_eq!(brush.size, MIN_BRUSH_SIZE);
+}
