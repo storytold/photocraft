@@ -606,7 +606,9 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 Some(path) => app.save_as_with(Some(path.to_string()), choices),
                 None => {
                     // Whether its own file can hold the document counts the path being drawn (#33131). With no file
-                    // yet the save dialog comes first, and cancelling it must change nothing.
+                    // yet the save dialog comes first, and cancelling it must change nothing. With a file, the path
+                    // goes in before the prompt or dialog below opens, so cancelling the changed-on-disk prompt,
+                    // the format options or the Save dialog leaves that History step (Undo takes it back).
                     if app.session.active().is_some_and(|d| d.path.is_some()) {
                         // Another save waiting on its format options refuses this one: before the drawing goes in.
                         if app.save_options_open() {
