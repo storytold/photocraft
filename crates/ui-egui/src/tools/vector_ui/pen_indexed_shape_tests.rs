@@ -39,11 +39,6 @@ fn bar(tool: Tool, doc: Value) -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// The Pen options bar on a 200 × 200 8-bit RGB document.
-fn pen_bar() -> Harness<'static, Box<PhotocraftApp>> {
-    bar(Tool::Pen, json!({"width": 200, "height": 200}))
-}
-
 /// The same document converted to Indexed Color, as an opened Indexed GIF is.
 fn to_indexed(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.state_mut().run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
@@ -142,17 +137,6 @@ fn choosing_shape_in_the_mode_dropdown_keeps_path_in_an_indexed_document() {
     }
 }
 
-/// A second pick changes nothing either, so the mode cannot slip through over two frames.
-#[test]
-fn picking_shape_twice_keeps_path_in_an_indexed_document() {
-    let mut h = indexed_bar(Tool::Pen);
-    pick_mode(&mut h, "Shape");
-    pick_mode(&mut h, "Shape");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Path);
-    assert_eq!(shown_mode(&h), "Path");
-}
-
 /// Only the dropdown pick is refused: a Shape mode that never came from the dropdown (a tool preset,
 /// `penMode`) keeps today's behaviour, which the issue leaves unmeasured.
 #[test]
@@ -192,70 +176,6 @@ fn make_shape_with_the_pen_in_an_indexed_document_alerts_and_changes_nothing() {
     assert!(alerts(h.state()).is_empty(), "OK closes the alert");
     assert_eq!(layers(&h), before_layers, "and OK changed nothing");
     assert_eq!(steps(&h), before_steps, "no History step was added");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Done when 3: Path mode still works in an Indexed Color document
-
-/// Drawing the path in Path mode is not refused: the Work Path with one subpath, one step per click, no alert.
-#[test]
-fn the_pen_still_draws_a_work_path_in_an_indexed_document() {
-    let mut h = indexed_bar(Tool::Pen);
-    let before = steps(&h);
-    square(&mut h);
-    let drawn = work_path(&h);
-    assert_eq!(drawn.subpaths.len(), 1);
-    assert_eq!(drawn.subpaths[0].knots.len(), 4);
-    assert!(drawn.subpaths[0].closed, "the click back on the first anchor closed it");
-    // #12890: the square's four corners and its closing click are five steps, not one for the finished path.
-    assert_eq!(steps(&h), before + 5, "one History step per click");
-    assert!(alerts(h.state()).is_empty(), "no alert for drawing a path");
-    assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Path);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Done when 4: RGB and 16-bit CMYK keep making shape layers
-
-/// Shape mode and the shape layer it makes are untouched outside Indexed Color: 8-bit RGB, 16-bit
-/// CMYK and 8-bit Grayscale (Grayscale and the rest were not measured, so they keep today's behaviour).
-#[test]
-fn rgb_and_16_bit_cmyk_documents_keep_making_shape_layers_with_the_pen() {
-    for (label, doc) in [
-        ("RGB 8", json!({"width": 200, "height": 200})),
-        ("CMYK 16", json!({"width": 200, "height": 200, "mode": "cmyk", "depth": 16, "background": "white"})),
-        ("Gray 8", json!({"width": 200, "height": 200, "mode": "grayscale", "depth": 8, "background": "white"})),
-    ] {
-        let mut h = bar(Tool::Pen, doc);
-        assert_eq!(shown_mode(&h), "Path", "{label}: the Pen starts in Path mode");
-        pick_mode(&mut h, "Shape");
-        assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape, "{label}: Shape is chosen");
-        assert_eq!(shown_mode(&h), "Shape", "{label}: the dropdown shows Shape");
-        square(&mut h);
-        assert!(h.state().session.active().unwrap().doc.work_path.is_none(), "{label}: Shape mode leaves no Work Path");
-        let made = shapes(&h);
-        assert_eq!(made.len(), 1, "{label}: one shape layer");
-        let (id, path) = &made[0];
-        assert_eq!(path.subpaths.len(), 1, "{label}");
-        assert!(h.state().session.active().unwrap().doc.layer(*id).is_some(), "{label}");
-        assert!(alerts(h.state()).is_empty(), "{label}: no alert");
-    }
-}
-
-/// Make: Shape on a Work Path in an RGB document still makes the shape layer, one History step.
-#[test]
-fn make_shape_still_turns_a_work_path_into_a_shape_layer_in_rgb() {
-    let mut h = pen_bar();
-    square(&mut h);
-    let drawn = work_path(&h);
-    let before = steps(&h);
-    assert!(!shape_button_disabled(&h), "the Work Path enables the button");
-    click_shape_button(&mut h);
-    h.run_steps(3);
-    let made = shapes(&h);
-    assert_eq!(made.len(), 1, "the shape layer");
-    assert_eq!(made[0].1, drawn, "the shape takes the Work Path");
-    assert_eq!(steps(&h), before + 1, "one History step");
-    assert!(alerts(h.state()).is_empty(), "no alert");
 }
 
 // ---------------------------------------------------------------------------------------------

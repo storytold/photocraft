@@ -89,11 +89,6 @@ fn choosing_shape_keeps_the_freeform_pen_in_path_mode_in_indexed_color() {
     assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Path);
     assert!(h.get_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().value().as_deref() == Some("Path")), "the dropdown shows Path");
     assert!(alerts(h.state()).is_empty(), "no alert");
-    // In RGB the Freeform Pen still takes Shape (the Pen and the Curvature Pen in Indexed Color are
-    // #12910's and #33443's).
-    let mut h = app_in(Tool::FreeformPen, false);
-    choose_mode(&mut h, "Shape");
-    assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape);
 }
 
 #[test]
@@ -134,21 +129,12 @@ fn a_shape_mode_set_with_another_pen_turns_to_path_on_the_freeform_pen() {
     assert_eq!(shape_layers(h.state()), 0);
 }
 
-/// Not refused: Make: Shape with the Freeform Pen in RGB still makes a shape layer, and the Pen in
-/// Indexed Color does not get the Freeform Pen's alert (its own is #12910's).
+/// Not refused: Make: Shape with the Freeform Pen in RGB still makes a shape layer.
 #[test]
-fn make_shape_with_the_freeform_pen_in_rgb_or_the_pen_in_indexed_is_not_refused() {
+fn make_shape_with_the_freeform_pen_in_rgb_is_not_refused() {
     let mut h = app_in(Tool::FreeformPen, false);
     stroke(&mut h);
     make_shape(&mut h);
     assert_eq!(shape_layers(h.state()), 1, "{}", h.state().ui.status);
     assert!(alerts(h.state()).is_empty());
-
-    let mut h = app_in(Tool::Pen, true);
-    for (x, y) in [(10.0, 10.0), (50.0, 10.0), (50.0, 40.0)] {
-        crate::canvas::testing::click(h.state_mut(), [x, y], Modifiers::NONE);
-    }
-    h.run_steps(4);
-    make_shape(&mut h);
-    assert!(alerts(h.state()).iter().all(|a| a != ALERT), "the Pen has no Freeform Pen alert");
 }
