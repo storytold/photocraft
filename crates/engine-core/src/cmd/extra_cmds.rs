@@ -926,8 +926,40 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer `find` names (whole subtrees), keeping at least one layer.
-fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
+/// Layer › Delete › Hidden Layers.
+fn delete_hidden_layers(s: &mut Session) -> Result<Value> {
+    let next = s.active().and_then(|st| active_after_delete(st, &hidden_layers(&st.doc)));
+    delete_where(s, "Delete Hidden Layers", hidden_layers, next)
+}
+
+/// The layer that becomes active when the active one goes with the layers `gone` (#30500): a selected layer that
+/// stays, else any layer that stays; of several, the nearest one below it in the Layers panel, else above it.
+/// A layer that is not selected and is inside a collapsed group that did not hold the active one is passed over.
+fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
+    let active = st.active_layer?;
+    let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
+    let stays = |id: &LayerId| !removed.contains(id);
+    let rows: Vec<LayerId> = crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().filter(stays).collect();
+    let selected = st.selected_layers();
+    // A selected layer inside a collapsed group is not among the rows.
+    let kept = rows.iter().find(|id| selected.contains(id)).or_else(|| selected.iter().find(|id| stays(id)));
+    // With the active layer itself inside a collapsed group, the rows hold every collapsed group's layers.
+    let open = st.doc.path_of(active)?;
+    let is_open =
+        |group: &[usize]| open.starts_with(group) || st.doc.layer_at(group).is_some_and(|l| matches!(&l.content, LayerContent::Group(g) if g.expanded));
+    let shown = |id: &&LayerId| st.doc.path_of(**id).is_some_and(|path| (1..path.len()).filter_map(|depth| path.get(..depth)).all(is_open));
+    kept.or_else(|| rows.iter().find(shown)).copied()
+}
+
+/// `layer` and every layer inside it.
+fn ids_within(layer: &Layer) -> Vec<LayerId> {
+    let inside = layer.children().into_iter().flatten().flat_map(ids_within);
+    std::iter::once(layer.id).chain(inside).collect()
+}
+
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. When no active layer is left
+/// `next` becomes active, or the top layer when that is `None` or gone too.
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, next: Option<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
         fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
@@ -954,7 +986,7 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
         crate::clip_group::settle(doc, &[], &before, false);
         crate::variables_cmds::drop_unbound(doc, &bound);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
-            *active = doc.top_layer();
+            *active = next.filter(|id| doc.layer(*id).is_some()).or_else(|| doc.top_layer());
         }
         Ok(n)
     })?;
@@ -1686,15 +1718,12 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             |s, p| rasterize(s, p, Some("smart"))
         ),
-        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(
-            s,
-            "Delete Hidden Layers",
-            hidden_layers
-        )),
+        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_hidden_layers(s)),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            empty_layers
+            empty_layers,
+            None
         )),
         spec!(
             "layer.ungroupLayers",
@@ -1756,6 +1785,10 @@ mod tests;
 #[cfg(test)]
 #[path = "visibility_history_tests.rs"]
 mod visibility_history_tests;
+
+#[cfg(test)]
+#[path = "../layer_delete_hidden_active_tests.rs"]
+mod layer_delete_hidden_active_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
