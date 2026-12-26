@@ -154,6 +154,9 @@ pub struct Resumed {
     pub index: usize,
     /// The subpath as it was when drawing resumed.
     pub was: photocraft_doc::vector::Subpath,
+    /// Another open subpath of the path that the drawing ran into, and what it was: its anchors are in the draft, so the
+    /// commit takes it out (#33971).
+    pub joined: Option<(usize, photocraft_doc::vector::Subpath)>,
 }
 
 impl PenPath {
