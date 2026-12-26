@@ -11,36 +11,37 @@ use crate::control::dialogs::workspace_ui;
 #[path = "undo_keys_tests.rs"]
 mod undo_keys_tests;
 
-/// A textured layer (a checker of two colours over a gradient) with a 20 px square selected.
-fn app_with_selection() -> Box<PhotocraftApp> {
-    textured_app_with_selection(200, 160, 20)
-}
+/// The fixture document and the selected square in its middle: small, as opening the workspace already previews a
+/// fill of it, with room around the square for 7 px donor patches.
+const WIDTH: i32 = 100;
+const HEIGHT: i32 = 80;
+const SIDE: i32 = 10;
 
-fn textured_app_with_selection(width: i32, height: i32, side: i32) -> Box<PhotocraftApp> {
-    let x0 = (width - side) / 2;
-    let y0 = (height - side) / 2;
+/// A textured layer (a checker of two colours over a gradient) with a [`SIDE`] px square selected.
+fn app_with_selection() -> Box<PhotocraftApp> {
+    let (x0, y0) = ((WIDTH - SIDE) / 2, (HEIGHT - SIDE) / 2);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": width, "height": height, "depth": 8})).unwrap();
+    app.session.execute("file.new", json!({"width": WIDTH, "height": HEIGHT, "depth": 8})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
             let s = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            for y in 0..height {
-                for x in 0..width {
-                    let v = ((x / 6 + y / 6) % 2) as f32 * 0.5 + x as f32 / (2.0 * width as f32);
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let v = ((x / 6 + y / 6) % 2) as f32 * 0.5 + x as f32 / (2 * WIDTH) as f32;
                     s.write_pixel(x, y, &[v, 0.3, 1.0 - v, 1.0]);
                 }
             }
             // A red blemish to remove.
-            for y in y0 + 2..y0 + side - 2 {
-                for x in x0 + 2..x0 + side - 2 {
+            for y in y0 + 2..y0 + SIDE - 2 {
+                for x in x0 + 2..x0 + SIDE - 2 {
                     s.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
                 }
             }
             Ok(())
         })
         .unwrap();
-    app.session.execute("select.rect", json!({"x": x0, "y": y0, "width": side, "height": side})).unwrap();
+    app.session.execute("select.rect", json!({"x": x0, "y": y0, "width": SIDE, "height": SIDE})).unwrap();
     app.sync_views();
     app
 }
@@ -120,11 +121,11 @@ fn brush_strokes_change_the_sampling_area_and_undo() {
     pass(&mut app);
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
     let all = sampled(&app);
-    assert_eq!(all, 200 * 160 - 400, "Rectangular: the whole window but the fill area");
+    assert_eq!(all, 100 * 80 - 100, "Rectangular: the whole window but the fill area");
     // Subtracting (the default): a 10 px stroke takes about 10 × 60 px away.
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 20.0], [80.0, 20.0]], "size": 10}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 15.0], [80.0, 15.0]], "size": 10}})).unwrap();
     let less = sampled(&app);
-    assert!((all - less).abs_diff(10 * 60 + 79) < 120, "{all} → {less}");
+    assert!((all - less).abs_diff(10 * 60 + 79) < 60, "{all} → {less}");
     // Undo brings it back; redo takes it again.
     ui(&mut app, json!({"undo": true})).unwrap();
     assert_eq!(sampled(&app), all);
@@ -134,9 +135,9 @@ fn brush_strokes_change_the_sampling_area_and_undo() {
     ui(&mut app, json!({"sampling": "custom"})).unwrap();
     let d = facts(&app);
     assert_eq!((d["sampledProxyPixels"].as_u64(), d["brushMode"].as_str(), d["strokes"].as_u64()), (Some(0), Some("add"), Some(0)));
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0], [60.0, 60.0]], "size": 8}})).unwrap();
     assert!(sampled(&app) > 300);
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8, "alt": true}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0], [60.0, 60.0]], "size": 8, "alt": true}})).unwrap();
     assert_eq!(sampled(&app), 0);
     // Undoing the change of option restores Rectangular with its stroke.
     for _ in 0..3 {
@@ -150,43 +151,29 @@ fn brush_strokes_change_the_sampling_area_and_undo() {
 fn the_lasso_edits_the_fill_area_and_the_window_follows() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
-    ui(&mut app, json!({"lasso": {"op": "add", "points": [[130.0, 70.0], [150.0, 70.0], [150.0, 90.0], [130.0, 90.0]]}})).unwrap();
-    assert_eq!(facts(&app)["fillArea"], json!(800));
+    ui(&mut app, json!({"lasso": {"op": "add", "points": [[65.0, 35.0], [75.0, 35.0], [75.0, 45.0], [65.0, 45.0]]}})).unwrap();
+    assert_eq!(facts(&app)["fillArea"], json!(200));
     ui(&mut app, json!({"expand": 2})).unwrap();
-    assert!(facts(&app)["fillArea"].as_u64().unwrap() > 900);
+    let grown = facts(&app)["fillArea"].as_u64().unwrap();
+    assert!((301..=392).contains(&grown), "both squares grow by 2 px: {grown}");
     ui(&mut app, json!({"undo": true, "lassoMode": "subtract"})).unwrap();
     let d = facts(&app);
-    assert_eq!((d["fillArea"].as_u64(), d["lassoMode"].as_str()), (Some(800), Some("subtract")));
+    assert_eq!((d["fillArea"].as_u64(), d["lassoMode"].as_str()), (Some(200), Some("subtract")));
     // Subtracting everything is refused: the fill area can't be empty.
-    ui(&mut app, json!({"lasso": {"op": "subtract", "points": [[0.0, 0.0], [200.0, 0.0], [200.0, 160.0], [0.0, 160.0]]}})).unwrap();
+    ui(&mut app, json!({"lasso": {"op": "subtract", "points": [[0.0, 0.0], [100.0, 0.0], [100.0, 80.0], [0.0, 80.0]]}})).unwrap();
     let d = facts(&app);
-    assert_eq!(d["fillArea"], json!(800));
+    assert_eq!(d["fillArea"], json!(200));
     assert!(d["error"].as_str().is_some_and(|e| e.contains("empty")), "{d}");
     // The reset button goes back to the selection.
     ui(&mut app, json!({"reset": "fillArea"})).unwrap();
-    assert_eq!(facts(&app)["fillArea"], json!(400));
+    assert_eq!(facts(&app)["fillArea"], json!(100));
 }
 
 /// A sampling area the Sampling Brush erased entirely previews as an error naming the
 /// problem, not as the black fill it would make; undoing the stroke brings the preview back.
 #[test]
 fn an_erased_sampling_area_previews_as_an_error() {
-    // The error depends on the sampling area, so keep the 20 px selection on a smaller image.
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": 80, "height": 64, "depth": 8})).unwrap();
-    app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session
-        .edit("paint", |doc, active| {
-            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            surface.fill_rect(Rect::new(0, 0, 80, 64), &[0.2, 0.3, 0.8, 1.0]);
-            surface.fill_rect(Rect::new(0, 32, 80, 64), &[0.5, 0.3, 0.5, 1.0]);
-            surface.fill_rect(Rect::new(32, 24, 48, 40), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-    app.session.execute("select.rect", json!({"x": 30, "y": 22, "width": 20, "height": 20})).unwrap();
-    app.sync_views();
-
+    let mut app = app_with_selection();
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
     let ready = settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null());
@@ -194,14 +181,14 @@ fn an_erased_sampling_area_previews_as_an_error() {
     assert!(samples > 0, "{ready}");
     let revision = ready["previewRevision"].as_u64().unwrap();
 
-    // The radius covers all four corners of the 80 × 64 image.
-    ui(&mut app, json!({"stroke": {"points": [[40.0, 32.0]], "size": 128}})).unwrap();
+    // The radius covers all four corners of the 100 × 80 image.
+    ui(&mut app, json!({"stroke": {"points": [[50.0, 40.0]], "size": 140}})).unwrap();
     let d = settle(&mut app, |d| !d["previewError"].is_null());
     assert_eq!(d["sampledProxyPixels"].as_u64(), Some(0), "{d}");
     assert!(d["previewError"].as_str().is_some_and(|e| e.contains("nothing to sample from")), "{d}");
 
     ui(&mut app, json!({"undo": true})).unwrap();
-    let revived = settle(&mut app, |d| d["previewError"].is_null() && d["previewRevision"].as_u64().unwrap() > revision);
+    let revived = settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null() && d["previewRevision"].as_u64().unwrap() > revision);
     assert_eq!(revived["sampledProxyPixels"].as_u64(), Some(samples), "{revived}");
 }
 
@@ -239,7 +226,7 @@ fn a_failed_ok_keeps_the_workspace_open() {
     close_all(&mut app);
     assert!(app.caf.is_none(), "OK closes once the fill runs");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "Current Layer adds none");
-    let after = px(&app, layer, 100, 80);
+    let after = px(&app, layer, 50, 40);
     assert!(after[0] < 0.9 && after[1] > 0.1 && after[3] > 0.99, "Current Layer fills the layer itself: {after:?}");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "and fills once");
 }
@@ -274,7 +261,7 @@ fn preview_pixel(app: &PhotocraftApp, x: i32, y: i32) -> egui::Color32 {
 fn image_shows_blemish(app: &PhotocraftApp) -> bool {
     let mut out = egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
     let source = app.framework.dialogs.get_by_id::<Hosted>(app.caf.as_ref().unwrap().id).unwrap().source().clone();
-    source.image().read(PixelRect::new(100, 80, 101, 81), 1, &mut out);
+    source.image().read(PixelRect::new(50, 40, 51, 41), 1, &mut out);
     let p = out.pixels[0];
     p.r() > 200 && p.g() < 60
 }
@@ -290,13 +277,13 @@ fn apply_writes_the_preview_and_stays_open_and_cancel_keeps_what_was_applied() {
     let before = facts(&app)["previewRevision"].as_u64().unwrap();
     ui(&mut app, json!({"output": "new", "colorAdaptation": "none"})).unwrap();
     settle(&mut app, |d| d["previewRevision"].as_u64().unwrap() > before && d["previewError"].is_null());
-    let shown = preview_pixel(&app, 100, 80);
+    let shown = preview_pixel(&app, 50, 40);
     ui(&mut app, json!({"apply": true})).unwrap();
     assert!(app.caf.is_some(), "Apply keeps the workspace open");
     let top = app.session.active().unwrap().active_layer.unwrap();
     assert_ne!(top, layer);
-    assert_eq!(px(&app, layer, 100, 80)[0], 1.0, "the original layer keeps its blemish");
-    let after = px(&app, top, 100, 80);
+    assert_eq!(px(&app, layer, 50, 40)[0], 1.0, "the original layer keeps its blemish");
+    let after = px(&app, top, 50, 40);
     assert!(after[0] < 0.9 || after[1] > 0.1, "the blemish is filled: {after:?}");
     assert!(after[3] > 0.99, "the new layer holds the fill: {after:?}");
     let differs = [shown.r(), shown.g(), shown.b()].iter().zip(&after).any(|(s, a)| (f32::from(*s) / 255.0 - a).abs() >= 0.01);
@@ -339,8 +326,7 @@ fn apply_keeps_the_settings_for_an_empty_recorded_step() {
 #[test]
 fn a_background_fill_remembers_its_settings_only_when_its_job_is_applied() {
     use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
-    // This test needs a real fill, not a large sampling window. Leave room for 7 px donor patches.
-    let mut app = textured_app_with_selection(48, 40, 8);
+    let mut app = app_with_selection();
     open(&mut app).unwrap();
     app.background_jobs = true;
     let last_fill = json!({"output": "duplicate"});
@@ -396,7 +382,7 @@ fn an_empty_recorded_step_after_a_custom_fill_stops_and_says_why() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "custom", "output": "current"})).unwrap();
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0], [60.0, 60.0]], "size": 8}})).unwrap();
     ui(&mut app, json!({"commit": true})).unwrap();
     close_all(&mut app);
     let remembered = app.session.prefs().dialogs.get(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS).cloned().unwrap();
@@ -459,10 +445,10 @@ fn strokes_are_painted_once_and_the_overlay_is_the_engines_sampling_area() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
-    for i in 0..40u32 {
+    for i in 0..20u32 {
         // Lines across the document, most subtracting, every fifth adding.
         let y = 2.0 + f64::from(i) * 4.0;
-        let pts: Vec<[f64; 2]> = (0..50).map(|j| [f64::from(j) * 4.0 + f64::from(i % 3), y + f64::from(j % 2)]).collect();
+        let pts: Vec<[f64; 2]> = (0..50).map(|j| [f64::from(j) * 2.0 + f64::from(i % 3), y + f64::from(j % 2)]).collect();
         let mode = if i % 5 == 0 { EditMode::Add } else { EditMode::Subtract };
         hosted(&mut app).workspace_mut().perform(FillOp::Stroke(Stroke::new(mode, f64::from(6 + (i % 4) * 3), pts))).unwrap();
     }
@@ -476,13 +462,13 @@ fn strokes_are_painted_once_and_the_overlay_is_the_engines_sampling_area() {
     assert!(app.caf.as_ref().unwrap().mask == inverted, "a second pass of the frame applies nothing again");
     app.caf.as_mut().unwrap().mask = once;
     let c = app.caf.as_ref().unwrap();
-    assert_eq!((c.k, c.known.strokes.len()), (1, 40));
+    assert_eq!((c.k, c.known.strokes.len()), (1, 20));
     let (rect, source, hole) = engine_source(&app);
     let c = app.caf.as_ref().unwrap();
-    assert_eq!(rect, c.canvas, "Rectangular's window is the whole 200 × 160 canvas");
+    assert_eq!(rect, c.canvas, "Rectangular's window is the whole canvas");
     let differ = (0..source.len()).filter(|&i| (c.mask[i] && !c.hole_px[i]) != (source[i] && !hole[i])).count();
     assert_eq!(differ, 0, "proxy pixels that differ from the engine's sampling area");
-    assert!(sampled(&app) > 1000);
+    assert!(sampled(&app) > 500, "the adding strokes bring back some of the area");
 }
 
 /// Transparent samples are left out of the sampled area the workspace reports, so what the user sees
@@ -490,23 +476,23 @@ fn strokes_are_painted_once_and_the_overlay_is_the_engines_sampling_area() {
 #[test]
 fn transparent_samples_are_excluded_from_the_sampled_area() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": 200, "height": 160, "depth": 8})).unwrap();
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "depth": 8})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
             // Opaque on the left, transparent on the right: half the sampling area is unusable.
-            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 100, 160), &[0.2, 0.6, 0.4, 1.0]);
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 50, 80), &[0.2, 0.6, 0.4, 1.0]);
             Ok(())
         })
         .unwrap();
-    app.session.execute("select.rect", json!({"x": 40, "y": 70, "width": 20, "height": 20})).unwrap();
+    app.session.execute("select.rect", json!({"x": 20, "y": 35, "width": 10, "height": 10})).unwrap();
     app.sync_views();
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
 
     let (rect, source, hole) = engine_source(&app);
     let c = app.caf.as_ref().unwrap();
-    assert_eq!(rect, c.canvas, "Rectangular's window is the whole 200 × 160 canvas");
+    assert_eq!(rect, c.canvas, "Rectangular's window is the whole canvas");
     assert_eq!(c.k, 1, "one proxy px per document px, so the planes line up with the engine's source");
     // The eligible-aware sampled area is exactly the set of pixels the engine samples from.
     let differ = (0..source.len()).filter(|&i| (c.mask[i] && !c.hole_px[i] && c.base.eligible_px[i]) != (source[i] && !hole[i])).count();
@@ -663,13 +649,13 @@ fn custom_sampling_with_nothing_painted_hints_instead_of_failing() {
     assert!(texts.iter().any(|t| t.contains("Sampling")), "the workspace is on screen: {texts:?}");
     assert!(!texts.iter().any(|t| t.contains("Preview failed")), "no failed-preview notice: {texts:?}");
     let before = runs(&app);
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0]], "size": 8, "alt": true}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0]], "size": 8, "alt": true}})).unwrap();
     let d = settle_after(&mut app, before, |_| true);
     assert!(hint(&d) && d["previewError"].is_null(), "{d}");
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0], [60.0, 60.0]], "size": 8}})).unwrap();
     let d = settle(&mut app, |d| d["previewReady"] == json!(true));
     assert!(d["previewHint"].is_null() && d["previewError"].is_null(), "the fill previews: {d}");
-    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8, "alt": true}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 60.0], [60.0, 60.0]], "size": 8, "alt": true}})).unwrap();
     let d = settle(&mut app, hint);
     assert!(d["previewError"].is_null() && d["previewReady"] == json!(false), "the image shows unfilled again: {d}");
     assert_eq!(ui(&mut app, json!({"commit": true})).unwrap_err(), format!("`commit`: {CUSTOM_HINT}"), "OK answers with the hint");
@@ -711,21 +697,22 @@ fn custom_hint_follows_fill_area_changes_under_the_strokes() {
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "custom"})).unwrap();
     settle(&mut app, hint);
-    // A stroke inside the fill area (90..110) samples nothing.
+    // A stroke inside the fill area (45..55) samples nothing.
     let before = runs(&app);
-    ui(&mut app, json!({"stroke": {"points": [[92.0, 76.0], [92.0, 84.0]], "size": 2}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[47.0, 38.0], [47.0, 42.0]], "size": 2}})).unwrap();
     let d = settle_after(&mut app, before, |_| true);
     assert!(hint(&d) && d["previewError"].is_null(), "{d}");
-    ui(&mut app, json!({"contract": 5})).unwrap();
+    ui(&mut app, json!({"contract": 3})).unwrap();
     let d = settle(&mut app, |d| !hint(d) && d["previewReady"] == json!(true));
     assert!(d["error"].is_null() && d["previewError"].is_null(), "contracted off the stroke: {d}");
+    assert_eq!(d["fillArea"].as_u64(), Some(16), "3 px off each side of 10: {d}");
     ui(&mut app, json!({"undo": true})).unwrap();
     let d = settle(&mut app, hint);
     assert_eq!(d["strokes"].as_u64(), Some(1), "the stroke is kept: {d}");
-    ui(&mut app, json!({"stroke": {"points": [[112.0, 76.0], [112.0, 84.0]], "size": 2}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[57.0, 38.0], [57.0, 42.0]], "size": 2}})).unwrap();
     let d = settle(&mut app, |d| !hint(d) && d["previewReady"] == json!(true));
     assert!(d["previewError"].is_null(), "the stroke beside the area previews: {d}");
-    ui(&mut app, json!({"lasso": {"op": "add", "points": [[110.0, 70.0], [114.0, 70.0], [114.0, 90.0], [110.0, 90.0]]}})).unwrap();
+    ui(&mut app, json!({"lasso": {"op": "add", "points": [[55.0, 35.0], [59.0, 35.0], [59.0, 45.0], [55.0, 45.0]]}})).unwrap();
     let d = settle(&mut app, hint);
     assert!(d["strokes"] == json!(2) && d["previewError"].is_null(), "both strokes are kept: {d}");
 }
