@@ -131,6 +131,7 @@ fn automation_reports_the_soft_result_without_a_dialog() {
     for (ellipse, size, feather, weak) in [(true, 2, 2, true), (true, 8, 2, false), (true, 2, 0, false), (false, 2, 2, false)] {
         let reply = app.run("select.rect", json!({"x": 8, "y": 8, "width": size, "height": size, "ellipse": ellipse, "feather": feather})).unwrap();
         assert_eq!(reply.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool).unwrap_or(false), weak);
+        crate::canvas::testing::frame(&mut app);
         assert!(crate::dialogs::alerts::alerts(&app).is_empty(), "automation is non-modal");
     }
 }

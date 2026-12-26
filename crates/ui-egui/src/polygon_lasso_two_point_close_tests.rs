@@ -107,6 +107,7 @@ fn a_two_vertex_close_selects_nothing_and_warns_in_new_mode_only() {
     for (first, case) in [(Modifiers::NONE, "one vertex"), (Modifiers::ALT, "Subtract"), (Modifiers::SHIFT | Modifiers::ALT, "Intersect")] {
         if case == "one vertex" {
             click(&mut h, 50.0, 50.0, first);
+            assert!(h.state().canvas_tools.selection.outline_open(), "{case} placed");
         } else {
             two_vertices(&mut h, first);
         }

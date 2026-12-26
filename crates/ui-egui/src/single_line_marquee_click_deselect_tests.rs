@@ -223,9 +223,11 @@ fn a_click_that_snaps_to_another_line_selects_that_line() {
     let i = snapped.session.active_index().unwrap();
     snapped.ui.views[i].zoom = 1.0;
     crate::canvas::testing::shown(&mut snapped);
+    let before = history(&snapped.session).0;
     click(&mut snapped, tool, 70.5, Modifiers::NONE);
     let mut on_guide = two_lines(tool);
     on_guide.execute("select.rect", line(tool, 73, "replace")).unwrap();
     assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
     assert_eq!(mask(&snapped.session), mask(&on_guide), "{tool:?}: the selection moved to the guide's line");
+    assert_eq!(history(&snapped.session), (before + 1, Some("Single Column Marquee".into())), "{tool:?}: one step");
 }

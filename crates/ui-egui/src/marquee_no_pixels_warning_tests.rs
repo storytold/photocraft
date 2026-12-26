@@ -1,6 +1,6 @@
 //! #18106: only a successful Elliptical Marquee gesture whose final result is empty warns.
 //! Most fixtures use positive-size ellipses clipped entirely off-canvas, so they hold whatever the
-//! tiny-ellipse geometry does; `an_on_canvas_one_pixel_drag_warns` covers the measured 1-px drags (#18105).
+//! tiny-ellipse geometry does; `an_on_canvas_one_pixel_drag_warns` covers one measured 1-px drag (#18105).
 
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo::{Point, Rect};

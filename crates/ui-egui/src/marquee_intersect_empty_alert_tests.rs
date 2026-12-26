@@ -107,6 +107,7 @@ fn scripted_intersect_reports_the_empty_result_without_a_dialog() {
         select_corner(&mut app);
         let reply = app.run("select.rect", json!({"x": x, "y": x, "width": 20, "height": 20, "mode": "intersect"})).unwrap();
         assert_eq!(no_selection(&app), empty);
+        crate::canvas::testing::frame(&mut app);
         assert_eq!(alerts(&app), 0, "automation never opens the gesture warning");
         if empty {
             assert_eq!(reply["noPixels"], true, "the reply names the empty result");
