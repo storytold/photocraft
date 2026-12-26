@@ -59,4 +59,21 @@ fn a_local_character_attribute_overrides_the_paragraph_style() {
     (edit.anchor, edit.caret) = (2, 2);
     h.run_steps(4);
     assert_eq!(overridden(&h, "Head"), (false, false), "a bare caret");
+    h.state_mut().ui.text_edit.as_mut().unwrap().anchor = 0;
+    h.run_steps(4);
+    assert_eq!(overridden(&h, "Head"), (true, true), "selected characters");
+}
+
+#[test]
+fn a_run_over_two_paragraph_styles_is_compared_with_each_of_them() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = s.execute("type.create", json!({"x": 20, "y": 80, "text": "One\nTwo", "size": 24})).unwrap()["layer"].clone();
+    let head = json!({"name": "Head", "attrs": {"size": 24}, "fromSelection": false});
+    let head = s.execute("type.paragraphStyle.new", head).unwrap()["id"].clone();
+    s.execute("type.paragraphStyle.apply", json!({"id": head, "layer": layer, "range": [4, 7]})).unwrap();
+    let mut local =
+        |range: [u32; 2]| s.execute("type.paragraphStyle.list", json!({"layer": layer, "range": range})).unwrap()["current"]["characterOverride"].clone();
+    assert_eq!(local([0, 3]), true, "24 pt is local on the base style");
+    assert_eq!(local([4, 7]), false, "24 pt is what Head sets");
 }

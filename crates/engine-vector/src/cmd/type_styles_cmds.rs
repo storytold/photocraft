@@ -546,10 +546,15 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
         for x in t.char_runs() {
             let (s0, e0) = (at, at + x.len);
             at = e0;
-            if (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty() {
-                let pref = para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2);
+            let targeted = |s0: usize, e0: usize| (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty();
+            if targeted(s0, e0) {
                 chars.push(x.style.style_sheet.unwrap_or(0));
-                c_over |= !styles.char_overrides(&x.style, pref, FAMILY).is_empty();
+                // One run can cover paragraphs of different styles: each part overrides its own paragraph's (#31484).
+                let mut parts: Vec<_> = para_spans.iter().filter(|p| p.0 < e0 && p.1 > s0).map(|p| (p.0.max(s0), p.1.min(e0), p.2)).collect();
+                if parts.is_empty() {
+                    parts.push((s0, e0, para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2)));
+                }
+                c_over |= parts.into_iter().any(|(s0, e0, pref)| targeted(s0, e0) && !styles.char_overrides(&x.style, pref, FAMILY).is_empty());
             }
         }
     }
