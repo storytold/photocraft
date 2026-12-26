@@ -69,6 +69,7 @@ pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) ->
     let mode = match id {
         crate::lens_cmds::RAW => crate::lens_cmds::raw_mode(s),
         crate::lens_cmds::WIDE => crate::lens_cmds::wide_angle_depth(s),
+        crate::color_to_alpha_cmds::ID => crate::color_to_alpha_cmds::mode(s),
         _ => Ok(()),
     };
     Some(mode.err().unwrap_or_else(|| "several layers selected; select one layer to filter it".into()))

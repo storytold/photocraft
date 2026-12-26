@@ -99,6 +99,9 @@ fn the_document_mode_and_depth_reasons_come_before_the_layer_count() {
     let raw = s.disabled_reason("filter.cameraRaw").unwrap_or_default();
     assert!(raw.contains("RGB or Grayscale"), "{raw}");
     assert!(s.execute("filter.cameraRaw", json!({})).unwrap_err().to_string().contains("RGB or Grayscale"));
+    let alpha = s.disabled_reason(crate::color_to_alpha_cmds::ID).unwrap_or_default();
+    assert!(alpha.contains("RGB or Grayscale"), "{alpha}");
+    assert!(s.execute(crate::color_to_alpha_cmds::ID, json!({})).unwrap_err().to_string().contains("RGB or Grayscale"));
     let why = s.disabled_reason(MOSAIC).unwrap_or_default();
     assert!(why.contains("several layers"), "{why}");
 
@@ -128,8 +131,8 @@ fn last_filter_on_a_shown_filter_mask_is_not_refused() {
     let several = |s: &crate::Session, id: &str| s.disabled_reason(id).unwrap_or_default().contains("several layers");
     assert!(several(&s, "filter.lastFilter") && several(&s, MOSAIC), "the pixels of the smart object are refused");
     s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
-    assert!(!several(&s, MOSAIC), "{:?}", s.disabled_reason(MOSAIC));
-    assert!(!several(&s, "filter.lastFilter"), "{:?}", s.disabled_reason("filter.lastFilter"));
+    assert_eq!(s.disabled_reason(MOSAIC), None);
+    assert_eq!(s.disabled_reason("filter.lastFilter"), None);
 }
 
 #[test]
