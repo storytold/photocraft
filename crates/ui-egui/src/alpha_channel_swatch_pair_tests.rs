@@ -38,7 +38,7 @@ fn alpha_and_layer_masks_share_the_pair_but_keep_distinct_edit_targets() {
 }
 
 #[test]
-fn changing_from_alpha_to_spot_or_quick_mask_keeps_the_existing_pairs() {
+fn spot_channels_share_the_alpha_pair_and_quick_mask_keeps_its_own() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("tools.setColors", json!({"foreground": PIXELS[0], "background": PIXELS[1]})).unwrap();
@@ -54,7 +54,7 @@ fn changing_from_alpha_to_spot_or_quick_mask_keeps_the_existing_pairs() {
     app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
     assert_eq!(pair(&app.session), MASK);
     app.run("channel.target", json!({"channel": "Ink"})).unwrap();
-    assert_eq!(pair(&app.session), PIXELS, "spot channels continue to use the pixel swatches");
+    assert_eq!(pair(&app.session), MASK, "a spot channel shares the pair (#28469)");
     app.run("channel.target", json!({"colors": [0]})).unwrap();
     assert_eq!(pair(&app.session), PIXELS, "a color component uses the pixel swatches");
 }
@@ -82,13 +82,16 @@ fn free_transform_keeps_alpha_and_spot_swatches() {
     app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
 
-    for (name, expected) in [("Alpha 1", MASK), ("Ink", PIXELS)] {
+    for name in ["Alpha 1", "Ink"] {
         app.run("channel.target", json!({"channel": name})).unwrap();
+        assert_eq!(pair(&app.session), MASK, "{name} uses the shared mask swatches before transform");
         crate::transform_tool::begin(&mut app, &egui::Context::default()).unwrap();
         app.sync_views();
-        assert_eq!(pair(&app.session), expected, "swatches during transform of {name}");
+        assert_eq!(pair(&app.session), MASK, "swatches during transform of {name}");
         assert!(!app.session.tools.mask_targeted, "{name} remains a channel target");
         crate::transform_tool::cancel(&mut app);
-        assert_eq!(pair(&app.session), expected, "swatches after cancelling transform of {name}");
+        assert_eq!(pair(&app.session), MASK, "swatches after cancelling transform of {name}");
+        app.run("channel.target", json!({"channel": "composite"})).unwrap();
+        assert_eq!(pair(&app.session), PIXELS, "pixel swatches after leaving {name}");
     }
 }

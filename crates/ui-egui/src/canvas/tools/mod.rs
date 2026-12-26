@@ -121,6 +121,8 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// Where a zoom step of the running press starts from, for Zoom All Windows.
+    zoom_origin: Option<zoom_all_windows::StepOrigin>,
     /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
     /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
     /// control channel refuses what would change the document or drive the pointer (#17589).
@@ -174,6 +176,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            zoom_origin: None,
             stroke_origin: None,
             inactive_eyedropper_from: None,
             activating_press: None,
@@ -738,10 +741,13 @@ impl Preflight<'_, '_> {
             if tool == Tool::AdjustmentBrush {
                 return crate::adjustment_brush::press_refused(app);
             }
-            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
+            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
+            // the selection picks nothing while a layer is active (#27053); with none, it picks.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
             let flip = mods.cmd && app.ui.tool == Tool::Move;
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
+            let picks = tool == Tool::Move
+                && !crate::move_ui::press_keeps_target(app, crate::move_ui::inside_selection(app, at))
+                && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -1122,6 +1128,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         // The left button may have come up first: the press that ended the drag is over once the right one is up too.
         crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
     }
+    // In any canvas, unlike `in_gesture`: a New Window's Zoom click leads the other views too.
+    let in_canvas_gesture = ToolHost::in_gesture(&ctx, host.canvas_id());
     let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
@@ -1187,7 +1195,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         }
         _ => {}
     }
-    after_run(app, &mut tools, host, &response);
+    let pressed = in_canvas_gesture || response.gesture.is_some();
+    let zoomed_from = out.space.as_ref().filter(|_| pressed).map(|space| {
+        if !in_canvas_gesture {
+            tools.zoom_origin = None;
+        }
+        let origin = tools.zoom_origin.get_or_insert_with(|| zoom_all_windows::StepOrigin::press(space));
+        // Only a click of the selected tool reports `zoom_step`; the Hand's lent Zoom does not.
+        let click = response.zoom_step.is_some() || matches!(out.press.phase, craft::behavior::PressPhase::Release { click: true, .. });
+        origin.pass(space, click)
+    });
+    after_run(app, &mut tools, host, &response, zoomed_from);
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
@@ -1239,8 +1257,9 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
 /// first, so a fed stroke shows in the pass's picture), and a pan or a zoom follows into the other views when
-/// Scroll All Windows or Zoom All Windows asks.
-pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
+/// Scroll All Windows or Zoom All Windows asks. `zoomed_from` is the zoom a step of the Zoom tool released in the pass
+/// started from (`zoom_all_windows::StepOrigin`); `None` when no press ran in it.
+pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse, zoomed_from: Option<f64>) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
     tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
@@ -1269,7 +1288,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     }
     // Shift chooses it for the Hand's Ctrl and Alt only: with the Zoom tool it zooms the pressed view alone.
     let zoom_all = app.ui.tool_options.zoom_all_windows || tools.hand_zooms_all;
-    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response, zoom_all);
+    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response, zoomed_from, zoom_all);
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }

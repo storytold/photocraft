@@ -101,11 +101,15 @@ mod crop_ratio_field_range_tests;
 #[cfg(test)]
 mod crop_size_field_range_tests;
 #[cfg(test)]
+mod crop_size_limits_resolution_tests;
+#[cfg(test)]
 mod crop_ui_fill_multi_layer_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_enter_picker_tests;
+#[cfg(test)]
+mod gradient_enter_second_press_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
@@ -138,6 +142,8 @@ mod object_selection_mode_tests;
 mod object_selection_show_all_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
+#[cfg(test)]
+mod path_selection_options_checkboxes_tests;
 #[cfg(test)]
 mod path_selection_select_mode_tests;
 #[cfg(test)]

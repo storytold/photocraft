@@ -2687,6 +2687,22 @@ fn remove_a_ring_around_an_object_removes_it_in_one_undo_step() {
     }
 }
 
+/// The mask row targeted in the Channels panel: the layer's pixels are filled and the mask stays (#32972).
+#[test]
+fn remove_fills_the_layer_and_keeps_its_targeted_mask() {
+    let mut s = square_session(8, "rgb");
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 40, "y": 24, "width": 12, "height": 12})).unwrap();
+    s.execute("layer.layerMask.hideSelection", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let bounds = s.active().unwrap().doc.bounds();
+    let mask = |s: &Session| read_all(&active_layer(s).mask.as_ref().unwrap().surface, bounds);
+    let before = mask(&s);
+    s.execute("paint.remove", json!({"points": ring(), "size": 4})).unwrap();
+    assert_eq!(mask(&s), before, "the mask still hides the square");
+    assert!(near(rgba(&s, 46, 30), rgba(&s, 10, 10), 0.03), "the layer's pixels are filled: {:?}", rgba(&s, 46, 30));
+}
+
 #[test]
 fn remove_open_strokes_and_the_selection_limit_what_changes() {
     let mut s = square_session(8, "rgb");
@@ -2792,7 +2808,8 @@ fn remove_on_an_empty_layer_is_a_no_op_without_a_history_step() {
 fn remove_thin_scratches_take_their_surroundings() {
     let mut s = session(80, 40, 16, "rgb");
     paint_layer(&mut s, |x, y| if y == 20 { [1.0, 1.0, 1.0, 1.0] } else { [x as f32 / 80.0, 0.4, 0.6, 1.0] });
-    s.execute("paint.remove", json!({"points": [[5, 20], [75, 20]], "size": 2})).unwrap();
+    // Over the whole scratch: the fill carries on a line that sticks out of the hole.
+    s.execute("paint.remove", json!({"points": [[0, 20], [80, 20]], "size": 2})).unwrap();
     for x in [10, 40, 70] {
         assert!(near(rgba(&s, x, 20), [x as f32 / 80.0, 0.4, 0.6, 1.0], 0.02), "x {x}: {:?}", rgba(&s, x, 20));
     }
@@ -2964,7 +2981,8 @@ fn remove_strokes_each_keep_their_own_brush() {
         let mut s = square_session(8, "rgb");
         let bg = rgba(&s, 10, 10);
         s.execute("paint.remove", json!({"strokes": strokes, "size": size})).unwrap();
-        [(41, 30), (46, 30), (51, 30)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
+        // The last one lies off the strokes' line, where only the 16 px brush reaches.
+        [(41, 30), (46, 30), (51, 30), (46, 25)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
     };
     let (a, b) = (json!([[38, 30], [45, 30]]), json!([[47, 30], [54, 30]]));
     assert!(removed(json!([entry(a.clone(), 16.0), entry(b.clone(), 16.0)]), 2.0), "each entry's 16 px, not the 2 px of the call");

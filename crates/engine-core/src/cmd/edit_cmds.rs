@@ -986,17 +986,21 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     Ok(json!({"document": i, "width": w, "height": h}))
 }
 
-fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
+/// `pixels` asks a copy with a selection to lift the selected pixels from a shape layer too.
+fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    if !has_sel && !cut && crate::layer_multi_cmds::multi(s, &Value::Null) {
+    let multi = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    if !has_sel && multi {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
         return crate::layer_multi_cmds::duplicate_selected(s, true, "Layer Via Copy");
     }
-    if !has_sel && !cut {
-        // No selection: Layer via Copy duplicates the whole layer (Photoshop).
-        let nid = s.edit("Layer Via Copy", |doc, active| {
+    // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
+    let whole_shape = has_sel && !cut && !multi && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    if !cut && (!has_sel || whole_shape) {
+        let label = if whole_shape { "Shape Layer Via Copy" } else { "Layer Via Copy" };
+        let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
             dup.name = doc.copy_name(&src.name);
@@ -1042,6 +1046,14 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
 fn merge_visible(s: &mut Session) -> Result<Value> {
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // With hidden siblings and a single visible non-group layer, record the step
+        // without flattening the remaining layer or replacing its identity (#30583).
+        if let [only] = visible.as_slice()
+            && doc.layers.len() > 1
+            && !doc.layers[*only].is_group()
+        {
+            return Ok(());
+        }
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
         }
@@ -1717,7 +1729,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
-                let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());
+                let colors = crate::color_channels::clip_colors(s, p)?;
                 // Composite Cut retains Copy's active-layer semantics. A native colour target uses
                 // the same resolved destination for both the copied planes and the cleared samples.
                 let id = if colors.is_some() { crate::commands::layer_param(s, p)? } else { active_id(s)? };
@@ -1796,8 +1808,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_clip,
             |s, p| paste(s, p, true)
         ),
-        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
-        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
+        spec!(
+            "layer.new.layerViaCopy",
+            "Layer Via Copy",
+            &["Layer", "New"],
+            Some("Cmd+J"),
+            r##"{"pixels":bool?} (with a selection a shape layer is copied whole; "pixels":true copies its selected pixels)"##,
+            layer_new_mode_enabled,
+            |s, p| layer_via(s, false, p.get("pixels").and_then(Value::as_bool).unwrap_or(false))
+        ),
+        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true, false)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
@@ -1877,6 +1897,10 @@ mod edit_cut_channel_tests;
 mod flatten_history_match_tests;
 
 #[cfg(test)]
+#[path = "shape_layer_via_copy_tests.rs"]
+mod shape_layer_via_copy_tests;
+
+#[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
 
@@ -1887,6 +1911,10 @@ mod transform_again_background_among_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_single_tests.rs"]
+mod merge_visible_single_tests;
 
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]

@@ -850,7 +850,8 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         // Pixel Layer via Copy would crop/rasterize the host and lose the captured target.
         crate::move_ui::duplicate_for_geometry(app, false)?;
     } else {
-        app.run(if selected { "layer.new.layerViaCopy" } else { "layer.duplicate" }, if selected { json!({}) } else { json!({"inPlace": true}) })?;
+        let copy_params = if selected { json!({"pixels": true}) } else { json!({"inPlace": true}) };
+        app.run(if selected { "layer.new.layerViaCopy" } else { "layer.duplicate" }, copy_params)?;
     }
     let made = app.session.active().and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer)));
     // Layer via Copy dropped the floating colour. Keep its priority over

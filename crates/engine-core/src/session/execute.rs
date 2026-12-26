@@ -96,8 +96,9 @@ impl Session {
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
-    /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, a refusal
+    /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
+    /// filters would change, the precondition (on a named layer for commands that take one), a job
+    /// running on the document, a hidden target of the painting tools and Move, a refusal
     /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
     /// pick in CMYK or Lab), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
@@ -107,6 +108,11 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), reason.into()));
         }
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
+        // Before the checks of the layer's kind: showing the layer comes first (#27088).
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
+            return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
+        }
         let run_params = if channel_transform::resolves_geometry(id) { channel_transform::command_params(self, id, &run_params)? } else { run_params };
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
@@ -118,6 +124,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
             && let Some(why) = crate::file_cmds::revert_refusal(self)
@@ -199,8 +207,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): its own precondition, or a background job
-    /// running on the active document.
+    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
+    /// precondition, or a background job running on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
@@ -216,6 +224,9 @@ impl Session {
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            return Some(why.into());
+        }
         let params = channel_cmds::inject_target(self, id, params.clone());
         let params = if channel_transform::resolves_geometry(id) {
             match channel_transform::command_params(self, id, &params) {
@@ -275,6 +286,11 @@ impl Session {
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
+        }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;
@@ -351,6 +367,13 @@ impl Session {
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        // A catalogue request reads no pixels, even if the current layer cannot be filtered.
+        if crate::gallery_cmds::is_catalogue_query(spec.id, params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
+        if let Some(why) = crate::gallery_cmds::mode_refusal(self, spec.id, params) {
+            return Err(why);
         }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).

@@ -3,7 +3,7 @@
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
-//! With a selection, the Move tool drags the selected pixels instead (#578): they float
+//! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
 //! command drops them, as one "Move" history step. A channel drag previews the selected
 //! samples directly and commits on release. Automation can also float them until `select.drop`.
@@ -216,7 +216,7 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
-/// moves alone. The canvas cursor asks before the
+/// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn floats_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -237,6 +237,25 @@ pub(crate) fn floats_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bo
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
         && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
+}
+
+/// Is document point `p` inside the selection, where it is shown: moved along with a floating piece?
+pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(selection) = st.doc.selection.as_ref() else { return false };
+    let (outline, (dx, dy)) = match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => (f.parts.outline().unwrap_or(selection), f.offset),
+        None => (selection, (0, 0)),
+    };
+    let mut v = [0.0f32];
+    outline.read_pixel((p[0].floor() as i32).saturating_sub(dx), (p[1].floor() as i32).saturating_sub(dy), &mut v);
+    v[0] > 0.0
+}
+
+/// Auto-Select keeps an active layer for a press inside the selection (#27053).
+/// An isolated channel or a captured channel piece owns the drag anywhere, even without an active layer.
+pub(crate) fn press_keeps_target(app: &PhotocraftApp, in_selection: bool) -> bool {
+    (in_selection && app.session.active().is_some_and(|st| st.active_layer.is_some())) || floating_channel(app).is_some() || channel_target(app).is_some()
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
@@ -612,7 +631,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
-        // On a small pool of its own: in the shared one its tiles queued ahead of the redraw
+        // On a small pool apart: in the shared one its tiles queued ahead of the redraw
         // thread's uploads, and the canvas blocks drawn meanwhile took 100–260 ms each.
         let picture = match snapshot_pool() {
             Some(pool) => pool.install(|| snapshot_picture(&only, rect, (w, h), proxy)),
@@ -723,14 +742,16 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// The thread pool drag snapshots render on: half the cores, so the redraw thread's work on the
-/// shared pool goes on meanwhile. `None` if it couldn't be built (the shared pool is used).
+/// The thread pool drag snapshots render on, and drag steps during a redraw: half the cores, so the
+/// redraw thread's work on the shared pool goes on meanwhile. `None` if it couldn't be built (the
+/// shared pool is used).
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
+        // The stack of the main thread, on which a drag step runs otherwise.
+        rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(8 << 20).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
     })
     .as_ref()
 }
@@ -1062,8 +1083,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
     // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
     // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
-    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
-    // would be, widened by the effects' reach, not on one position alone.
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
         && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
     {
@@ -1074,15 +1095,31 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = pattern.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved = match channel {
-            Some((target, copy)) => {
+        let (whole, alone) = (&p.whole, &p.alone);
+        let shift = || {
+            if let Some((target, copy)) = channel {
                 let mut d = (*doc).clone();
-                target.apply(&mut d, offset, background, wrap, copy).map(|()| d)
+                target.apply(&mut d, offset, background, wrap, copy)?;
+                return Ok(d);
             }
-            None if p.whole.is_empty() => moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap),
-            None => moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
-                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) }),
+            if whole.is_empty() {
+                return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
+            }
+            let d = moved_wrapping(&doc, whole, offset.0, offset.1, MoveAim::Layer, wrap)?;
+            if alone.is_empty() { Ok(d) } else { moved_wrapping(&d, alone, offset.0, offset.1, aim, wrap) }
         };
+        // A running redraw, of any document, keeps the shared pool full, and the UI thread would wait
+        // behind its blocks. The slot: nor may it wait behind a snapshot still rendering.
+        #[cfg(not(target_arch = "wasm32"))]
+        let moved = {
+            let slot = if app.redraws.is_empty() { None } else { SnapshotSlot::take() };
+            match slot.as_ref().and_then(|_| snapshot_pool()) {
+                Some(pool) => pool.install(shift),
+                None => shift(),
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let moved = shift();
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -1387,7 +1424,8 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
 
 /// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
 /// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
-/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
 fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
     let (a, b) = (p.area(from)?, p.area(to)?);
     let r = if a.is_empty() {
@@ -1397,7 +1435,7 @@ fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) ->
     } else {
         a.union(&b)
     };
-    Some(if r.is_empty() { r } else { r.inflate(reach) })
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
@@ -1470,13 +1508,18 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
     key > BASE && key < BASE << 1
 }
 
-/// The marching ants follow selected channel samples and layers dragged whole (#7538, #21860).
+/// Does a Move drag of whole layers take the selection along? With several layers selected, as
+/// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
+/// selected pixels can't float, so the layers move and the marching ants follow them. So does any
+/// layer dragged from outside the selection (#27053).
+/// A native channel drag takes the outline with its selected samples.
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         let selected = st.selected_layers();
         st.doc.selection.is_some()
-            && (selected.len() > 1
-                || moves_selected_pixels_with(app, Tool::Move)
+            && (app.move_mods.takes_selection()
+                || selected.len() > 1
+                || channel_target(app).is_some()
                 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
     })
 }

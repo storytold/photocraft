@@ -340,6 +340,31 @@ fn tone_stroke(
     })
 }
 
+/// `effect` for the target of `p`: a spot channel or Multichannel ink stores ink (1 = solid), so Dodge
+/// and Burn get its tone, or Burn would take ink away and lighten it (#33245). A pixel the dab leaves
+/// alone keeps its stored value exactly.
+fn on_target_tone(tool: &DabTool, doc: &Document, p: &Value, mut effect: DabEffect) -> DabEffect {
+    if !matches!(tool, DabTool::Tone { .. }) || !crate::channel_cmds::is_spot_target(doc, p) {
+        return effect;
+    }
+    Box::new(move |work, fp| {
+        let mut before = work.crop(fp.rect);
+        before.data.iter_mut().for_each(|v| *v = 1.0 - *v);
+        let mut tone = before.clone();
+        effect(&mut tone, fp);
+        let r = tone.rect;
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                for ((ink, new), old) in work.px_mut(x, y).iter_mut().zip(tone.px(x, y)).zip(before.px(x, y)) {
+                    if new != old {
+                        *ink = 1.0 - new;
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// Strength of [`linear_midtones`] per unit of Exposure.
 const LINEAR_MIDTONES_STRENGTH: f32 = 1.34;
 
@@ -581,6 +606,13 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
+            // A ⌥-swapped stroke's curve is stronger than the tool's own, so its hold goes on to that
+            // curve's 100 % result.
+            Self::Tone { burn: true, range, protect: false, alt_swap: true, .. }
+                if airbrush && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, 1.0, range, true).is_some() =>
+            {
+                Some(Box::new(move |c: [f32; 3]| c.map(|v| alt_swap_tone_curve(v, 1.0, range, true).unwrap_or(v))) as ToneLimit)
+            }
             Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
             _ => None,
         };
@@ -976,7 +1008,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             return Ok(l.bounds);
         }
         let fmt = surf.format();
-        let mut effect = tool.effect(fmt, stroke.brush.spacing, airbrush);
+        let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
         apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
@@ -1150,8 +1182,9 @@ impl LiveDab {
         let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
-        let effect = tool.clone();
-        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing, airbrush))?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let effect = |pre: &Surface| on_target_tone(&tool, doc, p, tool.effect(pre.format(), spacing, airbrush));
+        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, effect)?;
         live.tool = Some((tool, brush));
         Ok(live)
     }
@@ -1539,6 +1572,10 @@ mod dodge_grayscale_tests;
 #[cfg(test)]
 #[path = "dodge_32bit_linear_tests.rs"]
 mod dodge_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "burn_multichannel_tests.rs"]
+mod burn_multichannel_tests;
 
 #[cfg(test)]
 #[path = "burn_32bit_linear_tests.rs"]

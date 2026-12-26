@@ -448,14 +448,16 @@ fn colour_set_selected_drag_does_not_snap_to_its_starting_selection() {
 
 #[test]
 fn colour_set_command_alt_drag_from_outside_the_selection_copies_the_patch() {
-    for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagicWand] {
+    for tool in [Tool::Move, Tool::RectMarquee, Tool::EllipseMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagicWand] {
         let (mut app, _) = selected_pixels(16);
         app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
         app.ui.tool = tool;
         let before = app.session.active().unwrap().doc.clone();
         let history = app.session.active().unwrap().history.past_len();
         let view = app.session.active().unwrap().channel_view.clone();
-        let m = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
+        // Move with Auto-Select on would pick here outside a composite selection (#27053).
+        let stand_in = tool != Tool::Move;
+        let m = egui::Modifiers { command: stand_in, mac_cmd: stand_in, alt: true, ..Default::default() };
         drag(&mut app, [30.0, 30.0], [40.0, 30.0], m);
         let st = app.session.active().unwrap();
         let id = st.active_layer.unwrap();

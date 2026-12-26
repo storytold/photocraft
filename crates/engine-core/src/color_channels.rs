@@ -49,6 +49,13 @@ pub fn target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     if p.get("target").is_some() { explicit(p, count) } else { Ok(selected(s)) }
 }
 
+/// The colour channels Cut and Copy work on for this call, or `None` for the composite path. One
+/// targeted colour channel alone is the Channels panel's own state, which Cut and Copy follow
+/// only when the call says so by naming a target or a layer.
+pub(crate) fn clip_colors(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    Ok(target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some()))
+}
+
 /// The colour target of a Brush or Pencil stroke. In an 8-bit Multichannel document whose image is only
 /// its inks, the components are the inks (the document's pixel format is an RGB stand-in with three
 /// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
