@@ -400,7 +400,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     let fields = fields_of(app, id);
     match key.as_str() {
         "workspace.new" => Some(("window.workspace.newWorkspace".into(), fields)),
-        "workspace.delete" => Some(("window.workspace.deleteWorkspace".into(), json!({"name": fields.get("name")}))),
+        "workspace.delete" => {
+            let params = if fields["all"] == true { json!({"all": true}) } else { json!({"name": fields.get("name")}) };
+            Some(("window.workspace.deleteWorkspace".into(), params))
+        }
         _ => hosted_command(app, id),
     }
 }
@@ -629,11 +632,12 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
-    // OK on Delete Workspace… over a built-in workspace asks first. With another question open it could not, so the
+    // OK on Delete Workspace… over a built-in workspace or all saved ones asks first. With another question open it could not, so the
     // dialog stays.
     let delete_workspace = key_of(app, id).is_some_and(|key| key == "workspace.delete");
     let question_open = crate::dialogs::alerts::prompt_open(app);
-    if delete_workspace && question_open && app.workspaces.listed_builtin().any(|w| fields_of(app, id)["name"] == w.name.as_str()) {
+    let asks = |fields: &Value| fields["all"] == true || app.workspaces.listed_builtin().any(|w| fields["name"] == w.name.as_str());
+    if delete_workspace && question_open && asks(&fields_of(app, id)) {
         return err(tl!("Answer the open question first."));
     }
     // No on that question opens Delete Workspace… again.
@@ -673,7 +677,7 @@ fn opened_reply(opened: Option<DialogId>) -> Value {
     opened.map_or(Value::Null, |opened| json!({"dialog": opened.value().to_string()}))
 }
 
-/// Whether dialog `id` is the question asked before a built-in workspace is deleted.
+/// Whether dialog `id` is the question asked before a built-in workspace or all saved ones are deleted.
 fn asks_delete_workspace(app: &PhotocraftApp, id: DialogId) -> bool {
     crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteBuiltin>(app) == Some(id)
 }

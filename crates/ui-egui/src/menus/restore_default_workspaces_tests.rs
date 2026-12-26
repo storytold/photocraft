@@ -100,7 +100,7 @@ fn no_and_escape_return_to_the_dialog_with_the_same_workspace_chosen() {
         h.key_press(key);
         h.run_steps(4);
         assert!(!asked(&h) && lists(h.state(), "painting"), "{key:?}");
-        assert_eq!(chosen(&h), Some(json!({"name": "Painting"})), "{key:?}");
+        assert_eq!(chosen(&h), Some(json!({"name": "Painting", "all": false})), "{key:?}");
     }
 }
 
@@ -209,13 +209,13 @@ fn a_confirm_over_control_names_the_question_and_the_reopened_dialog() {
     alerts::ask_reset_warning_dialogs(h.state_mut());
     h.run_steps(4);
     let refused = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
-    assert!(refused["ok"] == false && chosen(&h) == Some(json!({"name": "Motion"})), "{refused}");
+    assert!(refused["ok"] == false && chosen(&h) == Some(json!({"name": "Motion", "all": false})), "{refused}");
     let other = h.state().framework.dialogs.get::<StandardPrompt>().unwrap().id().value().to_string();
     control(&mut h, "ui.dialog.cancel", json!({"dialog": other}));
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
     assert!(question.is_string() && lists(h.state(), "motion"), "{question}");
     let reopened = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}))["result"]["dialog"].clone();
-    assert!(reopened.is_string() && chosen(&h) == Some(json!({"name": "Motion"})), "{reopened}");
+    assert!(reopened.is_string() && chosen(&h) == Some(json!({"name": "Motion", "all": false})), "{reopened}");
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();
     let reopened = control(&mut h, "ui.dialog.cancel", json!({"dialog": question}))["result"]["dialog"].clone();
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();

@@ -984,6 +984,9 @@ by ID or label, and `onto` is accepted for `anchor`.
   `ui.dialog.confirm {dialog, choice: "yes"|"no"}`; `no` (or `ui.dialog.cancel`) replies with the `{dialog}` of the
   reopened Delete Workspace… dialog. That first confirm is refused while another question is open;
   `yes` is judged as `window.workspace.deleteWorkspace`, and refused once the workspace is the current one or deleted.
+  `window.workspace.deleteWorkspace {all: true}` deletes every saved workspace except the current one, without a
+  question, and replies `{deleted: [name, …]}`. In the dialog, `ui.dialog.set {dialog, field: "all", value: true}` picks its entry All
+  Saved Workspaces, which asks the same question. `all` is refused there while no other workspace is saved.
   `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and replies
   `{restored: [id, …]}`, each with its original layout; saved workspaces, the current one and changed layouts of the
   other built-in ones stay as they are. When another running instance deletes the current workspace, it stays listed
