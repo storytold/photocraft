@@ -615,6 +615,23 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            if command == "filter.distort.wave" {
+                // Only an edit moves the opposite endpoint. Preserve equal values and stored reversed pairs.
+                fn follow(fields: &mut DialogFields, edited: &str, other: &str, step: f64) {
+                    if let (Some(value), Some(limit)) = (fields.number(edited), fields.number(other))
+                        && (value - limit) * step > 0.0
+                    {
+                        fields.set(other, FieldValue::Number((value + step).clamp(1.0, 999.0)));
+                    }
+                }
+                p = match p.key.as_str() {
+                    "wavelengthMin" => p.on_change(|f| follow(f, "wavelengthMin", "wavelengthMax", 1.0)),
+                    "wavelengthMax" => p.on_change(|f| follow(f, "wavelengthMax", "wavelengthMin", -1.0)),
+                    "amplitudeMin" => p.on_change(|f| follow(f, "amplitudeMin", "amplitudeMax", 1.0)),
+                    "amplitudeMax" => p.on_change(|f| follow(f, "amplitudeMax", "amplitudeMin", -1.0)),
+                    _ => p,
+                };
+            }
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {

@@ -1668,6 +1668,9 @@ mod clone_source_angle_range_tests;
 mod view_sync_tests;
 
 #[cfg(test)]
+mod wave_min_max_tests;
+
+#[cfg(test)]
 mod stamp_tests;
 
 #[cfg(test)]
