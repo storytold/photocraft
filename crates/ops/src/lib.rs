@@ -365,7 +365,7 @@ impl History {
             layers: prev_layers,
             visibility: prev_visibility,
             color_samplers: self.current_color_samplers.take(),
-            // The new step keeps it: a step that is no Brush stroke moves no end.
+            // The new step keeps them: only a Brush or History Brush stroke moves one, its own.
             stroke_ends: self.current_stroke_ends,
             id: prev_id,
         });

@@ -140,8 +140,45 @@ fn the_history_brush_goes_on_from_its_own_last_stroke_left() {
         pick(app, Tool::HistoryBrush);
         testing::click(app, SECOND, Modifiers::NONE);
         undo(app);
+        testing::click(app, END, Modifiers::SHIFT);
+        assert!(!line_from(app, SECOND), "no line from the undone click");
+        undo(app);
     };
     assert!(joined(&[FIRST], after_the_brush).is_empty(), "the stroke left is the Brush's");
+}
+
+#[test]
+fn a_stroke_that_paints_nothing_after_the_undo_starts_no_line() {
+    for tool in [Tool::Brush, Tool::HistoryBrush] {
+        let outside_the_selection = |app: &mut PhotocraftApp| {
+            undo(app);
+            app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 600})).unwrap();
+            let before = app.session.active().unwrap().revision;
+            testing::click(app, THIRD, Modifiers::NONE);
+            assert_eq!(app.session.active().unwrap().revision, before, "{tool:?}: nothing painted");
+        };
+        assert_eq!(joined_with(tool, &[FIRST, SECOND], outside_the_selection), [FIRST], "{tool:?}");
+    }
+}
+
+#[test]
+fn a_stroke_moves_only_the_end_of_its_own_tool() {
+    let ends = |app: &PhotocraftApp| app.session.active().unwrap().history.stroke_ends();
+    let mut app = document(Tool::Brush);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    let brush = ends(&app).brush;
+    assert!(brush.is_some());
+    pick(&mut app, Tool::HistoryBrush);
+    testing::click(&mut app, SECOND, Modifiers::NONE);
+    let both = ends(&app);
+    assert_eq!(both.brush, brush, "the History Brush leaves the Brush's");
+    assert!(both.history_brush.is_some_and(|end| Some(end) != brush));
+    pick(&mut app, Tool::Eraser);
+    app.ui.tool_options.erase_to_history = true;
+    let before = app.session.active().unwrap().revision;
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    assert_ne!(app.session.active().unwrap().revision, before, "the Eraser erases to history");
+    assert_eq!(ends(&app), both, "an Eraser stroke to history is no History Brush stroke");
 }
 
 #[test]

@@ -1071,13 +1071,15 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
 
 /// Keeps the end of a stroke of `tool`, the Brush or the History Brush, with the History state it made, so Undo
 /// brings back the end of that tool's stroke before it (#31941, #33985). A stroke that painted nothing (the document
-/// is still at `revision_before`) leaves the state's end alone.
+/// is still at `revision_before`) leaves it alone, and after an Undo the next line still starts at the stroke left.
 fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>) {
     let end = app.last_stroke_end;
     let Some(st) = app.session.active_mut() else { return };
+    if Some(st.revision) == revision_before {
+        return;
+    }
     let mut ends = st.history.stroke_ends();
-    if Some(st.revision) != revision_before
-        && let Some((doc, point)) = end
+    if let Some((doc, point)) = end
         && doc == st.doc.id
     {
         *(if tool == Tool::Brush { &mut ends.brush } else { &mut ends.history_brush }) = Some(point);
