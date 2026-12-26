@@ -19,7 +19,11 @@ fn hint(h: &Harness<'_, Box<PhotocraftApp>>) -> (bool, bool) {
 #[test]
 fn info_shows_and_announces_the_magic_wand_hint_only_for_that_tool_and_a_document() {
     let mut session = photocraft_engine::Session::new();
-    session.edit_prefs(|prefs| prefs.interface.language = "en".into());
+    session.edit_prefs(|prefs| {
+        prefs.interface.language = "en".into();
+        // Without the Home screen, the panels stay up when the last document closes.
+        prefs.general.auto_show_home_screen = false;
+    });
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
     crate::tool_memory::select(&mut app, Tool::PolygonLasso);

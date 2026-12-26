@@ -4,7 +4,8 @@
 //! and draws one; the others take no space and draw nothing.
 
 use craft::proof::ProofLang;
-use craft::proof::hyphen::{Limits, hyphen_points_in};
+use craft::proof::hyphen::{Limits, hyphen_opportunities_including_all_caps};
+use photocraft_doc::text::ParagraphStyle;
 
 use super::FORCED_LINE_BREAK;
 
@@ -20,6 +21,14 @@ pub(super) const MAX_HYPHEN_PASSES: usize = 6;
 /// room for the hyphen that ends it (once for each such line). Past it, a point with no room for
 /// its hyphen is dropped by a shaping pass instead.
 pub(super) const MAX_HYPHEN_REBREAKS: usize = 64;
+
+/// Most lines of a paragraph one break of it moves a word off for the paragraph's limits (hyphens
+/// in a row, zone). Past it, the rest of the lines hyphenate without them.
+pub(super) const MAX_REFUSED_LINES: usize = 256;
+
+/// Most words that fill a line of their own kept whole for the limit of hyphens in a row, each by
+/// shaping the paragraph again. Past it, such words hyphenate.
+pub(super) const MAX_REFUSED_WORDS: usize = 16;
 
 /// A line that ends at a hyphenation point.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +89,15 @@ impl Hyphens {
         Hyphens { points: self.points.iter().copied().filter(|&p| p != at).collect(), ends }
     }
 
+    /// This plan without the points inside `word`, widened at the line ends before it. The point at
+    /// its start is the hyphen of the line before.
+    pub(super) fn without_word(&self, word: &std::ops::Range<usize>) -> Hyphens {
+        Hyphens {
+            points: self.points.iter().copied().filter(|&p| p <= word.start || p >= word.end).collect(),
+            ends: self.ends.iter().copied().filter(|e| e.0 <= word.start).collect(),
+        }
+    }
+
     /// The part of this plan that has settled, given the lines that end at a point now: the
     /// leading lines that end where the plan widened them keep their points, and the text after
     /// them hyphenates nowhere.
@@ -111,9 +129,15 @@ fn has_rules(lang: ProofLang) -> bool {
 
 /// The hyphenation points of `content` (the paragraph's text from layer offset `start`) as layer
 /// offsets, ascending; `language` gives the language tag at a layer offset. Words in a language
-/// craft-proof has no hyphenation rules for get none.
-pub(super) fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -> Option<&'a str>) -> Vec<usize> {
-    let limits = Limits::default();
+/// craft-proof has no hyphenation rules for get none. The paragraph style `ps` limits the words
+/// (#29151): only letters count, and a word in capitals is a capitalized one.
+pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, language: impl Fn(usize) -> Option<&'a str>) -> Vec<usize> {
+    let limits = Limits {
+        min_word: (ps.hyphenate_word_size as usize).saturating_add(1),
+        after_first: ps.hyphenate_after_first as usize,
+        before_last: ps.hyphenate_before_last as usize,
+        capitalized: ps.hyphenate_capitalized,
+    };
     let mut out = Vec::new();
     let mut word_start = None;
     for (i, ch) in content.char_indices().chain(std::iter::once((content.len(), ' '))) {
@@ -126,6 +150,9 @@ pub(super) fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -
         // another run (an opening parenthesis) doesn't decide the language of the letters.
         // Tags that name the same language (none and `en-US`) don't split the word.
         let mut part = ws;
+        // Whether the letters just before `part` (the alphabetic run it continues) start in capitals,
+        // followed along the word so no fragment looks back over the letters before it.
+        let mut run_capital: Option<bool> = None;
         for b in content[ws..i].char_indices().skip(1).map(|(b, _)| ws + b).chain(std::iter::once(i)) {
             let lang = ProofLang::from_tag(language(start + part));
             if b < i && ProofLang::from_tag(language(start + b)) == lang {
@@ -133,7 +160,17 @@ pub(super) fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -
             }
             if has_rules(lang) {
                 let at: Vec<usize> = content[part..b].char_indices().map(|(c, _)| c).collect();
-                out.extend(hyphen_points_in(&content[part..b], &limits, lang).into_iter().filter_map(|c| at.get(c)).map(|c| start + part + c));
+                // A fragment that continues a capitalized word's letters (a run in another
+                // language ends just before it) gets no point inside that word either: the fragment
+                // alone starts in lower case, so its own check would let them through.
+                let capital_run = !ps.hyphenate_capitalized && run_capital == Some(true);
+                let capital_end = if capital_run { content[part..b].find(|c: char| !c.is_alphabetic()).unwrap_or(b - part) } else { 0 };
+                // A point that would add letters before its hyphen can't be drawn.
+                let breaks = hyphen_opportunities_including_all_caps(&content[part..b], &limits, lang).into_iter().filter(|o| o.suffix.is_empty());
+                out.extend(breaks.filter_map(|o| at.get(o.at).copied()).filter(|c| *c >= capital_end).map(|c| start + part + c));
+            }
+            for c in content[part..b].chars() {
+                run_capital = if c.is_alphabetic() { run_capital.or(Some(c.is_uppercase())) } else { None };
             }
             part = b;
         }
@@ -153,7 +190,11 @@ pub(super) fn hyphen_glyph(font: &parley::FontData, coords: &[i16], size: f32) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Hyphens, LineEnd, points};
+    use super::{Hyphens, LineEnd};
+
+    fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -> Option<&'a str>) -> Vec<usize> {
+        super::points(content, start, &Default::default(), language)
+    }
 
     /// Runs whose tags name the same language hyphenate the word as one, not as fragments too
     /// short to hyphenate.
@@ -166,6 +207,23 @@ mod tests {
         }
         let mixed = points("hyphenation", 0, |at| [None, Some("en-US")][at / 3 % 2]);
         assert_eq!(mixed, whole);
+    }
+
+    /// With capitalized words off, a capitalized word gets no points even where a run in another
+    /// language splits it: the lower-case part is checked with the word's first letter, not its own.
+    #[test]
+    fn a_capitalized_word_split_by_language_gets_no_points() {
+        let off = photocraft_doc::text::ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+        let on = photocraft_doc::text::ParagraphStyle::default();
+        let german_first = |at: usize| Some(if at == 0 { "de-DE" } else { "en-US" });
+        if super::points("ainternational", 0, &off, german_first).is_empty() {
+            eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+            return;
+        }
+        assert!(!super::points("Ainternational", 0, &on, german_first).is_empty());
+        assert!(super::points("Ainternational", 0, &off, german_first).is_empty());
+        // A word after it in the same box is not held back.
+        assert!(!super::points("Ainternational international", 0, &off, german_first).is_empty());
     }
 
     /// Words in a language craft-proof has no hyphenation rules for (it would use the English

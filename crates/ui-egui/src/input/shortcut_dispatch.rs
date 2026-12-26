@@ -738,6 +738,9 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         let key = chord(key);
         prefs.shortcuts.get(id).is_some_and(|k| chord(k) == key) || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| chord(k) == key))
     };
+    // The keys the system takes, as ⌘` on a Mac (it switches windows). The keymap can't bind one, and a command given
+    // no other key would keep its default: the composite its ⌘2, which is Green's here.
+    let reserved = craft::keymap::reserved::system(craft::ui::runtime::windows::os_of(app.ctx()));
     // Every key the user assigned: the table never takes one of them from its command.
     let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
     let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
@@ -753,6 +756,7 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
                 keys.push(key.clone());
             }
         }
+        keys.retain(|key| !held_by_action(&reserved, key));
         match runtime_by_id().get(id) {
             Some(bridged) => overrides.insert(bridged.command().key(), keys),
             None => overrides.insert(id, keys),
@@ -907,6 +911,9 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::transform_tool::greys_layer_menu(app, id) {
         return crate::transform_tool::COMMIT_FIRST.into();
     }
+    if crate::retouch_ui::wait::blocks(app, id) {
+        return crate::retouch_ui::wait::ANSWER_FIRST.into();
+    }
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
@@ -918,6 +925,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
+            _ if crate::enable_rules::deletes_every_layer(app, id) => "a document must keep at least one layer".into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
@@ -1070,15 +1078,16 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
     // Artboard, Slice and panel commands) change what a settled region shows without going through `invoke`. A key's
     // repeats change only what has a revision or a tool option (brush size, a nudge, a mode step), so a held key
-    // doesn't run every region at the repeat rate.
+    // doesn't run every region at the repeat rate. A release neither: what it changes (the tool springing back, the
+    // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat && !held_by_stroke(app, f)).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_canvas(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_stroke(app, f) {
+        if f.target.is_some() || held_by_canvas(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1281,6 +1290,11 @@ fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
     if fired.source == FireSource::Key && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
 }
 
+/// Whether unfinished work on the canvas takes a key's command, which then runs nothing.
+fn held_by_canvas(app: &PhotocraftApp, f: &Fired) -> bool {
+    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f)
+}
+
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
 /// nothing for them, as in Photoshop (#11807): the history and the tool stay until the quad is applied or cancelled.
 /// Only a finished quad does, not corners still being clicked; Redo, the menus and a key the user gave a tool run as
@@ -1290,7 +1304,24 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
         return false;
     }
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
-    if id == "edit.undo" || next_in_group_letter(id).is_some() {
+    id == "edit.undo" || is_tool_letter(app, f)
+}
+
+/// The transform box of a patch the Content-Aware Move tool dropped takes the tool letters as a pending Perspective Crop
+/// does, as in the reference application (#33347): a tool switch would discard the move. A key-up still runs, so a letter
+/// held since before the drop is let go.
+fn held_by_dropped_patch(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && app.ui.tool == Tool::ContentAwareMove
+        && crate::cam_transform::active(app)
+        && is_tool_letter(app, f)
+}
+
+/// Whether a key's command is a default tool letter or any letter's Shift step. A plain key the user gave a tool is none.
+fn is_tool_letter(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = f.command.id.as_str();
+    if next_in_group_letter(id).is_some() {
         return true;
     }
     if let Some(letter) = crate::tool_shortcuts::pick_letter(id) {
@@ -1299,6 +1330,21 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     }
     let keyed = crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of);
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
+}
+
+/// Waiting Remove strokes take the tool keys and run nothing for them, as in the reference application: another tool
+/// would drop the strokes (#33029). A key-up still runs, so a tool letter held since before the strokes is let go. The other
+/// commands go through [`crate::menus::is_enabled`], which knows the strokes.
+fn held_by_remove_strokes(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = f.command.id.as_str();
+    let picks_tool = || {
+        crate::tool_shortcuts::tool(id).is_some()
+            || crate::tool_shortcuts::pick_letter(id).is_some()
+            || crate::tool_shortcuts::select_only(id).is_some()
+            || next_in_group_letter(id).is_some()
+            || crate::panels::tool_commands::ToolCommand::from_ref(&f.command).is_some()
+    };
+    f.source == FireSource::Key && f.phase != FirePhase::Release && crate::retouch_ui::bar::strokes_wait(app) && picks_tool()
 }
 
 /// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
@@ -1359,6 +1405,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    if pastes_text_attributes(app, f) {
+        paste_text_attributes(app, ctx);
+        return;
+    }
     let delete = id == EditCommands::Delete.id();
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
@@ -1403,17 +1453,39 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
-        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
+        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection or an
+        // anchor tool targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
-            if let Err(e) = app.run(command, params) {
-                app.ui.status = e;
-                app.ui.status_error = true;
+            if command == "path.deleteSegment"
+                && let Some(target) = app.ui.direct_selection.target
+                && crate::direct_select::edits::refused(app, target)
+            {
+                return;
             }
+            // A segment or components of another of the paths selected together: the selection stays on it.
+            let other = crate::vector_ui::delete_key_other_path(app, command);
+            match app.run(command, params) {
+                Ok(_) => {
+                    if let Some(path) = other {
+                        crate::vector_ui::keep_after_delete_key(app, path);
+                    }
+                }
+                Err(e) => {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            return;
+        }
+        // The anchor the Add Anchor Point tool just added, or Convert Point converted, goes with its segments, not
+        // the layer (#33039, #33113).
+        if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
+            crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         // A selected smart filter row: ⌫/Delete removes the filter, not its smart object (#4751).
@@ -1447,9 +1519,33 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 
+/// Whether `f` is ⌥⌘V while it is Paste Text Attributes. The filter's menu row still opens the filter.
+fn pastes_text_attributes(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key && f.command.id == super::shortcuts::TEXT_ATTRIBUTES_KEY_OWNER && super::shortcuts::text_attributes_key(app)
+}
+
+/// Runs Paste Text Attributes for its key; nothing behind an open menu or dialog.
+fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas_tool_menu::{PASTE_TEXT_ATTRIBUTES, paste_text_attributes_key};
+    if menu_open(ctx) || app.dialog_open() {
+        return;
+    }
+    let dry_run = ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false);
+    let outcome = match if dry_run { Ok(()) } else { paste_text_attributes_key(app, ctx) } {
+        Ok(()) => Outcome::Ran,
+        Err(e) => {
+            app.ui.status = crate::app::refusal_status(&e);
+            app.ui.status_error = true;
+            Outcome::Failed(e)
+        }
+    };
+    record(ctx, PASTE_TEXT_ATTRIBUTES, outcome);
+}
+
 /// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
 /// ([`dispatch_as`], which runs a greyed row's command that still runs directly, [`crate::menus::can_run`]). A command
-/// the menus still enable is left alone: it runs only through its fired press.
+/// the menus still enable is left alone: it runs only through its fired press. The greyed filter's key still pastes text
+/// attributes while type is being edited ([`pastes_text_attributes`]).
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
         if held_by_stroke(app, f) {
@@ -1459,6 +1555,15 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
         if !crate::menus::is_enabled(app, command_id) {
+            // The filter is greyed (its document's mode, say), but the key is not the filter's now.
+            if pastes_text_attributes(app, f) {
+                if f.phase == FirePhase::Press {
+                    app.commands_run += 1;
+                    ctx.request_repaint();
+                    paste_text_attributes(app, ctx);
+                }
+                continue;
+            }
             dispatch_as(app, ctx, &command, f.alt_variant);
         }
     }
@@ -1618,6 +1723,10 @@ mod quick_mask_free_transform_tests;
 #[cfg(test)]
 #[path = "size_keys_during_stroke_tests.rs"]
 mod size_keys_during_stroke_tests;
+
+#[cfg(test)]
+#[path = "legacy_channel_keys_mac_tests.rs"]
+mod legacy_channel_keys_mac_tests;
 
 #[cfg(test)]
 #[path = "command_keys_during_stroke_tests.rs"]
