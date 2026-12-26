@@ -298,7 +298,10 @@ impl Preview {
             if let (Some((i, at, width)), Some(c)) = (context.paste, self.inputs.clip.as_ref())
                 && session.planes.get(i).is_some_and(|p| self.scene.check_plane(p) != PlaneCheck::Invalid)
             {
-                let _ = paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width, selection);
+                // A paste alone that fails is not shown as the unchanged layer: that would hide the overlay. The next change retries.
+                if paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width, selection).is_err() && session.strokes.is_empty() {
+                    return self.hide(&mut guard);
+                }
             }
             let work = context.new_layer.then(|| {
                 let mut w = visible_image(&self.inputs.base);
