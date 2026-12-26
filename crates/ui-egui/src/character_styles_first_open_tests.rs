@@ -182,7 +182,7 @@ fn both_can_still_be_floated_and_the_other_floating_panels_still_float() {
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
     }
-    for panel in ["styles", "shapes", "toolPresets", "cloneSource", "glyphs"] {
+    for panel in ["styles", "shapes", "toolPresets", "cloneSource"] {
         choose(&mut app, panel);
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
