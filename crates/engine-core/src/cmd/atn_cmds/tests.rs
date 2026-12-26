@@ -1295,6 +1295,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.close", json!({})),
         ("file.save", json!({})),
         ("layer.layerMask.delete", json!({})),
+        ("layer.layerMask.apply", json!({})),
         ("select.lasso", json!({"points": [[1, 2], [30, 2], [15, 40]]})),
         ("select.editInQuickMaskMode", json!({"on": true})),
         ("select.editInQuickMaskMode", json!({"on": false})),
