@@ -1264,6 +1264,32 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     Ok(json!({"feature": tag, "on": on}))
 }
 
+/// Oldstyle on text with the normal figures sets proportional old-style figures, and off sets the normal ones again
+/// (#32339). Text with other figures keeps them, and only its old-style shapes change. Proportional figures with
+/// Oldstyle on are the same tags as Oldstyle on normal figures, so off gives the normal figures there too.
+fn apply_oldstyle(st: &mut photocraft_doc::text::CharStyle, on: bool) {
+    match (numerals_style_of(st), on) {
+        (Some(NumeralsStyle::Default), true) => apply_numerals(st, NumeralsStyle::ProportionalOldstyle),
+        (Some(NumeralsStyle::ProportionalOldstyle), false) => apply_numerals(st, NumeralsStyle::Default),
+        _ => set_feature(st, "onum", on),
+    }
+}
+
+/// Type › OpenType › Oldstyle ([`apply_oldstyle`]). The result's `features` are the figure tags of the text the edit
+/// starts on, which new type takes over.
+fn toggle_oldstyle(s: &mut Session, p: &Value) -> Result<Value> {
+    let (t, start_char) = representative_start(s, p)?;
+    let mut first = t.and_then(|t| style_at(t, start_char)).unwrap_or_default();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!feature_on(&first, "onum"));
+    apply_oldstyle(&mut first, on);
+    with_opentype_targets(s, p, |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| apply_oldstyle(st, on));
+        Ok(())
+    })?;
+    let features: serde_json::Map<String, Value> = NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(feature_on(&first, tag)))).collect();
+    Ok(json!({"feature": "onum", "on": on, "features": features}))
+}
+
 /// The tag of the Kana row: the font's horizontal kana alternates (#18312).
 pub const KANA_FEATURE_TAG: &str = "hkna";
 
@@ -1979,6 +2005,7 @@ pub fn specs() -> Vec<CommandSpec> {
     const FP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the setting applies to the whole layer)}"##;
     const NP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all)}"##;
     const OT: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative),"range":[startChar,endChar]? (single layer; default all)}"##;
+    const OL: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative; true gives normal figures proportional old-style figures, false gives proportional old-style figures the normal ones, other figures keep their width),"range":[startChar,endChar]? (single layer; default all)} → {feature, on, features:{lnum, onum, pnum, tnum}}. `features` are the figures this gives where the edit starts, on the active layer if it is a target, else on the first one."##;
     const PM: &str = "{} (no parameters; the row is greyed and its metrics are fixed)";
     const JP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: this form unless the representative already has it, then the default form; one Japanese form per run),"range":[startChar,endChar]? (single layer; default all)}"##;
     // One toggle per stylistic set; a run fn can't capture, so each indexes the tag table itself.
@@ -2010,7 +2037,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s, p, "dlig"
         )),
         spec!("type.openType.swash", "Swash", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "swsh")),
-        spec!("type.openType.oldstyle", "Oldstyle", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "onum")),
+        spec!("type.openType.oldstyle", "Oldstyle", &["Type", "OpenType"], OL, has_format_target, toggle_oldstyle),
         spec!("type.openType.stylisticAlternates", "Stylistic Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "salt")),
         spec!("type.openType.titlingAlternates", "Titling Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "titl")),
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
@@ -2222,6 +2249,10 @@ mod type_reset_character_tests;
 #[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
 mod type_opentype_justification_alternates_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_oldstyle_tests.rs"]
+mod type_opentype_oldstyle_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
