@@ -38,7 +38,8 @@ fn a_layer_copied_whole_is_refused_until_pixels_are_copied() {
             select(&mut s);
             let before = counts(&s);
             assert!(!s.is_enabled(command), "text {text}: {command} is greyed");
-            assert!(s.execute(command, json!({})).is_err(), "text {text}: {command} is refused");
+            let refusal = s.execute(command, json!({})).unwrap_err().to_string();
+            assert!(refusal.contains("whole layer"), "text {text}: {command}: {refusal}");
             assert_eq!(counts(&s), before, "text {text}: {command} changed nothing");
             for paste in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
                 assert!(s.is_enabled(paste), "text {text}: {paste} stays available");
@@ -58,7 +59,9 @@ fn merged_pixels_unmeasured_layers_and_a_mask_target_still_paste() {
         let mut s = session(false);
         s.execute("edit.copyMerged", json!({})).unwrap();
         select(&mut s);
-        assert!(s.is_enabled(command), "Copy Merged: {command}");
+        let (layers, steps) = counts(&s);
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(counts(&s), (layers + 1, steps + 1), "Copy Merged: {command}");
 
         // Two layers copied together.
         let mut s = session(false);
@@ -67,15 +70,19 @@ fn merged_pixels_unmeasured_layers_and_a_mask_target_still_paste() {
         s.execute("edit.copy", json!({})).unwrap();
         assert_eq!(s.clipboard.as_ref().unwrap().layers.as_ref().unwrap().layers.len(), 2);
         select(&mut s);
-        assert!(s.is_enabled(command), "two layers: {command}");
+        let (layers, _) = counts(&s);
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(counts(&s).0, layers + 2, "two layers: {command}");
 
-        // A whole pixel layer into the layer's mask.
+        // A whole pixel layer into the layer's mask, targeted in the Channels panel as the menu reads it.
         let mut s = session(false);
         s.execute("edit.copy", json!({})).unwrap();
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "mask"})).unwrap();
         select(&mut s);
+        assert!(s.is_enabled(command), "{command} with the mask targeted");
         let (layers, steps) = counts(&s);
-        s.execute(command, json!({"target": "mask"})).unwrap();
+        s.execute(command, json!({})).unwrap();
         assert_eq!(counts(&s), (layers, steps + 1), "{command} into the mask");
     }
 }

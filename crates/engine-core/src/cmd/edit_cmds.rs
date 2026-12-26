@@ -41,7 +41,7 @@ fn whole_pixel_layer(clip: &Clip) -> bool {
 }
 
 /// Whether `clip` holds whole layers that are placed as layers, not as their pixels
-/// ([`whole_pixel_layer`]). Paste Into and Paste Outside paste only these as layers.
+/// ([`whole_pixel_layer`]). Paste Into and Paste Outside refuse one type layer among them (#29692).
 pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
     clip.layers.is_some() && !whole_pixel_layer(clip)
 }
