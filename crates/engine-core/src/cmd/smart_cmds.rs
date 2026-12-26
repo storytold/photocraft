@@ -72,14 +72,20 @@ pub fn encode_source(doc: &Document) -> Result<Vec<u8>> {
 
 /// Decodes smart-object contents (a `.pcraft` bundle, PSD/PSB, or any flat image format).
 pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
+    decode_source_with_warnings(file_name, bytes).map(|(document, _)| document)
+}
+
+/// [`decode_source`] with what an SVG lost on the way in (shapes opened as pixels, say), for the
+/// commands that hand its layers to the user in place of the file.
+fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     if let Some(imported) =
         photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
     {
-        return Ok(imported.document);
+        return Ok((imported.document, imported.warnings));
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
+    crate::file_cmds::import(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// Reuse the central format decision made by this render operation.
