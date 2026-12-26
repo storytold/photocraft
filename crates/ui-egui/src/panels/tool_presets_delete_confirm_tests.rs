@@ -84,7 +84,7 @@ fn row_menu_delete_waits_for_ok_and_restores_the_filtered_empty_state() {
     let mut h = panel();
     let row = h.get_by_label_contains(PRESET).rect().center();
     click(&mut h, row, PointerButton::Secondary, Modifiers::NONE);
-    h.get_by_role_and_label(Role::MenuItem, "Delete").click();
+    h.get_by_role_and_label(Role::MenuItem, "Delete Tool Preset").click();
     h.run_steps(4);
     check_confirmation(&mut h);
     h.get_by_role_and_label(Role::Button, "OK").click();

@@ -75,6 +75,8 @@ pub fn available_with_swap() -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 pub use linux::memory_backed_in;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::unescape as unescape_mount_path;
 
 #[cfg(target_os = "linux")]
 pub(super) mod linux {
@@ -711,7 +713,7 @@ pub(super) mod linux {
     }
 
     /// Decodes mountinfo/mount-path octal escapes (`\040` space, `\011` tab, `\134` backslash).
-    fn unescape(value: &str) -> String {
+    pub(crate) fn unescape(value: &str) -> String {
         let bytes = value.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
         let mut index = 0;

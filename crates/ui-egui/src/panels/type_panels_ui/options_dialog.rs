@@ -71,6 +71,19 @@ impl Page {
     }
 }
 
+/// The choices of `page`'s Language row, none for a page without one: the Character panel's, then the language the
+/// style holds, by its tag, when a command or a file set one that is not among them.
+fn languages(page: Page, held: Option<&str>) -> Vec<(String, String)> {
+    if !page.rows().contains(&StyleAttribute::Language) {
+        return Vec::new();
+    }
+    let mut entries = crate::type_tool::language_entries();
+    if let Some(tag) = held.filter(|tag| !tag.is_empty() && !entries.iter().any(|(listed, _)| listed == tag)) {
+        entries.push((tag.to_owned(), tag.to_owned()));
+    }
+    entries
+}
+
 /// The page list's rows.
 struct Pages;
 
@@ -205,7 +218,6 @@ impl StackDialog for CharacterStyleOptions {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, held, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
-        let languages = crate::type_tool::language_entries();
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
             .held(held)
@@ -225,7 +237,9 @@ impl StackDialog for CharacterStyleOptions {
                     |ui| {
                         let entry = entry(styles, pending);
                         let (values, char_style) = option_values(&entry, false, shown_page.rows());
-                        let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
+                        let (families, faces) =
+                            (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
+                        let languages = languages(shown_page, char_style.language.as_deref());
                         let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
                             .unit(*unit)
                             .page(shown_page.title())

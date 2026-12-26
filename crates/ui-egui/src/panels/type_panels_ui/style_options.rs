@@ -16,8 +16,7 @@ use super::{color_picker, run};
 use crate::PhotocraftApp;
 
 /// The rows of a paragraph style: the character rows, then the paragraph rows.
-// #6710: layout never hyphenates; the editor does not offer it
-pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
+pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
     StyleAttribute::Font,
     StyleAttribute::Size,
     StyleAttribute::Leading,
@@ -34,6 +33,7 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
     StyleAttribute::EndIndent,
     StyleAttribute::SpaceBefore,
     StyleAttribute::SpaceAfter,
+    StyleAttribute::Hyphenate,
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
@@ -272,6 +272,7 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             ParagraphChange::FirstLineIndent(v) => json!({ "first_line_indent_pt": v }),
             ParagraphChange::SpaceBefore(v) => json!({ "space_before_pt": v }),
             ParagraphChange::SpaceAfter(v) => json!({ "space_after_pt": v }),
+            ParagraphChange::Hyphenate(v) => json!({ "hyphenate": v }),
             _ => return None,
         },
         _ => return None,
@@ -349,8 +350,13 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
-                json!({ "attrs": { key: value } })
+                let resolved = resolved(style, paragraph, *attribute);
+                let mut attrs = json!({ key: resolved[key] });
+                // A shown number is `kerning: Off` and its `kern`.
+                if *attribute == StyleAttribute::Kerning {
+                    attrs["kern"] = resolved["kern"].clone();
+                }
+                json!({ "attrs": attrs })
             } else {
                 let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
@@ -360,12 +366,12 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
             let own = if paragraph { &style["characterAttrs"] } else { &style["attrs"] };
             Some(Edit::Set(json!({ "attrs": feature_attrs(own, tag, *on) })))
         }
-        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so an old
-        // number goes.
+        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
+        // 0: without it the number of a paragraph style below would still space the text.
         StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
             Kerning::Manual(value) => json!({ "attrs": { "kerning": value } }),
-            Kerning::Optical => json!({ "attrs": { "kerning": "Optical" }, "clear": ["kern"] }),
-            _ => json!({ "attrs": { "kerning": "Metrics" }, "clear": ["kern"] }),
+            Kerning::Optical => json!({ "attrs": { "kerning": "Optical", "kern": 0.0 } }),
+            _ => json!({ "attrs": { "kerning": "Metrics", "kern": 0.0 } }),
         })),
         other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
@@ -405,8 +411,8 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, style: &Value) {
     let id = style["id"].as_u64().unwrap_or(0);
     let (values, char_style) = option_values(style, true, &ROWS_PARA);
-    let families = crate::type_tool::families();
-    let styles = crate::type_tool::styles(&char_style.font_family);
+    let families = crate::type_tool::families_unless_scanning();
+    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
     let unit = crate::type_tool::doc_unit(app);
     let mut fonts = crate::type_tool::font_state(app);
     let mut out = TextStyleOptions::new(tl!("Style Options"), &values, &ROWS_PARA, &families, &styles).unit(unit).font_picker(fonts.source()).show(ui);
