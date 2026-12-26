@@ -211,8 +211,10 @@ fn psd_background(doc: &Document) -> Option<photocraft_doc::LayerId> {
 const MAX_NESTING: u32 = 8;
 
 /// Resolves the paragraphs of the type layers in `layers` (groups too) that were loaded without a
-/// stored composer ([`photocraft_doc::TextLayer::composer_unstored`]).
-fn resolve_unstored_composers(layers: &mut [Layer]) {
+/// stored composer ([`photocraft_doc::TextLayer::composer_unstored`]). For a native document read
+/// without a session to open it in (a conversion, a nested smart object's export): the PSD
+/// writer would otherwise write the default over the composer its kept data holds.
+pub fn resolve_unstored_composers(layers: &mut [Layer]) {
     for layer in layers {
         if let photocraft_doc::LayerContent::Text(t) = &mut layer.content {
             photocraft_text::psd::resolve_unstored_composers(t);

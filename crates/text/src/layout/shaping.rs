@@ -826,7 +826,7 @@ impl<'a> Para<'a> {
                     // Paragraph text set to the every-line composer weighs all its line breaks
                     // together (#13403).
                     Some(max) if self.composes_every_line() => {
-                        break_every_line(layout, &self.ptext, max, self.first_indent / self.break_scale, self.space_shrink(), self.lead());
+                        break_every_line(layout, &self.ptext, max, self.first_indent / self.break_scale, self.space_shrink(), self.prefix.len(), self.lead());
                     }
                     max => layout.break_all_lines(max),
                 },

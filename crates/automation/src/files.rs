@@ -26,6 +26,8 @@ pub fn open_bytes_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::I
     let path = Path::new(name);
     if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
         let mut document = photocraft_format::load_from_bytes(bytes)?;
+        // A conversion exports this document without a session to resolve its composers.
+        photocraft_io::resolve_unstored_composers(&mut document.layers);
         // Match local opens even when the bundle was renamed after it was saved.
         if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
             document.name = file.to_owned();
@@ -45,7 +47,8 @@ pub fn open(path: &Path) -> Result<Opened, AutomationError> {
 /// Open a document from disk with custom import options.
 pub fn open_with_options(path: &Path, opts: &photocraft_io::ImportOptions) -> Result<Opened, AutomationError> {
     if path.is_dir() {
-        let document = photocraft_format::load_path(path)?;
+        let mut document = photocraft_format::load_path(path)?;
+        photocraft_io::resolve_unstored_composers(&mut document.layers);
         return Ok(Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false });
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
