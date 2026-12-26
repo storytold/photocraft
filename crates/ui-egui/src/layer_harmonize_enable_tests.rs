@@ -181,14 +181,14 @@ fn row_menu_offers(app: &PhotocraftApp, multi: bool) -> bool {
 }
 
 fn panel_menu_offers(app: &PhotocraftApp) -> bool {
-    use craft::ui::menu::PanelRow;
-    crate::layers_panel_ui::panel_rows(app).iter().any(|row| matches!(row, PanelRow::Command(c) | PanelRow::Shortcut(c, _) if c.id == ID))
+    crate::layers_panel_ui::panel_rows(app).iter().any(|row| crate::panels::panel_docking::panel_row_command(row).is_some_and(|c| c.id == ID))
 }
 
 /// The reference lists Harmonize in the Layers panel menu and the row menu for one pixel layer or smart object only.
 #[test]
 fn the_panel_and_row_menus_offer_it_for_one_pixel_layer_or_smart_object_only() {
     let (mut app, top) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a pixel layer");
     let other = pixel_layer(&mut app, 50, 10, 10, 10);
     app.run("layer.select", json!({"layers": [top, other]})).unwrap();
@@ -197,14 +197,17 @@ fn the_panel_and_row_menus_offer_it_for_one_pixel_layer_or_smart_object_only() {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a smart object");
 
-    let app = doc("rgb", 8);
+    let mut app = doc("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     assert!(!panel_menu_offers(&app), "the Background");
 
     let (mut app, _) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 12})).unwrap();
     assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "a type layer");
 
     let (mut app, _) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "an adjustment layer");
 }

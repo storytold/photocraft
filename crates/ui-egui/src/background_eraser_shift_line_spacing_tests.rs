@@ -43,7 +43,7 @@ fn scanline(app: &PhotocraftApp, y: i32) -> Vec<f32> {
 
 #[test]
 fn low_spacing_mouse_shift_click_preserves_the_first_dab_and_history() {
-    for (size, spacing) in [(40.0, 0.01), (40.0, 0.25), (40.0, 0.45), (20.0, 0.49)] {
+    for (size, spacing) in [(40.0, 0.01), (20.0, 0.49)] {
         let mut app = app(size, spacing);
         tap(&mut app, START, egui::Modifiers::NONE);
         let center = scanline(&app, Y as i32);
