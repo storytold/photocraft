@@ -1073,7 +1073,7 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before, .. } =
+        let LastRecord { before, moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before } =
             self.last_record.take()?;
         self.end_legacy();
         self.undo_or_redo_last = undo_or_redo_before;
@@ -1122,7 +1122,9 @@ impl History {
         // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
         self.watched_left |= self.watched == Some(self.current_id);
         self.current_id = prev.id;
-        Some((prev.doc, prev.layers))
+        // The document the record replaced, not the listed state's: that one may read differently on purpose
+        // ([`History::replace_state_documents`]).
+        Some((before, prev.layers))
     }
 
     /// The document the most recent [`History::record`] replaced, while [`History::rollback`]
@@ -1283,6 +1285,20 @@ impl History {
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
         let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
+            if let Some(new) = replacement(doc) {
+                *doc = new;
+            }
+        }
+        self.changed();
+    }
+
+    /// [`History::replace_documents`] for a step whose own earlier state is meant to read differently from the
+    /// document the step replaced: the states change, but [`History::rollback`] of the last record still gives back
+    /// the replaced document and the states it dropped, exactly.
+    pub fn replace_state_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        for doc in listed.chain(cleared).map(|s| &mut s.doc) {
             if let Some(new) = replacement(doc) {
                 *doc = new;
             }

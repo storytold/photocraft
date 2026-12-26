@@ -102,6 +102,18 @@ fn deleting_a_style_in_use_adds_one_state_and_undo_does_not_bring_it_back() {
 }
 
 #[test]
+fn taking_back_the_delete_of_a_style_in_use_brings_the_style_and_its_text_back() {
+    let (mut s, layer, style) = session();
+    let (names, doc) = (entries(&s), s.active().unwrap().doc.clone());
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    assert!(s.rollback());
+    assert!(listed(&s, style), "the style is listed again");
+    assert_eq!(s.active().unwrap().doc.as_ref(), doc.as_ref(), "the document as it was before the delete");
+    assert_eq!(text(&s, layer).unwrap().paragraphs[0].style.style_sheet, Some(style as u32));
+    assert_eq!(entries(&s), names, "the delete's state is gone");
+}
+
+#[test]
 fn a_new_style_in_a_text_edit_is_part_of_the_edits_state() {
     let (mut s, layer, _) = session();
     let (before, list) = (entries(&s).len(), s.active().unwrap().doc.text_styles.clone());

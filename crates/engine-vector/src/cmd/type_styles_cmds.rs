@@ -470,7 +470,8 @@ fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut 
         && let Some(st) = s.active_mut()
     {
         let after = st.doc.clone();
-        st.history.replace_documents(|doc| std::sync::Arc::ptr_eq(doc, &before).then(|| after.clone()));
+        // Taking the step back (a compound command's rollback) still gives `before` back, with its style.
+        st.history.replace_state_documents(|doc| std::sync::Arc::ptr_eq(doc, &before).then(|| after.clone()));
     }
     Ok(())
 }
