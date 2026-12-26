@@ -571,6 +571,24 @@ fn placement() -> Vec<CommandSpec> {
             has_layer,
             crate::layer_multi_cmds::set_position
         ),
+        cmd!(
+            "layer.place",
+            "Place Layer at a Canvas Corner or Beside a Layer",
+            [],
+            None,
+            r##"{"layer":id|name?,"to":"canvas"|id|name|[x,y,w,h]? (default: the artboard the layer is on, else the canvas),"at":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"? (inside `to`; bottom-right works too),"margin":px|[x,y]=0 (with `at`: distance from the edges),"side":"above|below|left|right"? (beside `to`),"gap":px=0 (with `side`),"align":"start|center|end"="center" (with `side`: start lines up left or top edges),"fit":"contain|cover"? (a picture or smart object, scaled in proportion to fit within or cover `to`)} → {layer,bounds:[x,y,w,h]} (puts a layer inside or beside something in one step, no bounds to read or offsets to work out. Examples: {"layer":"Logo","at":"bottomRight","margin":40}; {"layer":"Subtitle","to":"Headline","side":"below","gap":24,"align":"start"}; {"layer":"Photo","fit":"cover"}. Measures what is drawn: a text's letters, not its box; a group's visible children; a picture as far as its mask shows it. Effects such as a shadow don't count, so they reach into the margin. cover hangs over `to` and is not cut. Linked layers follow; a position-locked or hidden layer is refused)"##,
+            has_doc,
+            crate::layer_multi_cmds::place
+        ),
+        cmd!(
+            "layer.stack",
+            "Stack Layers in a Row or Column",
+            [],
+            None,
+            r##"{"layers":[id|name,…],"direction":"row|column"="column","gap":px=0,"align":"start|center|end"="center" (across the stack: start lines up left or top edges),"at":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"? (where the whole stack goes in `to`; without it the first layer stays put),"to":"canvas"|id|name|[x,y,w,h]? (with `at`; default: the artboard the first layer is on, else the canvas),"margin":px|[x,y]=0 (with `at`)} → {bounds:[x,y,w,h],layers:[{layer,bounds}]} (sets layers one after another, in the order listed, with equal gaps, in one step. Example: {"layers":["Headline","Subtitle","Button"],"gap":24,"align":"start","at":"left","margin":80}. Measures layers as layer.place does)"##,
+            has_doc,
+            crate::layer_multi_cmds::stack
+        ),
     ]
 }
 

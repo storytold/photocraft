@@ -189,6 +189,13 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
     }
+    if matches!(id, "layer.place" | "layer.stack") {
+        let (to, layers) = (params.get("to").cloned(), params.get("layers").and_then(Value::as_array).cloned());
+        if let Some(obj) = params.as_object_mut() {
+            obj.extend(to.map(|to| ("to".into(), portable_layer(doc, to))));
+            obj.extend(layers.map(|all| ("layers".into(), all.into_iter().map(|l| portable_layer(doc, l)).collect())));
+        }
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
@@ -203,6 +210,17 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// A layer id as `{"name": …}`, with which of several layers of that name it is, so the step finds it in
+/// another document; anything else as it is. The object form keeps a layer called "canvas" apart from the canvas.
+fn portable_layer(doc: &Document, value: Value) -> Value {
+    let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { return value };
+    let same: Vec<LayerId> = doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).map(|(_, _, l)| l.id).collect();
+    match same.iter().position(|id| *id == layer.id) {
+        Some(occurrence) if same.len() > 1 => json!({"name": layer.name, "occurrence": occurrence}),
+        _ => json!({"name": layer.name}),
+    }
 }
 
 /// The two sources and the mask of a Calculations step, nested or as flat keys: one in the document the step ran

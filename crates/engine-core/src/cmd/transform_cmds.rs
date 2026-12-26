@@ -195,16 +195,19 @@ fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
         return bounds;
     }
     let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
-    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
+    match mask_shows(m, bounds) {
+        r if r.is_empty() => bounds,
+        r => r,
+    }
+}
+
+/// The part of `bounds` the mask shows, empty when it hides all of it. A feathered mask shows its layer up to
+/// the blur's reach past its painted pixels. All of `bounds` when that is too large to look at.
+pub(crate) fn mask_shows(m: &photocraft_doc::LayerMask, bounds: Rect) -> Rect {
     let sigma = photocraft_vector::feather::feather_sigma(m.feather);
     let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
-    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
-        Some(shown) => match grow(shown).intersect(&bounds) {
-            r if r.is_empty() => bounds,
-            r => r,
-        },
-        None => bounds,
-    }
+    photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds))
+        .map_or(bounds, |shown| if shown.is_empty() { shown } else { grow(shown).intersect(&bounds) })
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
@@ -1341,13 +1344,39 @@ pub fn transform_too_large(doc: &Document, id: LayerId, h: &Homography, affine: 
 /// [`transform_by`] with the map already built, and `affine` only when it is affine (Distort and
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {
+    transform_by_sampled(doc, id, h, affine, LayerInterpolation::uniform(interp))
+}
+
+/// [`transform_by`] for a scale whose edges land on whole pixels (`layer.place` with `fit`): the
+/// picture stays opaque up to its edge and draws nothing past it. Plain Bicubic repeats the edge; a
+/// reduction fades it out all the same unless told where the picture ends, which 8-bit pixels don't
+/// need, as their scale has hard edges (#25183). A smart object keeps the sampler set for it, as in
+/// Free Transform when no method is named.
+pub(crate) fn transform_to_pixels(doc: &mut Document, id: LayerId, affine: Affine) -> Result<()> {
+    let ends = doc.layer(id).and_then(Layer::surface).filter(|s| s.format().sample != SampleType::U8).map(Surface::content_bounds);
+    let interp = LayerInterpolation { canvas: ends, ..LayerInterpolation::uniform(Interp::Bicubic) };
+    transform_by_sampled(doc, id, &crate::smart_cmds::affine_homography(&affine), Some(affine), interp)?;
+    // The warp leaves colour without opacity in the pixels around the edge, which would count as content.
+    if let Some((src, s)) = ends.zip(doc.layer_mut(id).and_then(Layer::surface_mut)) {
+        let [a, b] = [(src.x0, src.y0), (src.x1, src.y1)].map(|(x, y)| affine.apply(photocraft_geom::Point::new(x.into(), y.into())));
+        let ends = Rect::new((a.x + 1e-6).floor() as i32, (a.y + 1e-6).floor() as i32, (b.x - 1e-6).ceil() as i32, (b.y - 1e-6).ceil() as i32);
+        let clear = s.default_pixel();
+        for strip in crate::layer_multi_cmds::rect_minus(s.content_bounds(), ends) {
+            s.fill_rect(strip, &clear);
+        }
+        s.prune();
+    }
+    Ok(())
+}
+
+fn transform_by_sampled(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: LayerInterpolation) -> Result<()> {
     let group = group_locks(doc, id);
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
-    apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
+    apply_transform(None, group, l, h, affine, interp, &Interrupt::NONE)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         refresh_transformed_content(&snapshot, l, !h.is_identity())?;

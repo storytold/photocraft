@@ -128,6 +128,7 @@ mod kys_import;
 mod layer_delete_last;
 mod layer_duplicate_off_canvas;
 mod layer_mask_depth;
+mod layer_place_relative;
 mod layer_props_several;
 mod layer_range_panel_order;
 mod layer_row_history_names;

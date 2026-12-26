@@ -111,6 +111,8 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
             id,
             "layer.translate"
                 | "layer.setPosition"
+                | "layer.place"
+                | "layer.stack"
                 | "select.float"
                 | "edit.freeTransform"
                 | "edit.contentAwareScale"
