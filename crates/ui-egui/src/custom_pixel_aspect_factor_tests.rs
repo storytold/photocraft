@@ -30,12 +30,14 @@ fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
-    let h = Harness::builder()
+    let mut h = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .with_max_steps(64)
         .with_context(app.ctx().clone())
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
+    // A frame first: an app that has not drawn yet opens the dialog with a fallback number format.
+    h.run_steps(2);
     h
 }
 
