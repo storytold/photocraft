@@ -201,19 +201,29 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Opti
             && super::path_ops::targeted_vector_mask(app).is_none()
     });
     super::alignment::option(app, ui, live, false, live.is_some());
-    let _ = path_options_gear(app, ui, &mut open.path_options);
+    path_options_gear(app, ui, Tool::PathSelection, &mut open.path_options);
     Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
 }
 
-/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// The Path Options gear and its popover (the Pen's, the Freeform Pen's and Path Selection's), bound to the
 /// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
 /// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
-/// picker; OK stores the colour in the options the path overlay reads (#25246).
-fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+/// picker; OK stores the colour in the options the path overlay reads (#25246). The Freeform Pen's
+/// has Curve Fit in place of Rubber Band, and an alert for an entry it refused (#12828).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut bool) {
     let was = *open;
-    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    let mut fit = app.ui.tool_options.curve_fit;
+    let mut popover = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options));
+    if tool == Tool::FreeformPen {
+        popover = popover.rubber_band(false).curve_fit(Bind::bound(&mut fit));
+    }
+    let out = popover.show(ui, open);
+    // Only a change is written: every write moves the tool options' revision.
+    if fit != app.ui.tool_options.curve_fit {
+        app.ui.tool_options.curve_fit = fit;
+    }
     if clicked(&out.response) && *open == was {
         *open = !was;
         // The popover was drawn this frame with the old flag: draw it again with the new one.
@@ -225,7 +235,12 @@ fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool
             crate::notices::error(app, message);
         }
     }
-    out
+    if let Some(alert) = out.curve_fit_out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    if let Some(alert) = out.curve_fit_invalid_entry {
+        crate::option_cells::invalid_entry_alert(app, ui, &alert);
+    }
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
@@ -282,27 +297,18 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if tool == Tool::Pen {
+    if matches!(tool, Tool::Pen | Tool::FreeformPen) {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let _ = path_options_gear(app, ui, &mut open.path_options);
+        path_options_gear(app, ui, tool, &mut open.path_options);
+    }
+    if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
     match tool {
         Tool::FreeformPen => {
             Divider::vertical().show(ui);
-            // In a `Field`: a bare control's label only names it, it is not drawn (#16338).
-            let picked = Field::new(label(tl!("Curve Fit:")))
-                .show(ui, |ui, _| {
-                    let field = NumberField::new(label(tl!("Curve Fit:")), Bind::given(Some(f64::from(app.ui.tool_options.curve_fit))));
-                    field.range(0.5..=10.0).unit_kind(UnitKind::Pixels).show(ui).value().copied()
-                })
-                .inner
-                .flatten();
-            if let Some(Some(v)) = picked {
-                app.ui.tool_options.curve_fit = v as f32;
-            }
             let alt = crate::shortcuts::pretty("Alt");
             hint(ui, &crate::i18n::fmt(tl!("Drag: draw freehand · {alt}-click: straight segment · Release on the start point: close"), &[("alt", &alt)]));
         }
