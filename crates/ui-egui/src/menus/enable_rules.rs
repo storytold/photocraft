@@ -445,6 +445,17 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
+    if matches!(id, "view.fitLayersOnScreen" | "view.fitArtboardOnScreen") && !crate::menus::is_enabled(app, id) {
+        return Some(
+            if id == "view.fitLayersOnScreen" {
+                tl!("Fit Layer(s) on Screen needs a selected layer.")
+            } else {
+                tl!("Fit Artboard on Screen needs a selected artboard or a selected layer inside one.")
+            }
+            .into(),
+        );
+    }
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }

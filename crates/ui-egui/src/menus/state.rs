@@ -22,6 +22,9 @@ mod type_menu_editing_greyed_tests;
 #[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
+#[cfg(test)]
+#[path = "view_fit_enabled_tests.rs"]
+mod view_fit_enabled_tests;
 
 /// What the host's clipboard probes said, and for which state of the app's own clipboard.
 #[derive(Clone, Copy)]
@@ -220,9 +223,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::tool_shortcuts::tool(id).is_some() {
         return Some(true);
     }
-    // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
+    // Fit Artboard on Screen needs a selected board or a selected layer inside one, and Fit Layer(s) on Screen any
+    // selected layer (#32389; the bridged view commands carry no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
+        return Some(app.session.active().is_some_and(|d| d.selected_layers().iter().any(|l| d.doc.artboard_of(*l).is_some())));
+    }
+    if id == "view.fitLayersOnScreen" && app.session.active().is_some_and(|d| d.selected_layers().is_empty()) {
+        return Some(false);
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::can_transform(app));
