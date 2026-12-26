@@ -266,15 +266,15 @@ pub fn ellipse_surface(r: Rect, clip: Rect, anti_alias: bool) -> Surface {
 
 /// `f(a, b)` per pixel over `area` for two selections, as a GRAY8 selection holding nothing
 /// outside `area`: the same bytes as reading both over `area`, mapping and writing the result.
-/// GRAY8 inputs (every selection) go tile by tile in parallel through a table of all 256×256
-/// byte pairs; a tile `f` leaves unchanged stays shared with its input.
+/// Each input's first channel gives its coverage. GRAY8 inputs go tile by tile in parallel
+/// through a table of all 256×256 byte pairs. A tile `f` leaves unchanged stays shared with its input.
 pub fn combine_surfaces(a: &Surface, b: &Surface, area: Rect, f: impl Fn(f32, f32) -> f32) -> Surface {
     let mut out = Surface::new(PixelFormat::GRAY8);
     if area.is_empty() {
         return out;
     }
     if a.format() != PixelFormat::GRAY8 || b.format() != PixelFormat::GRAY8 {
-        let (ra, rb) = (a.read_region(area), b.read_region(area));
+        let (ra, rb) = (super::mask_from_surface(Some(a), area), super::mask_from_surface(Some(b), area));
         let data: Vec<f32> = ra.iter().zip(&rb).map(|(x, y)| f(*x, *y)).collect();
         if data.len() == area.width() as usize * area.height() as usize {
             out.write_region(area, &data);
