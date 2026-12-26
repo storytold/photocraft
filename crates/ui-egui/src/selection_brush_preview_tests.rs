@@ -64,28 +64,30 @@ fn up(app: &mut PhotocraftApp, p: (f64, f64), mods: Modifiers) {
 fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
     let path = [(150.0, 300.0), (300.0, 180.0), (450.0, 420.0), (620.0, 300.0)];
     // Every segment leaves the rectangle, so each changes the selection in both modes.
-    for (subtract, hardness) in [(false, 0.0), (true, 1.0)] {
+    // Add; Subtract by Alt on an Add bar; Subtract chosen on the options bar with no Alt.
+    for (mode, bar_subtract, alt, hardness) in [("add", false, false, 0.0), ("alt subtract", false, true, 1.0), ("bar subtract", true, false, 0.0)] {
         let mut app = app(800, 600, 90.0, hardness, 0.65);
         // A selection the stroke adds to or cuts into.
         app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
-        let mods = if subtract { Modifiers::ALT } else { Modifiers::NONE };
+        app.ui.tool_options.selection_brush_subtract = bar_subtract;
+        let mods = if alt { Modifiers::ALT } else { Modifiers::NONE };
         let steps = app.session.active().unwrap().history.past_len();
         down(&mut app, path[0], mods);
         let mut before = None;
         for &p in &path[1..] {
             move_to(&mut app, p, mods);
             let now = preview_image(&app, 1);
-            assert_ne!(Some(&now), before.as_ref(), "subtract {subtract}: each segment grows what is shown");
+            assert_ne!(Some(&now), before.as_ref(), "{mode}: each segment grows what is shown");
             before = Some(now);
         }
-        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "subtract {subtract}: nothing is committed while dragging");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{mode}: nothing is committed while dragging");
         let shown = [1, 4].map(|f| preview_image(&app, f));
         let old = committed_image(&app, 1);
-        assert_ne!(shown[0], old, "subtract {subtract}: the preview is not the old selection");
+        assert_ne!(shown[0], old, "{mode}: the preview is not the old selection");
         up(&mut app, path[3], mods);
-        assert!(live(&app, doc_id(&app)).is_none(), "subtract {subtract}: the preview ends with the stroke");
+        assert!(live(&app, doc_id(&app)).is_none(), "{mode}: the preview ends with the stroke");
         for (i, f) in [1, 4].into_iter().enumerate() {
-            assert!(shown[i] == committed_image(&app, f), "subtract {subtract}: release changes no displayed pixel at 1/{f}");
+            assert!(shown[i] == committed_image(&app, f), "{mode}: release changes no displayed pixel at 1/{f}");
         }
     }
 }
