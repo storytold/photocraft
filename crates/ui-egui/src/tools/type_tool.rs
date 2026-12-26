@@ -65,8 +65,8 @@ pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
 #[cfg(test)]
 use fonts::preview_text;
+pub(crate) use fonts::{FontSourceState, families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub use fonts::{families, style_label, styles, warm_fonts};
-pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub(crate) use keyboard_return::return_keyboard;
@@ -84,6 +84,7 @@ pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
+pub(crate) use values::language_entries;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
 /// The placeholder of a new paragraph box made by dragging with the Type tools, measured in Photoshop (#12046). Point
