@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use super::{DeleteAsk, SwitcherPick, save};
+use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::alerts;
 use crate::{PhotocraftApp, Services, menus};
 
@@ -31,18 +32,33 @@ fn asked(h: &H) -> bool {
     alerts::prompt_tagged::<DeleteAsk>(h.state()).is_some()
 }
 
-#[test]
-fn a_saved_workspace_is_deleted_only_after_yes() {
+/// The reply of the control request `method`, after a frame.
+fn control(h: &mut H, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} should reply immediately") };
+    h.run_steps(4);
+    reply
+}
+
+/// The app with the saved workspaces `names`; the built-in Essentials is active.
+fn harness(names: &[&str]) -> H {
     let mut h: H = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
         app.background_jobs = false;
         app
     });
-    for name in ["Comics", "Retouch", "Script"] {
+    for name in names {
         save(h.state_mut(), name).unwrap();
     }
     invoke(&mut h, "window.workspace.essentials", json!({})).unwrap();
+    h
+}
+
+#[test]
+fn a_saved_workspace_is_deleted_only_after_yes() {
+    let mut h = harness(&["Comics", "Retouch", "Script"]);
     // A command that names the workspace asks nothing.
     invoke(&mut h, "window.workspace.deleteWorkspace", json!({"name": "Script"})).unwrap();
     assert!(!asked(&h));
@@ -59,6 +75,7 @@ fn a_saved_workspace_is_deleted_only_after_yes() {
         h.get_by_role_and_label(Role::Button, "OK").click();
         h.run_steps(4);
         assert!(asked(&h), "{answer:?}");
+        assert!(h.query_all_by_label_contains("“Retouch”? This cannot be undone.").next().is_some(), "{answer:?}");
         assert_eq!(saved(&h), ["Comics", "Retouch"], "{answer:?}: nothing is deleted before the answer");
         h.key_press(answer);
         h.run_steps(4);
@@ -72,4 +89,23 @@ fn a_saved_workspace_is_deleted_only_after_yes() {
     assert_eq!(saved(&h), ["Comics"]);
     assert_eq!(chosen(&h), None, "both windows closed");
     assert_eq!(h.state().workspaces.set.current, "essentials");
+}
+
+#[test]
+fn automation_gets_the_question_and_a_refusal_once_the_workspace_is_gone() {
+    let mut h = harness(&["Comics", "Retouch"]);
+    let named = |h: &mut H| invoke(h, "window.workspace.deleteWorkspace", json!({"name": "Comics"})).unwrap();
+    let dialog = control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.deleteWorkspace"}))["result"]["dialog"].clone();
+    control(&mut h, "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "Comics"}));
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
+    assert!(question.is_string() && saved(&h) == ["Comics", "Retouch"], "{question}");
+    named(&mut h);
+    let late = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    assert!(late["ok"] == false && asked(&h), "{late}");
+    // The same for the dialog itself: the reopened one starts on Retouch, which then becomes the active workspace.
+    let dialog = control(&mut h, "ui.dialog.cancel", json!({"dialog": question}))["result"]["dialog"].clone();
+    assert_eq!(chosen(&h), Some(json!({"name": "Retouch"})));
+    invoke(&mut h, "window.workspace.select", json!({"name": "Retouch"})).unwrap();
+    let late = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
+    assert!(late["ok"] == false && chosen(&h).is_some(), "{late}");
 }

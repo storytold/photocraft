@@ -635,6 +635,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     if delete_workspace && question_open {
         return err(tl!("Answer the open question first."));
     }
+    // Its choice can have been deleted or made current since; then no question would open.
+    if delete_workspace
+        && let Some(name) = fields_of(app, id)["name"].as_str().filter(|name| !name.is_empty())
+        && let Some(refusal) = crate::workspace_ui::delete_choice_refusal(app, name)
+    {
+        return err(refusal);
+    }
     // No on that question opens Delete Workspace… again.
     let declines_delete = asks_delete_workspace(app, id) && answers_cancel(app, id);
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error

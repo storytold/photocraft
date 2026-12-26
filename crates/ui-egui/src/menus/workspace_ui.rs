@@ -628,23 +628,31 @@ fn ask_delete(app: &mut PhotocraftApp, id: String) {
     }
 }
 
-/// The workspace the open question `id` asks about; `None` for another dialog.
-fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&NamedWorkspace<String>> {
+/// The id of the workspace the open question `id` asks about, which may be deleted by now; `None` for another dialog.
+fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&str> {
     let ask = crate::dialogs::alerts::prompt_tag::<DeleteAsk>(app)?;
-    let open = crate::dialogs::alerts::prompt_tagged::<DeleteAsk>(app) == Some(id);
-    app.workspaces.set.find(&ask.id).filter(|_| open)
+    (crate::dialogs::alerts::prompt_tagged::<DeleteAsk>(app) == Some(id)).then_some(ask.id.as_str())
 }
 
 /// The command and params Yes on the open question `id` is judged as by the automation policy; `None` for another
 /// dialog.
 pub(crate) fn delete_question_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
-    asked_about(app, id).map(|w| ("window.workspace.deleteWorkspace".to_owned(), json!({"name": w.name})))
+    let asked = app.workspaces.set.find(asked_about(app, id)?);
+    asked.map(|w| ("window.workspace.deleteWorkspace".to_owned(), json!({"name": w.name})))
 }
 
 /// Why Yes on the open question `id` cannot delete its workspace now. The control channel refuses the answer with it.
 /// `None` for another dialog.
 pub(crate) fn delete_question_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
-    not_deletable(app, &asked_about(app, id)?.id)
+    not_deletable(app, asked_about(app, id)?)
+}
+
+/// Why the workspace named `name`, chosen in an open Delete Workspace…, cannot be deleted now. The control channel
+/// refuses its OK with it.
+pub(crate) fn delete_choice_refusal(app: &PhotocraftApp, name: &str) -> Option<String> {
+    let set = &app.workspaces.set;
+    let id = set.saved.iter().chain(&set.builtin).find(|w| w.name == name).map_or("", |w| w.id.as_str());
+    not_deletable(app, id)
 }
 
 /// Why workspace `id`, picked in a dialog, cannot be deleted any more: it became the current one, or it is deleted.
