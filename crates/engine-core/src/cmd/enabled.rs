@@ -43,10 +43,27 @@ pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> O
         "path.stroke" => "several layers selected; select one layer to stroke the path",
         _ => return None,
     };
-    if crate::distort_cmds::names_layer(p) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return None;
-    }
-    (s.active()?.selected_layers().len() > 1).then_some(why)
+    edits_one_of_several_layers(s, p).then_some(why)
+}
+
+/// Why the filter or filter plug-in `id` with `p` (its target filled in) can't run while several
+/// layers are selected (#30202): it would change the active layer only. The same calls stay
+/// available as for Fill ([`fill_several_layers_refusal`]). So do Convert for Smart Filters, which
+/// takes every selected layer, and with `"newLayer": true` the filters that then write to a layer
+/// of their own.
+pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let filter = (id.starts_with("filter.") && id != "filter.convertForSmartFilters") || id == crate::plugin_cmds::RUN;
+    let takes_new_layer = matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.vanishingPoint");
+    let new_layer = takes_new_layer && p.get("newLayer").and_then(Value::as_bool) == Some(true);
+    (filter && !new_layer && edits_one_of_several_layers(s, p)).then_some("several layers selected; select one layer to filter it")
+}
+
+/// Several layers are selected and a call with `p` (its target filled in) edits the pixels of the
+/// active one: it names no `"layer"` and targets no mask, alpha channel or Quick Mask.
+fn edits_one_of_several_layers(s: &Session, p: &Value) -> bool {
+    !crate::distort_cmds::names_layer(p)
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|d| d.selected_layers().len() > 1)
 }
 
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a
