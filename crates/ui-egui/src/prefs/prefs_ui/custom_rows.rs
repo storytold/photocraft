@@ -9,21 +9,22 @@ use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec};
+use craft::ui::display::{Divider, Elide, Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::patterns::preferences::PathSetting;
+use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::patterns::preferences::appearance::AppearanceGroup;
+use craft::ui::patterns::preferences::{PageSetting, PathSetting, setting_row};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
-use craft::ui::runtime::env::{Env, Label, Word};
+use craft::ui::runtime::env::{Env, Label, UnitKind, Word};
 use craft::ui::runtime::requests::ColorRequest;
-use craft::ui::sections::{GroupBox, Section};
+use craft::ui::sections::GroupBox;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
@@ -32,8 +33,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
-    choice_label,
+    AUTOSAVE, AUTOSAVE_MINUTES, HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS,
+    RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -42,6 +43,7 @@ use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmou
 pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
+mod scratch_drives;
 
 /// File Handling › Recent File List Contains, the length of File › Open Recent.
 pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
@@ -79,6 +81,8 @@ pub(super) const COLUMN_WIDTH_UNIT: &str = "unitsAndRulers.columnWidthUnit";
 pub(super) const GUTTER_UNIT: &str = "unitsAndRulers.gutterUnit";
 pub(super) const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
 pub(super) const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const PRINT_RESOLUTION_UNIT: &str = "unitsAndRulers.printResolutionUnit";
+pub(super) const SCREEN_RESOLUTION_UNIT: &str = "unitsAndRulers.screenResolutionUnit";
 pub(super) const POINT_SIZE: &str = "unitsAndRulers.pointSize";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
@@ -98,6 +102,11 @@ pub(super) const AGENTS_PAGE: &str = "integrations";
 /// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_AGENTS: &str = "integrations.connectAgents";
+/// Preferences › History Log (#25940): the check box that titles the page's one group, and the settings inside it.
+pub(super) const HISTORY_LOG_ENABLED: &str = "historyLog.enabled";
+pub(super) const HISTORY_LOG_DESTINATION: &str = "historyLog.destination";
+pub(super) const HISTORY_LOG_FILE: &str = "historyLog.filePath";
+pub(super) const HISTORY_LOG_DETAIL: &str = "historyLog.detail";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -107,12 +116,20 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: Option<SuiteView>,
     picker_open: bool,
+    /// Where the Advanced Graphics Processor Settings dialog keeps whether it is open ([`AdvancedGpu`]).
+    ctx: egui::Context,
+    /// History Log's save dialog is out: the window waits for its answer as it does for a Color Picker.
+    log_file_pick_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
+    /// The name of the graphics card the window draws with; empty when none is known.
+    gpu_name: String,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
     installed_ram: Option<u64>,
+    /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
+    scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
     path_color: Option<[u8; 3]>,
     /// The agent link's state, for the Agents page.
@@ -127,6 +144,35 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// Why the window can't be confirmed now: the dialog that is open over it. Read when asked, not once a pass, so a
+    /// dialog opened in this pass counts at once.
+    pub(super) fn nested_refusal(&self) -> Option<&'static str> {
+        if self.log_file_pick_open {
+            Some(tl!("Close the save dialog first."))
+        } else if self.picker_open {
+            Some(tl!("Close the Color Picker first."))
+        } else if self.ctx.data(|data| data.get_temp::<AdvancedGpu>(advanced_gpu_id())).is_some_and(|state| state.open) {
+            Some(tl!("Close Advanced Graphics Processor Settings first."))
+        } else {
+            None
+        }
+    }
+
+    /// Whether the Agents page has the Let Agents Connect box.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offers_connect(&self) -> bool {
+        !self.mcp_flag && self.has_agent_link
+    }
+
+    /// The settings the Agents page draws, for the search's suggestions and results (#25898).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn agents_settings(&self, app: &str) -> Vec<PageSetting> {
+        let connect = PageSetting::new(CONNECT_AGENTS, Word::plain("Let Agents Connect"))
+            .description(Word::plain("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+        let rows = craft::automation::ui::agents::AgentsPage::settings(AGENTS_PAGE, app, self.mcp_flag);
+        self.offers_connect().then_some(connect).into_iter().chain(rows).collect()
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -139,11 +185,15 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.appearance_view(),
             picker_open,
+            ctx: app.ctx().clone(),
+            log_file_pick_open: log_file_pick_open(app.ctx()),
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
+            gpu_name: app.perf.gpu_info.adapter.clone(),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
@@ -174,14 +224,24 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
                 artboard_guides::color_rows(ui, key, draft, &self.pending_color)
             }
-            MEMORY_PERCENT => memory_percent_row(ui, draft),
-            MEMORY_MB => self.memory_mb_row(ui, draft),
+            MEMORY_MB => {
+                GroupBox::new(tl!("Memory Usage"), None).show(ui, |ui, _| {
+                    self.memory_mb_row(ui, draft);
+                    memory_percent_row(ui, draft);
+                });
+            }
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
-            RENDERING_MODE => rendering_mode_row(ui, draft),
+            super::fields::GRAPHICS_PROCESSOR => self.graphics_processor_box(ui, draft),
+            super::fields::CACHE_LEVELS_NOTE => cache_levels_note(ui),
+            HISTORY_LOG_ENABLED => history_log_group(ui, draft),
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
-            GPU_BACKEND => self.gpu_rows(ui, draft),
-            SCRATCH_DISKS => scratch_disks_row(ui, draft),
+            SCRATCH_DISKS => {
+                scratch_disks_row(ui, draft);
+                if self.scratch_launch_keys {
+                    scratch_launch_hint(ui);
+                }
+            }
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             // The Notifications page's intro line (#17388): one caption, no control and no second
@@ -200,6 +260,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             QUIET_MODE => quiet_mode_row(ui, draft),
             RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
+            SAVE_IN_BACKGROUND | AUTOSAVE | AUTOSAVE_MINUTES => recovery_row(ui, key, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
@@ -230,7 +291,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
             COLUMN_WIDTH | GUTTER => column_size_row(ui, draft, key),
-            PRINT_RESOLUTION | SCREEN_RESOLUTION => units_rulers_number_row(ui, draft, key),
+            PRINT_RESOLUTION | SCREEN_RESOLUTION => preset_resolution_row(ui, draft, key),
             POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
@@ -252,16 +313,20 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         if page == AGENTS_PAGE {
             // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
             // (nightly) can't accept agents, so it has no box to tick.
-            if !self.mcp_flag && self.has_agent_link {
-                connect_agents_row(ui, draft, &self.agent_status);
+            if self.offers_connect() {
+                setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
     }
 
+    fn nested(&mut self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+        self.advanced_gpu_dialog(ui, draft);
+    }
+
     fn nested_open(&self) -> bool {
-        self.picker_open
+        self.nested_refusal().is_some()
     }
 }
 
@@ -277,6 +342,14 @@ fn type_engine_note(ui: &mut egui::Ui) {
     });
 }
 
+/// Performance › History & Cache's line under its fields (#25956): it has no control, so it takes no focus.
+fn cache_levels_note(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
+        Text::new(tl!("Set Cache Levels to 2 or higher for optimum GPU performance.")).show(ui);
+    });
+}
+
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
 /// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
 /// focus, so a change is announced; a preset that is already set says nothing.
@@ -287,7 +360,7 @@ fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         (tl!("Huge Pixel Dimensions"), 6, "1028K", tl!("Sets many cache levels and large tiles, for very large images.")),
     ];
     Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
-    Row::new().show(ui, |ui, _| {
+    Stack::new().show(ui, |ui, _| {
         for (label, levels, tile, tip) in presets {
             let new_levels = draft.get::<u32>(CACHE_LEVELS) != Some(levels);
             let new_tile = draft.get::<String>(CACHE_TILE_SIZE).as_deref() != Some(tile);
@@ -335,6 +408,45 @@ fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &cra
     }
 }
 
+fn recovery_row(ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) {
+    let background = draft.get(SAVE_IN_BACKGROUND).unwrap_or(true);
+    let autosave = draft.get(AUTOSAVE).unwrap_or(true);
+    if key == AUTOSAVE_MINUTES {
+        let stored = draft.get(AUTOSAVE_MINUTES).unwrap_or_else(|| prefs::FileHandling::default().autosave_minutes);
+        let mut minutes = stored;
+        let units = Env::of(ui).units();
+        let options = craft::platform::autosave::INTERVAL_CHOICES_MINUTES.map(|m| Entry::new(m, units.show(UnitKind::Minutes, f64::from(m))));
+        Select::new(tl!("Recovery Interval").to_string(), Bind::bound(&mut minutes), &options).enabled(background && autosave).show(ui);
+        if minutes != stored {
+            draft.set(key, &minutes);
+        }
+        return;
+    }
+    let (label, was) = if key == SAVE_IN_BACKGROUND {
+        (tl!("Save in Background"), background)
+    } else {
+        (tl!("Automatically Save Recovery Information Every"), autosave && background)
+    };
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on)).label(label).enabled(key == SAVE_IN_BACKGROUND || background).show(ui);
+    if on != was {
+        draft.set(key, &on);
+        let note = if key == SAVE_IN_BACKGROUND {
+            if on {
+                tl!("Autosave is available.")
+            } else {
+                draft.set(AUTOSAVE, &false);
+                tl!("Autosave is off while background saving is off.")
+            }
+        } else if on {
+            tl!("The autosave interval is available.")
+        } else {
+            tl!("The autosave interval is disabled.")
+        };
+        craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
+}
+
 /// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:
 /// Rich Tooltips keeps its saved value in the draft, so it comes back as it was ([`rich_tooltips_row`]). The row
 /// under it changes state away from the focus, so the change is announced.
@@ -374,7 +486,7 @@ pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
     egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
 
-/// The GPU memory budget lines of Performance › Graphics.
+/// The GPU memory budget lines of Performance › Advanced Graphics Processor Settings.
 fn gpu_memory_lines(app: &PhotocraftApp) -> Vec<String> {
     let mut v = Vec::new();
     if app.perf.gpu_budget_mb > 0 {
@@ -488,9 +600,11 @@ fn backend_available(id: &str) -> bool {
 }
 
 /// The backends this system can use. A saved one it can't use stays listed, so opening the window doesn't change the
-/// choice.
+/// choice. CPU is not one of them: Use Graphics Processor chooses it, and startup reads a saved `cpu` as Auto while
+/// that box is on.
 fn backend_choices(current: &str) -> Vec<(String, String)> {
-    let mut choices: Vec<(String, String)> = choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| backend_available(id) || id == current).collect();
+    let mut choices: Vec<(String, String)> =
+        choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| id != "cpu" && (backend_available(id) || id == current)).collect();
     if !choices.iter().any(|(id, _)| id == current) {
         choices.push((current.to_string(), choice_label(current)));
     }
@@ -608,25 +722,34 @@ fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
 }
 
 /// Performance › History States and Cache Levels: whole numbers within their saved range. A value typed past it keeps
-/// the closest end and leaves [`whole_range_alert`]'s message, as the reference application does (#25960).
+/// the closest end and leaves [`whole_range_alert`]'s message, as the reference application does (#25960). The arrow
+/// after the field opens a slider over the same range (#25956).
 fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some((lo, hi)) = prefs::range(key) else { return };
     let defaults = prefs::Performance::default();
     let (label, fallback, tip) = match key {
         HISTORY_STATES => (
-            Word::keyed("setting.performance.historyStates", "History states"),
+            Word::keyed("setting.performance.historyStates", "History States:"),
             defaults.history_states,
             tl!("How many undo steps each document keeps in the History panel. Applies at once."),
         ),
         _ => (
-            Word::keyed("setting.performance.cacheLevels", "Cache levels"),
+            Word::keyed("setting.performance.cacheLevels", "Cache Levels:"),
             defaults.cache_levels,
             tl!("How far the Histogram panel may scale a large document down before counting it: higher is faster, lower is more exact. Applies at once."),
         ),
     };
     let stored: u32 = draft.get(key).unwrap_or(fallback);
     let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).tooltip(tip).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .popup_slider(lo..=hi)
+        .popup_slider_focus_stop()
+        .tooltip(tip)
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -858,18 +981,42 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+/// New Document Preset Resolutions › Print or Screen Resolution: the number and the unit it is in (#26007). A new unit
+/// keeps the number.
+fn preset_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    use prefs::PresetResolutionUnit;
     let Some(range) = prefs::range(key) else { return };
     let defaults = prefs::UnitsAndRulers::default();
-    let (label, default, tip) = match key {
-        PRINT_RESOLUTION => (tl!("Print Resolution"), defaults.print_resolution, tl!("Set the resolution for new document presets destined for print")),
-        _ => (tl!("Screen Resolution"), defaults.screen_resolution, tl!("Set the resolution for new document presets destined for the screen")),
+    let (unit_key, label, unit_label, default, tip) = match key {
+        PRINT_RESOLUTION => (
+            PRINT_RESOLUTION_UNIT,
+            tl!("Print Resolution"),
+            tl!("Print Resolution Unit"),
+            defaults.print_resolution,
+            tl!("Set the resolution for new document presets destined for print"),
+        ),
+        _ => (
+            SCREEN_RESOLUTION_UNIT,
+            tl!("Screen Resolution"),
+            tl!("Screen Resolution Unit"),
+            defaults.screen_resolution,
+            tl!("Set the resolution for new document presets destined for the screen"),
+        ),
     };
     let stored = draft.get(key).unwrap_or(default);
-    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
-        let value = if value == 0.0 { 0.0 } else { value };
-        draft.set(key, &value);
-    }
+    let unit: PresetResolutionUnit = draft.get(unit_key).unwrap_or_default();
+    let entries =
+        [Entry::new(PresetResolutionUnit::PixelsPerInch, tl!("Pixels/Inch")), Entry::new(PresetResolutionUnit::PixelsPerCentimeter, tl!("Pixels/Centimeter"))];
+    Row::new().show(ui, |ui, _| {
+        if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
+            let value = if value == 0.0 { 0.0 } else { value };
+            draft.set(key, &value);
+        }
+        let picked = Select::new(unit_label, Bind::given(unit), &entries).sizing(Sizing::Content).tooltip(tip).show(ui);
+        if let Some(next) = picked.events.committed() {
+            draft.set(unit_key, next);
+        }
+    });
 }
 
 /// Column Size › Width or Gutter: the number in the field's own unit and the unit beside it (#26005). The stored value
@@ -1343,7 +1490,6 @@ impl PrefsCustom {
     fn memory_mb_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
         let mut mb = Some(stored as f64);
-        Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
         let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
         let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
             .range(lo..=hi)
@@ -1378,30 +1524,79 @@ impl PrefsCustom {
         );
     }
 
-    /// The Graphics status block: GPU info lines, then the backend and adapter under Advanced.
-    fn gpu_rows(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        Text::new(tl!("Graphics").to_string()).role(TypeRole::BodyStrong).show(ui);
-        for line in &self.gpu_info {
-            Text::new(line.clone()).show(ui);
-        }
-        help(ui, tl!("Applies at next launch."));
-        Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
-            let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            let tip = tl!("The graphics interface PhotoCraft draws through; Auto picks one that works here. Applies at next launch.");
-            if let Some(next) = choose_with_tip(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend), Some(tip)) {
-                draft.set(GPU_BACKEND, &next);
+    /// Performance › Graphics Processor Settings (#25956): the graphics card's name, Use Graphics Processor and the
+    /// button of the advanced settings. Off is Rendering Mode's CPU / Compatibility and on its Automatic; a stored `gpu`
+    /// shows as on and stays until the box is clicked. A change also writes `useGpu`, which older builds read.
+    fn graphics_processor_box(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+        GroupBox::new(tl!("Graphics Processor Settings"), None).show(ui, |ui, _| {
+            Text::new(tl!("Detected Graphics Processor:")).show(ui);
+            help(ui, if self.gpu_name.is_empty() { tl!("unknown") } else { &self.gpu_name });
+            let was = rendering_mode_value(draft) != "cpu";
+            let mut on = was;
+            Checkbox::new(Bind::bound(&mut on))
+                .label(tl!("Use Graphics Processor"))
+                .tooltip(tl!(
+                    "Draws the canvas on the graphics card when one works here, and on the processor otherwise. Applies at next launch; turning it off also moves RAW Develop to the processor at once."
+                ))
+                .show(ui);
+            if on != was {
+                draft.set(USE_GPU, &on);
+                draft.set(RENDERING_MODE, &if on { "auto" } else { "cpu" });
             }
-            if prefs::is_hidden(GPU_ADAPTER) {
-                return;
+            // The web build picks its backends from the page's query string and never reads the backend preference.
+            if !cfg!(target_arch = "wasm32") {
+                let tip = TooltipSpec::new(tl!("Shows how the graphics card is used and chooses the graphics interface PhotoCraft draws through."))
+                    .disabled_text(tl!("Turn on Use Graphics Processor to change these settings."));
+                if Button::new(tl!("Advanced Settings…")).enabled(on).tooltip(tip).show(ui).clicked() {
+                    let choice = GpuChoice {
+                        backend: draft.get(GPU_BACKEND).filter(|backend: &String| backend != "cpu").unwrap_or_else(|| "auto".into()),
+                        adapter: draft.get(GPU_ADAPTER).unwrap_or_default(),
+                    };
+                    ui.data_mut(|data| data.insert_temp(advanced_gpu_id(), AdvancedGpu { open: true, opened: choice.clone(), choice }));
+                }
             }
-            self.adapter_row(ui, draft);
+            help(ui, tl!("Applies at next launch."));
         });
     }
 
+    /// The Advanced Graphics Processor Settings dialog while it is open: the graphics card's details, then the backend
+    /// and, on Linux, the adapter. OK puts the changed choices in the window's draft; Cancel drops them.
+    fn advanced_gpu_dialog(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+        let Some(mut state) = ui.data(|data| data.get_temp::<AdvancedGpu>(advanced_gpu_id())).filter(|state| state.open) else { return };
+        let shown = FormDialog::new(tl!("Advanced Graphics Processor Settings").to_string(), Bind::bound(&mut state.choice))
+            .opened(Bind::bound(&mut state.open))
+            .alt_resets(false)
+            .show(ui, |ui, _, choice| {
+                for line in &self.gpu_info {
+                    Text::new(line.clone()).show(ui);
+                }
+                let tip = tl!("The graphics interface PhotoCraft draws through; Auto picks one that works here. Applies at next launch.");
+                let options = backend_choices(&choice.backend);
+                if let Some(next) = choose_with_tip(ui, tl!("GPU Backend"), "graphics-backend", choice.backend.clone(), &options, Some(tip)) {
+                    choice.backend = next;
+                }
+                if !prefs::is_hidden(GPU_ADAPTER) {
+                    self.adapter_row(ui, &mut choice.adapter);
+                }
+                help(ui, tl!("Applies at next launch."));
+                true
+            });
+        if let Some(choice) = shown.accepted {
+            // Only what was changed here: automation may have set the other one meanwhile.
+            if choice.backend != state.opened.backend {
+                draft.set(GPU_BACKEND, &choice.backend);
+            }
+            if choice.adapter != state.opened.adapter {
+                draft.set(GPU_ADAPTER, &choice.adapter);
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(advanced_gpu_id(), state));
+    }
+
     /// Which GPU draws on a machine with several. A saved adapter no listed one matches stays listed, marked ⚠, so
-    /// opening the window doesn't change the choice. A saved name fragment ("nvidia") that matches one is not marked.
-    fn adapter_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        let current: String = draft.get(GPU_ADAPTER).unwrap_or_default();
+    /// opening the dialog doesn't change the choice. A saved name fragment ("nvidia") that matches one is not marked.
+    fn adapter_row(&self, ui: &mut egui::Ui, chosen: &mut String) {
+        let current = chosen.clone();
         let mut names = self.adapters.clone();
         let kept = !current.is_empty() && !names.contains(&current);
         let missing = kept && !names.iter().any(|n| prefs::gpu_adapter_matches(n, &current));
@@ -1415,9 +1610,8 @@ impl PrefsCustom {
         }));
         let tip = tl!("Which graphics card draws the window and the canvas on a computer with more than one. Applies at next launch.");
         if let Some(next) = choose_with_tip(ui, tl!("GPU adapter"), "graphics-adapter", current, &options, Some(tip)) {
-            draft.set(GPU_ADAPTER, &next);
+            *chosen = next;
         }
-        help(ui, tl!("Applies at next launch."));
     }
 
     /// The count of a list and a Clear button.
@@ -1553,25 +1747,216 @@ pub(super) fn rendering_mode_value(draft: &SettingsDraft) -> String {
     })
 }
 
-/// Automatic / GPU / CPU; a change also writes `useGpu`, which older builds read.
-fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let options = [
-        ("auto".to_string(), tl!("Automatic (recommended)").to_string()),
-        ("gpu".to_string(), tl!("GPU").to_string()),
-        ("cpu".to_string(), tl!("CPU / Compatibility").to_string()),
-    ];
-    let current = rendering_mode_value(draft);
-    let tip = tl!(
-        "Whether the canvas draws on the graphics card or on the processor, or picks for you. Applies at next launch; choosing CPU / Compatibility also moves RAW Develop to the processor at once."
-    );
-    if let Some(next) = choose_with_tip(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options, Some(tip))
-        && next != current
-    {
-        draft.set(USE_GPU, &(next != "cpu"));
-        draft.set(RENDERING_MODE, &next);
+/// The backend and adapter Advanced Graphics Processor Settings chooses, by their stored values.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct GpuChoice {
+    backend: String,
+    adapter: String,
+}
+
+/// The Advanced Graphics Processor Settings dialog between passes: whether it shows, what it showed when it
+/// opened, and what it chooses so far.
+#[derive(Clone, Default)]
+struct AdvancedGpu {
+    open: bool,
+    opened: GpuChoice,
+    choice: GpuChoice,
+}
+
+fn advanced_gpu_id() -> egui::Id {
+    egui::Id::unique("photocraft.preferences.advanced-graphics-processor")
+}
+
+/// Forgets an unfinished Advanced Graphics Processor Settings dialog. Automation can close Preferences while it is
+/// open, so a newly opened window starts without it.
+pub(super) fn forget_advanced_gpu(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<AdvancedGpu>(advanced_gpu_id()));
+}
+
+/// The save dialog History Log has asked for, and why the last one made no file. It is kept with the pass that last
+/// drew the group, where the window can reach it: while a dialog is out Preferences takes no input
+/// ([`PrefsCustom::nested_open`]), and [`drop_stray_log_file_pick`] forgets one whose group is gone.
+#[derive(Clone, Default)]
+struct LogFilePick {
+    ticket: Option<craft::host::PickId>,
+    failed: Option<String>,
+    drawn: u64,
+}
+
+fn log_file_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.prefs.history_log_file_pick")
+}
+
+fn log_file_pick(ctx: &egui::Context) -> LogFilePick {
+    ctx.data(|data| data.get_temp::<LogFilePick>(log_file_pick_id())).unwrap_or_default()
+}
+
+/// Whether History Log's save dialog is out and unanswered.
+fn log_file_pick_open(ctx: &egui::Context) -> bool {
+    log_file_pick(ctx).ticket.is_some()
+}
+
+/// What a control client is told when it writes the draft while History Log's save dialog is out: the window takes
+/// no input then, and neither does the draft, so the answer lands on the choice that asked for it.
+pub(super) fn log_file_pick_refusal(ctx: &egui::Context) -> Option<&'static str> {
+    log_file_pick_open(ctx).then(|| tl!("Close the save dialog first."))
+}
+
+/// Forgets History Log's save dialog once nothing can take its answer: Preferences closed or drawing another page
+/// (`page_shown` false; automation can change the page or the search while the dialog is out), or the group stopped
+/// being drawn. The file service then cancels the dialog and writes no file for it, and the group's notice goes with
+/// it. `true` when a dialog was dropped unanswered: the caller puts a draft left without a file back to Metadata
+/// ([`log_destination_needs_file`]).
+pub(super) fn drop_stray_log_file_pick(ctx: &egui::Context, files: &dyn craft::host::Files, page_shown: bool) -> bool {
+    let pick = log_file_pick(ctx);
+    if pick.ticket.is_none() && pick.failed.is_none() {
+        return false;
     }
-    help(ui, tl!("Automatic uses GPU acceleration when available and falls back to CPU rendering on errors."));
-    help(ui, tl!("Applies at next launch."));
+    if page_shown && pick.drawn + 2 >= ctx.cumulative_pass_nr() {
+        return false;
+    }
+    if let Some(ticket) = pick.ticket {
+        files.forget(ticket);
+    }
+    ctx.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+    pick.ticket.is_some()
+}
+
+/// Puts the destination back to Metadata while no file is chosen, so a file destination never stays without a file:
+/// after a save dialog's answer, and after one dropped unanswered.
+pub(super) fn log_destination_needs_file(draft: &mut SettingsDraft) {
+    if draft.get::<String>(HISTORY_LOG_FILE).unwrap_or_default().is_empty() {
+        draft.set(HISTORY_LOG_DESTINATION, &"metadata".to_string());
+    }
+}
+
+/// The save dialog for the History Log file (#25940): `PhotoCraft Edit Log.txt`, of type Log (*.txt), starting in the
+/// last save folder while History Log has no folder of its own. The file service writes the empty file, after its
+/// replace question for an existing one, so the chosen file is there and empty once the answer arrives.
+fn log_file_request(files: &dyn craft::host::Files) -> craft::host::PickRequest {
+    let name = crate::i18n::fmt(tl!("{app} Edit Log"), &[("app", "PhotoCraft")]);
+    let request = craft::host::PickRequest::save("historyLog").file_name(format!("{name}.txt")).filter(tl!("Log (*.txt)"), &["txt"]).suggested_extension("txt");
+    match files.last_folder("document") {
+        Some(folder) => request.default_directory(folder),
+        None => request,
+    }
+}
+
+/// The Edit Log Items choices, labelled in the language the window is drawn in.
+fn log_detail_options() -> Vec<(String, String)> {
+    choices_of(HISTORY_LOG_DETAIL).into_iter().map(|(id, label)| (id, crate::i18n::t(&label).to_owned())).collect()
+}
+
+/// The labels [`history_log_group`] draws. The group stands in for the page's generated rows, so Search finds the page
+/// by a setting only through these words (and its title). Keep them in step with the group; they are looked up by
+/// their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const HISTORY_LOG_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Save Log Items To"),
+    Word::plain("Metadata"),
+    Word::plain("Text File"),
+    Word::plain("Both"),
+    Word::plain("Choose…"),
+    Word::plain("Edit Log Items"),
+    Word::plain("Sessions only"),
+    Word::plain("Concise"),
+    Word::plain("Detailed"),
+];
+
+/// Preferences › History Log (#25940), the reference application's one group: its title is the History Log check box,
+/// and inside it "Save Log Items To:" with the Metadata / Text File / Both radios, Choose… and the chosen path beside
+/// them, a separator, and Edit Log Items. Off greys the whole body (the choices stay shown); Metadata greys Choose… and
+/// the path. Text File or Both with no path asks for the file at once; with a path, only Choose… asks. While no path
+/// is set, anything but a saved file the app can name puts the radio back to Metadata, so a file destination never
+/// stays without a file; the reason shows under the radios unless the user cancelled. A host that can't pick paths
+/// (the web build) offers Metadata only. The path is stored as the file service answered it.
+fn history_log_group(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was_on: bool = draft.get(HISTORY_LOG_ENABLED).unwrap_or(false);
+    let mut on = was_on;
+    GroupBox::new(tl!("History Log"), Some(Bind::bound(&mut on))).show(ui, |ui, cx| {
+        let host = cx.env.host().cloned();
+        let can_pick = host.as_ref().is_some_and(|host| host.files().can_pick());
+        let mut pick = log_file_pick(ui.ctx());
+        if let Some(ticket) = pick.ticket
+            && let Some(answer) = cx.take_pick_answer(ticket)
+        {
+            pick.ticket = None;
+            pick.failed = match answer {
+                craft::host::Picked::Saved { path, .. } => match crate::file_open::path_text(&path, true) {
+                    Ok(path) => {
+                        draft.set(HISTORY_LOG_FILE, &path);
+                        None
+                    }
+                    Err(unnamed) => Some(unnamed),
+                },
+                craft::host::Picked::Failed(error) | craft::host::Picked::Unavailable(error) => {
+                    Some(crate::i18n::fmt(tl!("The log file could not be created: {error}"), &[("error", &error)]))
+                }
+                _ => None,
+            };
+            log_destination_needs_file(draft);
+        }
+        let destination: String = draft.get(HISTORY_LOG_DESTINATION).unwrap_or_else(|| "metadata".to_string());
+        let path: String = draft.get(HISTORY_LOG_FILE).unwrap_or_default();
+        let mut ask = false;
+        Text::new(tl!("Save Log Items To:")).show(ui);
+        Row::new().show(ui, |ui, _| {
+            // The radios are one group of their own: a group that held Choose… would take it out of the Tab order. So
+            // Choose… and the path stand beside the group, as far down as Text File is.
+            let mut drop = 0.0;
+            let group = RadioGroup::new(tl!("Save Log Items To"), Bind::given(destination.clone())).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    let first = Radio::new("metadata".to_string()).label(tl!("Metadata")).show(ui);
+                    let second = Radio::new("textFile".to_string()).label(tl!("Text File")).enabled(can_pick).show(ui);
+                    drop = second.rect.top() - first.rect.top();
+                    Radio::new("both".to_string()).label(tl!("Both")).enabled(can_pick).show(ui);
+                });
+            });
+            let mut shown = destination.clone();
+            if let Some(picked) = group.output.value().cloned()
+                && picked != destination
+            {
+                draft.set(HISTORY_LOG_DESTINATION, &picked);
+                ask |= picked != "metadata" && path.is_empty();
+                shown = picked;
+            }
+            Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                ui.add_space(drop);
+                Row::new().enabled(can_pick && shown != "metadata").show(ui, |ui, _| {
+                    ask |= Button::new(tl!("Choose…")).show(ui).clicked();
+                    if !path.is_empty() {
+                        Text::new(path.clone()).role(TypeRole::Caption).elide(Elide::Middle).show(ui);
+                    }
+                });
+            });
+        });
+        if ask && let Some(host) = &host {
+            let files = host.files();
+            if let Some(old) = pick.ticket {
+                files.forget(old);
+            }
+            pick.ticket = Some(files.save(log_file_request(files), Vec::new()));
+            pick.failed = None;
+        }
+        if let Some(reason) = pick.failed.clone() {
+            Notice::new(Tone::Bad, Label::from(reason)).layout(NoticeLayout::Inline).show(ui);
+        }
+        if pick.ticket.is_some() || pick.failed.is_some() {
+            pick.drawn = ui.ctx().cumulative_pass_nr();
+            ui.data_mut(|data| data.insert_temp(log_file_pick_id(), pick));
+        } else {
+            ui.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+        }
+        Divider::horizontal().show(ui);
+        let detail: String = draft.get(HISTORY_LOG_DETAIL).unwrap_or_else(|| "concise".to_string());
+        if let Some(next) = choose(ui, tl!("Edit Log Items"), "history-log-detail", detail.clone(), &log_detail_options())
+            && next != detail
+        {
+            draft.set(HISTORY_LOG_DETAIL, &next);
+        }
+    });
+    if on != was_on {
+        draft.set(HISTORY_LOG_ENABLED, &on);
+    }
 }
 
 /// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
@@ -1591,9 +1976,11 @@ fn scratch_disk_selection_id() -> egui::Id {
     egui::Id::unique("photocraft.prefs.scratch_disk_selection")
 }
 
-/// Forgets the pick when Preferences opens, so a window opened again before the page is drawn starts with no row picked.
+/// Forgets the pick and the drives when Preferences opens, so a window opened again before the page is drawn starts with
+/// no row picked and reads the drives anew.
 pub(super) fn forget_scratch_disk_selection(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove_temp::<(Option<usize>, u64)>(scratch_disk_selection_id()));
+    scratch_drives::forget(ctx);
 }
 
 fn set_scratch_disk_selection(ui: &egui::Ui, picked: Option<usize>) {
@@ -1609,51 +1996,32 @@ fn move_scratch_disk(disks: &mut [Value], from: usize, step: isize) -> Option<us
     Some(to)
 }
 
-/// Per disk a numbered pick, a checkbox and a path, two arrows right of the list that move the picked disk, an Add disk
-/// button, and the warning when the scratch directory reports no free space.
-fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+/// The drives in a table and below it the folders the user added, each with a numbered pick, a checkbox and a path; two
+/// arrows right of them that move the picked disk, an Add disk button, and the warning when the scratch directory
+/// reports no free space. The numbers are the order the disks are used in, over the table and the folders together.
+pub(super) fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-    let picked = scratch_disk_selection(ui).filter(|i| *i < disks.len());
+    let places = scratch_drives::Places::of(ui, &disks);
+    let picked = scratch_disk_selection(ui).filter(|i| *i < places.shown.len());
     let mut clicked = None;
+    let mut ticked = None;
     let mut moved = None;
-    Row::new().show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
-            for (i, disk) in disks.iter().enumerate() {
-                let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-                let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                let path_key = format!("{SCRATCH_DISKS}[{i}].path");
-                Row::new().show(ui, |ui, _| {
-                    // The row's place in the list, which is its priority; picking it is what the arrows move. Each pick is
-                    // a group of its own around the radio alone: a group that held the whole row would take the Browse
-                    // button into its arrow-key group and out of the Tab order.
-                    let mut choice = if picked == Some(i) { i.to_string() } else { String::new() };
-                    RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
-                        Radio::new(i.to_string()).label((i + 1).to_string()).show(ui);
-                    });
-                    if choice == i.to_string() && picked != Some(i) {
-                        clicked = Some(i);
-                    }
-                    let mut next = on;
-                    Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-                    if next != on && (next || scratch_disk_may_untick(&disks)) {
-                        draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
-                    }
-                    // The system's temporary folder is named, not browsed for.
-                    if path.trim() == SYSTEM_TEMP {
-                        let mut typed = path.clone();
-                        TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
-                        if typed != path {
-                            draft.set(&path_key, &typed);
-                        }
-                    } else {
-                        PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
-                    }
-                });
+    Row::new().fill_width().show(ui, |ui, _| {
+        Stack::new().fill_width().show(ui, |ui, _| {
+            if places.has_drives() {
+                let edit = scratch_drives::table(ui, &places, &disks, picked);
+                (clicked, ticked) = (edit.picked, edit.ticked);
+            }
+            for (at, place) in places.shown.iter().enumerate() {
+                let Some((i, disk)) = place.entry.and_then(|i| Some((i, disks.get(i)?))) else { continue };
+                if place.drive.is_none() {
+                    scratch_folder_row(ui, draft, (i, disk), at, picked, &mut clicked, &mut ticked);
+                }
                 // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
                 // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
                 // out of reach.
                 #[cfg(not(target_arch = "wasm32"))]
-                if path.trim() == SYSTEM_TEMP {
+                if disk.get("path").and_then(Value::as_str).is_some_and(|path| path.trim() == SYSTEM_TEMP) {
                     let dir = photocraft_engine::system_temp_dir().display().to_string();
                     Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
                         .role(TypeRole::Caption)
@@ -1671,21 +2039,34 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
         });
     });
-    let mut picked = clicked.or(picked);
-    if let Some((from, step)) = moved {
-        // The list as the draft holds it now: a path or an Enabled tick written earlier in this pass stays.
-        let mut reordered: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-        if let Some(to) = move_scratch_disk(&mut reordered, from, step) {
-            draft.set(SCRATCH_DISKS, &reordered);
-            picked = Some(to);
-        }
+    let added = Button::new(tl!("Add disk")).show(ui).clicked();
+    // Judged on what the untick leaves on, with a path written earlier in this pass.
+    let ticked =
+        ticked.filter(|(at, on)| *on || scratch_disk_may_untick(&places.entries_for_untick(&draft.get::<Vec<Value>>(SCRATCH_DISKS).unwrap_or_default(), *at)));
+    // Past either end nothing moves, and the draft stays as it is.
+    let moved = moved.filter(|(from, step): &(usize, isize)| from.checked_add_signed(*step).is_some_and(|to| to < places.shown.len()));
+    let mut to = None;
+    // One write for all of it, since each reorders the entries the places stand for. A changed path alone reorders
+    // nothing: a field commits when the mouse goes down elsewhere, and the row under that click would move away.
+    if added || ticked.is_some() || moved.is_some() {
+        places.write(ui, draft, |disks| {
+            if let Some((at, on)) = ticked
+                && let Some(disk) = disks.get_mut(at).and_then(Value::as_object_mut)
+            {
+                disk.insert("enabled".into(), json!(on));
+            }
+            if let Some((at, false)) = ticked {
+                places.switch_off_rest(disks, at);
+            }
+            if let Some((from, step)) = moved {
+                to = move_scratch_disk(disks, from, step);
+            }
+            if added {
+                disks.push(json!({"enabled": true, "path": ""}));
+            }
+        });
     }
-    set_scratch_disk_selection(ui, picked);
-    if Button::new(tl!("Add disk")).show(ui).clicked() {
-        let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
-        disks.push(json!({"enabled": true, "path": ""}));
-        draft.set(SCRATCH_DISKS, &disks);
-    }
+    set_scratch_disk_selection(ui, to.or(clicked).or(picked));
     let scratch = photocraft_raster::spill::stats();
     if scratch.free_space_unmeasured {
         let dir = scratch.dir.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| tl!("Unknown").into());
@@ -1697,6 +2078,57 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         );
         Text::new(warning).tone(Tone::Warn).show(ui);
     }
+}
+
+/// A scratch folder that is no drive: the stored entry `disk`, `at` in the order the disks are used in. A click on its
+/// Enabled box goes to `ticked`, as one in the table does.
+fn scratch_folder_row(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    (i, disk): (usize, &Value),
+    at: usize,
+    picked: Option<usize>,
+    clicked: &mut Option<usize>,
+    ticked: &mut Option<(usize, bool)>,
+) {
+    let on = disk.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let path = disk.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+    let path_key = format!("{SCRATCH_DISKS}[{i}].path");
+    Row::new().show(ui, |ui, _| {
+        // The row's place in the list, which is its priority; picking it is what the arrows move. Each pick is
+        // a group of its own around the radio alone: a group that held the whole row would take the Browse
+        // button into its arrow-key group and out of the Tab order.
+        let mut choice = if picked == Some(at) { at.to_string() } else { String::new() };
+        RadioGroup::new(tl!("Scratch disk order"), Bind::bound(&mut choice)).show(ui, |ui, _| {
+            Radio::new(at.to_string()).label((at + 1).to_string()).show(ui);
+        });
+        if choice == at.to_string() && picked != Some(at) {
+            *clicked = Some(at);
+        }
+        let mut next = on;
+        Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
+        if next != on {
+            *ticked = Some((at, next));
+        }
+        // The system's temporary folder is named, not browsed for.
+        if path.trim() == SYSTEM_TEMP {
+            let mut typed = path.clone();
+            TextField::new(tl!("Path"), Bind::bound(&mut typed)).id_salt(("disk-path", i)).show(ui);
+            if typed != path {
+                draft.set(&path_key, &typed);
+            }
+        } else {
+            PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
+        }
+    });
+}
+
+/// The note under the scratch disks about the window Ctrl+Alt opens at launch (#25984).
+fn scratch_launch_hint(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Info")).show(ui);
+        Text::new(tl!("You can also change your scratch disks by holding control-alt when launching PhotoCraft.")).show(ui);
+    });
 }
 
 /// The pen's pressure response.
@@ -1765,6 +2197,27 @@ pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
     Word::plain("The color of the preview shown while you edit a brush."),
 ];
 
+/// The settings [`cursors_rows`] draws, each in a `setting_row`, for the search's suggestions and results (#25898).
+pub(super) fn cursors_settings() -> Vec<PageSetting> {
+    let setting = |key: &str, label| PageSetting::new(key, Word::plain(label));
+    let described = |key: &str, label, description| setting(key, label).description(Word::plain(description));
+    vec![
+        setting(CURSOR_PAINTING, "Painting Cursors"),
+        described(CURSOR_OUTLINE, "Brush Tip Outline", "How thick the brush outline is drawn on the canvas."),
+        described(CURSOR_CROSSHAIR, "Show Crosshair in Brush Tip", "Draws a crosshair at the center of the brush outline."),
+        described(CURSOR_ONLY, "Show Only Crosshair While Painting", "Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+        described(CURSOR_HIDE, "No Cursor While Painting", "Hides the cursor during a stroke, which keeps large brushes responsive."),
+        described(
+            CURSOR_LEASH,
+            "Show Brush Leash While Smoothing",
+            "While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer.",
+        ),
+        described(CURSOR_LEASH_COLOR, "Brush Leash Color", "The color of the line that joins a smoothed stroke to the pointer."),
+        setting(CURSOR_OTHER, "Other Cursors"),
+        described(CURSOR_COLOR, "Brush Preview Color", "The color of the preview shown while you edit a brush."),
+    ]
+}
+
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
@@ -1773,30 +2226,34 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
             cursor_preview(ui, painting_preview(draft), true);
             let before = painting.clone();
-            RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    for (value, label, tooltip) in [
-                        ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
-                        ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
-                        ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
-                        ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
-                    ] {
-                        Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
-                    }
+            setting_row(ui, CURSOR_PAINTING, |ui| {
+                RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        for (value, label, tooltip) in [
+                            ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
+                            ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
+                            ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
+                            ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
+                        ] {
+                            Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
+                        }
+                    });
                 });
             });
             if painting != before {
                 draft.set(CURSOR_PAINTING, &painting);
             }
-            brush_tip_outline_row(ui, draft);
+            setting_row(ui, CURSOR_OUTLINE, |ui| brush_tip_outline_row(ui, draft));
             let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
             let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
             let mut checked = stored || painting == "precise";
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Crosshair in Brush Tip"))
-                .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
-                .enabled(enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_CROSSHAIR, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Crosshair in Brush Tip"))
+                    .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
+                    .enabled(enabled)
+                    .show(ui);
+            });
             if enabled && checked != stored {
                 draft.set(CURSOR_CROSSHAIR, &checked);
             }
@@ -1806,11 +2263,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let hide = !only && draft.get::<bool>(CURSOR_HIDE).unwrap_or(false);
             let only_enabled = enabled && !hide;
             let mut checked = only;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Only Crosshair While Painting"))
-                .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
-                .enabled(only_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_ONLY, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Only Crosshair While Painting"))
+                    .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
+                    .enabled(only_enabled)
+                    .show(ui);
+            });
             if only_enabled && checked != only {
                 draft.set(CURSOR_ONLY, &checked);
                 if !checked {
@@ -1820,11 +2279,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             }
             let hide_enabled = !only;
             let mut checked = hide;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("No Cursor While Painting"))
-                .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
-                .enabled(hide_enabled)
-                .show(ui);
+            setting_row(ui, CURSOR_HIDE, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("No Cursor While Painting"))
+                    .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
+                    .enabled(hide_enabled)
+                    .show(ui);
+            });
             if hide_enabled && checked != hide {
                 draft.set(CURSOR_HIDE, &checked);
             }
@@ -1832,34 +2293,40 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             // leash is off.
             let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
             let mut checked = stored;
-            Checkbox::new(Bind::bound(&mut checked))
-                .label(tl!("Show Brush Leash While Smoothing"))
-                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
-                .show(ui);
+            setting_row(ui, CURSOR_LEASH, |ui| {
+                Checkbox::new(Bind::bound(&mut checked))
+                    .label(tl!("Show Brush Leash While Smoothing"))
+                    .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                    .show(ui);
+            });
             if checked != stored {
                 draft.set(CURSOR_LEASH, &checked);
             }
             let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Brush Leash Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Leash Color"), color)
-                    .picker(CURSOR_LEASH_COLOR)
-                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
-                }
+            setting_row(ui, CURSOR_LEASH_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Brush Leash Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                        .picker(CURSOR_LEASH_COLOR)
+                        .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                    }
+                });
             });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
             cursor_preview(ui, other_preview(draft), false);
             let before = other.clone();
-            RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
-                    Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+            setting_row(ui, CURSOR_OTHER, |ui| {
+                RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
+                        Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
+                    });
                 });
             });
             if other != before {
@@ -1869,15 +2336,17 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
         GroupBox::new(tl!("Brush Preview"), None).fill(false).show(ui, |ui, _| {
             let value: String = draft.get(CURSOR_COLOR).unwrap_or_else(|| "#ff0000".into());
             let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 0, 0, 255])));
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Color:")).show(ui);
-                let shown = Swatch::new(tl!("Brush Preview Color"), color)
-                    .picker(CURSOR_COLOR)
-                    .tooltip(tl!("The color of the preview shown while you edit a brush."))
-                    .show(ui);
-                if let Some(request) = shown.pick_color {
-                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
-                }
+            setting_row(ui, CURSOR_COLOR, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Color:")).show(ui);
+                    let shown = Swatch::new(tl!("Brush Preview Color"), color)
+                        .picker(CURSOR_COLOR)
+                        .tooltip(tl!("The color of the preview shown while you edit a brush."))
+                        .show(ui);
+                    if let Some(request) = shown.pick_color {
+                        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
+                    }
+                });
             });
         });
     });
@@ -1989,8 +2458,14 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 }
 
 #[cfg(test)]
+#[path = "../scratch_disks_drive_table_tests.rs"]
+mod scratch_disks_drive_table_tests;
+#[cfg(test)]
 #[path = "../scratch_disks_last_active_tests.rs"]
 mod scratch_disks_last_active_tests;
+#[cfg(test)]
+#[path = "../scratch_disks_launch_shortcut_tests.rs"]
+mod scratch_disks_launch_shortcut_tests;
 #[cfg(test)]
 #[path = "../scratch_disks_reorder_tests.rs"]
 mod scratch_disks_reorder_tests;
@@ -2033,3 +2508,11 @@ mod select_custom_canvas_color_tests;
 #[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]
 mod transparency_gamut_page_tests;
+
+#[cfg(test)]
+#[path = "performance_page_tests.rs"]
+mod performance_page_tests;
+
+#[cfg(test)]
+#[path = "history_log_page_tests.rs"]
+mod history_log_page_tests;

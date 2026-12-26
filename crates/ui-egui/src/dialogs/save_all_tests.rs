@@ -76,6 +76,24 @@ fn every_unsaved_document_is_saved_in_turn_and_the_active_tab_comes_back() {
 }
 
 #[test]
+fn a_tab_chosen_while_save_all_waits_stays_in_the_order_of_use() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let docs = [(None, true), (Some("/pics/chosen.psd"), false), (Some("/pics/other.psd"), true), (Some("/pics/start.psd"), false)];
+    let mut h = app_with(files.clone(), &docs, &written);
+    let id = |h: &Saving, i: usize| h.state().session.documents()[i].doc.id;
+    let (chosen, start) = (id(&h, 1), id(&h, 3));
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open());
+    assert!(h.state_mut().session.set_active(1));
+    files.answer(Picked::Paths(vec!["/pics/new.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(start));
+    h.state_mut().run("file.close", json!({})).unwrap();
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(chosen));
+}
+
+#[test]
 fn a_cancelled_save_skips_its_document_and_is_reported() {
     let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
     let mut h = app_with(files.clone(), &[(None, true), (Some("/pics/a.psd"), true)], &written);

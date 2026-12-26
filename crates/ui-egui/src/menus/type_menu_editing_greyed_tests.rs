@@ -21,6 +21,12 @@ const AVAILABLE_WHILE_EDITING: [&str; 6] = [
     "type.loadDefaultTypeStyles",
 ];
 
+// The Layer menu during a type edit (#32918): single rows and rows of submenus.
+const LAYER_UNAVAILABLE_WHILE_EDITING: [&str; 5] =
+    ["layer.duplicate", "layer.delete", "layer.newFillLayer.solidColor", "layer.layerMask.revealAll", "layer.smartObjects.convertToSmartObject"];
+const LAYER_AVAILABLE_WHILE_EDITING: [&str; 5] =
+    ["layer.new.layer", "layer.layerStyle.blendingOptions", "layer.createClippingMask", "layer.rasterize.type", "layer.newLayerBasedSlice"];
+
 fn add_text_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 320, "height": 240, "background": "white"})).unwrap();
     app.sync_views();
@@ -38,6 +44,12 @@ fn assert_type_menu(app: &PhotocraftApp, editing: bool) {
     for id in UNAVAILABLE_WHILE_EDITING {
         assert!(app.session.is_enabled(id), "engine availability for {id}");
         assert_eq!(row(&rows, id).unwrap().enabled, !editing, "{id}");
+    }
+    for id in LAYER_UNAVAILABLE_WHILE_EDITING {
+        assert_eq!(row(&rows, id).unwrap().enabled, !editing, "{id}");
+    }
+    for id in LAYER_AVAILABLE_WHILE_EDITING {
+        assert!(row(&rows, id).unwrap().enabled, "{id}");
     }
     if editing {
         for id in AVAILABLE_WHILE_EDITING {
@@ -62,6 +74,25 @@ fn assert_type_menu(app: &PhotocraftApp, editing: bool) {
         assert_eq!(item.enabled, !editing, "{}", item.command.id);
     }
     assert_eq!(*enabled, !editing, "Font Preview Size submenu");
+
+    // The native Layer menu reads each submenu's own state, so the submenus whose rows are all greyed go with them.
+    let layer_menu = bar.menus.iter().find(|menu| menu.title == "Layer").unwrap();
+    let layer_submenu = |name: &str| {
+        layer_menu
+            .children
+            .iter()
+            .find_map(|node| match node {
+                Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == name => Some(*enabled),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Layer submenu {name}"))
+    };
+    for name in ["New Fill Layer", "New Adjustment Layer", "Layer Mask", "Smart Objects", "Arrange"] {
+        assert_eq!(layer_submenu(name), !editing, "{name} submenu");
+    }
+    for name in ["New", "Layer Style"] {
+        assert!(layer_submenu(name), "{name} submenu");
+    }
 }
 
 #[test]

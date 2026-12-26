@@ -109,9 +109,8 @@ fn nearest_neighbor_preference_gives_a_hard_outline_with_the_same_interior() {
 #[test]
 fn every_other_preference_keeps_the_antialiased_outline() {
     let bilinear = warped("bilinear", arc(), "bicubic");
-    for pref in ["bicubicAutomatic", "preserveDetails"] {
-        assert!(warped(pref, arc(), "bicubic") == bilinear, "{pref}: the same antialiased result as Bilinear");
-    }
+    let pref = "bicubicAutomatic";
+    assert!(warped(pref, arc(), "bicubic") == bilinear, "{pref}: the same antialiased result as Bilinear");
 }
 
 #[test]

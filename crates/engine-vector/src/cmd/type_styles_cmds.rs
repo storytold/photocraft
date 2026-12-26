@@ -17,10 +17,15 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{
+    KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
+    check_size_tracking, refresh_at, type_size_in_range,
+};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
+/// The baseline shift limit of a style, narrower than the one of `type.setStyle`.
+const STYLE_BASELINE_SHIFT_MAX_PT: f64 = 1296.0;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -152,6 +157,83 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Refuses size, tracking, kerning, leading, baseline shift and scales outside the ranges of the
+/// character style options (#28057), under the panel spelling and the model spelling.
+fn check_ranges(cmd: &str, obj: &Map<String, Value>) -> Result<()> {
+    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
+    if let Some(x) = obj.get("size") {
+        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
+    }
+    if let Some(x) = obj.get("size_pt")
+        && !x.as_f64().is_some_and(type_size_in_range)
+    {
+        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
+    }
+    // These panel keys have the same ranges as in `type.setStyle`.
+    for key in ["tracking", "leading", "horizontalScale", "verticalScale"] {
+        if let Some(x) = obj.get(key) {
+            check_size_tracking(&Value::Object(std::iter::once((key.to_string(), x.clone())).collect())).map_err(|m| bad(cmd, m))?;
+        }
+    }
+    // Only numbers: the kerning words and `null` / `"auto"` leading keep their own handling.
+    let leading = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+    for (key, (min, max)) in [
+        ("kerning", (KERN_MIN, KERN_MAX)),
+        ("kern", (KERN_MIN, KERN_MAX)),
+        ("leading_pt", leading),
+        ("baselineShift", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("baseline_shift_pt", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("vertical_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+        ("horizontal_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+    ] {
+        if let Some(x) = obj.get(key).and_then(Value::as_f64)
+            && !(min..=max).contains(&x)
+        {
+            return Err(bad(cmd, format!("{key} must be between {min} and {max}")));
+        }
+    }
+    Ok(())
+}
+
+/// Largest indent or paragraph space of a style, either side of zero, in points.
+const PARA_SPACING_MAX_PT: f64 = 1296.0;
+/// The indents and spacing, under their panel and model keys.
+const PARA_SPACING_KEYS: [&str; 10] = [
+    "startIndent",
+    "endIndent",
+    "firstLineIndent",
+    "spaceBefore",
+    "spaceAfter",
+    "start_indent_pt",
+    "end_indent_pt",
+    "first_line_indent_pt",
+    "space_before_pt",
+    "space_after_pt",
+];
+/// The `caps` words: the panel forms, then the model values.
+const CAPS_WORDS: [&str; 8] = ["normal", "small", "smallCaps", "all", "allCaps", "Normal", "SmallCaps", "AllCaps"];
+
+/// Refuses values a style would otherwise store out of range or read as a default.
+fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), String> {
+    let max = PARA_SPACING_MAX_PT;
+    for key in PARA_SPACING_KEYS {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| (-max..=max).contains(&x))
+        {
+            return Err(format!("{key} must be between -{max} and {max} pt"));
+        }
+    }
+    if let Some(v) = obj.get("caps")
+        && !v.as_str().is_some_and(|word| CAPS_WORDS.contains(&word))
+    {
+        return Err(format!("caps must be one of: {}", CAPS_WORDS.join(", ")));
+    }
+    if let Some(kerning) = obj.get("kerning") {
+        check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    Ok(())
+}
+
 /// Whether the Character/Paragraph-panel key `key` with `value` sets anything in a style.
 fn usable_panel_key(key: &str, value: &Value) -> bool {
     match key {
@@ -193,15 +275,8 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let char_keys: HashSet<String> = ts::char_attrs(&CharStyle::default()).keys().cloned().collect();
     let para_keys: HashSet<String> = ts::para_attrs(&ParagraphStyle::default()).keys().cloned().collect();
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
-    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
-    if let Some(x) = obj.get("size") {
-        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
-    }
-    if let Some(x) = obj.get("size_pt")
-        && !x.as_f64().is_some_and(type_size_in_range)
-    {
-        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
-    }
+    check_ranges(cmd, obj)?;
+    check_style_values(obj).map_err(|m| bad(cmd, m))?;
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
@@ -219,6 +294,12 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         } else {
             friendly.insert(k.clone(), x.clone());
         }
+    }
+    // `apply_char_props` ignores a 0 % vertical scale (#17962); a style stores it, as it does
+    // for `vertical_scale: 0`.
+    if friendly.get("verticalScale").and_then(Value::as_f64) == Some(0.0) {
+        friendly.remove("verticalScale");
+        c.insert("vertical_scale".into(), Value::from(0.0));
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
@@ -617,10 +698,17 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let id = lookup_id(cmd, &st, p, paragraph, paragraph)?;
     let (new_id, name) = if paragraph {
         let src = st.para_style(id).cloned().unwrap_or_default();
-        let name = format!("{} copy", src.name);
         let nid = st.next_para_id().ok_or_else(|| exhausted_id(true))?;
-        let pos = st.paragraph.iter().position(|d| d.id == id).map_or(0, |i| i + 1);
-        st.paragraph.insert(pos, ParagraphStyleDef { id: nid, name: name.clone(), ..src });
+        let taken: HashSet<_> = st.paragraph.iter().chain([&st.basic]).map(|style| style.name.as_str()).collect();
+        // Each collision extends the previous candidate, including the two spaces (#31495).
+        let mut name = src.name;
+        for number in 1..=taken.len() + 1 {
+            name.push_str(&format!("  Copy {number}"));
+            if !taken.contains(name.as_str()) {
+                break;
+            }
+        }
+        st.paragraph.push(ParagraphStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     } else {
         let src = st.char_style(id).cloned().unwrap_or_default();
@@ -917,6 +1005,26 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
+/// The basic character attributes: the font with its style, size, leading, kerning (automatic and manual), tracking and
+/// colour. Redefine stores them all when the text has overrides, differs from the redefined style and is evenly formatted.
+const BASIC_CHAR_ATTRS: [&str; 11] =
+    ["font_family", "font_style", "postscript_name", "weight", "italic", "size_pt", "leading_pt", "kerning", "kern", "tracking", "color"];
+
+/// Whether all targeted text is formatted like `run`, the sampled run. A caret targets the sampled run alone.
+fn evenly_formatted(s: &Session, p: &Value, run: &CharStyle) -> Result<bool> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(target_ranges(s, p)?.into_iter().all(|(id, range)| {
+        let Some(t) = text_of(&st.doc, id) else { return true };
+        let (a, b) = range.unwrap_or((0, t.text.len()));
+        let mut at = 0;
+        t.char_runs().into_iter().all(|r| {
+            let start = at;
+            at += r.len;
+            start >= b || at <= a || a == b || r.style == *run
+        })
+    }))
+}
+
 fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.redefine" } else { "type.characterStyle.redefine" };
     let mut st = styles(s)?;
@@ -937,10 +1045,18 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
+        // Against the style in use: `id` can name another one, which the text may differ from without any override.
+        let overridden = !st.char_overrides(&run, para.style_sheet, FAMILY).is_empty();
+        let fill = overridden && evenly_formatted(s, p, &run)?;
         let in_style = run.style_sheet == Some(id);
-        let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
+        let run = CharStyle { style_sheet: Some(id), ..run };
+        let over = st.char_overrides(&run, para.style_sheet, FAMILY);
         two_states &= span.0 < span.1 && !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
+        // Text that already looks like another style than its own adds nothing to that one.
+        if fill && !over.is_empty() {
+            d.attrs.extend(ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str())));
+        }
         d.attrs.extend(over);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
@@ -1068,8 +1184,24 @@ mod character_styles_history_names_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "../character_style_set_ranges_tests.rs"]
+mod character_style_set_ranges_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_style_set_invalid_values_tests.rs"]
+mod paragraph_style_set_invalid_values_tests;
+
+#[cfg(test)]
+#[path = "../character_styles_redefine_tests.rs"]
+mod character_styles_redefine_tests;
+
+#[cfg(test)]
 #[path = "../character_styles_list_history_tests.rs"]
 mod character_styles_list_history_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_duplicate_tests.rs"]
+mod paragraph_styles_duplicate_tests;
 
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
