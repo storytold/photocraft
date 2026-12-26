@@ -85,6 +85,29 @@ fn shift_at_press_combines_a_proportional_component() {
     assert!(covered(&mut app, 500.0, 500.0) && covered(&mut app, 575.0, 375.0));
 }
 
+/// #33426: Shift joins neither a hidden nor a fully locked shape layer; the drag makes a new layer.
+#[test]
+fn shift_at_press_makes_a_new_layer_over_a_locked_or_hidden_shape() {
+    for (command, params, joins) in
+        [("layer.lockLayers", json!({"all": true}), false), ("layer.hideLayers", json!({}), false), ("layer.lockLayers", json!({"position": true}), true)]
+    {
+        let mut app = app();
+        app.run(command, params.clone()).unwrap();
+        let (target, layers, history) = (active(&app), count(&app), past(&app));
+        drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+        if joins {
+            joined(&app, target, layers, history, PathOp::Combine);
+            continue;
+        }
+        assert_eq!((count(&app), past(&app)), (layers + 1, history + 1), "{command} {params}");
+        let doc = &app.session.active().unwrap().doc;
+        let LayerContent::Shape(old) = &doc.layer(target).unwrap().content else { panic!("shape layer") };
+        assert_eq!(old.path.subpaths.len(), 1, "{command} leaves the old layer unchanged");
+        assert_eq!(doc.path_of(active(&app)).unwrap()[0], doc.path_of(target).unwrap()[0] + 1, "the new layer is just above");
+        assert!(doc.layer(active(&app)).unwrap().visible);
+    }
+}
+
 #[test]
 fn shift_uses_the_selected_single_contour_among_duplicate_names() {
     use crate::panels::preset_browser::{shape_keys, shape_ref};
