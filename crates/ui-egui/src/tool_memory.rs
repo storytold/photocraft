@@ -11,6 +11,8 @@
 //! `paint_mouse::sync_tool_brush`) is kept the same way in `Preferences::tool_brushes` (#6212),
 //! with the tool that owns the session brush (that brush itself is `Preferences::last_brush`).
 //! Reset Tool and Reset All Tools change both, so the next save forgets what they reset.
+//! `toolBrushes` also holds, as `resetPattern`, the library pattern Reset Tool gave the Brush
+//! (`UiState::brush_reset_pattern`), so it lasts across restarts as the Brush's texture does.
 //!
 //! The tools used last (`UiState::group_tools`) are kept the same way in
 //! `Preferences::group_tools` (#3569), so a tool picked from a flyout stays on its toolbar slot
@@ -28,8 +30,9 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 use crate::state::{Tool, ToolOptions};
 
-/// The tool whose brush the session brush is, and the other painting tools' brushes.
-pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>);
+/// The tool whose brush the session brush is, the other painting tools' brushes, and the pattern Reset Tool gave the
+/// Brush.
+pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>, Option<String>);
 
 /// The sRGB stand-ins and exact inks of recently picked CMYK colours, oldest first.
 pub(crate) type CmykPicks = Vec<([f32; 3], [f32; 4])>;
@@ -530,8 +533,8 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
 /// tip bitmaps are shared, so equal brushes compare by pointer). A brush that can't be remembered
 /// yet (a sampled tip too big to embed, before the preset store takes it) keeps what was saved.
 fn persist_brushes(app: &mut PhotocraftApp) {
-    let (owner, brushes) = (saved_owner(app), &app.ui.tool_brushes);
-    if app.prefs_rt.tool_brushes.as_ref().is_some_and(|(o, b)| *o == owner && b == brushes) {
+    let (owner, brushes, reset) = (saved_owner(app), &app.ui.tool_brushes, &app.ui.brush_reset_pattern);
+    if app.prefs_rt.tool_brushes.as_ref().is_some_and(|(o, b, r)| *o == owner && b == brushes && r == reset) {
         return;
     }
     let old = app.session.prefs().tool_brushes.get("brushes").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -546,12 +549,19 @@ fn persist_brushes(app: &mut PhotocraftApp) {
             saved.insert(key, v);
         }
     }
-    // Nothing to remember while the Brush owns the session brush and no other tool has its own.
+    // Nothing to remember while the Brush owns the session brush, no other tool has its own and no reset gave the
+    // Brush a pattern.
     let now = match serde_json::to_value(owner) {
-        Ok(o) if !saved.is_empty() || owner != Tool::Brush => json!({"owner": o, "brushes": saved}),
+        Ok(o) if !saved.is_empty() || owner != Tool::Brush || reset.is_some() => {
+            let mut now = json!({"owner": o, "brushes": saved});
+            if let Some(id) = reset {
+                now["resetPattern"] = json!(id);
+            }
+            now
+        }
         _ => Value::Null,
     };
-    app.prefs_rt.tool_brushes = Some((owner, brushes.clone()));
+    app.prefs_rt.tool_brushes = Some((owner, brushes.clone(), reset.clone()));
     if app.session.prefs().tool_brushes != now {
         app.session.prefs.remember(|p| p.tool_brushes = now);
     }
@@ -600,7 +610,13 @@ fn restore_brushes(app: &mut PhotocraftApp) {
         }
     }
     app.ui.tool_brushes = brushes;
-    app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone()));
+    // The pattern Reset Tool gave counts only while the restored Brush's texture still names it. The stored one is
+    // noted as last remembered, so the next save drops one that no longer counts.
+    let reset = saved.get("resetPattern").and_then(Value::as_str).map(str::to_string);
+    let brush =
+        if owner == Tool::Brush { Some(&*app.session.tools.brush) } else { app.ui.tool_brushes.iter().find(|(t, _)| *t == Tool::Brush).map(|(_, b)| b) };
+    app.ui.brush_reset_pattern = reset.clone().filter(|id| brush.is_some_and(|b| b.texture.pattern_id.as_ref() == Some(id)));
+    app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone(), reset));
     if owner == Tool::Remove && crate::bg_eraser_popup::size_control(&app.session.tools.brush) != crate::bg_eraser_popup::OFF {
         crate::bg_eraser_popup::set_size_control(&mut app.session.tools.brush, crate::bg_eraser_popup::OFF);
         app.session.tools.brush_changed();

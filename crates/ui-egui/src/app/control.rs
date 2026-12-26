@@ -55,6 +55,8 @@ impl PhotocraftApp {
             self.sync_mask_targets();
             // A request that switched the document ended the comparison, also when the next one switches back.
             crate::canvas::compare_split::settle(self);
+            // No frame runs between two requests: a pattern this one replaced on the Brush is noted before the next.
+            crate::paint_mouse::forget_replaced_reset_pattern(self);
         }
         self.control = Some(channel);
     }
