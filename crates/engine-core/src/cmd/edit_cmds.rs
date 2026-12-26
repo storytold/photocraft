@@ -35,7 +35,7 @@ fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
 }
 
 /// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). Its pixels are the clip's own,
-/// so it is placed as copied pixels are, and Paste Into / Outside paste those pixels (#29629).
+/// so it is placed as copied pixels are (#29629). Paste Into / Outside refuse it (#29692).
 fn whole_pixel_layer(clip: &Clip) -> bool {
     matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
 }
@@ -758,10 +758,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         let painted = clip.source == Some(d.doc.id);
         paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
     });
-    // Paste Into / Outside (`"clampToCanvas": false`) take a whole pixel layer's pixels.
-    let into = p.get("clampToCanvas").and_then(Value::as_bool) == Some(false);
     if mode.is_none()
-        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode) && !(into && whole_pixel_layer(&clip)))
+        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
         return paste_layers(s, layers, dx, dy, board);
     }

@@ -65,18 +65,3 @@ fn a_background_pastes_as_a_normal_layer_of_its_name() {
     let doc = &s.active().unwrap().doc;
     assert!(doc.is_background(background) && s.active().unwrap().active_layer != Some(background));
 }
-
-/// Paste Into takes the pixels of a layer copied whole, also of a locked one, which would refuse the mask.
-#[test]
-fn paste_into_takes_the_pixels() {
-    let mut s = session();
-    s.execute("layer.setProps", json!({"locks": {"all": true}})).unwrap();
-    s.execute("edit.copy", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
-    assert_ne!(active(&s).name, "Blue");
-    assert_eq!(active(&s).opacity, 1.0);
-    assert!(active(&s).mask.is_some());
-    assert_eq!(bounds(&s), Rect::new(10, 10, 30, 30));
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Into"));
-}
