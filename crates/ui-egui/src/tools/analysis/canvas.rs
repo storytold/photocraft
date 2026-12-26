@@ -565,7 +565,7 @@ pub(crate) fn reveal_samplers(app: &mut PhotocraftApp) {
     if !app.ui.view.extras
         && let Some(st) = app.session.active()
     {
-        app.ui.analysis.samplers_over_extras.insert(st.doc.id);
+        app.ui.analysis.samplers_over_extras.insert(st.opening);
     }
 }
 
@@ -573,7 +573,7 @@ pub(crate) fn reveal_samplers(app: &mut PhotocraftApp) {
 /// Extras is too unless a sampler was placed after Extras went off.
 pub(crate) fn sampler_marks_visible(app: &PhotocraftApp) -> bool {
     let analysis = &app.ui.analysis;
-    let over_extras = || app.session.active().is_some_and(|st| analysis.samplers_over_extras.contains(&st.doc.id));
+    let over_extras = || app.session.active().is_some_and(|st| analysis.samplers_over_extras.contains(&st.opening));
     !analysis.hide_color_samplers && (app.ui.view.extras || over_extras())
 }
 

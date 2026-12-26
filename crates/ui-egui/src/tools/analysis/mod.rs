@@ -135,10 +135,10 @@ pub struct AnalysisUi {
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
-    /// The documents a sampler was placed in while View › Extras was off: their marks show without Extras until Extras
-    /// is next turned off (#33281).
+    /// The openings of documents a sampler was placed in while View › Extras was off: their marks show without Extras
+    /// until Extras is next turned off (#33281). Not the document ids: a file opened again keeps its id.
     #[serde(skip)]
-    pub(crate) samplers_over_extras: HashSet<photocraft_doc::DocId>,
+    pub(crate) samplers_over_extras: HashSet<photocraft_engine::Opening>,
 }
 
 impl AnalysisUi {

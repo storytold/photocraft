@@ -225,6 +225,25 @@ fn a_color_sampler_click_with_extras_off_shows_only_the_markers() {
 }
 
 #[test]
+fn the_over_extras_marks_do_not_pass_to_a_later_opening_with_the_same_document_id() {
+    let mut app = app();
+    add_document(&mut app);
+    app.ui.view.extras = false;
+    add_sampler(&mut app);
+    crate::analysis::canvas::reveal_samplers(&mut app);
+    assert!(crate::analysis::canvas::sampler_marks_visible(&app));
+
+    // A saved file keeps its document id, so closing and opening it again gives the same id.
+    let doc = (*app.session.active().unwrap().doc).clone();
+    let id = doc.id;
+    app.run("file.close", json!({"save": false})).unwrap();
+    assert!(app.session.documents().is_empty());
+    app.session.add_document(doc, None);
+    assert_eq!(app.session.active().unwrap().doc.id, id);
+    assert!(!crate::analysis::canvas::sampler_marks_visible(&app));
+}
+
+#[test]
 fn a_color_sampler_click_that_adds_nothing_keeps_the_samplers_hidden() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
