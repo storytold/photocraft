@@ -1029,8 +1029,9 @@ fn applying_a_feathered_mask_preserves_its_soft_composite() {
     }
 }
 
+/// #30521: the reference cuts by a disabled mask with Feather as by the same mask enabled.
 #[test]
-fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
+fn applying_a_disabled_feathered_mask_cuts_the_pixels() {
     let mut s = session(8, "rgb");
     paint(&mut s, |_, _| [0.7, 0.2, 0.1, 1.0]);
     s.edit("disabled mask", |doc, active| {
@@ -1042,7 +1043,7 @@ fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
     })
     .unwrap();
     s.execute("layer.layerMask.apply", json!({})).unwrap();
-    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 1.0);
+    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 0.0);
 }
 
 #[test]
