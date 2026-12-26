@@ -376,7 +376,7 @@ pub enum FlameType {
     MultipleFlamesPathDirections,
     /// Like `multipleFlamesAlongPath` with strongly varying lengths.
     MultipleFlamesVariousLength,
-    /// A candle flame at the start of each subpath.
+    /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
     MultipleFlamesOneDirection,
@@ -600,8 +600,37 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
         let total = spine.len();
         match spec.flame_type {
             FlameType::OneFlameAlongPath if path.len() >= 2 && total >= 1.0 => draw_flame(&mut out, &spine, width, spec, &mut rng),
-            FlameType::CandleLight | FlameType::OneFlameAlongPath => {
-                // A candle: a short teardrop rising straight up from the start.
+            FlameType::CandleLight => {
+                // A lone point (including the no-path default) supplies just the base.
+                let spine = if total >= 1.0 {
+                    spine
+                } else {
+                    let base = path[0];
+                    Spine::new(vec![base, (base.0, base.1 - width * 3.0)])
+                };
+                let steps = ((spine.len() / 6.0).ceil() as usize).clamp(8, 160);
+                let opacity = spec.opacity.clamp(0.0, 100.0) / 100.0;
+                let sway = width * 0.1 * spec.turbulent.clamp(0.0, 100.0) / 100.0;
+                let phase = rng.f() * std::f32::consts::TAU;
+                let sample = |i: usize| {
+                    let u = i as f32 / steps as f32;
+                    let ((x, y), (dx, dy)) = spine.at(u * spine.len());
+                    let offset = sway * u * (phase + u * std::f32::consts::TAU * 2.0).sin();
+                    let radius = width * 0.5 * (1.0 - u);
+                    let mut color = flame_colour(u, spec.color);
+                    color[3] *= opacity;
+                    ((x - dy * offset, y + dx * offset), radius, color)
+                };
+                // A single continuous taper, with no overlapping tongues or bright joints.
+                let (mut a, mut ra, mut ca) = sample(0);
+                for i in 1..=steps {
+                    let (b, rb, cb) = sample(i);
+                    out.push(Prim::capsule(a, b, ra, rb, ca, cb).with_soft(width * 0.15).lighten());
+                    (a, ra, ca) = (b, rb, cb);
+                }
+            }
+            FlameType::OneFlameAlongPath => {
+                // The single-point fallback rises straight up from the start.
                 let base = path[0];
                 let h = length.min(400.0);
                 let candle = Spine::new(vec![base, (base.0, base.1 - h)]);
