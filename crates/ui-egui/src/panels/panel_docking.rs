@@ -1918,6 +1918,11 @@ mod full_screen_shift_tab_docks_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
+
+#[cfg(test)]
+#[path = "dock_close_bottom_row_tests.rs"]
+mod dock_close_bottom_row_tests;
+
 #[cfg(test)]
 #[path = "properties_panel_menu_in_box_tests.rs"]
 mod properties_panel_menu_in_box_tests;
