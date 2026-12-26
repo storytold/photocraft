@@ -7,7 +7,7 @@
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
 //! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
 //! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
-//! brush's Opacity (⇧: Flow; #31673); with Burn its Exposure (#33261). Other tools whose
+//! brush's Opacity (⇧: Flow; #31673); with Burn and Dodge their Exposure (#33261, #33525). Other tools whose
 //! number is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
@@ -43,7 +43,7 @@ enum Target {
     MixerBrush,
     /// The Magic Eraser's Opacity option.
     MagicEraserOpacity,
-    /// Burn's Exposure option.
+    /// Burn's and Dodge's Exposure option.
     Exposure,
     /// The selected layers' opacity (⇧: fill).
     Layer,
@@ -59,7 +59,7 @@ fn target(tool: Tool) -> Target {
         Tool::ColorReplacement => Target::CrTolerance,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
-        Tool::Burn => Target::Exposure,
+        Tool::Burn | Tool::Dodge => Target::Exposure,
         // No Flow, like the Pencil (#31978).
         Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
@@ -208,7 +208,7 @@ mod tests {
     }
 
     /// Everything a number key can change: brush opacity, brush flow, layer opacity, layer fill, the Gradient and Paint
-    /// Bucket opacity, the Background Eraser tolerance and Burn's exposure, each as a fraction.
+    /// Bucket opacity, the Background Eraser tolerance and the Burn and Dodge exposure, each as a fraction.
     fn snap(app: &PhotocraftApp) -> [f32; 7] {
         let st = app.session.active().unwrap();
         let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
@@ -258,7 +258,9 @@ mod tests {
             ("background eraser shift changes nothing", Tool::BackgroundEraser, false, D::SecondFive, &[]),
             // #33261
             ("burn sets the exposure", Tool::Burn, false, D::OpacityThree, &[(EXPOSURE, 0.3)]),
-            ("dodge's number is its exposure", Tool::Dodge, false, D::OpacityNine, &[]),
+            // #33525
+            ("dodge sets the exposure", Tool::Dodge, false, D::OpacityNine, &[(EXPOSURE, 0.9)]),
+            ("sharpen takes no number keys", Tool::Sharpen, false, D::OpacityNine, &[]),
         ];
         for (name, tool, build_up, command, changes) in rows {
             let mut a = app(*tool);
