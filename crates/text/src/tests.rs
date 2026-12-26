@@ -5225,7 +5225,7 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
     crate::psd::engine_data(&crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap().text).unwrap()
 }
 
-/// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
+/// #6129: an edit rebuilds the paragraph runs from the model, which has no
 /// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]

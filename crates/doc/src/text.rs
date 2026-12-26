@@ -224,7 +224,7 @@ pub struct SpacingRange {
 }
 
 impl SpacingRange {
-    /// Word spacing (shares of the font's space) of a paragraph that states none, and its limits.
+    /// Word spacing (shares of the font's space) of a new paragraph, and its limits.
     pub const WORD: Self = Self::new(0.8, 1.0, 1.33);
     pub const WORD_LIMITS: (f32, f32) = (0.0, 10.0);
     /// Letter spacing (shares of the font's space, added after each character).
@@ -272,34 +272,25 @@ pub struct ParagraphStyle {
     /// Bulleted or numbered list item (#6725); `None` = not a list item. Always serialized, so
     /// `list` is a paragraph attribute that styles can set and clear.
     pub list: Option<ListStyle>,
-    /// Word spacing (#29156). `None` = not stated: laid out as [`SpacingRange::WORD`], and a layered file the
-    /// paragraph came from keeps its own value. The same holds for the two below.
-    pub word_spacing: Option<SpacingRange>,
-    /// Letter spacing; `None` = [`SpacingRange::LETTER`].
-    pub letter_spacing: Option<SpacingRange>,
-    /// Glyph scaling; `None` = [`SpacingRange::GLYPH`].
-    pub glyph_scaling: Option<SpacingRange>,
+    /// Word spacing (#29156), in shares of the font's space.
+    pub word_spacing: SpacingRange,
+    /// Letter spacing, in shares of the font's space.
+    pub letter_spacing: SpacingRange,
+    /// Glyph scaling, in shares of the glyphs' width.
+    pub glyph_scaling: SpacingRange,
 }
 
 impl ParagraphStyle {
     /// The desired word and letter spacing and glyph scaling, inside their limits whatever a file says.
     pub fn desired_spacing(&self) -> DesiredSpacing {
-        let desired = |range: Option<SpacingRange>, default: SpacingRange, (least, most): (f32, f32)| {
-            range.map(|r| r.desired).filter(|v| v.is_finite()).unwrap_or(default.desired).clamp(least, most)
+        let desired = |range: SpacingRange, default: SpacingRange, (least, most): (f32, f32)| {
+            if range.desired.is_finite() { range.desired.clamp(least, most) } else { default.desired }
         };
         DesiredSpacing {
             word: desired(self.word_spacing, SpacingRange::WORD, SpacingRange::WORD_LIMITS),
             letter: desired(self.letter_spacing, SpacingRange::LETTER, SpacingRange::LETTER_LIMITS),
             glyph: desired(self.glyph_scaling, SpacingRange::GLYPH, SpacingRange::GLYPH_LIMITS),
         }
-    }
-
-    /// This style with its word spacing, letter spacing and glyph scaling stated.
-    pub fn with_stated_spacing(mut self) -> Self {
-        self.word_spacing.get_or_insert(SpacingRange::WORD);
-        self.letter_spacing.get_or_insert(SpacingRange::LETTER);
-        self.glyph_scaling.get_or_insert(SpacingRange::GLYPH);
-        self
     }
 }
 
@@ -317,9 +308,9 @@ impl Default for ParagraphStyle {
             hyphenate: false,
             style_sheet: None,
             list: None,
-            word_spacing: None,
-            letter_spacing: None,
-            glyph_scaling: None,
+            word_spacing: SpacingRange::WORD,
+            letter_spacing: SpacingRange::LETTER,
+            glyph_scaling: SpacingRange::GLYPH,
         }
     }
 }

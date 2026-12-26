@@ -137,9 +137,9 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
-        word_spacing: Some(SpacingRange::new(-9.0, -9.0, -9.0)),
-        letter_spacing: Some(SpacingRange::new(-9.0, -9.0, -9.0)),
-        glyph_scaling: Some(SpacingRange::new(-9.0, -9.0, -9.0)),
+        word_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        letter_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        glyph_scaling: SpacingRange::new(-9.0, -9.0, -9.0),
     }
 }
 
@@ -312,7 +312,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     for (key, limits) in
         [("word_spacing", SpacingRange::WORD_LIMITS), ("letter_spacing", SpacingRange::LETTER_LIMITS), ("glyph_scaling", SpacingRange::GLYPH_LIMITS)]
     {
-        let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
+        let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
         if range.is_some_and(|r| !r.is_valid(limits)) {
             return Err(bad(cmd, format!("{key} must be between {} and {}, with minimum <= desired <= maximum", limits.0, limits.1)));
         }

@@ -1,7 +1,7 @@
 //! #29156: a paragraph's desired word spacing, letter spacing and glyph scaling, in the layout and in layered files.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextShape};
+use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextShape};
 
 use crate::engine_data::Value as E;
 use crate::{TextEngine, TextLayout};
@@ -30,8 +30,8 @@ fn starts(l: &TextLayout, line: usize) -> Vec<f32> {
     l.clusters.iter().filter(|c| c.line == line).map(|c| c.x).collect()
 }
 
-fn desired(v: f32) -> Option<SpacingRange> {
-    Some(SpacingRange::new(v, v, v))
+fn desired(v: f32) -> SpacingRange {
+    SpacingRange::new(v, v, v)
 }
 
 #[test]
@@ -73,6 +73,31 @@ fn desired_values_are_shares_of_the_space_and_change_only_their_paragraph() {
     }
 }
 
+/// A justified line that wraps starts from the desired values and still ends at the box edge. The rows of Dynamic Text
+/// are shaped with the values before they are fitted.
+#[test]
+fn full_lines_and_fitted_rows_use_the_desired_values() {
+    let mut engine = TextEngine::new();
+    let text = "Some words that go on over more than one line of the box they are in";
+    let mut lay = |letter_spacing: SpacingRange, dynamic: Option<DynamicText>| {
+        let style = ParagraphStyle { align: TextAlign::JustifyLeft, letter_spacing, ..Default::default() };
+        let shape = TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 };
+        let paragraphs = vec![ParagraphRun { len: text.len(), style }];
+        let layer = TextLayer { text: text.into(), font_family: "Inter".into(), size_pt: 18.0, shape, paragraphs, dynamic, ..Default::default() };
+        engine.layout(&layer, 72.0)
+    };
+    let (plain, spaced) = (lay(SpacingRange::LETTER, None), lay(desired(0.5), None));
+    assert!(spaced.lines.len() > plain.lines.len(), "wider letters need more lines");
+    for line in 0..spaced.lines.len() - 1 {
+        let right = spaced.clusters.iter().filter(|c| c.line == line && !text[c.range.clone()].trim().is_empty()).map(|c| c.x + c.advance).fold(0.0, f32::max);
+        assert!((right - 200.0).abs() < 4.0, "line {line} ends at {right}");
+    }
+    let dynamic = Some(DynamicText::new(DynamicLayout::Block));
+    let (plain, spaced) = (lay(SpacingRange::LETTER, dynamic), lay(desired(0.5), dynamic));
+    let size = |l: &TextLayout| l.styles[l.glyphs[0].style as usize].size_pt;
+    assert!(starts(&plain, 0) != starts(&spaced, 0) || size(&plain) != size(&spaced), "the first row changes with the spacing");
+}
+
 fn dict(items: Vec<(&str, E)>) -> E {
     E::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
@@ -82,15 +107,15 @@ fn dict(items: Vec<(&str, E)>) -> E {
 #[test]
 fn layered_files_hold_the_values_of_each_paragraph() {
     let style = ParagraphStyle {
-        word_spacing: Some(SpacingRange::new(0.5, 1.5, 3.0)),
-        letter_spacing: Some(SpacingRange::new(-0.25, 0.25, 0.5)),
-        glyph_scaling: Some(SpacingRange::new(0.5, 1.25, 2.0)),
+        word_spacing: SpacingRange::new(0.5, 1.5, 3.0),
+        letter_spacing: SpacingRange::new(-0.25, 0.25, 0.5),
+        glyph_scaling: SpacingRange::new(0.5, 1.25, 2.0),
         ..Default::default()
     };
     let layer = layer(style.clone(), TextShape::Point, Orientation::Horizontal);
     let back = crate::psd::text_layer_from_tysh(&crate::psd::build_tysh(&layer, 72.0, None).unwrap(), 72.0).unwrap();
     assert_eq!(back.paragraphs[0].style, style);
-    assert_eq!(back.paragraphs[1].style, ParagraphStyle::default(), "a paragraph with the defaults states none");
+    assert_eq!(back.paragraphs[1].style, ParagraphStyle::default());
 
     // A block with one paragraph run over both paragraphs.
     let numbers = |v: [f64; 3]| E::Array(v.map(E::Real).to_vec());
@@ -108,10 +133,30 @@ fn layered_files_hold_the_values_of_each_paragraph() {
     let plain = TextLayer { paragraphs: Vec::new(), ..layer.clone() };
     assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&previous)), previous, "unedited: the file's own block");
 
-    let block = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], Some(&previous))).unwrap();
-    let object = &block.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
-    let written: Vec<(Option<i64>, Option<&E>)> =
-        object.path(&["0", "5", "0"]).and_then(E::as_array).unwrap().iter().map(|r| (r.get("1").and_then(E::as_i64), r.path(&["0", "0", "5", "17"]))).collect();
+    let block = crate::psd::build_txt2(&[(0, &layer)], Some(&previous));
     let first = LINE.len() as i64 + 1;
-    assert_eq!(written, [(Some(first), Some(&numbers([0.5, 1.5, 3.0]))), (Some(units - first), Some(&default))]);
+    let set = [numbers([0.5, 1.5, 3.0]), numbers([-0.25, 0.25, 0.5]), numbers([0.5, 1.25, 2.0])];
+    let runs_of = |block: &[u8]| -> Vec<(Option<i64>, [Option<E>; 3])> {
+        let block = crate::psd::parse_txt2(block).unwrap();
+        let runs = block.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+        runs.iter().map(|r| (r.get("1").and_then(E::as_i64), ["17", "18", "19"].map(|key| r.path(&["0", "0", "5", key]).cloned()))).collect()
+    };
+    assert_eq!(runs_of(&block), [(Some(first), set.clone().map(Some)), (Some(units - first), [Some(default.clone()), None, None])]);
+    // Back to the defaults: the file must not keep the old values.
+    let reset = crate::psd::build_txt2(&[(0, &plain)], Some(&block));
+    let defaults = [default.clone(), numbers([0.0; 3]), numbers([1.0; 3])];
+    assert_eq!(runs_of(&reset)[0], (Some(first), defaults.clone().map(Some)));
+
+    // Older files hold the text objects in another list, with named keys.
+    let names = ["WordSpacing", "LetterSpacing", "GlyphSpacing"];
+    let features = dict(names.into_iter().zip(defaults.clone()).collect());
+    let run = dict(vec![("RunData", dict(vec![("ParagraphSheet", dict(vec![("Features", features)]))])), ("Length", E::Int(units))]);
+    let model =
+        dict(vec![("Text", E::String(format!("{}\r", layer.text.replace('\n', "\r")))), ("ParagraphRun", dict(vec![("RunArray", E::Array(vec![run]))]))]);
+    let E::Dict(older) = dict(vec![("DocumentObjects", dict(vec![("TextObjects", E::Array(vec![dict(vec![("Model", model)])]))]))]) else { unreachable!() };
+    let older = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], Some(&crate::engine_data::write_bare(&older)))).unwrap();
+    let runs = older.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).unwrap()[0].path(&["Model", "ParagraphRun", "RunArray"]);
+    let written: Vec<[Option<E>; 3]> =
+        runs.and_then(E::as_array).unwrap().iter().map(|r| names.map(|name| r.path(&["RunData", "ParagraphSheet", "Features", name]).cloned())).collect();
+    assert_eq!(written, [set.map(Some), defaults.map(Some)]);
 }

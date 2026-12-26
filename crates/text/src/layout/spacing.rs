@@ -55,12 +55,12 @@ impl Layouter {
             return Vec::new();
         }
         let fallback: Vec<String> = fonts.fallback_stack().map(str::to_string).collect();
+        // The whole style is the key: language, kerning and ligature settings can change the space too.
         let mut known: HashMap<String, f32> = HashMap::new();
         styles
             .iter()
             .map(|st| {
-                let key = format!("{}|{}|{}|{}|{:?}|{:?}", st.font_family, st.weight, st.italic, st.size_pt, st.variations, st.features);
-                *known.entry(key).or_insert_with(|| self.space_width(fonts, st, k, &fallback))
+                *known.entry(format!("{st:?}")).or_insert_with(|| self.space_width(fonts, st, k, &fallback))
             })
             .collect()
     }

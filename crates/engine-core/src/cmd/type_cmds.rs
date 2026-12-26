@@ -682,7 +682,7 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     for ((key, limits), field) in SPACING_KEYS.into_iter().zip([&mut s.word_spacing, &mut s.letter_spacing, &mut s.glyph_scaling]) {
         if let Some(Ok(range)) = p.get(key).map(|v| spacing_range(key, v, limits)) {
-            *field = Some(range);
+            *field = range;
             any = true;
         }
     }
@@ -1321,7 +1321,7 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
         .paragraph_runs()
         .into_iter()
         .map(|r| {
-            let v = json!({ "start": char_at(text, at), "end": char_at(text, at + r.len), "style": r.style.with_stated_spacing() });
+            let v = json!({ "start": char_at(text, at), "end": char_at(text, at + r.len), "style": r.style });
             at += r.len;
             v
         })
@@ -1485,7 +1485,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
