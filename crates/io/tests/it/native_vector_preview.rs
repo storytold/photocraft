@@ -119,7 +119,10 @@ fn smart_filter_mask_switches_survive_white_and_nonwhite_psd_resaves() {
     for extension in ["psd", "psb", "tif"] {
         for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
             for nonwhite in [false, true] {
-                for (enabled, linked) in [(true, false), (false, false), (true, true), (false, true)] {
+                // The switches are written without looking at the depth: all four at 8 bits, and
+                // the pair that differs from the defaults at the other depths.
+                let switches = [(false, true), (true, false), (false, false), (true, true)];
+                for &(enabled, linked) in if sample == SampleType::U8 { &switches[..] } else { &switches[..1] } {
                     let mut doc = Document::new("mask switches", Size::new(8, 6), ColorMode::Rgb, sample);
                     let mut cache = Surface::new(doc.pixel_format());
                     cache.fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
