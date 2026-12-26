@@ -258,7 +258,8 @@ fn a_new_guide_shows_its_kind_unless_every_guide_is_hidden() {
                 crate::menus::invoke(h.state_mut(), &ctx, id, json!({"on": false})).unwrap();
             }
             let id = open_new(&mut h);
-            set_guide(&mut h, id, "vertical", position);
+            // The dialog measures from the board at x=50, while the existing guide uses document coordinates.
+            set_guide(&mut h, id, "vertical", position - 50.0);
             assert!(confirm(&mut h, id));
             crate::guide_select::select(h.state_mut(), true, 0);
             let selected = crate::guide_select::selected(h.state()).is_some();
