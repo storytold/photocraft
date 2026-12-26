@@ -9,7 +9,7 @@ use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 use crate::Ctx;
-use crate::fxutil::{MAXC, box_blur_n, gauss_blur_n, rgba, set_rgba};
+use crate::fxutil::{MAXC, box_blur_n, rgba, set_rgba};
 use crate::image::Image;
 
 pub(crate) struct DenoiseSpec {
@@ -22,10 +22,45 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
+/// Passes of Sharpen Details; each reads one pixel further. `reach` counts two for each, which covers the JPEG step too.
+const SHARPEN_PASSES: usize = 3;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
 pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 6) as f32
+    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 2 * SHARPEN_PASSES) as f32
+}
+
+/// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
+/// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
+/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one until black or white
+/// cuts it off. Neighbours count by their `alpha`, so this step draws no rim from the hidden colour of transparent pixels.
+fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amount: f32) {
+    let share = 0.95 * amount.powf(2.2);
+    let mut before = vec![0.0f32; luma.len()];
+    for _ in 0..SHARPEN_PASSES {
+        before.copy_from_slice(luma);
+        for (y, row) in luma.chunks_exact_mut(w).enumerate() {
+            let (here, above, below) = (y * w, y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
+            for (x, v) in row.iter_mut().enumerate() {
+                let middle = before[here + x];
+                let weight = |at: usize| alpha.map_or(1.0, |a| a[at]);
+                if weight(here + x) <= 0.0 {
+                    continue;
+                }
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for at in [above + x, below + x, here + x.saturating_sub(1), here + (x + 1).min(w - 1)] {
+                    let k = weight(at);
+                    if k > 0.0 {
+                        sum += k * (middle - before[at]);
+                        weights += k;
+                    }
+                }
+                if weights > 0.0 {
+                    *v += share * sum / weights;
+                }
+            }
+        }
+    }
 }
 
 /// Shared first and second moments of a guide (two filtered channels).
@@ -166,13 +201,9 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         let eps = (0.01 + 0.05 * col).powi(2);
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
-    // Sharpen Details: unsharp mask on luma.
     if sh > 0.0 {
-        let mut bl = yv.clone();
-        gauss_blur_n(&mut bl, ww, wh, 1, 1.0);
-        for (v, b) in yv.iter_mut().zip(bl) {
-            *v += (*v - b) * sh * 1.2;
-        }
+        let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
+        sharpen_luma(&mut yv, alpha.as_deref(), ww, wh, sh);
     }
     let mut res = src.crop(out);
     for (i, p) in res.chunks_exact_mut(n).enumerate() {
