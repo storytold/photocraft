@@ -1,4 +1,4 @@
-use super::brush_refusal_alert_tests::{active, alerts, app, steps, stroke};
+use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::{PhotocraftApp, state::Tool};
 use serde_json::{Value, json};
@@ -128,4 +128,26 @@ fn the_visible_composite_still_erases_unless_locked() {
     assert!(alerts(&app).is_empty());
     assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
     assert_eq!(steps(&app), history);
+}
+
+/// #33251: with two pixel layers selected the press erased the active one without a word.
+#[test]
+fn several_selected_layers_are_refused_until_one_is_selected() {
+    let mut app = app(Tool::BackgroundEraser);
+    let first = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+    let second = active(&app);
+    app.run("layer.select", json!({"layers": [first, second]})).unwrap();
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    refused(&mut app, "Could not use the background eraser because more than one layer is selected.");
+    assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &doc), "neither layer is erased");
+
+    app.run("layer.select", json!({"layer": second})).unwrap();
+    app.sync_views();
+    let history = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), history + 1, "one selected layer is erased");
 }
