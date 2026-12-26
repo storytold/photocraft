@@ -63,7 +63,8 @@ fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
     let kinds = ["native-color-overlay", "drop-shadow-across-selection", "gradient-overlay", "stroke-gradient", "pattern-overlay", "bevel-satin-glow"];
     for (m, mode) in ["cmyk", "lab"].into_iter().enumerate() {
         for (k, kind) in kinds.into_iter().enumerate() {
-            let (depth, gray) = [(8, Builtin::DotGain20Compat), (16, Builtin::GrayGamma22)][(k + m) % 2];
+            let depth = [8, 16][(k + m) % 2];
+            let gray = [Builtin::DotGain20Compat, Builtin::GrayGamma22][(k / 2 + m) % 2];
             let mut s = source(mode, depth, None);
             s.edit("Native effect fixture", |doc, active| {
                 let native_a = if doc.mode == ColorMode::Cmyk {
