@@ -160,10 +160,19 @@ fn parse_cmls(data: &[u8]) -> Option<Vec<Setting>> {
     Some(out)
 }
 
-/// The `cmls` item data of a layer's preserved `shmd` block.
-fn layer_cmls(l: &Layer) -> Option<Vec<u8>> {
-    let (_, shmd) = l.psd_blocks.iter().find(|(k, _)| k == b"shmd")?;
-    parse_shmd(shmd).ok()?.into_iter().find(|it| &it.key == b"cmls").map(|it| it.data)
+fn is_cmls(item: &MetadataItem) -> bool {
+    item.signature == *b"8BIM" && item.key == *b"cmls"
+}
+
+/// The first readable comp state across all of a layer's metadata blocks.
+fn layer_cmls(l: &Layer) -> Option<Vec<Setting>> {
+    l.psd_blocks
+        .iter()
+        .filter(|(k, _)| k == b"shmd")
+        .filter_map(|(_, data)| parse_shmd(data).ok())
+        .flatten()
+        .filter(is_cmls)
+        .find_map(|it| parse_cmls(&it.data))
 }
 
 /// Absolute comp position of a layer at `here` moved by a file offset; None when it does not fit
@@ -223,7 +232,7 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
         states: Vec::new(),
     };
     for (_, _, l) in doc.walk() {
-        let Some(settings) = layer_cmls(l).and_then(|c| parse_cmls(&c)) else { continue };
+        let Some(settings) = layer_cmls(l) else { continue };
         let here = layer_position(l);
         // Photoshop writes `enab` only where the layer's visibility changes from one comp to the
         // next: a comp's entry without it has the last `enab` before it, or visible when none
@@ -331,27 +340,47 @@ pub fn comps_unchanged(doc: &Document) -> bool {
     comps == doc.layer_comps && last_applied == doc.last_applied_comp && last == doc.last_document_state
 }
 
-/// Replaces (or removes, with `None`) the `cmls` item of a layer's `shmd` block among its raw
-/// blocks, keeping the other metadata items.
-pub(crate) fn set_cmls(raw: &mut Vec<([u8; 4], Vec<u8>)>, cmls: Option<Vec<u8>>) {
-    let pos = raw.iter().position(|(k, _)| k == b"shmd");
-    let mut items = pos.and_then(|i| parse_shmd(&raw[i].1).ok()).unwrap_or_default();
-    match (items.iter().position(|it| &it.key == b"cmls"), cmls) {
-        (Some(i), Some(data)) => items[i] = MetadataItem { data: pad_even(data), ..items[i].clone() },
-        (Some(i), None) => {
-            items.remove(i);
+/// Replace the first comp item in place and remove any other copies, or remove all of them
+/// on deletion. Leave unrelated items and unreadable blocks intact.
+pub(crate) fn set_cmls(raw: &mut Vec<([u8; 4], Vec<u8>)>, mut cmls: Option<Vec<u8>>) {
+    raw.retain_mut(|(key, data)| {
+        if key != b"shmd" {
+            return true;
         }
-        (None, Some(data)) => items.insert(0, MetadataItem::new(*b"cmls", data)),
-        (None, None) => return,
-    }
-    match (pos, items.is_empty()) {
-        (Some(i), true) => {
-            raw.remove(i);
+        let Ok(mut items) = parse_shmd(data) else { return true };
+        let mut changed = false;
+        items.retain_mut(|item| {
+            if !is_cmls(item) {
+                return true;
+            }
+            changed = true;
+            let Some(bytes) = cmls.take() else { return false };
+            item.data = pad_even(bytes);
+            true
+        });
+        if !changed {
+            return true;
         }
-        (Some(i), false) => raw[i].1 = write_shmd(&items),
-        (None, false) => raw.push((*b"shmd", write_shmd(&items))),
-        (None, true) => {}
+        if items.is_empty() {
+            return false;
+        }
+        *data = write_shmd(&items);
+        true
+    });
+
+    // A new state goes into the first readable metadata block, or a new one.
+    let Some(bytes) = cmls else { return };
+    let item = MetadataItem::new(*b"cmls", bytes);
+    for (key, data) in raw.iter_mut() {
+        if key == b"shmd"
+            && let Ok(mut items) = parse_shmd(data)
+        {
+            items.insert(0, item);
+            *data = write_shmd(&items);
+            return;
+        }
     }
+    raw.push((*b"shmd", write_shmd(&[item])));
 }
 
 #[cfg(test)]
@@ -508,6 +537,52 @@ mod tests {
         let comp = Descriptor::new("Comp").with("Nm  ", Value::Text(nul_name())).with("compID", Value::Integer(1)).with("capturedInfo", Value::Integer(3));
         let res = VersionedDescriptor::new(Descriptor::new("CompList").with("list", Value::List(vec![Value::Descriptor(comp)]))).to_bytes();
         (d, lid, res)
+    }
+
+    #[test]
+    fn comp_state_in_a_later_metadata_block_is_read_updated_and_removed() {
+        let (mut d, lid, res) = doc_with_cmls_offset((Value::Integer(6), Value::Integer(-3)));
+        let cust = (*b"shmd", write_shmd(&[MetadataItem::new(*b"cust", vec![1, 2])]));
+        let original = (*b"shmd", d.layer(lid).unwrap().psd_blocks[0].1.as_ref().clone());
+        let mut raw = vec![cust.clone(), original.clone()];
+        let read = |doc: &mut Document, blocks: &[([u8; 4], Vec<u8>)]| {
+            doc.layer_mut(lid).unwrap().psd_blocks = blocks.iter().map(|(key, data)| (*key, std::sync::Arc::new(data.clone()))).collect();
+            comps_from_psd(Some(&res), doc).0
+        };
+        let mut comps = read(&mut d, &raw);
+        let state = comps[0].state(lid).unwrap();
+        assert_eq!((state.visible, state.position), (Some(true), Some((10, 1))));
+
+        // Replacing the state must leave no stale copy behind.
+        raw.push(original);
+        comps[0].states[0].visible = Some(false);
+        set_cmls(&mut raw, write_cmls(&comps, None, d.layer(lid).unwrap(), 3));
+        assert_eq!(read(&mut d, &raw), comps);
+        assert_eq!(raw.len(), 2);
+        assert_eq!(raw[0], cust);
+        set_cmls(&mut raw, None);
+        assert_eq!(raw, [cust]);
+        assert!(read(&mut d, &raw)[0].state(lid).is_none());
+    }
+
+    #[test]
+    fn foreign_comp_keys_and_unreadable_metadata_are_preserved() {
+        let (mut d, lid, res) = doc_with_cmls_offset((Value::Integer(0), Value::Integer(0)));
+        let layer = d.layer_mut(lid).unwrap();
+        let mut foreign = parse_shmd(&layer.psd_blocks[0].1).unwrap().remove(0);
+        foreign.signature = *b"CSTM";
+        let other = write_shmd(std::slice::from_ref(&foreign));
+        layer.psd_blocks[0].1 = std::sync::Arc::new(other.clone());
+        assert!(comps_from_psd(Some(&res), &d).0[0].state(lid).is_none());
+
+        let broken = (*b"shmd", vec![1, 2]);
+        let mut raw = vec![broken.clone()];
+        set_cmls(&mut raw, Some(foreign.data));
+        assert_eq!(raw[0], broken);
+        assert_eq!(raw.len(), 2);
+        raw.insert(0, (*b"shmd", other.clone()));
+        set_cmls(&mut raw, None);
+        assert_eq!(raw, [(*b"shmd", other), broken]);
     }
 
     #[test]
