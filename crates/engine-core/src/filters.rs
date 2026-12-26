@@ -948,6 +948,10 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| {
                 let last = last_filter(s);
+                if let Some((id, _)) = last.as_ref().filter(|(id, _)| id == crate::lens_cmds::LENS) {
+                    let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
+                    return (lens.enabled)(s);
+                }
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
                 if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
@@ -960,16 +964,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
-                let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
-                if let Some(target) = p.get("target") {
-                    if params.is_null() {
-                        params = json!({});
+                let (id, params) = repeat_last_filter(s, "filter.lastFilter", p).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
+                let spec = crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?;
+                crate::param_check::check(spec, &params)?;
+                if id == crate::lens_cmds::LENS {
+                    (spec.enabled)(s).map_err(|why| EngineError::Disabled(id.clone(), why))?;
+                    if crate::channel_cmds::target_of(&params) != crate::channel_cmds::Target::Pixels {
+                        return Err(EngineError::Disabled(id, "not available while a mask or channel is targeted".into()));
                     }
-                    if let Some(object) = params.as_object_mut() {
-                        object.insert("target".into(), target.clone());
-                    }
+                    return (spec.run)(s, &params);
                 }
-                crate::param_check::check(crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?, &params)?;
                 run_filter(s, &id, &params)
             },
             journal: true,
@@ -983,6 +987,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
     let repeats = |id: &str, p: &Value| {
+        if id == crate::lens_cmds::LENS {
+            return true;
+        }
         if id == crate::lens_cmds::RAW {
             return p.get(crate::lens_cmds::OPEN_DEVELOP).is_none();
         }
