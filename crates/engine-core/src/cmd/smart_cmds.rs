@@ -431,12 +431,19 @@ fn has_editable_smart_filters(s: &Session) -> std::result::Result<(), String> {
 }
 /// Edit Smart Filter naming its layer is judged on that smart object, not on the active layer, as the run does
 /// (it makes the named layer active first): its filters and its Lock All decide. `None` for other commands and
-/// calls that name no layer (the active layer's check stands).
+/// calls that name no layer (the active layer's check stands); a `layer` that cannot be resolved is refused with the
+/// lookup's error.
 pub(crate) fn explicit_filter_edit_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     if id != "layer.smartFilter.setParams" {
         return None;
     }
-    let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    // A `layer` that names nothing is refused with its reason, as the run does; only a call without one falls back to
+    // the active layer's check.
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
     let d = s.active()?;
     Some(match d.doc.layer(layer).map(|l| &l.content) {
         None => Err(format!("no layer with id {}", layer.0)),

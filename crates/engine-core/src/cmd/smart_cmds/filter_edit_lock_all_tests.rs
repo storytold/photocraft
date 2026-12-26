@@ -92,4 +92,12 @@ fn filter_edit_availability_follows_the_named_layer_lock() {
     assert!(!s.is_enabled_with(edit, &json!({})), "no target: the active layer's lock");
     assert!(s.is_enabled_with(edit, &named(ids[0])), "{:?}", s.disabled_reason_with(edit, &named(ids[0])));
     s.execute(edit, named(ids[0])).unwrap();
+    // A layer that resolves to nothing is refused with the lookup's reason, whatever the active layer allows.
+    s.execute("layer.lockLayers", json!({"all":false})).unwrap();
+    for missing in [json!(9_999_999), json!("no such layer"), json!({"name":"no such layer"})] {
+        let call = json!({"layer":missing, "index":0, "params":{"radius":5}});
+        assert!(!s.is_enabled_with(edit, &call), "{call}");
+        assert!(s.disabled_reason_with(edit, &call).is_some_and(|why| !why.contains("Lock All")), "{call}");
+        assert!(s.execute(edit, call).is_err());
+    }
 }
