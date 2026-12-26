@@ -76,3 +76,18 @@ fn ok_keeps_a_field_value_chosen_while_the_question_is_open() {
     assert!(!library(&h).contains(&"tile-1".to_string()), "the pattern is gone");
     assert_eq!(field(&h), "tile-2", "the newer value stays");
 }
+
+/// A pattern whose name is another pattern's id: a field changed to that id while the question was open names the other
+/// pattern, which the library resolves by id first, so OK deletes the asked pattern and keeps the field.
+#[test]
+fn ok_keeps_a_field_naming_another_pattern_by_the_id_the_asked_one_carries_as_name() {
+    let mut h = opened();
+    h.state_mut().session.patterns.items.iter_mut().find(|pattern| pattern.id == "tile-1").expect("in the library").name = "tile-2".to_string();
+    set_field(&mut h, "tile-1");
+    gear_row(&mut h, "Delete Pattern…");
+    set_field(&mut h, "tile-2");
+    confirm(&mut h);
+    assert!(!library(&h).contains(&"tile-1".to_string()), "the pattern is gone");
+    assert!(library(&h).contains(&"tile-2".to_string()), "the other pattern stays");
+    assert_eq!(field(&h), "tile-2", "the newer value stays");
+}

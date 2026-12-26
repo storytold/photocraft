@@ -276,19 +276,26 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
 /// A field given another value while the question was open keeps it; one holding a name does not turn into another library
 /// pattern of that name.
 fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern: &Pattern) {
-    if let Err(error) = app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern.id})) {
-        return report(app, error);
-    }
+    // The field's value as the whole library resolves it, before the pattern leaves: an id of another pattern wins over a
+    // name this one carries.
     let value = app
         .framework
         .dialogs
         .get_by_id::<HostedLayerStyle>(dialog)
         .and_then(|d| d.draft().style.effect(instance))
         .and_then(|effect| effect.params.get("pattern"));
-    let Some(StyleValue::Text(now)) = value else { return };
-    let names_deleted = photocraft_doc::pattern::find(std::slice::from_ref(pattern), now, now).is_some();
+    let now = match value {
+        Some(StyleValue::Text(now)) => Some(now.clone()),
+        _ => None,
+    };
+    let names_deleted =
+        now.as_ref().is_some_and(|now| photocraft_doc::pattern::find(&app.session.patterns.items, now, now).is_some_and(|found| found.id == pattern.id));
+    if let Err(error) = app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern.id})) {
+        return report(app, error);
+    }
+    let Some(now) = now else { return };
     // A copy the document holds still answers to it.
-    let in_document = app.session.active().is_some_and(|s| photocraft_doc::pattern::find(&s.doc.patterns, now, now).is_some());
+    let in_document = app.session.active().is_some_and(|s| photocraft_doc::pattern::find(&s.doc.patterns, &now, &now).is_some());
     if !names_deleted || in_document {
         return;
     }
