@@ -50,7 +50,7 @@ use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
     COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
-    transform_document, unsaved_transform,
+    transform_document, unsaved_transform, work_path_preset,
 };
 pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -731,6 +731,9 @@ mod sharp_type_tests;
 mod reference_point_pref_tests;
 
 #[cfg(test)]
+mod custom_reference_point_bar_tests;
+
+#[cfg(test)]
 mod smart_object_bar_tests;
 
 #[cfg(test)]
@@ -744,6 +747,9 @@ mod position_decimals_tests;
 
 #[cfg(test)]
 mod distorted_box_position_tests;
+
+#[cfg(test)]
+mod typed_size_on_distorted_box_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
