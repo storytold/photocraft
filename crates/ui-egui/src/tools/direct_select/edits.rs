@@ -480,11 +480,19 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
             command_ask(app, r, tool, "path.moveAnchors", params);
         }
-        // Direct Selection's ⌥ drag on a segment: a copy of the subpath moves, the source stays (#13211).
-        PathEdit::DuplicateSubpath { subpath, by, .. } if moved(by.x, by.y) => {
+        // Direct Selection's and Convert Point's ⌥ drag on a segment: a copy of the subpath moves, the source stays
+        // (#13211, #12742).
+        PathEdit::DuplicateSubpath { subpath, by, .. } => {
             let knots = super::path_of(app, &r).and_then(|path| path.subpaths.get(*subpath).map(|sub| sub.knots.len())).unwrap_or(0);
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
-            command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
+            let params = json!({"anchors": &anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"});
+            let copied = moved(by.x, by.y) && command_ask(app, r, tool, "path.moveAnchors", params).is_some();
+            // The overlay selected the copy and shows only its anchors: without one the source stays selected.
+            // It chose so at the press, so ⌘ pressed since then does not matter here.
+            if tool == Tool::ConvertPoint && !copied {
+                app.ui.direct_selection.anchors = anchors;
+                app.ui.direct_selection.shown = Some(vec![*subpath]);
+            }
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));

@@ -650,6 +650,9 @@ mod convert_point_escape_tests;
 mod convert_point_drag_segment_tests;
 
 #[cfg(test)]
+mod convert_point_alt_segment_tests;
+
+#[cfg(test)]
 mod delete_key_tests;
 
 #[cfg(test)]
