@@ -193,6 +193,6 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     for i in close.into_iter().rev() {
         s.close(i);
     }
-    let i = s.add_document(out, None);
+    let i = s.add_unsaved_document(out);
     Ok(json!({ "document": i }))
 }

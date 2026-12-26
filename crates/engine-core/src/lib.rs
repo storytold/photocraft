@@ -491,6 +491,8 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod raw_develop_list_range_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
@@ -501,6 +503,8 @@ mod box_blur_script_radius_tests;
 mod dense_budget_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
+#[cfg(test)]
+mod offset_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;

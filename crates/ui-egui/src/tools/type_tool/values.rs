@@ -703,18 +703,23 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
     Some(Step::Style(props))
 }
 
+/// The `align` value of `type.setStyle` for an alignment.
+pub(super) fn align_name(align: TextAlign) -> Option<&'static str> {
+    Some(match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+        TextAlign::JustifyLeft => "justifyLeft",
+        TextAlign::JustifyCenter => "justifyCenter",
+        TextAlign::JustifyRight => "justifyRight",
+        TextAlign::JustifyAll => "justifyAll",
+        _ => return None,
+    })
+}
+
 fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
     let props = match change {
-        ParagraphChange::Align(a) => json!({"align": match a {
-            TextAlign::Left => "left",
-            TextAlign::Center => "center",
-            TextAlign::Right => "right",
-            TextAlign::JustifyLeft => "justifyLeft",
-            TextAlign::JustifyCenter => "justifyCenter",
-            TextAlign::JustifyRight => "justifyRight",
-            TextAlign::JustifyAll => "justifyAll",
-            _ => return None,
-        }}),
+        ParagraphChange::Align(a) => json!({"align": align_name(*a)?}),
         ParagraphChange::Direction(d) => json!({"direction": match d {
             ParagraphDirection::Automatic => "auto",
             ParagraphDirection::LeftToRight => "ltr",
@@ -754,6 +759,10 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
+    }
+    // The saved width and slant are compared with the family held before this choice.
+    if let Some(props) = props.as_object() {
+        super::defaults::drop_replaced_shape_defaults(app, props);
     }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
