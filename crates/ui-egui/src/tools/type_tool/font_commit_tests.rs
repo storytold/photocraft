@@ -1,5 +1,6 @@
-//! Selected-range font choices, caret typing styles and the commit, through the family field of the options bar
-//! and the Character panel.
+//! Selected-range font choices, caret typing styles and the commit. The first test and the hover test go through the
+//! family field of the options bar in a window; the others set the font with `apply`, the function that field calls,
+//! and run without a window.
 use crate::{PhotocraftApp, Services};
 use egui::{Key, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -293,18 +294,38 @@ fn delete_preserves_the_pending_caret_font() {
 #[test]
 fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() {
     let (mut app, id) = caret_at("ABC", 2);
-    app.run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
+    // Gives B a run of its own.
+    app.run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48})).unwrap();
+    // A and B carry finite metrics a PSD can supply outside the authored range, different ones so that they show which
+    // letter was inherited from. The font is chosen on B's; the X typed after Backspace takes A's.
+    let (size, shift) = (1536.0, -5001.0);
+    let chosen_on = (1400.0, 6000.0);
+    app.session
+        .edit("Imported type metrics", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("text layer") };
+            t.runs = t.char_runs();
+            (t.runs[0].style.size_pt, t.runs[0].style.baseline_shift_pt) = (size, shift);
+            (t.runs[1].style.size_pt, t.runs[1].style.baseline_shift_pt) = chosen_on;
+            t.sync_summary();
+            Ok(())
+        })
+        .unwrap();
     crate::canvas::testing::frame(&mut app);
     choose_at_caret(&mut app);
+    let (shown, _) = super::options_bar::styles_at(&app).unwrap();
+    assert_eq!((shown.size_pt, shown.baseline_shift_pt), chosen_on, "the font choice keeps B's metrics");
     key(&mut app, Key::Backspace);
     let (shown, _) = super::options_bar::styles_at(&app).unwrap();
-    assert_eq!((shown.size_pt, shown.baseline_shift_pt), (18.0, 0.0));
+    assert_eq!((shown.size_pt, shown.baseline_shift_pt), (size, shift));
     super::host::type_text(&mut app, "X");
     super::commit(&mut app);
     let t = layer(doc(&app), id);
     assert_eq!(t.text, "AXC");
     assert_eq!(fonts_of(&app, id), [FONTS[0], FONTS[1], FONTS[0]]);
-    assert!(t.char_runs().iter().all(|r| (r.style.size_pt, r.style.baseline_shift_pt) == (18.0, 0.0)));
+    let metrics: Vec<_> = t.char_runs().iter().map(|r| (r.style.size_pt, r.style.baseline_shift_pt)).collect();
+    assert_eq!(metrics[0], (size, shift), "A keeps its metrics");
+    assert_eq!(metrics[1], (size, shift), "the typed X inherits them untouched by the font choice");
+    assert_eq!(metrics.last().copied(), Some((18.0, 0.0)), "C keeps its own");
 }
 
 #[test]
