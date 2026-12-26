@@ -274,8 +274,8 @@ fn check_native_text_fixture(doc: &photocraft_doc::Document, kind: NativeTextFix
 }
 
 /// Holds the shared text-engine mutex while importing the same PSD on a worker.
-/// Raster-only input must finish; cached editable type must still wait. The
-/// ten-second receive bound observes that dependency, not font-loading latency.
+/// Raster-only input must finish; that editable type still waits is checked by
+/// `native_psd_cancel_returns_while_text_engine_is_held`.
 /// Release the mutex before joining or asserting, then compare model and pixels
 /// with the unlocked import so the expected timeout cannot strand the worker.
 fn native_text_dependency_case(tag: &str, kind: NativeTextFixture) {
@@ -316,13 +316,7 @@ fn native_text_dependency_case(tag: &str, kind: NativeTextFixture) {
             assert_eq!(pixels.read_region(rect), want.read_region(rect));
         }
     }
-    match kind {
-        NativeTextFixture::GroupedCachedType => assert!(
-            matches!(observed, Some(Err(mpsc::RecvTimeoutError::Timeout))),
-            "real type retains text preparation; timeout is not a font-speed measurement"
-        ),
-        _ => assert!(matches!(observed, Some(Ok(()))), "no-type native PSD waited for the held text engine"),
-    }
+    assert!(matches!(observed, Some(Ok(()))), "no-type native PSD waited for the held text engine");
 }
 
 #[test]
@@ -335,11 +329,8 @@ fn native_psd_text_dependency_grouped_raster_returns_with_engine_held() {
     native_text_dependency_case("font-wait-grouped", NativeTextFixture::GroupedRaster);
 }
 
-#[test]
-fn native_psd_text_dependency_grouped_type_retains_preparation() {
-    native_text_dependency_case("font-wait-type", NativeTextFixture::GroupedCachedType);
-}
-
+/// Editable type, at any nesting depth, waits for the text engine and asks for cancellation while it
+/// waits: an import that did not wait asks only a few times and would return the document here.
 #[test]
 fn native_psd_cancel_returns_while_text_engine_is_held() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -348,6 +339,8 @@ fn native_psd_cancel_returns_while_text_engine_is_held() {
 
     let dir = TempDir::new("font-wait-cancel");
     let path = native_text_fixture(&dir, NativeTextFixture::GroupedCachedType);
+    let unlocked = photocraft_io::import_file_for_open_with("native.psd", &path, &Default::default(), &Interrupt::NONE).unwrap();
+    check_native_text_fixture(&unlocked.0.document, NativeTextFixture::GroupedCachedType);
     let held = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let (converted_tx, converted_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -359,8 +352,9 @@ fn native_psd_cancel_returns_while_text_engine_is_held() {
                 let _ = converted_tx.send(());
             }
         };
-        // Let the first check through so a one-time check before a blocking lock still fails.
-        let cancel = || converted.load(Ordering::Relaxed) && checks_after_conversion.fetch_add(1, Ordering::Relaxed) > 0;
+        // Let the first checks through: only an import that keeps waiting asks more often, and a
+        // one-time check before a blocking lock still fails.
+        let cancel = || converted.load(Ordering::Relaxed) && checks_after_conversion.fetch_add(1, Ordering::Relaxed) >= 10;
         let ctl = Interrupt::new(&cancel, &progress);
         let result = photocraft_io::import_file_for_open_with("native.psd", &path, &Default::default(), &ctl).map(|_| ());
         let _ = done_tx.send(result);

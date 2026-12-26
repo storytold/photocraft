@@ -130,6 +130,7 @@ fn text_shape_smart_raw_blocks_survive() {
             warp: None,
             stack_mode: None,
             interpolation: Default::default(),
+            drawn_interpolation: None,
             perspective: None,
         }),
     );
@@ -189,6 +190,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 warp: None,
                 stack_mode: None,
                 interpolation: None,
+                drawn_interpolation: None,
                 perspective: None,
                 source_size: None,
             }),
@@ -228,6 +230,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             warp: None,
             stack_mode: None,
             interpolation: None,
+            drawn_interpolation: None,
             perspective: None,
             source_size: None,
         }),
