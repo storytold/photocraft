@@ -140,8 +140,15 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
 
 /// OK: equalizes with the chosen scope and, once that worked, keeps the choice for the next opening in
 /// this app run. An Action paused at the dialog goes on with its next step, or ends when Equalize failed.
+/// Record Again's editor replaces its step's choice instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let only = result.fields.text(KEY) != Some(ENTIRE);
+    if crate::actions::record_again::owns_dialog(app, result.id) {
+        if let Err(e) = crate::actions::record_again::confirm(app, result.id, COMMAND, json!({ KEY: only })) {
+            crate::dialogs::alerts::report_error(app, e);
+        }
+        return;
+    }
     let token = crate::actions::token_of(app, result.id);
     match crate::actions::run_step_dialog(app, result.id, COMMAND, json!({ KEY: only })) {
         Ok(_) => {
@@ -164,8 +171,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     }
 }
 
-/// Cancel: an Action paused at the dialog ends there.
+/// Cancel: an Action paused at the dialog ends there, and Record Again keeps its step as it was.
 pub fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, dialog: DialogId) {
+    crate::actions::record_again::cancel(app, dialog);
     if let Some(token) = crate::actions::token_of(app, dialog) {
         crate::actions::stopped(app, token);
     }

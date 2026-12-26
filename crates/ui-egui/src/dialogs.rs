@@ -452,7 +452,11 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            app.framework.captured.remove(&key);
+            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
+            // the state it was opened with.
+            if !app.framework.dialogs.stack().contains(id) {
+                app.framework.captured.remove(&key);
+            }
         }
         answer_held(app);
         answer_requests(app, ctx);

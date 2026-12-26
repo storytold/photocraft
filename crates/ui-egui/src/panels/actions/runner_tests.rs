@@ -1445,9 +1445,13 @@ fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         let mut action = new_action(
             "Equalize",
-            vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })), ("layer.new.layer".into(), json!({"name": "After"}))],
+            vec![
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                ("layer.new.layer".into(), json!({"name": "After"})),
+            ],
         );
-        action.dialogs.insert(0);
+        action.dialogs.extend([0, 1]);
         add_action(&mut app, action);
         let layer = app.session.active().unwrap().active_layer.unwrap();
         let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().pixel(x, y)[0];
@@ -1468,10 +1472,30 @@ fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
         } else {
             assert!(outside < 0.05, "recorded false maps the outside too: {outside}");
         }
-        // OK goes on with the step after Equalize.
+        // OK went on to the second Equalize step's dialog, whose own OK goes on with the step after it.
+        let second = app.paused_playbacks.paused.values().next().and_then(|p| p.dialog).expect("the second dialog waits");
+        answer_ok(&mut app, second.value()).unwrap();
         let st = app.session.active().unwrap();
         assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "After");
         assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after OK");
+    }
+}
+
+/// Record Again on an Equalize step stores the choice OK had; Cancel keeps the step and lets go of it.
+#[test]
+fn record_again_on_an_equalize_step_stores_the_new_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
+    let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
+    for (ok, expected) in [(false, true), (true, false)] {
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected");
+        set_field(&mut app, id, "selectedAreaOnly", json!("entire")).unwrap();
+        if ok { answer_ok(&mut app, id) } else { answer_cancel(&mut app, id) }.unwrap();
+        assert_eq!(stored(&app), expected);
+        assert!(app.held_record_again.is_none(), "the editor holds no step any more");
     }
 }
 
