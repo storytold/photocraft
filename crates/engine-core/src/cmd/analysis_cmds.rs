@@ -349,14 +349,42 @@ fn round_area(v: f64) -> f64 {
 fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.setMeasurementScale";
     let cur = doc(s)?.measurement.scale.clone();
-    let preset = p.get("preset").and_then(Value::as_str).unwrap_or(if p.as_object().is_none_or(|o| o.is_empty()) { "query" } else { "custom" });
+    // A present field of the wrong type is a bad param, not a field left at the current scale:
+    // `{"pixelLength": "200", "logicalLength": 5}` used to keep the old pixel length, apply the
+    // 5 and report success, where a bogus preset string or a zero length is refused. Missing
+    // (or null) fields keep the current value, as partial updates rely on. Null params mean
+    // no params (the dispatch contract), so they read the scale like `{}` does.
+    if p.is_null() {
+        return Ok(scale_json(&cur));
+    }
+    let Some(params) = p.as_object() else {
+        return Err(bad(CMD, "params must be an object"));
+    };
+    let text = |key: &str| -> Result<Option<&str>> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => Ok(Some(v)),
+            Some(v) => Err(bad(CMD, format!("`{key}` = {v} must be a string"))),
+        }
+    };
+    let number = |key: &str| -> Result<Option<f64>> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_f64().map(Some).ok_or_else(|| bad(CMD, format!("`{key}` = {v} must be a number"))),
+        }
+    };
+    let preset = text("preset")?.unwrap_or(if params.is_empty() { "query" } else { "custom" });
+    let pixel_length = number("pixelLength")?;
+    let logical_length = number("logicalLength")?;
+    let units = text("units")?;
+    let logical_units = text("logicalUnits")?;
     let next = match preset {
         "query" => return Ok(scale_json(&cur)),
         "default" => MeasurementScale::default(),
         "custom" => {
-            let pl = p.get("pixelLength").and_then(Value::as_f64).unwrap_or(cur.pixel_length);
-            let ll = p.get("logicalLength").and_then(Value::as_f64).unwrap_or(cur.logical_length);
-            let units = p.get("units").or_else(|| p.get("logicalUnits")).and_then(Value::as_str).map(str::to_string).unwrap_or(cur.units.clone());
+            let pl = pixel_length.unwrap_or(cur.pixel_length);
+            let ll = logical_length.unwrap_or(cur.logical_length);
+            let units = units.or(logical_units).map(str::to_string).unwrap_or(cur.units.clone());
             if !(pl > 0.0 && pl.is_finite() && ll > 0.0 && ll.is_finite()) {
                 return Err(bad(CMD, "pixelLength and logicalLength must be positive"));
             }
