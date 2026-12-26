@@ -68,7 +68,10 @@ fn open(app: &mut PhotocraftApp, names: &[&str]) {
     let transform = app.ui.transform.as_ref().unwrap();
     assert!(transform.untouched(), "{names:?}: the box opens unchanged");
     assert_eq!(transform.layer, ids[0].0, "{names:?}: the active layer is the box's first one");
-    assert!(ids.len() == 1 || ids.iter().all(|id| transform.layers.contains(&id.0)), "{names:?}: the box holds every selected layer");
+    assert!(
+        ids.len() == 1 || (transform.layers.len() == ids.len() && ids.iter().all(|id| transform.layers.contains(&id.0))),
+        "{names:?}: the box holds exactly the selected layers"
+    );
 }
 
 /// The first change of the box: a turn.
