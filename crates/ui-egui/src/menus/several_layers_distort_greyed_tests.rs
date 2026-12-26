@@ -1,6 +1,6 @@
 //! Puppet Warp, Perspective Warp and Content-Aware Scale with several layers selected (#18501):
 //! greyed in the Edit menu and in `ui.menu.list`, refused when invoked anyway (no session opens,
-//! nothing changes); one pixel layer keeps all three, and the cases not measured keep today's state.
+//! nothing changes); one pixel layer keeps all three, and a group plus a layer and a linked layer are greyed too.
 
 use photocraft_doc::LayerId;
 use serde_json::{Value, json};
@@ -123,15 +123,18 @@ fn one_pixel_layer_keeps_all_three() {
 }
 
 #[test]
-fn the_cases_not_measured_keep_todays_state() {
-    // Two layers inside a group.
+fn two_layers_in_a_group_a_group_plus_a_layer_and_a_linked_layer_are_greyed() {
+    // Two layers inside a group are also refused (#20025).
     let (mut app, a, b) = app_with_two_layers();
     app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
     app.run("layer.groupLayers", json!({})).unwrap();
     app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     for id in THREE {
-        assert!(in_menu(&app, id), "{id}: two layers inside a group keep today's state");
+        assert!(!in_menu(&app, id), "{id}: two layers inside a group are greyed");
+        assert!(!listed(&mut app, id), "{id}: two layers inside a group are listed disabled");
+        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        assert!(no_session(&app), "{id}: no session opens");
     }
 
     // A group and a layer, the layer active.
@@ -142,7 +145,10 @@ fn the_cases_not_measured_keep_todays_state() {
     app.run("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     assert_eq!(app.session.active().unwrap().active_layer, Some(b));
     for id in THREE {
-        assert!(in_menu(&app, id), "{id}: a group and a layer keep today's state");
+        assert!(!in_menu(&app, id), "{id}: a group and a layer are greyed");
+        assert!(!listed(&mut app, id), "{id}: a group and a layer are listed disabled");
+        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        assert!(no_session(&app), "{id}: no session opens");
     }
 
     // A linked layer: one layer selected, its partner not.
@@ -151,7 +157,10 @@ fn the_cases_not_measured_keep_todays_state() {
     app.run("layer.linkLayers", json!({})).unwrap();
     app.run("layer.select", json!({"layer": b.0})).unwrap();
     for id in THREE {
-        assert!(in_menu(&app, id), "{id}: a linked layer keeps today's state");
+        assert!(!in_menu(&app, id), "{id}: a linked layer is greyed");
+        assert!(!listed(&mut app, id), "{id}: a linked layer is listed disabled");
+        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        assert!(no_session(&app), "{id}: no session opens");
     }
 }
 

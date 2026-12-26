@@ -456,6 +456,7 @@ fn interior_effects() -> Vec<(&'static str, Vec<Effect>)> {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     });
     let Effect::DropShadow(mut drop) = Effect::default_drop_shadow() else { unreachable!() };
     drop.distance = 4.0;
@@ -740,6 +741,38 @@ fn shapeless_special_blends_match_the_cpu() {
     check(&mut g, &d, "Multiply without transparency shapes");
 }
 
+/// A Frame's stroke lies outside the frame's vector mask; with Transparency Shapes Layer off in the
+/// special eight it still draws (#15600), for an empty frame and one holding a layer.
+#[test]
+fn shapeless_frame_strokes_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{ShapeStroke, StrokeAlign};
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for mode in [BlendMode::ColorDodge, BlendMode::LinearDodge, BlendMode::Difference] {
+            // Color Dodge runs on the GPU at 8 bits only (see
+            // `dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu`).
+            if mode == BlendMode::ColorDodge && depth != SampleType::U8 {
+                continue;
+            }
+            for content in [false, true] {
+                let mut d = doc(depth, true);
+                let kids = if content { vec![noise_layer("c", d.pixel_format(), d.bounds(), 7, 0.4)] } else { vec![] };
+                let mut l = Layer::group("Frame 1", kids);
+                l.blend = mode;
+                l.opacity = 0.8;
+                l.advanced.transparency_shapes = false;
+                l.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(10.3, 8.6), (38.2, 10.1), (36.7, 32.4), (12.9, 30.2)])])));
+                if let LayerContent::Group(gr) = &mut l.content {
+                    gr.frame_stroke =
+                        Some(ShapeStroke { width: 3.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() });
+                }
+                d.layers.push(l);
+                check(&mut g, &d, &format!("{mode:?} {depth:?} frame stroke, content {content}"));
+            }
+        }
+    }
+}
+
 /// Hard Mix without Transparency Shapes Layer around an opaque alpha at 8 bits: where source and
 /// backdrop sit on the threshold (source = 1 − backdrop), an opaque pixel at full Fill takes the
 /// binary branch and gives 1, while any lower alpha (or Fill) divides its way back to the
@@ -960,6 +993,7 @@ fn shapeless_effects_match_the_cpu() {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let cases: Vec<(&str, Vec<Effect>)> = vec![
@@ -1233,6 +1267,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::WHITE), (1.0, Color::WHITE)],
         opacity_stops: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
         angle: 0.0,
@@ -1399,6 +1434,7 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     vec![
@@ -1754,6 +1790,33 @@ fn fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas() {
             // Laid out over the whole canvas the revealed half spans about half the gradient; fitted
             // to it, it would span all of it.
             assert!(red(18) - red(45) < 0.75, "the gradient is fitted to the revealed region: {} to {}", red(18), red(45));
+        }
+    }
+}
+
+/// #25497: the relative alpha entering an effect layer's premerge belongs inside Fill when
+/// Transparency Shapes Layer is off. The effect shape applies the mask once at the final merge.
+#[test]
+fn shapeless_premerge_fractional_alpha_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for mode in [BlendMode::Difference, BlendMode::ColorDodge, BlendMode::HardMix] {
+        for fill in [0.6, 1.0] {
+            let mut d = doc(SampleType::U8, false);
+            d.layers.push(underlay(&d, 2));
+            let mut layer = noise_layer("body", d.pixel_format(), Rect::new(8, 8, 40, 32), 7, 0.5);
+            layer.blend = mode;
+            layer.fill_opacity = fill;
+            layer.opacity = 0.7;
+            layer.advanced.transparency_shapes = false;
+            let mut surface = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+            surface.fill_rect(d.bounds(), &[0.6]);
+            layer.mask = Some(LayerMask { surface, ..LayerMask::reveal_all() });
+            let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
+            shadow.distance = 100.0;
+            shadow.size = 0.0;
+            layer.effects.items.push(Effect::DropShadow(shadow));
+            d.layers.push(layer);
+            check(&mut g, &d, &format!("{mode:?} at Fill {fill} with a partial mask and drop shadow"));
         }
     }
 }

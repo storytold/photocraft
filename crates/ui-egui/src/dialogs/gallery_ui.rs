@@ -66,7 +66,8 @@ impl SharedPicture {
         if let Ok(mut state) = self.0.state.lock() {
             *state = PictureState { image, factor: factor.max(1), origin };
         }
-        self.0.revision.fetch_add(1, Ordering::AcqRel);
+        // Never a revision an earlier picture had: the display keeps its textures between sessions (#26181).
+        self.0.revision.store(crate::dialogs::shared_picture::fresh_revision(), Ordering::Release);
     }
 }
 
@@ -486,8 +487,14 @@ fn colour_param(p: &Value, key: &str) -> Option<[f32; 4]> {
     Some([c(0, 0.0)?, c(1, 0.0)?, c(2, 0.0)?, c(3, 1.0)?])
 }
 
-/// Opens the dialog on the active layer, starting from the last gallery stack used.
+/// Opens the dialog on the active layer, starting from the last gallery stack used. A document the
+/// command refuses (its colour mode or bit depth) opens nothing, as OK would be refused there; a
+/// targeted mask or colour channel passes, as the engine allows it.
 pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, KEY, app.with_mask_target(KEY, Value::Null));
+    if let Some(why) = app.session.disabled_reason_with(KEY, &params) {
+        return Err(why);
+    }
     let (layer, src, _) = crate::distort_ui::active_filter_target(app)?;
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();

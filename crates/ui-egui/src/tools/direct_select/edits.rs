@@ -87,6 +87,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if let Some((hit, at)) = &output.context {
         context(app, hit, *at, tool, mods);
     }
+    if let Some(at) = output.context_empty {
+        open_menu(app, at, tool, mods, None);
+    }
     // With ⌘ the press is Direct Selection's marquee, which hides nothing.
     if output.pressed_empty && tool == Tool::DeleteAnchorPoint && !mods.cmd {
         hide_anchors(app);
@@ -98,9 +101,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
 }
 
-/// A pass that shows no editing overlay: a gesture it began has nobody to end it.
-pub(crate) fn not_shown(app: &mut PhotocraftApp) {
-    app.ui.direct_selection.editing = None;
+/// A pass over the canvas of `doc` that shows no editing overlay: a gesture begun on `doc` has nobody
+/// to end it. A gesture on another document (a tiled pane whose paths are hidden) keeps going.
+pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
+    if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
+        app.ui.direct_selection.editing = None;
+    }
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
@@ -119,10 +125,31 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
         app.ui.direct_selection = DirectSelection { target: Some(path), ..Default::default() };
         return;
     }
-    // PLAN: the prompt's confirm runs one `path.deleteAnchor`, so a live shape with several anchors selected loses only the first one asked about (dialogs-w21)
     let first = anchor_params(app, path, segments, &order[0]);
     if crate::dialogs::live_shape_prompt::ask(app, path, &first) {
         return;
+    }
+    delete_in_order(app, path, order, segments);
+}
+
+/// The live-shape question's Yes for ⌫ / Delete (`first` is the deletion it asked about): every selected anchor of
+/// `path` goes, as on a path that needs no question. False when `first` is not one of several selected anchors.
+pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> bool {
+    let ds = &app.ui.direct_selection;
+    let mut order = ds.anchors.clone();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    let asked = order.first().is_some_and(|[s, k]| first.get("subpath") == Some(&json!(s)) && first.get("knot") == Some(&json!(k)));
+    if first.get("segments") != Some(&json!(true)) || order.len() < 2 || !asked || ds.target != Some(path) || !super::still_valid(app, ds) {
+        return false;
+    }
+    delete_in_order(app, path, order, true);
+    true
+}
+
+/// Deletes `order`, anchors of `path` sorted highest first, in one History step.
+fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) {
+    if segments {
+        follow_opened_subpaths(app, path, &mut order);
     }
     let key = (order.len() > 1).then(|| format!("delete-anchor-{}", app.ui.alloc_id()));
     // A Delete Anchor click on a saved path selects the anchor that followed the deleted one and shows only its
@@ -162,6 +189,21 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
             },
             None => DirectSelection { target: Some(path), ..Default::default() },
         };
+    }
+}
+
+/// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
+/// the others (#27026): the rest of `order` (highest first) in that subpath gets the indices they have by then. The
+/// subpath is open from then on, so the later deletions, still highest first, renumber nothing that is left.
+fn follow_opened_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut [[usize; 2]]) {
+    let Some(before) = super::path_of(app, &path) else { return };
+    for anchors in order.chunk_by_mut(|a, b| a[0] == b[0]) {
+        let Some(([subpath, opened], rest)) = anchors.split_first_mut() else { continue };
+        let Some(sub) = before.subpaths.get(*subpath).filter(|sub| sub.closed) else { continue };
+        let moved_to_front = sub.knots.len().saturating_sub(opened.saturating_add(1));
+        for [_, knot] in rest {
+            *knot = knot.saturating_add(moved_to_front);
+        }
     }
 }
 
@@ -315,7 +357,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
-            let to = if lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
+            // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
+            // the handle alone, take the lock (#16597); ⌘ with ⌥, the plain Direct Selection drag and the other tools' handle
+            // drags (the Add Anchor Point tool's, whose ⌥ drag also moves a handle alone) were not measured.
+            let alt_form = matches!(tool, Tool::DirectSelection | Tool::Pen) && *alone && !mods.cmd;
+            let handle_lock = lock || (alt_form && release.shift && dragged);
+            let to = if handle_lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot, "handle": side_name(*side), "to": [to.x, to.y], "independent": alone});
             if convert_tool && *alone {
                 params["stepName"] = json!("Corner Drag");
@@ -345,18 +392,20 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         // A hit right at a segment's end is an anchor (anchors win the hit test), so `t` is inside.
         PathEdit::InsertAnchor { segment, t, by, .. } => add_and_move(app, r, "add-anchor", *segment, *t, [by.x, by.y], false),
         // Add Anchor Point's drag: the new smooth anchor with its handles pulled out, as the Pen does (#12707).
-        PathEdit::PullAnchor { segment, t, out, in_ctrl, .. } => add_and_pull(app, r, *segment, *t, *out, *in_ctrl),
+        PathEdit::PullAnchor { segment, t, by, out, in_ctrl, .. } => add_and_pull(app, r, *segment, *t, [by.x, by.y], *out, *in_ctrl),
         _ => {}
     }
 }
 
-/// `path.addAnchor` on the segment leaving `segment`, then the out handle of the new anchor (`knot + 1`) at `out`
-/// with the in handle opposite it (a smooth knot), or at `in_ctrl` once ⌥ broke the pair; one history step.
+/// `path.addAnchor` on the segment leaving `segment`, the new anchor (`knot + 1`) moved by `by` (Space held during the
+/// drag), then its out handle at `out` with the in handle opposite it (a smooth knot), or at `in_ctrl` once ⌥ broke the
+/// pair; one history step.
 fn add_and_pull(
     app: &mut PhotocraftApp,
     r: PathRef,
     segment: KnotRef,
     t: f64,
+    by: [f64; 2],
     out: craft::behavior::kurbo::Point,
     in_ctrl: Option<craft::behavior::kurbo::Point>,
 ) {
@@ -364,6 +413,13 @@ fn add_and_pull(
     let add = json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "coalesce": key});
     if command(app, r, "path.addAnchor", add).is_none() {
         return;
+    }
+    // Before the handles: the in handle mirrors `out` through the moved anchor.
+    if moved(by[0], by[1]) {
+        let mv = json!({"anchors": [[segment.subpath, segment.knot + 1]], "move": by, "coalesce": key});
+        if command(app, r, "path.moveAnchors", mv).is_none() {
+            return;
+        }
     }
     let at = json!({"subpath": segment.subpath, "knot": segment.knot + 1});
     let mut convert = at.clone();
@@ -413,8 +469,13 @@ fn insert(app: &mut PhotocraftApp, r: PathRef, knot: KnotRef, t: f64) {
 /// A secondary click on a path part opens the canvas tool menu with that part as its point entry.
 fn context(app: &mut PhotocraftApp, hit: &BezierHit, at: Pos2, tool: Tool, mods: Mods) {
     let Some(r) = PathRef::from_key(hit.path()) else { return };
+    open_menu(app, at, tool, mods, Some((r, *hit)));
+}
+
+/// Opens the canvas tool menu at screen point `at`; on empty canvas (no `point`) it has no point entry (#25563).
+fn open_menu(app: &mut PhotocraftApp, at: Pos2, tool: Tool, mods: Mods, point: Option<(PathRef, BezierHit)>) {
     let Some(doc) = crate::canvas::document_display::doc_point_at(app, at) else { return };
-    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], Some((r, *hit)));
+    crate::canvas_tool_menu::open_at(app, tool, mods, at, [doc.x, doc.y], point);
 }
 
 /// The `path.deleteAnchor` parameters for one anchor of `path`.

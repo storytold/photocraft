@@ -22,6 +22,80 @@ fn background(s: &Session) -> u64 {
     s.active().unwrap().doc.layers[0].id.0
 }
 
+fn rename_test_names<const N: usize>(s: &Session, ids: [u64; N]) -> [String; N] {
+    let doc = &s.active().unwrap().doc;
+    ids.map(|id| doc.layer(LayerId(id)).unwrap().name.clone())
+}
+
+#[test]
+fn recorded_batch_rename_follows_the_other_documents_selection_in_panel_order() {
+    let mut s = session();
+    let bottom = new_layer(&mut s, "Source bottom");
+    let top = new_layer(&mut s, "Source top");
+    s.execute("layer.select", json!({"layer": bottom, "mode": "add"})).unwrap();
+    s.execute("actions.record", json!({"name": "Number selection"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layers": [top, bottom], "name": "Frame", "number": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Number selection"})).unwrap();
+    assert_eq!(action["steps"][0][1]["layers"], "selected");
+    assert_eq!(rename_test_names(&s, [top, bottom]), ["Frame 001", "Frame 002"]);
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let unrelated = new_layer(&mut s, "Unrelated");
+    let bottom = new_layer(&mut s, "Destination bottom");
+    let top = new_layer(&mut s, "Destination top");
+    s.execute("layer.select", json!({"layer": bottom, "mode": "add"})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Number selection"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rename_test_names(&s, [top, bottom, unrelated]), ["Frame 001", "Frame 002", "Unrelated"]);
+}
+
+#[test]
+fn recorded_batch_rename_retains_explicit_name_occurrences_and_list_order() {
+    let mut s = session();
+    let first = new_layer(&mut s, "Copy");
+    new_layer(&mut s, "Copy");
+    let end = new_layer(&mut s, "End");
+    s.execute("actions.record", json!({"name": "Rename named layers"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layers": [end, first], "name": "Shot", "number": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Rename named layers"})).unwrap();
+    assert_eq!(action["steps"][0][1]["layers"], json!(["End", {"name": "Copy", "occurrence": 0}]));
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let unrelated = new_layer(&mut s, "Unrelated");
+    let first = new_layer(&mut s, "Copy");
+    let second = new_layer(&mut s, "Copy");
+    let end = new_layer(&mut s, "End");
+    s.execute("layer.select", json!({"layer": unrelated})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Rename named layers"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rename_test_names(&s, [end, first, second, unrelated]), ["Shot 001", "Shot 002", "Copy", "Unrelated"]);
+
+    s.execute("layer.renameLayer", json!({"layer": end, "name": "End"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layer": second, "name": "Other"})).unwrap();
+    let before = rename_test_names(&s, [unrelated, first, second, end]);
+    let played = s.execute("actions.play", json!({"action": "Rename named layers"})).unwrap();
+    assert_eq!(played["failed"]["id"], "layer.renameLayer", "{played}");
+    assert_eq!(rename_test_names(&s, [unrelated, first, second, end]), before);
+}
+
+#[test]
+fn legacy_numeric_batch_rename_fails_in_an_action_and_still_works_as_a_direct_command() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = session();
+    let first = new_layer(&mut s, "Unrelated first");
+    let second = new_layer(&mut s, "Unrelated second");
+    let params = json!({"layers": [first, second], "name": "Old"});
+    s.actions_mut().list.push(Action::new("Legacy batch rename", vec![ActionStep::new("layer.renameLayer", params.clone())])).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Legacy batch rename"})).unwrap();
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("re-record")), "{played}");
+    assert_eq!(rename_test_names(&s, [first, second]), ["Unrelated first", "Unrelated second"]);
+    s.execute("layer.renameLayer", params).unwrap();
+    assert_eq!(rename_test_names(&s, [first, second]), ["Old", "Old"]);
+}
+
 #[test]
 fn the_active_layer_is_implicit() {
     let mut s = session();
@@ -282,4 +356,105 @@ fn recorded_edit_targets_a_named_nonactive_type_layer_on_another_document() {
     let layer = s.active().unwrap().doc.layer(LayerId(second)).unwrap();
     let photocraft_doc::LayerContent::Text(text) = &layer.content else { panic!("expected type layer") };
     assert_eq!(text.text, "New");
+}
+
+#[test]
+fn workspace_filters_on_pixels_record_no_target() {
+    let s = session();
+    let before = super::Before::capture(&s);
+    for (id, params) in [("filter.liquify", json!({"strokes": [{"tool": "forwardWarp"}]})), ("filter.cameraRaw", json!({"exposure": 1.0}))] {
+        let on = |target: &str| {
+            let mut p = params.clone();
+            p["target"] = json!(target);
+            p
+        };
+        assert_eq!(super::portable(&s, id, on("pixels"), &before), params, "{id}: a step on plain pixels follows the panel target at replay");
+        assert_eq!(super::portable(&s, id, on("mask"), &before), on("mask"), "{id}: a mask target stays");
+    }
+    let other = json!({"target": "pixels"});
+    assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
+}
+
+#[test]
+fn a_recorded_calculation_follows_the_document_it_replays_on() {
+    let mut s = session();
+    let background = background(&s);
+    new_layer(&mut s, "Top");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    // The form sends the tab index and the layer id of both sources.
+    let source = |channel: &str| json!({"document": 0, "layer": background, "channel": channel, "invert": false});
+    let step = json!({"source1": source("Red"), "source2": source("Green"), "blending": "multiply"});
+    s.execute("image.calculations", step).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    new_layer(&mut s, "Top");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1, "the other document gets the result channel");
+}
+
+#[test]
+fn a_recorded_calculation_keeps_a_source_in_another_document() {
+    let mut s = session();
+    let other = background(&s);
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let own = background(&s);
+    let step = json!({"source1": {"document": 0, "layer": other}, "source2": {"document": 1, "layer": own}, "result": "newDocument"});
+    s.execute("image.calculations", step).unwrap();
+    let recorded = &last(&s).1;
+    assert_eq!(recorded["source1"], json!({"document": 0, "layer": {"name": "Background"}}));
+    assert_eq!(recorded["source2"], json!({"layer": {"active": true}}), "the active layer of the step's own document");
+}
+
+#[test]
+fn a_recorded_calculation_on_the_active_layer_replays_without_a_layer_of_that_name() {
+    let mut s = session();
+    let layer = new_layer(&mut s, "Only here");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    let source = json!({"document": 0, "layer": layer, "channel": "Red"});
+    s.execute("image.calculations", json!({"source1": source, "source2": source, "blending": "normal"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    // Merged is white here: only the empty active layer gives black.
+    new_layer(&mut s, "Empty");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    let plane = doc.channels[0].surface.read_region(doc.bounds());
+    assert!(plane.iter().all(|&v| v < 0.01), "reads the layer active at replay");
+}
+
+#[test]
+fn a_recorded_calculation_mask_follows_the_document_it_replays_on() {
+    let half = |s: &mut Session, x: u32| {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 16, "height": 32})).unwrap();
+        s.execute("select.saveSelection", json!({"name": "Half"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+    };
+    for nested in [false, true] {
+        let mut s = session();
+        half(&mut s, 0);
+        s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+        let mut step = json!({"source1": {"channel": "Red", "invert": true}, "source2": {"channel": "Red"}, "blending": "normal"});
+        if nested {
+            step["mask"] = json!({"document": 0, "layer": "merged", "channel": "Half"});
+        } else {
+            step["maskDocument"] = json!(0);
+            step["maskLayer"] = json!("merged");
+            step["maskChannel"] = json!("Half");
+        }
+        s.execute("image.calculations", step).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+
+        // Same size as the recording document, with the mask on the other half.
+        s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+        half(&mut s, 16);
+        let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        let doc = &s.active().unwrap().doc;
+        let plane = doc.channels.last().unwrap().surface.read_region(doc.bounds());
+        assert!(plane[4] > plane[24], "nested {nested}: the mask is the replay document's own");
+    }
 }

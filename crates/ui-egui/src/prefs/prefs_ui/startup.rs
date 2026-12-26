@@ -13,6 +13,31 @@ pub(super) fn sync_rulers(app: &mut PhotocraftApp) {
     }
 }
 
+/// The Actions panel's set folders are kept across restarts (#10585) in `collapsedActionSets`, by set name. A folder
+/// the panel closes or opens (by the user, or opened to show a recording) is written there; a change of the
+/// preference from elsewhere (`prefs.set`, a reset, another instance's save) is shown in the panel.
+pub(super) fn sync_action_sets(app: &mut PhotocraftApp) {
+    let shown = app.ui.actions.panel.settings.collapsed_sets.clone();
+    if let Some((_, matched)) = &app.prefs_rt.action_sets_state
+        && *matched != shown
+    {
+        let closed: Vec<String> = shown.iter().filter(|set| !matched.contains(set)).cloned().collect();
+        let opened: Vec<String> = matched.iter().filter(|set| !shown.contains(set)).cloned().collect();
+        app.session.prefs.edit(|p| {
+            for set in closed {
+                p.collapsed_action_sets.insert(set, true);
+            }
+            for set in &opened {
+                p.collapsed_action_sets.remove(set);
+            }
+        });
+    } else if app.prefs_rt.action_sets_state.as_ref().map(|(rev, _)| *rev) != Some(app.session.prefs.rev()) {
+        let saved: Vec<String> = app.session.prefs().collapsed_action_sets.iter().filter(|(_, collapsed)| **collapsed).map(|(set, _)| set.clone()).collect();
+        app.ui.actions.panel.settings.collapsed_sets = saved;
+    }
+    app.prefs_rt.action_sets_state = Some((app.session.prefs.rev(), app.ui.actions.panel.settings.collapsed_sets.clone()));
+}
+
 /// View › Rulers was toggled: remember it for the next launch (Photoshop keeps the last state).
 pub(crate) fn remember_rulers(app: &mut PhotocraftApp, on: bool) {
     if app.session.prefs().units_and_rulers.show_rulers != on {
@@ -39,6 +64,10 @@ pub fn load(app: &mut PhotocraftApp) {
     {
         app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());
     }
+    // Ctrl+Alt held at launch (#25984): the scratch disks can be changed before anything is written to them.
+    if app.services.scratch_disk_keys_held == Some(true) {
+        super::scratch_launch::open(app);
+    }
     // Applies Memory Usage and the scratch disks even when the stored preferences were reset.
     app.session.apply_prefs();
     crate::dock::restore(app);
@@ -51,25 +80,48 @@ pub fn load(app: &mut PhotocraftApp) {
     app.sync_recent();
     // The store holds what was loaded; only a change from here on is handed to it.
     app.prefs_rt.saved_rev = app.session.prefs.rev();
+    // A set the stored Actions list no longer has keeps no folder state; this is handed to the store as a change.
+    photocraft_engine::preset_store::prune_missing_action_set_preferences(&mut app.session);
+    sync_action_sets(app);
     if !reset.is_empty() {
         repair_invalid(app, &reset);
     }
 }
 
-/// Takes the store's values into the session and reports what its load found: a damaged file
-/// moved aside on the status line; the values reset to defaults, from either source, come back.
+/// Takes the store's values into the session and reports damage or a file too large to load.
+/// Returns the values reset to defaults, from either source.
 #[cfg(not(target_arch = "wasm32"))]
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some((store, report)) = app.services.settings.as_mut() else { return Vec::new() };
     let saved = store.get().clone();
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
+    let oversized = matches!(
+        report.read_only.as_ref(),
+        Some(craft::settings::ReadOnlyReason::Unreadable(error)) if error.kind() == std::io::ErrorKind::FileTooLarge
+    );
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
     photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
         let error = format!("the settings file was damaged and was kept as {}", moved.display());
         app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &error)]);
+    }
+    if oversized {
+        let id = crate::notices::post(
+            app,
+            "Preferences file is too large",
+            vec![
+                "PhotoCraft is using default settings. Changes to preferences and presets stored in config.toml will not be saved for this session.".into(),
+                "Quit PhotoCraft and move config.toml out of the settings folder, keeping it as a backup. Reopen PhotoCraft to start with a fresh settings file."
+                    .into(),
+            ],
+            crate::notices::Tone::Bad,
+            None,
+        );
+        if let Some(notice) = app.ui.notices.iter_mut().find(|notice| notice.id == id) {
+            notice.sticky = true;
+        }
     }
     reset
 }
@@ -109,6 +161,12 @@ fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionErro
 /// Discover recovery entries after construction, then decode one at a time without blocking
 /// the window. Only the completed job's apply step touches the session.
 pub(super) fn recovery(app: &mut PhotocraftApp) {
+    if super::scratch_launch_waiting(app) {
+        return;
+    }
+    for paths in std::mem::take(&mut app.prefs_rt.held_launch_files) {
+        app.open_paths(&paths);
+    }
     if !app.prefs_rt.recovery_started {
         app.prefs_rt.recovery_started = true;
         if app.session.prefs().file_handling.recover_on_launch

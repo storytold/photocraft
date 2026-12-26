@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../adjust_grain_seed_tests.rs"]
+mod grain_seed_tests;
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const MODES: [&str; 4] = ["rgb", "gray", "cmyk", "lab"];
 
@@ -57,9 +60,12 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                let refused =
+                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
@@ -100,6 +106,34 @@ fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
     assert!(changed(before, pixel(&s)) > 1e-3);
     assert_eq!(s.active().unwrap().active_layer.unwrap().0, other_layer);
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
+fn levels_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let id = "image.adjustments.levels";
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+
+    let error = s.execute(id, json!({"gamaa": 2, "inBlack": 24})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `gamaa`"), "{error}");
+    assert_eq!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"gamma": 2, "inBlack": 24, "red": {"gamma": 1.5}})).unwrap();
+    assert_ne!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+
+    for (mode, params) in [
+        ("gray", json!({"gray": {"gamma": 1.5}})),
+        ("cmyk", json!({"black": {"gamma": 1.5}})),
+        ("lab", json!({"lightness": {"gamma": 1.5}, "a": {"outWhite": 200}})),
+    ] {
+        let mut s = session(8, mode);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute(id, params).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    }
 }
 
 #[test]
@@ -206,6 +240,31 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
 }
 
 #[test]
+fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
+    fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {
+        let result = s.execute("layer.newAdjustmentLayer.photoFilter", params).unwrap();
+        let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+        match &doc(s).layer(id).unwrap().content {
+            LayerContent::Adjustment(Adjustment::PhotoFilter { color, density, preserve_luminosity }) => (*color, *density, *preserve_luminosity),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    let mut s = session(8, "rgb");
+    let (color, density, on) = create(&mut s, json!({}));
+    assert!(on);
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": false, "filter": "blue", "density": 70})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, false));
+    assert!(create(&mut s, json!({"preserveLuminosity": true})).2);
+    assert!(s.execute("layer.setAdjustment", json!({"preserveLuminosity": true, "filter": "unknown"})).is_err());
+    s.execute("layer.setAdjustment", json!({"density": 40})).unwrap();
+    assert!(!create(&mut s, json!({})).2, "explicit creation, failed and unrelated edits leave the preference alone");
+    assert!(create(&mut session(8, "rgb"), json!({})).2, "a fresh session starts checked");
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": true})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, true));
+}
+
+#[test]
 fn selective_color_layer_and_destructive() {
     for depth in DEPTHS {
         for mode in ["rgb", "cmyk", "lab"] {
@@ -213,7 +272,14 @@ fn selective_color_layer_and_destructive() {
             paint(&mut s, |_, _| [0.9, 0.1, 0.1, 1.0]);
             let before = rgba(&s, 1, 1);
             // Reds: −100 % cyan (absolute) makes red redder; +100 % black darkens.
-            s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]})).unwrap();
+            let run = s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]}));
+            if mode == "lab" {
+                // The command works only in RGB and CMYK documents (#26545).
+                assert!(matches!(run, Err(EngineError::Disabled(..))), "{depth} {mode}: {run:?}");
+                assert_eq!(rgba(&s, 1, 1), before, "{depth} {mode}: pixels unchanged");
+                continue;
+            }
+            run.unwrap();
             let after = rgba(&s, 1, 1);
             assert!(after[0] < before[0] - 0.05, "{depth} {mode}: {before:?} → {after:?}");
         }
@@ -275,6 +341,16 @@ fn color_lookup_builtin_data_and_errors() {
     // (A fresh pixel layer: this `s` still has the adjustment layer active, and the command is
     // disabled there - the domain rejection itself needs a pixel layer to reach.)
     s.execute("layer.new.layer", json!({})).unwrap();
+    // #14429 refuses an empty pixel layer, so give this refusal-carrier pixels (painted directly:
+    // the Paint Bucket lives in photocraft-engine-paint) before asking it to parse a
+    // domain-carrying .cube.
+    s.edit("pixels", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let red = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 1.0]);
+        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &red);
+        Ok(())
+    })
+    .unwrap();
     let domained = "TITLE \"d\"
 DOMAIN_MIN 0.1 0.1 0.1
 DOMAIN_MAX 0.9 0.9 0.9
@@ -376,6 +452,37 @@ fn adjustment_of(s: &Session, id: photocraft_doc::LayerId) -> Adjustment {
     }
 }
 
+/// A Grain layer (#1748) is made, edited and undone by command at every depth and mode; there is no
+/// destructive Image › Adjustments › Grain.
+#[test]
+fn grain_layer_by_command_at_every_depth_and_mode() {
+    let flat = |s: &Session| photocraft_compose::flatten(doc(s)).px.clone();
+    for depth in DEPTHS {
+        for mode in MODES {
+            let what = format!("{depth} {mode}");
+            let mut s = session(depth, mode);
+            let plain = flat(&s);
+            let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { roughness: 50.0, .. }), "{what}: defaults fill the rest");
+            let grainy = flat(&s);
+            assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
+            s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();
+            // Within half an 8-bit level: an adjustment layer's result is rounded to the document's depth (in CMYK
+            // and Lab after the trip through screen RGB), with or without grain.
+            let worst = plain.iter().zip(&flat(&s)).map(|(a, b)| changed(*a, *b)).fold(0.0, f32::max);
+            assert!(worst <= 0.5 / 255.0 + 1e-6, "{what}: Amount 0 adds no grain ({worst})");
+
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(flat(&s), grainy, "{what}: undo the edit");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(doc(&s).layer(id).is_none(), "{what}: undo the layer");
+        }
+    }
+    let mut s = session(8, "rgb");
+    assert!(matches!(s.execute("image.adjustments.grain", json!({})), Err(EngineError::UnknownCommand(_))));
+}
+
 #[test]
 fn selective_color_and_color_lookup_reject_wrong_typed_params() {
     let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
@@ -410,7 +517,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 let what = format!("{kind} {p} {depth} {mode}");
                 let mut s = session(depth, mode);
                 let (layers, steps, px) = (doc(&s).layers.len(), s.active().unwrap().history.past_len(), rgba(&s, 3, 3));
-                named(s.execute(&format!("image.adjustments.{kind}"), p.clone()), key, &what);
+                let run = s.execute(&format!("image.adjustments.{kind}"), p.clone());
+                // The command is refused in a Lab document (#26545), before the params its schema
+                // does not check are read.
+                if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
+                    named(run, key, &what);
+                }
                 named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
@@ -849,8 +961,10 @@ fn curves_on_grey_targets_ignore_the_document_colour_mode() {
     }
 }
 
+/// #26049: Localized Color Clusters changes how the colour matches, not where: the same colour far from the clicked
+/// point changes as the clicked one does, and Range is ignored.
 #[test]
-fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
+fn replace_color_localized_clusters_change_the_colour_far_from_the_sample_too() {
     // The same cream on the left (x < 8) and the right (x ≥ 40), grey between.
     let cream = [0.9, 0.88, 0.79, 1.0];
     let mut s = session(8, "rgb");
@@ -862,24 +976,24 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", shift.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05 && changed(rgba(&s, 44, 16), right) > 0.05);
     s.execute("edit.undo", json!({})).unwrap();
-    // Picked on the left with Range 50 % (24 px): only the left cream changes.
+    // Picked on the left with Range 50 % (24 px): the right cream changes too.
     let mut local = shift.clone();
     local["points"] = json!([[2, 16]]);
     local["localized"] = json!(true);
     local["range"] = json!(50);
     s.execute("image.adjustments.replaceColor", local.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05, "near the sample");
-    assert_eq!(rgba(&s, 44, 16), right, "the same colour far from the sample");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05, "the same colour far from the sample");
     assert_eq!(rgba(&s, 20, 16), grey);
     s.execute("edit.undo", json!({})).unwrap();
-    // Inside a selection that doesn't start at the origin the sample stays where it was picked.
+    // Inside a selection that doesn't start at the origin both creams inside it change.
     s.execute("select.rect", json!({"x": 1, "y": 4, "width": 46, "height": 24})).unwrap();
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
-    assert_eq!(rgba(&s, 44, 16), right);
-    // Clusters need a place to be near.
-    let err = s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap_err();
-    assert!(err.to_string().contains("points"), "{err}");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05);
+    // Without clicked points, localized clusters apply with the sample colour (#26047);
+    // malformed points are still refused.
+    s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
     let err = s.execute("image.adjustments.replaceColor", json!({"points": [[1]]})).unwrap_err();
     assert!(err.to_string().contains("bad point"), "{err}");
 }
@@ -1033,8 +1147,8 @@ fn replace_color_follows_the_click_order_as_color_range_does() {
     assert_eq!(lifted, covered[3], "Replace Color matches black as Color Range does");
 }
 
-/// FredApps review on #10443: Localized Color Clusters with several samples. A matching colour
-/// is replaced only near one of the samples, as in Select › Color Range.
+/// FredApps review on #10443: Localized Color Clusters with several samples. Since #26049 it has no distance fade:
+/// a matching colour far from both samples is replaced too, as Select › Color Range covers it without clusters.
 #[test]
 fn replace_color_localized_clusters_with_several_samples() {
     // Two creams, sampled at x = 2 and x = 24; the first cream again far right (x ≥ 40).
@@ -1053,15 +1167,16 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "far cream without clusters");
     s.execute("edit.undo", json!({})).unwrap();
-    // Range 20 % of 48 px: within about 10 px of either sample.
-    p["localized"] = json!(true);
-    p["range"] = json!(20);
-    s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
+    // Range 20 % of 48 px is ignored: the far cream changes too.
+    let mut local = p.clone();
+    local["localized"] = json!(true);
+    local["range"] = json!(20);
+    s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), before[0]) > 0.05, "near the first sample");
     assert!(changed(rgba(&s, 24, 16), before[1]) > 0.05, "near the second sample");
-    assert_eq!(rgba(&s, 44, 16), before[2], "the same cream far from both samples");
+    assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "the same cream far from both samples");
     assert_eq!(rgba(&s, 14, 16), before[3], "grey isn't sampled");
-    // Select › Color Range agrees for the same clicks.
+    // Select › Color Range without clusters agrees for the same clicks.
     s.execute("edit.undo", json!({})).unwrap();
     for k in ["hue", "saturation"] {
         p.as_object_mut().unwrap().remove(k);
@@ -1069,7 +1184,7 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("select.colorRange", p).unwrap();
     let sel = doc(&s).selection.clone().unwrap();
     let covered: Vec<bool> = at.iter().map(|&(x, y)| sel.read_region(Rect::from_xywh(x, y, 1, 1))[0] > 0.5).collect();
-    assert_eq!(covered, [true, true, false, false]);
+    assert_eq!(covered, [true, true, true, false]);
 }
 
 /// #10443 review: with only Subtract from Sample clicks, the dialog's From colour is what the
@@ -1184,6 +1299,69 @@ fn equalize_smart_filter_uses_selected_pixels_for_its_histogram() {
         smart.execute("select.deselect", json!({})).unwrap();
         smart.execute("layer.smartFilter.disableFilterMask", json!({"enabled": false})).unwrap();
         assert!(max_diff(&flatten(&full), &flatten(&smart)) < 2.0 / 255.0, "disabled mask, depth={depth}");
+    }
+}
+
+/// A Curves command's own points are read with the command's rules (whole levels, 16 points), while
+/// a smart filter replays its stored params with the rules for curves a file carries. So the smart
+/// filter must store the curve the command applied, not the raw params: fractional inputs that the
+/// command rounds onto one level would otherwise replay as two different points.
+#[test]
+fn a_curves_smart_filter_stores_and_replays_the_curve_the_command_applied() {
+    for depth in DEPTHS {
+        let mut plain = session(depth, "rgb");
+        let mut smart = session(depth, "rgb");
+        smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let params = json!({"points": [[0, 0], [127.1, 10], [127.9, 240], [255, 255]]});
+        for s in [&mut plain, &mut smart] {
+            s.execute("image.adjustments.curves", params.clone()).unwrap();
+        }
+        let applied =
+            crate::adjust_params::to_params(&crate::adjust_params::from_command_params("curves", &params, None, photocraft_color::ColorMode::Rgb).unwrap());
+        let stored = &smart_filters_of(&smart)[0].params;
+        assert_eq!(stored["points"], applied["points"], "depth={depth}: the smart filter keeps the applied curve");
+        assert!(max_diff(&flatten(&plain), &flatten(&smart)) < 2.0 / 255.0, "depth={depth}: the smart filter renders like the destructive command");
+    }
+}
+
+/// A smoothed pencil curve is stored already smoothed, so the smart filter must not smooth it a
+/// second time when it replays.
+#[test]
+fn a_smoothed_pencil_curves_smart_filter_renders_like_the_command() {
+    let jagged: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| if level % 2 == 0 { 40.0 } else { 200.0 }).collect();
+    for depth in DEPTHS {
+        let mut plain = session(depth, "rgb");
+        let mut smart = session(depth, "rgb");
+        smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let params = json!({"pencil": true, "smooth": 2, "points": jagged});
+        for s in [&mut plain, &mut smart] {
+            s.execute("image.adjustments.curves", params.clone()).unwrap();
+        }
+        let applied = crate::adjust_params::from_command_params("curves", &params, None, photocraft_color::ColorMode::Rgb).unwrap();
+        let stored = &smart_filters_of(&smart)[0].params;
+        let replayed = crate::adjust_params::from_params("curves", stored, None, photocraft_color::ColorMode::Rgb).unwrap();
+        assert_eq!(replayed, applied, "depth={depth}: the stored filter replays the curve the command applied");
+        assert!(max_diff(&flatten(&plain), &flatten(&smart)) < 2.0 / 255.0, "depth={depth}: the smart filter renders like the destructive command");
+    }
+}
+
+/// The same over an eyedropper pick: the pick resolves to a point curve without smoothing (the
+/// picker drops `smooth` and `pencil` first), so the stored filter must not replay those params.
+#[test]
+fn a_curves_eyedropper_smart_filter_stores_the_resolved_point_curve_not_the_drawing_params() {
+    let drawn: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| if level < 128 { 40.0 } else { 200.0 }).collect();
+    for depth in DEPTHS {
+        let mut plain = session(depth, "rgb");
+        let mut smart = session(depth, "rgb");
+        smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let params = json!({"pencil": true, "smooth": 2, "points": drawn, "eyedropper": {"point": "white", "at": [2, 2]}});
+        for s in [&mut plain, &mut smart] {
+            s.execute("image.adjustments.curves", params.clone()).unwrap();
+        }
+        let stored = &smart_filters_of(&smart)[0].params;
+        assert!(stored.get("smooth").is_none(), "depth={depth}: the stored filter does not smooth the pick again");
+        assert!(stored.get("pencil").is_none(), "depth={depth}: the pick is stored as the point curve it resolved to");
+        assert!(max_diff(&flatten(&plain), &flatten(&smart)) < 2.0 / 255.0, "depth={depth}: the smart filter renders like the destructive command");
     }
 }
 
