@@ -139,7 +139,8 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
-    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    /// Paste's rows read what the OS clipboard holds: (text, an image to paste), probed on focus gain and own copies;
+    /// a purge changes it too.
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,

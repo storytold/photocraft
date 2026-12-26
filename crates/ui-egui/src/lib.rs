@@ -375,6 +375,9 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 /// layout by layer id.
 pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
+/// A copy converted for the OS clipboard: width, height, RGBA8 bytes and the hash of its pixels.
+type ConvertedClip = (u32, u32, Vec<u8>, u64);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -771,14 +774,22 @@ pub struct PhotocraftApp {
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
+    /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
+    os_clip_ours: Option<u64>,
+    /// Hash of the last copy exported before Edit › Purge ran, not pasted again until the next export (#29695).
+    os_clip_purged: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
-    /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
-    /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    /// The session clipboard's RGBA8 pixels and their hash, being converted on a worker for the OS
+    /// clipboard (see `export_os_clipboard`); `None` when no conversion is running.
+    os_clip_export: Option<std::sync::mpsc::Receiver<ConvertedClip>>,
+    /// The session clipboard's revision (source, write count) that `os_clip_export` converts: a result
+    /// is handed to the OS clipboard only while the session clipboard is still that one, as a
+    /// script file's purge and copy replace it without telling the app (#29695).
+    os_clip_export_source: Option<(u64, u64)>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

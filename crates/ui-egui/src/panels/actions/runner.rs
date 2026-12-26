@@ -750,6 +750,9 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                if r.is_ok() {
+                    app.after_clipboard_purge(id);
+                }
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);
                 }

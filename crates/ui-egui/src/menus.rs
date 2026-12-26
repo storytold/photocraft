@@ -172,7 +172,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
 }
 
 pub(crate) use state::{
-    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_out_at_minimum,
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_purged,
+    type_edit_paste_enabled, zoom_out_at_minimum,
 };
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
