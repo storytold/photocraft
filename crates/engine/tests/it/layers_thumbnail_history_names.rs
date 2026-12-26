@@ -77,8 +77,8 @@ fn mask_toggles_and_chains_name_their_direction() {
     s.execute("layer.layerMask.revealAll", json!({"layer": layer})).unwrap();
     s.execute("layer.vectorMask.revealAll", json!({"layer": layer})).unwrap();
     let cases = [
-        ("layer.layerMask.enabled", "enabled", ["Disable Layer Mask", "Enable Layer Mask"], "Enable/Disable Layer Mask"),
-        ("layer.layerMask.linked", "linked", ["Unlink Mask", "Link Mask"], "Link/Unlink Layer Mask"),
+        ("layer.layerMask.enabled", "enabled", ["Disable Layer Mask", "Enable Layer Mask"], "Disable Layer Mask"),
+        ("layer.layerMask.linked", "linked", ["Unlink Mask", "Link Mask"], "Unlink Mask"),
         ("layer.vectorMask.enabled", "enabled", ["Disable Vector Mask", "Enable Vector Mask"], "Disable Vector Mask"),
         ("layer.vectorMask.linked", "linked", ["Unlink Vector Mask", "Link Vector Mask"], "Unlink Vector Mask"),
     ];

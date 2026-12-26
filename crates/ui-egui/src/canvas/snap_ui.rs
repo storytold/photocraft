@@ -38,6 +38,8 @@ struct Key {
     grid: Option<[u64; 2]>,
     /// Which font data the point-type targets could use, independent of document edits.
     fonts: Option<(u64, bool)>,
+    /// Where the other artboards repeat a live drag's start position (see [`board_points`]).
+    points: Vec<Point>,
     /// Whether a moved box snaps to equal spacing too (#19831).
     equal_gaps: bool,
     /// Whether the dragged groups' layers pull to where they started (see [`pulls_to_group_start`]).
@@ -90,7 +92,7 @@ fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
 /// The selected pixels move with the drag, so the selection is not a place to snap to (#6290).
 fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
     let transform = app.ui.transform.as_ref().is_some_and(|t| crate::transform_tool::moves_selection(app, t));
-    moving_pixels || transform
+    moving_pixels || transform || app.move_mods.takes_selection()
 }
 
 /// The layers a drag moves or resizes: they are not targets. The selected layers when the Move tool drags and,
@@ -316,6 +318,36 @@ fn pulls_to_group_start(app: &PhotocraftApp, options: &SnapOptions, floating: bo
         && start_drag(app, drag_zoom(app)) == Some(StartDrag::Groups)
 }
 
+/// Where the other artboards repeat `rect`, the box a Move-tool drag started from (#28347): in each shown board but the
+/// dragged object's own, the box's top left corner measured from the board's top left and its bottom right corner
+/// measured from the board's bottom right. Unlike the start position itself these also pull. Empty unless the Move tool
+/// drags one layer or one group (by its union) that is in an artboard, with no transform box open. Several layers, type
+/// layers, a dragged board and zooms other than 100 % are not measured and get none.
+pub(crate) fn board_points(app: &PhotocraftApp, rect: [f64; 4]) -> Vec<Point> {
+    let Some(st) = app.session.active().filter(|st| st.doc.has_artboards()) else { return Vec::new() };
+    if app.ui.tool != Tool::Move || app.ui.transform.is_some() || drag_zoom(app) != 1.0 {
+        return Vec::new();
+    }
+    let doc = &st.doc;
+    let moved = move_targets(doc, st.selected_layers());
+    let [only] = moved.as_slice() else { return Vec::new() };
+    let Some(home) = doc.artboard_of(*only).filter(|home| home != only) else { return Vec::new() };
+    if doc.layer(*only).is_none_or(|l| matches!(l.content, LayerContent::Text(_))) {
+        return Vec::new();
+    }
+    let boards = doc.artboards();
+    let Some(from) = boards.iter().find(|(id, ..)| *id == home).map(|(_, _, board)| board.rect) else { return Vec::new() };
+    let [x0, y0, x1, y1] = rect;
+    let shown = |id: LayerId| doc.layer(id).is_some_and(|l| l.visible);
+    let repeat = |to: photocraft_geom::Rect| {
+        [
+            Point::new(x0 + f64::from(to.x0) - f64::from(from.x0), y0 + f64::from(to.y0) - f64::from(from.y0)),
+            Point::new(x1 + f64::from(to.x1) - f64::from(from.x1), y1 + f64::from(to.y1) - f64::from(from.y1)),
+        ]
+    };
+    boards.into_iter().filter(|(id, ..)| *id != home && shown(*id)).flat_map(|(_, _, board)| repeat(board.rect)).collect()
+}
+
 /// Whether a moved box also snaps to where it makes equal gaps with the layers beside it (#19831): a Move-tool drag of
 /// layers with Smart Guides on, as measured. A floating selection, an open Free Transform and the other tools keep
 /// today's snapping, and with Snap To › Layers off there is no layer to space from.
@@ -440,6 +472,7 @@ fn build(
     st: &photocraft_engine::DocState,
     options: &SnapOptions,
     exclude: &[LayerId],
+    points: &[Point],
     grid: (Point, Vec2),
     BuildFlags { prefs, equal_gaps, group_start, slices, skip_locked, floating, guide_kinds }: BuildFlags<'_>,
 ) -> SnapTargets {
@@ -477,8 +510,21 @@ fn build(
                 if let Some(geometry) = point_type_guides(doc, l) {
                     add_point_type_targets(&mut t, geometry, r);
                 } else {
-                    let r = stroked_path_rect(doc, l).unwrap_or(r);
-                    t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                    let [x0, y0, x1, y1] = stroked_path_rect(doc, l).unwrap_or(r);
+                    let rect = Rect::new(x0, y0, x1, y1);
+                    if options.on && rect == bounds && l.artboard().is_none() {
+                        // The edges of a layer that fills the canvas are the canvas edges, which pull only with Document
+                        // Bounds (#32908). Its centre lines are not measured and stay targets, and it stays a
+                        // neighbour for equal spacing, as `add_rect` makes it.
+                        t.add_object(rect);
+                        for (along, position, span) in [(Axis::Y, x0.midpoint(x1), (y0, y1)), (Axis::X, y0.midpoint(y1), (x0, x1))] {
+                            let mut target = SnapTarget::new(along, position, SnapKind::LayerCenter);
+                            target.span = Some(span);
+                            t.add(target);
+                        }
+                    } else {
+                        t.add_rect(rect, SnapKind::LayerEdge, SnapKind::LayerCenter);
+                    }
                 }
             }
         }
@@ -486,6 +532,16 @@ fn build(
     if group_start {
         for start in start_boxes(doc, &move_targets(doc, st.selected_layers())) {
             add_start_box(&mut t, start, None);
+        }
+    }
+    if options.layers {
+        for p in points {
+            for (along, position, at) in [(Axis::Y, p.x, p.y), (Axis::X, p.y, p.x)] {
+                // A centre: the line of a box that meets the point with its own centre ends there, as at its start (#28345).
+                let mut target = SnapTarget::new(along, position, SnapKind::LayerCenter);
+                target.span = Some((at, at));
+                t.add(target);
+            }
         }
     }
     if options.on && slices {
@@ -509,15 +565,18 @@ fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTarg
     let boards_only = app.session.active_index() == Some(idx) && boards_only(app);
     let pixels = moving_pixels(app);
     let scope = Scope { boards_only, path_drag: false, floating: pixels == Some(true) };
-    targets_with_options(app, idx, exclude, options, pulls_to_equal_gaps(app, &options, pixels), scope)
+    targets_with_options(app, idx, exclude, options, Vec::new(), pulls_to_equal_gaps(app, &options, pixels), scope)
 }
 
-/// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
-pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
+/// Once a Move gesture owns the press, use its actual kind and selection to exclude targets. `start` is the box the drag
+/// started from: inside the tool pass the Move tool is out of `app`, so it cannot be read there.
+pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool, start: Option<[f64; 4]>) -> Arc<SnapTargets> {
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
     let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
-    targets_with_options(app, idx, &exclude, options, equal_gaps, Scope { floating: moving_pixels, ..Scope::default() })
+    let start = start.filter(|_| !moving_pixels && app.session.active_index() == Some(idx));
+    let points = start.map_or_else(Vec::new, |rect| board_points(app, rect));
+    targets_with_options(app, idx, &exclude, options, points, equal_gaps, Scope { floating: moving_pixels, ..Scope::default() })
 }
 
 /// What a target set leaves out beyond the moving layers.
@@ -532,12 +591,13 @@ struct Scope {
 }
 
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
-/// same `Arc` comes back while those stay, plus whether a moved box snaps to equal spacing and what `scope` leaves out.
+/// same `Arc` comes back while those stay, plus a live drag's `points` in the other artboards, whether a moved box snaps to equal spacing and what `scope` leaves out.
 fn targets_with_options(
     app: &PhotocraftApp,
     idx: usize,
     exclude: &[LayerId],
     options: SnapOptions,
+    points: Vec<Point>,
     equal_gaps: bool,
     Scope { boards_only, path_drag, floating }: Scope,
 ) -> Arc<SnapTargets> {
@@ -559,6 +619,7 @@ fn targets_with_options(
         exclude: exclude.to_vec(),
         grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]),
         fonts,
+        points,
         equal_gaps,
         group_start,
         slices,
@@ -580,7 +641,8 @@ fn targets_with_options(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, BuildFlags { prefs, equal_gaps, group_start, slices, skip_locked, floating, guide_kinds }));
+    let targets =
+        Arc::new(build(st, &options, exclude, &key.points, grid, BuildFlags { prefs, equal_gaps, group_start, slices, skip_locked, floating, guide_kinds }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -608,7 +670,10 @@ pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<Lay
     let pixels = moving_pixels(app);
     let equal_gaps = active && pulls_to_equal_gaps(app, &options, pixels);
     let scope = Scope { boards_only: active && boards_only(app), path_drag: moving.is_some(), floating: active && pixels == Some(true) };
-    targets_with_options(app, idx, &exclude, options, equal_gaps, scope)
+    // The mover gives a box only while it drags whole layers.
+    let start = app.canvas_tools.mover.dragged_box().filter(|_| active);
+    let points = start.map_or_else(Vec::new, |(rect, _)| board_points(app, rect));
+    targets_with_options(app, idx, &exclude, options, points, equal_gaps, scope)
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
@@ -750,6 +815,9 @@ mod snap_start_position_no_pull_tests;
 #[cfg(test)]
 #[path = "snap_start_position_opposite_edge_tests.rs"]
 mod snap_start_position_opposite_edge_tests;
+#[cfg(test)]
+#[path = "snap_start_position_other_artboards_tests.rs"]
+mod snap_start_position_other_artboards_tests;
 #[cfg(test)]
 #[path = "snap_start_position_priority_tests.rs"]
 mod snap_start_position_priority_tests;
