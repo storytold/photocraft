@@ -53,6 +53,10 @@ fn clip(s: &mut Session, track: usize) -> Value {
     s.execute("timeline.info", json!({})).unwrap()["timeline"]["tracks"][track]["clip"].clone()
 }
 
+fn playhead(s: &Session) -> usize {
+    s.active().unwrap().doc.timeline.as_ref().unwrap().current
+}
+
 fn duration(s: &Session) -> usize {
     s.active().unwrap().doc.timeline.as_ref().unwrap().duration
 }
@@ -154,10 +158,12 @@ fn frame_commands_act_on_the_frame_shown() {
     let id = add(&mut s, &path);
     go_to(&mut s, 4);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    assert_eq!(playhead(&s), 5, "on the copy");
     assert_eq!(levels(&mut s, id, 2..7), [None, Some(51), Some(102), Some(102), Some(204)]);
     go_to(&mut s, 3);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    assert_eq!((playhead(&s), level(&s, id)), (4, None), "on the blank frame");
     assert_eq!(levels(&mut s, id, 2..7), [None, Some(102), None, Some(102), Some(204)]);
     go_to(&mut s, 4);
     s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
@@ -200,7 +206,7 @@ fn past_the_end_frame_commands_act_on_the_last_frame() {
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
     assert_eq!(levels(&mut s, id, 0..5), [None, Some(51), Some(102), Some(102), Some(102)]);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
-    assert_eq!((frame_count(&s, id), duration(&s)), (3, 9));
+    assert_eq!((frame_count(&s, id), duration(&s), playhead(&s)), (3, 9, 3));
 }
 
 #[test]
