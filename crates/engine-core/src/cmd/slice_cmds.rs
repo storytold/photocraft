@@ -76,12 +76,42 @@ pub fn layer_bounds(l: &Layer) -> Rect {
                 }
             }),
         },
-        _ => photocraft_doc::comps::position_bounds(l),
+        _ => masked(l, photocraft_doc::comps::position_bounds(l)),
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;
     }
     own.inflate(photocraft_compose::effects::margin(l))
+}
+
+/// `bounds` cut to what the layer mask reveals. Only a plain hard-edged pixel mask is measured: enabled, density 100 %,
+/// no feather, hidden by default, every painted pixel fully revealing, and something revealed. Any other mask (disabled, soft edges,
+/// density, feather, revealed by default), a layer that also has a vector mask, layer effects or clipping leave `bounds`
+/// as they are.
+fn masked(l: &Layer, bounds: Rect) -> Rect {
+    let Some(m) = l.mask.as_ref().filter(|m| m.enabled && m.density == 1.0 && m.feather == 0.0) else { return bounds };
+    if l.vector_mask.is_some() || l.clipped || photocraft_compose::effects::has_effects(l) {
+        return bounds;
+    }
+    if bounds.is_empty() || m.surface.default_pixel().first().copied() != Some(0.0) {
+        return bounds;
+    }
+    let mut revealed = Rect::EMPTY;
+    for (c, _) in m.surface.tiles() {
+        let r = c.rect().intersect(&bounds);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let v = m.surface.sample_channel(x, y, 0);
+                if v >= 1.0 {
+                    revealed = revealed.union(&Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)));
+                } else if v > 0.0 {
+                    return bounds;
+                }
+            }
+        }
+    }
+    // A mask that hides everything leaves the bounds alone, so the slice doesn't collapse to nothing.
+    if revealed.is_empty() { bounds } else { revealed }
 }
 
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
@@ -906,3 +936,7 @@ mod combine_tests;
 #[cfg(test)]
 #[path = "slice_cmds/arrange_tests.rs"]
 mod arrange_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/layer_slice_mask_tests.rs"]
+mod layer_slice_mask_tests;
