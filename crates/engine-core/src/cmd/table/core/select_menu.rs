@@ -102,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Automation reports the same outcomes as the gesture warnings without opening UI
                 // (#18106 empty ellipse, #18125 empty intersect, #33061 empty line, #18107 nothing above 50 %). Every
                 // other result keeps its `null` reply.
-                // Only an ellipse scans the mask for a level above 50 %: a rectangle's result never warns about it.
+                // Only an ellipse and a single line (#33069) scan the mask for a level above 50 %: a rectangle's result never warns about it.
                 // A feathered shape keeps the old selection's off-canvas pixels (`combine_band`); only
                 // pixels inside the document count as a selection here too.
                 let line = p.get("line").and_then(Value::as_str).is_some();
@@ -110,7 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let selection = s.active().map(|st| {
                     let bounds = st.doc.bounds();
                     let mask = st.doc.selection.as_ref().filter(|mask| !warns_empty || has_on_canvas_pixels(mask, bounds));
-                    mask.map(|mask| ellipse && no_pixels_above_half(mask, bounds))
+                    mask.map(|mask| (ellipse || p.get("line").is_some_and(Value::is_string)) && no_pixels_above_half(mask, bounds))
                 });
                 match selection {
                     Some(None) if warns_empty => Ok(serde_json::json!({"noPixels": true})),

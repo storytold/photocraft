@@ -965,7 +965,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             match app.run("select.rect", params) {
                 Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Only a completed tool gesture warns. The engine keeps its one History state;
-                    // scripted select.rect and the other selection tools remain non-modal.
+                    // scripted select.rect calls remain non-modal.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
                 }
                 Ok(reply)
@@ -974,8 +974,9 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 {
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), pref);
                 }
-                Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
-                    // The engine checks the final combined mask once; the warning keeps both
+                Ok(reply) if reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    // The engine checks the final combined mask once, for an ellipse (#18107) and a
+                    // single row or column (#33069) only; the warning keeps both
                     // that selection and its already committed History state.
                     crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
                 }
