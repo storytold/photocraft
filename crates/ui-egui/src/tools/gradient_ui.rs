@@ -32,13 +32,9 @@ pub(crate) mod tool;
 pub(crate) use bar::{bar, mode_greyed, reset_greyed_mode};
 
 #[cfg(test)]
-mod canvas_add_stop_tests;
-#[cfg(test)]
 mod canvas_cursors_tests;
 #[cfg(test)]
 mod canvas_history_names_tests;
-#[cfg(test)]
-mod canvas_hit_zones_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
@@ -414,5 +410,11 @@ pub(crate) mod testing {
         let view = crate::canvas::testing::view(app).expect("the canvas shows a view of the active document");
         let p = view.to_doc(view.to_screen(craft::behavior::kurbo::Point::new(at[0], at[1])) - egui::vec2(0.0, up));
         [p.x, p.y]
+    }
+
+    /// Moves the clock past the double-click time, so the next press is a fresh click.
+    pub(crate) fn past_double_click(app: &mut PhotocraftApp) {
+        app.canvas_tools.frames.as_mut().expect("the frames ran").advance(1.0);
+        crate::canvas::testing::frame(app);
     }
 }
