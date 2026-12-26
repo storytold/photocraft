@@ -34,7 +34,9 @@ fn press(app: &mut PhotocraftApp, key: egui::Key, skip: bool) {
     let ctx = app.ctx().clone();
     crate::dialogs::testing::show(app);
     let id = alerts::prompt_tagged::<ConvertInfo>(app).unwrap();
-    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(skip)).unwrap();
+    if skip {
+        app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    }
     let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     crate::testing::run_ui(&ctx, egui::RawInput { events: vec![event], ..Default::default() }, |ui| crate::dialogs::run(app, ui));
     crate::dialogs::testing::show(app);
@@ -59,6 +61,7 @@ fn enter_and_escape_both_convert_in_one_state() {
         assert_eq!((smart_layers(&app), steps(&app)), (0, before), "it waits for the answer");
         press(&mut app, key, false);
         assert_eq!((smart_layers(&app), steps(&app)), (1, before + 1), "{key:?}");
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Convert to Smart Object"));
         assert!(!alerts::dismissed(&app, PREF));
     }
 }
@@ -79,20 +82,39 @@ fn dont_show_again_lasts_until_the_warnings_are_reset() {
 }
 
 #[test]
-fn another_active_document_is_not_converted() {
-    let mut app = app();
-    menu(&mut app);
-    add_document(&mut app);
-    press(&mut app, egui::Key::Enter, false);
-    assert_eq!(smart_layers(&app), 0);
-    assert!(app.ui.status_error);
+fn nothing_changes_when_the_document_or_layer_is_another() {
+    for change in ["document", "layer"] {
+        let mut app = app();
+        menu(&mut app);
+        if change == "document" {
+            add_document(&mut app);
+        } else {
+            app.run("layer.new.layer", json!({})).unwrap();
+        }
+        press(&mut app, egui::Key::Enter, true);
+        assert_eq!(smart_layers(&app), 0, "{change}");
+        assert!(app.ui.status_error, "{change}");
+        assert!(!alerts::dismissed(&app, PREF), "{change}");
+    }
 }
 
 #[test]
 fn automation_converts_without_the_box() {
+    for injected in [true, false] {
+        let mut app = app();
+        app.automation_input = injected;
+        app.programmatic_playback = !injected;
+        menu(&mut app);
+        assert!(!asking(&app));
+        assert_eq!(smart_layers(&app), 1);
+    }
+}
+
+#[test]
+fn an_entry_that_cannot_run_opens_no_box() {
     let mut app = app();
-    app.programmatic_playback = true;
-    menu(&mut app);
+    app.run(COMMAND, json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).is_err(), "already a smart object");
     assert!(!asking(&app));
-    assert_eq!(smart_layers(&app), 1);
 }
