@@ -1361,7 +1361,7 @@ fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
 }
 
 #[test]
-fn a_layers_array_sets_every_listed_boards_background_in_one_step() {
+fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     let mut s = session(8);
     let a = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap()["layer"].as_u64().unwrap());
     let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [200, 0, 50, 50]})).unwrap()["layer"].as_u64().unwrap());
@@ -1382,7 +1382,21 @@ fn a_layers_array_sets_every_listed_boards_background_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, 9999], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0]})).is_err());
+    // A width that only the second board cannot take changes neither, and a field for one board is refused.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": i32::MAX - 100, "background": "white"})).is_err());
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 60, "x": 5})).is_err());
+    // A side that is not a number refuses the whole edit instead of applying the other one.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": "bad", "height": 60})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), n);
+    // A width alone keeps each board's corner, height and background, and the canvas grows to show both (#33254).
+    let result = s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 120})).unwrap();
+    // The result carries the sizes, so a caller can tell this engine from one that applies only a background.
+    assert_eq!(result["rects"], json!([[0, 0, 120, 50], [200, 0, 120, 50]]));
+    for (id, x) in [(a, 0), (b, 200)] {
+        let board = doc(&s).layer(id).and_then(Layer::artboard).unwrap();
+        assert_eq!((board.rect, board.background), (Rect::new(x, 0, x + 120, 50), ArtboardBackground::Black));
+    }
+    assert!(doc(&s).size.width >= 320);
 }
 
 #[test]

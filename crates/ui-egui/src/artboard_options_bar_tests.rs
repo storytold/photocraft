@@ -150,6 +150,28 @@ fn two_boards(app: &mut PhotocraftApp) -> (u64, u64) {
     (a, b)
 }
 
+/// A size from the bar goes to every selected board, both sides of it, in one step (#33254).
+#[test]
+fn a_size_with_several_boards_selected_resizes_all_of_them_in_one_step() {
+    let mut app = app();
+    let (a, b) = two_boards(&mut app);
+    app.run("layer.artboard.set", json!({"layer": b, "height": 60})).unwrap();
+    let rects = |app: &PhotocraftApp| boards(app).iter().map(|b| b.1).collect::<Vec<_>>();
+    let (before, steps0) = (rects(&app), steps(&app));
+    bar::route(&mut app, Some(LayerId(b)), size_event(150.0, 200.0), None, None);
+    assert_eq!(rects(&app), [Rect::new(0, 0, 150, 200), Rect::new(300, 0, 450, 200)]);
+    assert_eq!(steps(&app), steps0 + 1);
+    assert_eq!(last_label(&app).as_deref(), Some("Edit Artboards"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(rects(&app), before);
+    // With a locked board in the selection only the shown one is resized, as before.
+    app.run("layer.select", json!({"layer": a})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    bar::route(&mut app, Some(LayerId(b)), size_event(150.0, 200.0), None, None);
+    assert_eq!(rects(&app), [before[0], Rect::new(300, 0, 450, 200)]);
+}
+
 /// Two selected boards with different custom colours; the first board's colour is the swatch's.
 fn two_coloured_boards(app: &mut PhotocraftApp) -> (u64, u64) {
     let (a, b) = two_boards(app);

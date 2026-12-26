@@ -458,3 +458,25 @@ fn a_recorded_calculation_mask_follows_the_document_it_replays_on() {
         assert!(plane[4] > plane[24], "nested {nested}: the mask is the replay document's own");
     }
 }
+
+#[test]
+fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document() {
+    let mut s = session();
+    let board = |s: &mut Session, name: &str, x: i32| {
+        s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
+    };
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    s.execute("actions.record", json!({"name": "Size boards"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": ids, "width": 30})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    new_layer(&mut s, "Unrelated");
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    let played = s.execute("actions.play", json!({"action": "Size boards"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    for id in ids {
+        assert_eq!(doc.layer(LayerId(id)).and_then(photocraft_doc::Layer::artboard).unwrap().rect.width(), 30);
+    }
+}
