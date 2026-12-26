@@ -207,6 +207,31 @@ fn a_stop_set_to_a_colour_the_layer_has_keeps_its_exact_tone() {
     assert_eq!(source_rgb(&s.active().unwrap().doc, id)[0].1, [dark; 3], "the colour kept beside a new one keeps its tone");
 }
 
+/// #32934: two tones that display as the same colour stay two tones when another stop is recoloured: an untouched stop
+/// matches the layer's colour of exactly its value before one of the same displayed colour.
+#[test]
+fn recolouring_a_stop_leaves_tones_that_display_alike_as_they_are() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600, "mode": "gray", "background": "white"})).unwrap();
+    let create = json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false});
+    let id = LayerId(s.execute(CREATE, create).unwrap()["layer"].as_u64().unwrap());
+    let (dark, darker, light) = (0.2003, 0.201, 0.8);
+    s.edit("As an older file has it", |doc, _| {
+        let mode = doc.mode;
+        let layer = doc.layer_mut(id).unwrap();
+        let LayerContent::Fill(Fill::Gradient { stops, interpolation: Some(src), .. }) = &mut layer.content else { panic!("a kept gradient") };
+        let gray = |v: f32| photocraft_color::Color::rgb(v, v, v);
+        src.stops = vec![(0.0, gray(dark)), (0.5, gray(darker)), (1.0, gray(light))];
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+        Ok(())
+    })
+    .unwrap();
+    s.execute(super::STOP, json!({"layer": id.0, "action": "color", "index": 2, "color": "#0000ff"})).unwrap();
+    let after = source_rgb(&s.active().unwrap().doc, id);
+    assert_eq!(after[0].1, [dark; 3], "the first stop keeps its tone");
+    assert_eq!(after[1].1, [darker; 3], "the second stop keeps its own tone, not the first one's");
+}
+
 /// #32934: colour alpha that cannot round-trip through PSD opacity stops (Smooth with unequal alphas) still renders as the
 /// baked source, so a converted layer renders its converted source, not the converted blend.
 #[test]

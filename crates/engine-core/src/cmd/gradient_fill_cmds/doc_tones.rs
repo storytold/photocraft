@@ -38,10 +38,12 @@ impl DocTones {
         self.stops_except(stops, &[])
     }
 
-    /// [`Self::stops`], with a colour the layer already has (`kept`, matched by [`shown`]) taking that colour's exact
-    /// tone and keeping its own alpha, so moving or fading the stop still works.
+    /// [`Self::stops`], with a colour the layer already has (`kept`) taking that colour's exact tone and keeping its
+    /// own alpha, so moving or fading the stop still works. A colour the layer has to the last bit is matched first;
+    /// [`shown`] matches only a colour parsed back from the stop editor's 8-bit value, so two tones that display alike
+    /// keep their own values.
     fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[Color]) -> Vec<(f32, Color)> {
-        let tone = |c: Color| match kept.iter().find(|k| shown(k) == shown(&c)) {
+        let tone = |c: Color| match kept.iter().find(|k| k.to_rgb() == c.to_rgb()).or_else(|| kept.iter().find(|k| shown(k) == shown(&c))) {
             Some(k) => {
                 let [r, g, b] = k.to_rgb();
                 Color::rgba(r, g, b, c.alpha)

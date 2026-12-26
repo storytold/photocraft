@@ -446,6 +446,28 @@ fn a_gradient_stop_is_previewed_with_the_color_settings_ok_commits_with() {
     }
 }
 
+/// Changing the Color Settings revises no document, yet the stop's tone depends on them: the preview built before the
+/// change must not be reused for the commit after it.
+#[test]
+fn a_change_of_working_gray_while_the_picker_is_open_refreshes_the_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 200, "depth": 8, "mode": "grayscale", "background": "white"})).unwrap();
+    app.sync_views();
+    let id = new_gradient_fill(&mut app);
+    crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+    let dialog = top_picker(&app);
+    set_color(&mut app, "#ff0000");
+    let (before, before_key) = display_doc(&mut app, 0).expect("the stop is previewed");
+
+    app.run("edit.colorSettings", json!({"workingGray": craft::cms::Builtin::GrayGamma22.id()})).unwrap();
+    let (shown, key) = display_doc(&mut app, 0).expect("the stop is previewed");
+    assert_ne!(key, before_key, "the preview is built again with the new settings");
+    assert_ne!(stop_rgb(&shown, id, 0), stop_rgb(&before, id, 0), "the two Working Grays tone red differently");
+
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(stop_rgb(&shown, id, 0), stop_rgb(&committed(&app).0, id, 0), "the preview is what OK commits");
+}
+
 #[test]
 fn the_preview_never_shows_on_a_document_switched_to_while_the_picker_is_open() {
     let mut app = app_at(8);
