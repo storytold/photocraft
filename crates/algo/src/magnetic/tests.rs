@@ -52,9 +52,9 @@ fn contrast_drops_the_weak_steps_beside_a_strong_one() {
 
 /// #33367: with nothing stronger beside it, a step far below the contrast is still an edge.
 #[test]
-fn a_faint_edge_is_followed_at_any_contrast() {
+fn a_faint_edge_is_followed_below_the_contrast() {
     let read = Cell::new(0);
-    for (level, contrast) in [(250, 0.1), (235, 0.1), (235, 0.5), (235, 1.0)] {
+    for (level, contrast) in [(250, 0.1), (235, 0.1), (235, 0.5)] {
         // A disc of radius 30 at (50, 50) on white; the pointer runs 4 px outside it.
         let off = |p: [f64; 2]| (p[0] - 50.0).hypot(p[1] - 50.0) - 30.0;
         let mut f = image(|x, y| grey(if off([f64::from(x) + 0.5, f64::from(y) + 0.5]) < 0.0 { level } else { 255 }), &read);
@@ -102,6 +102,24 @@ fn noise_floor_and_soft_gradients_are_not_faint_edges() {
         // Along the step for long enough that running on it would pay off, if it pulled.
         let path = t.trace(&mut f, p, [32.3, 230.0], &[], Settings::default());
         assert!(path.iter().all(|q| (q[0] - p[0]).abs() < 1.0), "ramp: {ramp}: {path:?}");
+    }
+}
+
+/// Noise with no edge around it is its own strongest step, so the contrast has to hold it back.
+#[test]
+fn contrast_holds_back_noise_in_flat_areas() {
+    let read = Cell::new(0);
+    for (levels, contrast) in [(3, 0.1), (10, 0.8)] {
+        // Single darker pixels and pairs of them, scattered over a flat area.
+        let noise = |x: i32, y: i32| (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(1_103_515_245).rotate_right(16).rem_euclid(4) == 0;
+        let mut f = image(|x, y| grey(if noise(x, y) { 200 - levels } else { 200 }), &read);
+        let mut t = Tracer::new(Rect::new(0, 0, 64, 256));
+        let s = Settings::new(10.0, contrast);
+        for p in [[32.3, 10.5], [20.7, 90.2], [40.1, 200.6]] {
+            assert_eq!(t.snap(&mut f, p, s), Some(p), "{levels} levels at {contrast}");
+        }
+        let path = t.trace(&mut f, [32.5, 10.5], [32.5, 230.5], &[], s);
+        assert!(path.iter().all(|p| (p[0] - 32.5).abs() < 1.0), "{levels} levels at {contrast}: {path:?}");
     }
 }
 

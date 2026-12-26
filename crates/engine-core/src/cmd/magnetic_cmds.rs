@@ -193,7 +193,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Magnetic Lasso",
         menu: &[],
         shortcut: None,
-        params: r##"{"points":[[x,y],…] (≥3 fastening points in order; with trace=false, the finished outline),"width":1..256=10 (px: follows edges this close to the points),"contrast":1..100=10 (%: sharp edges weaker than this share of the strongest one within width, soft ones weaker than this share of full range, and all under 1% of full range are ignored),"close":"magnetic|straight"="magnetic" (how the last point joins the first),"trace":bool=true,"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":0..1000=0 (px)}"##,
+        params: r##"{"points":[[x,y],…] (≥3 fastening points in order; with trace=false, the finished outline),"width":1..256=10 (px: follows edges this close to the points),"contrast":1..100=10 (%: sharp edges weaker than this share of the strongest one within width, or than 14% of this share of full range, soft ones weaker than this share of full range, and all under 1% of full range are ignored),"close":"magnetic|straight"="magnetic" (how the last point joins the first),"trace":bool=true,"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":0..1000=0 (px)}"##,
         enabled: has_doc,
         run: magnetic_lasso,
         journal: true,

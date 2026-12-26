@@ -43,6 +43,10 @@ const W_LENGTH: f32 = 0.02;
 const W_GUIDE: f32 = 0.4;
 /// Steps weaker than this (0..1, about 2.5 of 255 levels) are never edges, whatever the contrast.
 const MIN_STEP: f32 = 0.01;
+/// The least a sharp step needs, as a share of full range, at 100 % contrast; in proportion below.
+/// Where noise is the strongest thing around, this is what lets the contrast hold it back. It stays
+/// under the faint edges of #33367: a step of 5 levels at 10 % and of 20 levels at 50 %.
+const FLOOR_PER_CONTRAST: f32 = 0.14;
 /// The direction term where either pixel has no edge direction (the mean of the term).
 const NEUTRAL_DIRECTION: f32 = 2.0 / 3.0;
 
@@ -55,9 +59,9 @@ pub struct Settings {
     /// Detection width (px): the border follows only edges this close to the pointer's path.
     pub width: f64,
     /// Contrast (0..1): a sharp step is an edge from this share of the strongest one within the
-    /// width around it, so a faint edge with nothing stronger beside it counts at any contrast
-    /// (#33367). A soft step needs this share of full range. Steps
-    /// under 1 % of full range are never edges.
+    /// width around it, so a faint edge with nothing stronger beside it counts too (#33367). It
+    /// also needs 14 % of this share of full range, so a higher contrast ignores stronger noise. A
+    /// soft step needs this share of full range. Steps under 1 % of full range are never edges.
     pub contrast: f32,
 }
 
@@ -74,6 +78,11 @@ impl Settings {
         let width = if width.is_finite() { width.clamp(WIDTH_RANGE.0, WIDTH_RANGE.1) } else { d.width };
         let contrast = if contrast.is_finite() { contrast.clamp(0.01, 1.0) } else { d.contrast };
         Settings { width, contrast }
+    }
+
+    /// The strength a step needs to have any influence: [`MIN_STEP`], more at a higher contrast.
+    fn floor(&self) -> f32 {
+        (self.contrast * FLOOR_PER_CONTRAST).max(MIN_STEP)
     }
 
     /// The corridor's radius: the detection width plus room for an 8-connected path.
@@ -190,7 +199,7 @@ impl Tracer {
                 *v = 0.0;
             }
         }
-        let Some(cells) = search(&f, &near, (rad * rad) as f32, start, goal) else { return vec![a, b] };
+        let Some(cells) = search(&f, &near, (rad * rad) as f32, s.floor(), start, goal) else { return vec![a, b] };
         let mut pts: Vec<[f64; 2]> = cells.iter().map(|&i| f.point_at(i)).collect();
         match pts.len() {
             0 | 1 => vec![a, b],
@@ -418,14 +427,15 @@ impl Field {
     }
 
     /// Sets from which strength each pixel is on an edge: [`Settings::contrast`] times the strongest
-    /// edge within the width around it for a sharp step, times full range for a soft one, which
-    /// could be any stretch of a gradient.
+    /// edge within the width around it for a sharp step (at least [`Settings::floor`]), times full range
+    /// for a soft one, which could be any stretch of a gradient.
     fn set_limits(&mut self, s: Settings) {
         let edges = self.strength.iter().zip(&self.ridge).zip(&self.sharp);
         let edges: Vec<f32> = edges.map(|((v, ridge), sharp)| if *ridge && (*sharp || *v >= s.contrast) { *v } else { 0.0 }).collect();
         let strongest = window_max(edges, self.w, s.width.ceil() as usize);
+        let floor = s.floor();
         for ((limit, sharp), strongest) in self.limit.iter_mut().zip(&self.sharp).zip(strongest) {
-            *limit = if *sharp { (s.contrast * strongest).max(MIN_STEP) } else { s.contrast };
+            *limit = if *sharp { (s.contrast * strongest).max(floor) } else { s.contrast };
         }
     }
 
@@ -545,8 +555,9 @@ fn window_max(mut v: Vec<f32>, w: usize, r: usize) -> Vec<f32> {
 }
 
 /// The cheapest 8-connected path from `start` to `goal` through the corridor `near` (squared
-/// distances to the guide, `rad2` at its rim), as field indices from `start` to `goal`.
-fn search(f: &Field, near: &[f32], rad2: f32, start: usize, goal: usize) -> Option<Vec<usize>> {
+/// distances to the guide, `rad2` at its rim), as field indices from `start` to `goal`. Steps under
+/// `floor` have no influence.
+fn search(f: &Field, near: &[f32], rad2: f32, floor: f32, start: usize, goal: usize) -> Option<Vec<usize>> {
     let (w, h) = (f.w, f.h());
     let n = w * h;
     // Cost of entering each pixel, per pixel of length, and its edge tangent.
@@ -568,7 +579,7 @@ fn search(f: &Field, near: &[f32], rad2: f32, start: usize, goal: usize) -> Opti
         if let Some(v) = node.get_mut(i) {
             *v = W_CENTRE * centre + W_STRENGTH * (1.0 - good) + W_LENGTH + W_GUIDE * pull;
         }
-        if s >= (0.5 * limit).max(MIN_STEP)
+        if s >= (0.5 * limit).max(floor)
             && let (Some(t), Some(g)) = (tangent.get_mut(i), f.grad.get(i))
         {
             *t = [g[1], -g[0]];
