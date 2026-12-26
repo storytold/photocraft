@@ -576,10 +576,9 @@ pub struct ToolOptions {
     /// default (#12185); a saved `false` stays off.
     #[serde(default = "yes")]
     pub cam_transform_on_drop: bool,
-    /// Dodge/Burn: shadows | midtones | highlights, exposure %, protect tones.
-    pub tone_range: String,
-    pub exposure: f32,
-    pub protect_tones: bool,
+    /// Dodge's and Burn's own Range, Exposure and Protect Tones (#33244).
+    pub dodge: ToneOptions,
+    pub burn: ToneOptions,
     /// Sponge: desaturate | saturate, vibrance.
     pub sponge_mode: String,
     /// Sponge: Flow %, whole numbers 1..100 (#12976). Settings saved before it load as 50.
@@ -930,6 +929,23 @@ pub(super) fn default_brush_tool() -> Tool {
     Tool::Brush
 }
 
+/// The toning options of Dodge or of Burn: each tool keeps its own set (#33244).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct ToneOptions {
+    /// shadows | midtones | highlights
+    pub range: String,
+    /// Exposure %, 1..100.
+    pub exposure: f32,
+    pub protect_tones: bool,
+}
+
+impl Default for ToneOptions {
+    fn default() -> Self {
+        Self { range: "midtones".into(), exposure: 50.0, protect_tones: true }
+    }
+}
+
 /// Each tool's Sample All Layers (the Paint Bucket calls it All Layers). Photoshop keeps one per
 /// tool, all off by default except the Patch tool's Content-Aware Sample All Layers (#5524,
 /// #12125): turning it on for the Magic Wand must not leave Blur or Smudge copying the composite
@@ -1009,6 +1025,11 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
+    /// The toning options of `tool`: Burn's for Burn, else Dodge's.
+    pub(crate) fn tone(&self, tool: Tool) -> &ToneOptions {
+        if tool == Tool::Burn { &self.burn } else { &self.dodge }
+    }
+
     /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
     /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
     pub(crate) fn set_marquee_style(&mut self, style: &str) {
@@ -1200,9 +1221,8 @@ impl Default for ToolOptions {
             cam_structure: 4.0,
             cam_color: 0.0,
             cam_transform_on_drop: true,
-            tone_range: "midtones".into(),
-            exposure: 50.0,
-            protect_tones: true,
+            dodge: ToneOptions::default(),
+            burn: ToneOptions::default(),
             sponge_mode: "desaturate".into(),
             sponge_flow: 50.0,
             vibrance: true,

@@ -111,11 +111,21 @@ fn alt_stroke_runs_the_opposite_tool() {
     for (tool, cmd) in [(Tool::Dodge, "paint.burn"), (Tool::Burn, "paint.dodge"), (Tool::Blur, "paint.sharpen"), (Tool::Sharpen, "paint.blur")] {
         let mut app = app();
         app.ui.tool = tool;
+        app.ui.tool_options.dodge = crate::state::ToneOptions { range: "shadows".into(), exposure: 20.0, protect_tones: true };
+        app.ui.tool_options.burn = crate::state::ToneOptions { range: "highlights".into(), exposure: 30.0, protect_tones: false };
         let m = egui::Modifiers::ALT;
         tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 30.0 }, m);
         assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(cmd), "{tool:?} with ⌥");
+        // The stroke uses the options of the tool in hand (#33244).
+        let own = match tool {
+            Tool::Dodge => json!(["shadows", 20.0, true]),
+            Tool::Burn => json!(["highlights", 30.0, false]),
+            _ => json!([null, null, null]),
+        };
+        let sent = app.session.journal.last().map(|(_, p)| json!([p["range"], p["exposure"], p["protectTones"]]));
+        assert_eq!(sent, Some(own), "{tool:?} with ⌥");
         assert_eq!(app.ui.tool, tool, "the selected tool stays {tool:?}");
     }
 }

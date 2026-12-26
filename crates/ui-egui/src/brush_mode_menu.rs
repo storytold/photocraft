@@ -475,7 +475,7 @@ fn ui_value(app: &PhotocraftApp, item: Item) -> Option<bool> {
     let o = &app.ui.tool_options;
     Some(match item {
         Item::Eraser(m) => o.eraser_mode == m,
-        Item::Range(r) => o.tone_range == r,
+        Item::Range(r) => o.tone(app.ui.tool).range == r,
         Item::Sponge(m) => o.sponge_mode == m,
         _ => return None,
     })
@@ -568,7 +568,8 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
             }
         }
         Item::Eraser(m) => crate::canvas::strokes::set_eraser_mode(app, m),
-        Item::Range(r) => app.ui.tool_options.tone_range = r.into(),
+        Item::Range(r) if tool == Tool::Burn => app.ui.tool_options.burn.range = r.into(),
+        Item::Range(r) => app.ui.tool_options.dodge.range = r.into(),
         Item::Sponge(m) => app.ui.tool_options.sponge_mode = m.into(),
         // Replace is a tool option: it runs no command and adds no History step (#12101).
         Item::HealingReplace if tool == Tool::Healing => app.ui.tool_options.healing_replace = true,

@@ -39,11 +39,14 @@ fn painting_modes() -> Vec<Entry<BlendMode>> {
 }
 
 /// The options of Dodge and Burn.
-pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (tone_range, exposure) = bind_tracked!(app.ui.tool_options => tone_range, exposure);
+pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> Option<RangeAlert> {
+    // Each tool has its own Range, Exposure and Protect Tones (#33244).
+    let burn = tool == Tool::Burn;
+    let (range, exposure) =
+        if burn { bind_tracked!(app.ui.tool_options => burn.range, burn.exposure) } else { bind_tracked!(app.ui.tool_options => dodge.range, dodge.exposure) };
     let ranges = string_entries(&[("shadows", tl!("Shadows")), ("midtones", tl!("Midtones")), ("highlights", tl!("Highlights"))]);
-    choose(ui, tl!("Range"), tone_range, &ranges, true, Some(tl!("Painting Mode")));
-    // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
+    choose(ui, tl!("Range"), range, &ranges, true, Some(tl!("Painting Mode")));
+    // Whole numbers 1..100 with the range alert and a slider arrow (#12669).
     let exposure =
         number(tl!("Exposure"), exposure, 1.0..=100.0).whole().unit("%").popup_slider().tooltip(tl!("Set exposure for stroke")).show(ui).out_of_range;
     // The Airbrush toggle, right after Exposure (#12682, #12665): the Build-up of the tool's own
@@ -63,7 +66,7 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
     let mut key = angle.events.iter().find_map(|event| crate::history_keys::coalesce("brush", event));
 
     // Bound after the Airbrush toggle, which takes the whole app.
-    let protect = bind_tracked!(app.ui.tool_options => protect_tones);
+    let protect = if burn { bind_tracked!(app.ui.tool_options => burn.protect_tones) } else { bind_tracked!(app.ui.tool_options => dodge.protect_tones) };
     check(ui, tl!("Protect Tones"), protect, true, Some(tl!("Minimizes clipping in shadows and highlights, and keeps colors from shifting hue")));
 
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))

@@ -24,8 +24,13 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
 /// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
 /// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
 /// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
-pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
+/// The stroke keeps the options of the tool in hand, not those of the tool it swaps to (#33244).
+pub(crate) fn alt_swap(app: &PhotocraftApp, tool: Tool, alt: bool, p: &mut Value) {
     if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
+        let own = app.ui.tool_options.tone(alt_flipped(tool, alt));
+        p["range"] = json!(own.range);
+        p["exposure"] = json!(own.exposure);
+        p["protectTones"] = json!(own.protect_tones);
         p["altSwap"] = json!(true);
     }
 }
@@ -190,10 +195,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
             "paint.smudge",
             json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
         ),
-        Tool::Dodge | Tool::Burn => (
-            if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" },
-            json!({"range": o.tone_range, "exposure": o.exposure, "protectTones": o.protect_tones}),
-        ),
+        Tool::Dodge | Tool::Burn => {
+            let t = o.tone(tool);
+            (if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" }, json!({"range": t.range, "exposure": t.exposure, "protectTones": t.protect_tones}))
+        }
         // Flow as the bar's field stores it (#12976), so a restored fraction paints what the bar shows.
         Tool::Sponge => ("paint.sponge", json!({"mode": o.sponge_mode, "flow": crate::eraser_ui::stored_tolerance(o.sponge_flow), "vibrance": o.vibrance})),
         _ => return None,
@@ -473,7 +478,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    alt_swap(tool, mods.alt, &mut p);
+    alt_swap(app, tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {

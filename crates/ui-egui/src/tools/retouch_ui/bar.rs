@@ -41,7 +41,7 @@ pub(crate) fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool
         Tool::SpotHealing => heal::spot_healing(ui, app),
         Tool::Healing => heal::healing(ui, app),
         Tool::CloneStamp => heal::clone(ui, app),
-        Tool::Dodge | Tool::Burn => tone::dodge_burn(ui, app),
+        Tool::Dodge | Tool::Burn => tone::dodge_burn(ui, app, tool),
         Tool::Sponge => tone::sponge(ui, app),
         Tool::Blur | Tool::Sharpen | Tool::Smudge => tone::blur_sharpen_smudge(ui, app, tool),
         Tool::ColorReplacement => tone::color_replacement(ui, app),
