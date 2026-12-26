@@ -31,7 +31,8 @@ fn bad(msg: impl Into<String>) -> EngineError {
 fn enabled(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     d.active_layer.ok_or("no active layer")?;
-    if s.documents().len() < 2 { Err("no other document is open".into()) } else { Ok(()) }
+    // A played step whose document isn't open copies within the active one (#32900).
+    if s.documents().len() < 2 && s.recording.playing == 0 { Err("no other document is open".into()) } else { Ok(()) }
 }
 
 /// A document index param (`None` when absent), checked against the open documents.
@@ -42,6 +43,43 @@ fn doc_index(s: &Session, p: &Value, key: &str) -> Result<Option<usize>> {
         return Err(bad(format!("no document {i} (there are {})", s.documents().len())));
     }
     Ok(Some(i))
+}
+
+/// Where `document`, an index or a name, sends the copies of document `src`. `None`: a played Duplicate Layer step lands
+/// in the active document, because no other one of that name is open, as in the reference
+/// application (#32900). A step that says which layers it takes from where, or where they go (a drag), needs its
+/// document, and so does a call outside playback.
+fn destination(s: &Session, p: &Value, src: usize) -> Result<Option<usize>> {
+    let name = match p.get("document") {
+        Some(Value::String(name)) => name,
+        Some(Value::Number(_)) if s.documents().len() < 2 => return Err(bad("no other document is open")),
+        Some(Value::Number(_)) => return doc_index(s, p, "document"),
+        _ => return Err(bad("`document` must be the destination's index or name")),
+    };
+    match s.documents().iter().enumerate().position(|(i, d)| i != src && d.doc.name == *name) {
+        Some(dest) => Ok(Some(dest)),
+        _ if s.recording.playing > 0 && !DRAG_KEYS.iter().any(|key| p.get(key).is_some()) => Ok(None),
+        _ => Err(bad(format!("no other open document is named `{name}`"))),
+    }
+}
+
+/// The params only a drag between documents has, not Duplicate Layer's dialog.
+const DRAG_KEYS: [&str; 6] = ["source", "layers", "selectionOnly", "center", "at", "offset"];
+
+/// The played step's copy within the active document: Duplicate Layer there, with the recorded name. An artboard the step
+/// names counts only when this is the document it names.
+fn copy_within(s: &mut Session, p: &Value) -> Result<Value> {
+    let index = s.active_index().ok_or(EngineError::NoDocument)?;
+    let named = p.get("document").and_then(Value::as_str) == Some(s.documents()[index].doc.name.as_str());
+    let mut params = serde_json::Map::new();
+    for key in ["name", "artboard", "artboardId"] {
+        if let Some(value) = p.get(key).filter(|_| named || key == "name") {
+            params.insert(key.into(), value.clone());
+        }
+    }
+    s.execute("layer.duplicate", Value::Object(params))?;
+    let layers: Vec<u64> = s.documents()[index].selected_layers().iter().map(|id| id.0).collect();
+    Ok(json!({"document": index, "layers": layers}))
 }
 
 /// An `[x, y]` param of finite numbers within ±10⁷ pixels.
@@ -742,11 +780,11 @@ fn mask_bounds(layer: &Layer) -> Rect {
 
 /// `layer.copyToDocument`.
 fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
-    let dest = doc_index(s, p, "document")?.ok_or_else(|| bad("missing `document` (the destination's index)"))?;
     let src = match doc_index(s, p, "source")? {
         Some(i) => i,
         None => s.active_index().ok_or(EngineError::NoDocument)?,
     };
+    let Some(dest) = destination(s, p, src)? else { return copy_within(s, p) };
     if src == dest {
         return Err(bad("the destination is the source document (use layer.duplicate)"));
     }
@@ -828,9 +866,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             src_layer.duplicate()
         };
-        // A dragged Background arrives as an ordinary layer (the destination keeps its own).
+        // A Background arrives as an ordinary layer (the destination keeps its own). Duplicate Layer (`centerOutside`)
+        // keeps its name, also among several layers (#32915); a drag was not measured.
         if sdoc.is_background(*id) {
-            l.name = ddoc.next_layer_name("Layer");
+            if !flag("centerOutside") {
+                l.name = ddoc.next_layer_name("Layer");
+            }
             l.locks = Default::default();
         }
         copies.layers.push(l);
@@ -1113,7 +1154,15 @@ fn land_copies(
             place = crate::layer_place::Place::AboveNew;
         }
         for l in layers {
+            let clipped = l.clipped;
             let id = crate::layer_place::insert_new(doc, above, l, place);
+            // Duplicate Layer releases the clip group above the copy instead of joining it (#32898); a drag joins it.
+            if duplicated && !crate::clip_group::clipped_above(doc, id).is_empty() {
+                if let Some(copy) = doc.layer_mut(id) {
+                    copy.clipped = clipped;
+                }
+                crate::clip_group::release_above_copy(doc, id);
+            }
             place = crate::layer_place::Place::AboveNew;
             above = Some(id);
             new.push(id);
@@ -1374,16 +1423,40 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
     Ok(nid)
 }
 
-/// The `run_params` hook: a journaled step names the artboard its `artboardId` picked, since ids mean nothing in another
-/// document. Resolved as the copy starts: `document` is a tab index, and the tabs can move while the copy runs as a job.
-pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
+/// The `start_params` hook: a journaled step names the document a tab index picked (#32900) and the artboard its
+/// `artboardId` picked, since neither means anything among other open documents. Resolved before the copy runs: it can
+/// make the destination the active document, and the tabs can move while it runs as a job.
+pub(crate) fn journal_names(s: &Session, id: &str, params: &Value) -> Option<Value> {
     if id != CMD && id != "layer.duplicate" {
-        return;
+        return None;
     }
+    let mut params = params.clone();
+    journal_artboard(s, id, &mut params);
+    if id == CMD
+        && let Ok(Some(dest)) = doc_index(s, &params, "document")
+    {
+        params["document"] = json!(s.documents()[dest].doc.name);
+    }
+    Some(params)
+}
+
+/// [`journal_names`] for the artboard.
+fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
     let Some(board) = params.get("artboardId").map(|v| v.as_u64().map(LayerId)) else { return };
     // Duplicate Layer takes an artboard only within the active document (#27140).
-    let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
-    let doc = dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc);
+    let doc = match params.get("document").and_then(Value::as_str).filter(|_| id == CMD) {
+        // Of several documents of the name, the one the copy goes to ([`destination`]): the first that is not the source,
+        // whose artboard ids may repeat the destination's. With none but the source, the step copies within it.
+        Some(name) => {
+            let src = doc_index(s, params, "source").ok().flatten().or_else(|| s.active_index());
+            let named = || s.documents().iter().enumerate().filter(|(_, d)| d.doc.name == name);
+            named().find(|(i, _)| Some(*i) != src).or_else(|| named().next()).map(|(_, d)| &d.doc)
+        }
+        None => {
+            let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
+            dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc)
+        }
+    };
     let layer = board.and_then(|board| doc.and_then(|d| d.layer(board)));
     // A name alone means the topmost artboard of that name. Duplicate Layer's step keeps the id of another one, so a
     // replay in the same document puts the copy on that artboard or fails, and never on a different one (#27140).
@@ -1406,7 +1479,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; with a layer outside every artboard or an artboard itself active there, or no layer active, and without `center` or `at`, one layer with pixels is not centred and goes into the topmost artboard that takes more than a tenth of its width and of its height; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it; layers that all come from one artboard count from its origin instead of the canvas's, unless `center`, `at` or `offset` places them),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position (from their own artboard's origin when they all come from one) offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
+        params: r##"{"document":index|str (destination: its tab's index, or its name, which a recorded step keeps; a played step without `source`, `layers`, `selectionOnly`, `center`, `at` or `offset` duplicates in the active document when no other open document has the name),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (this is Duplicate Layer: a copy, other than an artboard, that lands right below clipped layers releases them, whether or not it is centred; centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; with a layer outside every artboard or an artboard itself active there, or no layer active, and without `center` or `at`, one layer with pixels is not centred and goes into the topmost artboard that takes more than a tenth of its width and of its height; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it; layers that all come from one artboard count from its origin instead of the canvas's, unless `center`, `at` or `offset` places them),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position (from their own artboard's origin when they all come from one) offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
         enabled,
         run: copy_to_document,
         journal: true,

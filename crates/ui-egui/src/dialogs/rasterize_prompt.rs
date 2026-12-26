@@ -386,6 +386,11 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     if locks.all || locks.pixels {
         return None;
     }
+    // A hidden layer refuses every filter (#10476): the item stays
+    // grey and no prompt opens, so the layer is not rasterized for a filter that is then refused.
+    if photocraft_engine::hidden_target::refusal(&app.session, id, &json!({})).is_some() {
+        return None;
+    }
     // Last Filter checks the layer before the journal: with no filter to repeat it stays grey.
     if id == "filter.lastFilter" && photocraft_engine::filters::last_filter(&app.session).is_none() {
         return None;

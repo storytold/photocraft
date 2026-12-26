@@ -90,6 +90,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    if crate::retouch_ui::wait::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -107,7 +110,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         app.menu_show_all = super::ShowAll::default();
     }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
-    if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
+    if matches!(id, "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && crate::enable_rules::refusal(app, id, &params).is_none()
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
@@ -427,7 +430,7 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
     // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
-    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+    if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::remove_pending_undo_last(app) {
         return Some(Ok(json!({"strokes": app.remove_pending.len()})));
     }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
@@ -493,6 +496,10 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Save for Web, Print and the other File-menu dialogs added with slices.
     if let Some(r) = crate::file_ui::invoke(app, ctx, id, params) {
+        return Some(r);
+    }
+    // While editing type, View › Extras hides the text's selection highlight and line instead (#28589).
+    if let Some(r) = crate::type_tool::edit_marks::intercept(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::view_cmds::invoke(app, ctx, id, params) {
@@ -899,7 +906,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     match id {
         "edit.search" => {
-            app.ui.palette.open = !app.ui.palette.open;
+            crate::palette::toggle(app);
             Ok(Value::Null)
         }
         "help.about" => Ok(dialog_reply(crate::credits::open_about(app, Default::default()))),
@@ -1436,9 +1443,10 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902).
+    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902), else the work path
+    // selected in the Paths panel (#29734).
     if params.as_object().is_none_or(|object| object.is_empty())
-        && let Some(r) = crate::transform_tool::points_preset(app, id)
+        && let Some(r) = crate::transform_tool::points_preset(app, id).or_else(|| crate::transform_tool::work_path_preset(app, id))
     {
         return Some(r);
     }
@@ -1772,6 +1780,10 @@ mod view_show_grid_extras_off_tests;
 #[cfg(test)]
 #[path = "invoke/frame_convert_dialog_tests.rs"]
 mod frame_convert_dialog_tests;
+
+#[cfg(test)]
+#[path = "transform_presets_on_path_tests.rs"]
+mod transform_presets_on_path_tests;
 
 #[cfg(test)]
 #[path = "type_edit_paste_automation_tests.rs"]
