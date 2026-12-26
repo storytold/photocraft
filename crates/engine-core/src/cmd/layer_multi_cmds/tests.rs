@@ -629,28 +629,6 @@ fn the_move_preview_matches_the_move() {
 }
 
 #[test]
-fn translate_without_links_leaves_the_linked_layers_that_are_not_selected() {
-    let mut s = session(8);
-    let a = rect_layer(&mut s, Rect::new(0, 0, 10, 10));
-    let b = rect_layer(&mut s, Rect::new(20, 20, 30, 30));
-    select_all(&mut s, &[a, b]);
-    s.execute("layer.linkLayers", json!({})).unwrap();
-    let (a0, b0) = (bounds(&s, a), bounds(&s, b));
-
-    s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    s.execute("layer.translate", json!({"dx": 5, "dy": 0, "links": false})).unwrap();
-    assert_eq!((bounds(&s, a), bounds(&s, b)), (a0.translate(5, 0), b0), "only the selected layer moved");
-    s.execute("layer.translate", json!({"dx": 0, "dy": 7})).unwrap();
-    assert_eq!((bounds(&s, a), bounds(&s, b)), (a0.translate(5, 7), b0.translate(0, 7)), "the default takes the linked layer along");
-    assert!(s.execute("layer.translate", json!({"dx": 1, "links": "no"})).is_err(), "links must be a boolean");
-
-    // A position lock on the linked layer does not refuse a move that leaves it alone.
-    s.execute("layer.setProps", json!({"layer": b.0, "locks": {"position": true}})).unwrap();
-    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "links": false})).unwrap();
-    assert!(s.execute("layer.translate", json!({"dx": 1, "dy": 0})).is_err());
-}
-
-#[test]
 fn move_stroked_shape_across_canvas_edge_matches_fresh_render() {
     let mut s = session(8);
     let id = LayerId(

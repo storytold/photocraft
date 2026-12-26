@@ -489,15 +489,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     }
 }
 
-/// Moves the selected layers whole, whatever mask is targeted, in one "Move" step.
+/// Moves the selected layers and those linked to them whole, whatever mask is targeted, in one "Move" step.
 fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, String> {
-    // The gesture's layers only: a layer linked to a selected board but not selected stays where it is, as it does
-    // when one board is dragged alone.
-    app.run("layer.translate", json!({"dx": dx, "dy": dy, "target": "layer", "links": false}))
+    // Naming `nest` marks a move by hand: Smart Objects in the boards keep their pixels.
+    app.run("layer.translate", json!({"dx": dx, "dy": dy, "target": "layer", "nest": false}))
 }
 
 /// An ⌥-drag of a board's label by `dx`, `dy`: a copy of the board `one` (its id and edges) and its contents lands at the
-/// dropped place, above the original, which stays where it was; with `None` a copy of every selected layer (#33193). The
+/// dropped place, above the original, which stays where it was; with `None` a copy of every selected layer and those linked to one (#33193). The
 /// copies are selected, and the copy and its move are one history state named "Move", as with the Move tool's ⌥-drag
 /// (#25457).
 fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
@@ -520,7 +519,7 @@ fn copy_and_move(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: 
     // it back does not bring them back. The engine's move refuses the same layers, with the same words.
     if one.is_none()
         && let Some(st) = app.session.active()
-        && let Some(layer) = photocraft_engine::layer_multi_cmds::top_level(&st.doc, st.selected_layers())
+        && let Some(layer) = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
             .into_iter()
             .filter_map(|id| st.doc.layer(id))
             .find(|layer| photocraft_engine::layer_multi_cmds::locked_for_move(&st.doc, layer.id))
@@ -530,7 +529,7 @@ fn copy_and_move(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: 
     let journal = app.session.journal.len();
     let copied = match one {
         Some((id, _)) => app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true})),
-        None => app.run("layer.duplicate", json!({"inPlace": true})),
+        None => app.run("layer.duplicate", json!({"inPlace": true, "withLinks": true})),
     }?;
     // The copy's state, by its id: the move's step takes it as its past state. A count of steps would not do, as at
     // the history's limit a new step drops the oldest and the count stays, and in non-linear history the copy's step

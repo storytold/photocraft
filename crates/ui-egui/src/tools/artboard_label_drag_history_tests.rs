@@ -194,10 +194,10 @@ fn an_alt_drag_of_two_boards_is_one_step_with_the_history_full() {
     }
 }
 
-/// A layer linked to a selected board but not selected stays where it is when the boards are dragged or copied, as it
-/// does when one board is dragged alone.
+/// A layer linked to a selected board comes along when the boards are dragged, also when it is not selected; an ⌥-drag
+/// copies it too and leaves the original.
 #[test]
-fn dragging_selected_boards_leaves_an_unselected_linked_layer() {
+fn dragging_selected_boards_takes_a_linked_layer_along() {
     for alt in [false, true] {
         // The loose layer comes first, so that it is not made inside a board.
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -236,7 +236,12 @@ fn dragging_selected_boards_leaves_an_unselected_linked_layer() {
         let after = at(&app);
         let bounds = |layer: &photocraft_doc::Layer| layer.surface().unwrap().content_bounds();
         assert!(bounds(&before).width() > 0, "the linked layer has pixels");
-        assert_eq!(bounds(&after), bounds(&before), "alt {alt}");
+        let moved = bounds(&before).translate(40, 40);
+        assert_eq!(bounds(&after), if alt { bounds(&before) } else { moved }, "alt {alt}");
+        let st = app.session.active().unwrap();
+        let copied =
+            st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(|l| l.id != other && l.surface().is_some_and(|s| s.content_bounds() == moved));
+        assert_eq!(copied, alt, "a moved copy of the linked layer, alt {alt}");
         assert_eq!(after.link_group, before.link_group, "alt {alt}");
     }
 }
