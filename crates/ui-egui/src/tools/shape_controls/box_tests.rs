@@ -308,3 +308,43 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     let Some(LiveShape::Line { from, to, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
     assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
 }
+
+/// #34025: the measured drags with the Ellipse tool in Path mode. The box goes round the ellipse drawn last.
+#[test]
+fn the_ellipse_just_drawn_on_the_work_path_has_a_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    let components = |app: &PhotocraftApp| -> Vec<(f64, f64, f64, f64)> {
+        let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        path.subpaths.iter().map(|sub| photocraft_doc::Path::new(vec![sub.clone()]).control_bounds().unwrap()).collect()
+    };
+    drag(&mut app, [400.0, 300.0], [600.0, 400.0]);
+    testing::frame(&mut app);
+    let steps = past(&app);
+    drag(&mut app, [600.0, 400.0], [700.0, 420.0]);
+    let got = components(&app);
+    assert_eq!(got.len(), 1, "the corner resized the ellipse");
+    near(got[0], [400.0, 300.0, 700.0, 420.0]);
+    assert_eq!((past(&app), last_step(&app).as_deref()), (steps + 1, Some("Transform Path")));
+    // The box is there again after an Undo and after a resize.
+    app.run("edit.undo", json!({})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [600.0, 400.0], [650.0, 440.0]);
+    testing::frame(&mut app);
+    drag(&mut app, [650.0, 440.0], [700.0, 420.0]);
+    assert_eq!(components(&app).len(), 1);
+    near(components(&app)[0], [400.0, 300.0, 700.0, 420.0]);
+    // Off the handles a drag still adds a component, and the box goes to that one.
+    drag(&mut app, [100.0, 100.0], [200.0, 200.0]);
+    testing::frame(&mut app);
+    drag(&mut app, [200.0, 200.0], [250.0, 220.0]);
+    let got = components(&app);
+    assert_eq!(got.len(), 2);
+    near(got[0], [400.0, 300.0, 700.0, 420.0]);
+    near(got[1], [100.0, 100.0, 250.0, 220.0]);
+}

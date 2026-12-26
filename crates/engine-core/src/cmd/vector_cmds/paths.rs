@@ -440,14 +440,15 @@ fn end_lost_symmetry(named: &mut NamedPath) {
 }
 
 /// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
-/// named Rotate (#29734).
+/// named Rotate (#29734), and the box round one component of a path moves its anchors as Transform Path (#34025).
 fn transform_step_name(p: &Value) -> Result<&'static str> {
     let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
     match p.get("stepName") {
         None | Some(Value::Null) if anchors => Ok("Transform Points"),
         None | Some(Value::Null) => Ok("Transform Path"),
         Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
-        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => Ok(crate::transform_cmds::TRANSFORM_PATH),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
     }
 }
 
