@@ -1,7 +1,7 @@
 //! #29674: Puppet Warp on the Background needs a selection, and its session meshes and moves the selected pixels only.
 
 use craft::behavior::kurbo::Point;
-use craft::imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView as _, PinSolver as _};
+use craft::imaging::ui::warp::pin::{Pin, PinEdit, PinSolver as _};
 use photocraft_doc::Document;
 use serde_json::json;
 
