@@ -48,6 +48,11 @@ pub struct RawOpen {
     /// The rating and label its sidecar held when the open read it: Open with unchanged settings
     /// writes the sidecar only when the dialog's marks differ from these.
     pub read_marks: photocraft_io::camera_raw_xmp::Marks,
+    /// The raw file as it was when its open read it: a different one at its path is not moved to the trash, and nothing
+    /// is written beside it. `None` when it is not known which file was read.
+    pub(super) file: Option<super::sidecar::FileMark>,
+    /// What that file held: a change of its change time alone is not another photograph while it holds the same.
+    pub(super) content: Option<photocraft_io::ContentDigest>,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
@@ -90,6 +95,7 @@ pub fn queue_open_dialog(
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
     let report = path.and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let (file, content) = app.session.take_opened_file(document).map(|opened| (opened.identity, opened.content)).unzip();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -102,6 +108,8 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
+        file,
+        content,
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -119,7 +127,17 @@ pub(super) fn open_raw(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpe
 
 /// [`open_raw`], or with `kept` settings and the settings they started from (a filmstrip raw
 /// shown again).
-pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+    start_raw(app, ctx, raw, kept)?;
+    // The dialog is back after a Done that could not keep everything: that outlasts the name of a sidecar.
+    if let Some(status) = app.raw_done_status.take() {
+        app.ui.status = status;
+        app.ui.status_error = true;
+    }
+    Ok(())
+}
+
+fn start_raw(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
     // A filmstrip entry may have captured its crop before the user changed this preference.
     // Recheck at display time so an ignored sidecar cannot affect the eventual open.
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
@@ -478,6 +496,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         return;
     }
     let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) else { return };
+    let (file, content) = app.session.take_opened_file(document).map(|opened| (opened.identity, opened.content)).unzip();
     let method = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| app.session.prefs().raw_defaults.demosaic.method());
     let mut raw = RawOpen {
         document,
@@ -492,6 +511,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        file,
+        content,
         trash: false,
         original_from_sidecar: false,
     };
@@ -614,13 +635,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 }
 
 /// Cancel: closes the dialog; for the open-time dialog also the documents it was opening (every
-/// raw in its filmstrip).
+/// raw in its filmstrip). A raw that joined after it opened keeps waiting, and gets the next dialog.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
+    let shown = super::filmstrip::dialog_raws(app);
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
-        let mut opening: Vec<_> = std::mem::take(&mut app.raw_shelf).into_iter().map(|h| h.raw.document).collect();
-        opening.push(raw.document);
-        for id in opening {
+        app.raw_shelf.retain(|h| !shown.contains(&h.raw.document));
+        for id in shown {
             if let Some(index) = document_index(app, id) {
                 app.session.close(index);
             }
