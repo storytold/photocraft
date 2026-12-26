@@ -514,6 +514,55 @@ fn undoing_a_paste_move_cuts_the_paste_at_its_old_place_again() {
     assert_eq!(picture(&src), before, "the cut paste is back at its old place");
 }
 
+// With strokes left, the preview job paints the stepped session; the app does not repaint it on the UI thread, and the
+// job paints with the paste the session has.
+#[test]
+fn undoing_a_paste_move_under_strokes_is_painted_by_the_preview_job() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    set_in_frames(&mut app, json!({"clone": [{"source": [200, 130], "points": [[30, 130]], "size": 8}]}));
+    let preview = |src: &PcVanishingSource, x, y| read_at(src.stamp_preview().expect("a stamp preview"), x, y);
+    assert!(preview(&src, 100, 60)[0] > 230, "the paste is at its first place");
+    set_in_frames(&mut app, json!({"pasteAt": [0.0, 0.5]}));
+    assert!(preview(&src, 30, 100)[0] > 230 && preview(&src, 100, 60)[0] < 128, "the paste moved");
+
+    let epoch = src.preview.epoch.load(Ordering::Acquire);
+    undo_key(&mut app);
+    assert_eq!(src.preview.epoch.load(Ordering::Acquire), epoch, "the app did not repaint the undo itself");
+    let ctx = app.ctx().clone();
+    crate::control::dialogs::workspace_ui(&mut app, &ctx, VP, &json!({"waitPreview": true})).unwrap();
+    for _ in 0..2 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert!(preview(&src, 100, 60)[0] > 230 && preview(&src, 30, 100)[0] < 128, "the job painted the paste at its old place");
+}
+
+// A click on another plane only selects it, and the paste goes there: the picture and OK agree.
+#[test]
+fn selecting_another_plane_moves_the_cut_paste_with_it() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 160})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    let small = json!({"corners": [[150, 20], [230, 20], [230, 60], [150, 60]]});
+    set(&mut h, json!({"planes": [full_plane(), small]}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (10..230).step_by(10).flat_map(|x| (20..150).step_by(10).map(move |y| (x, y))).collect();
+    let picture = |src: &PcVanishingSource| at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect::<Vec<_>>();
+    let on_last = picture(&src);
+    set(&mut h, json!({"select": 0}));
+    let on_first = picture(&src);
+    assert_ne!(on_first, on_last, "the paste left the plane it was on");
+    ok(&mut h);
+    let done = committed(h.state(), layer, false);
+    for (&(x, y), p) in at.iter().zip(&on_first) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+}
+
 #[test]
 fn moving_the_paste_repaints_the_stamp_preview() {
     let mut app = app_with_layer();
