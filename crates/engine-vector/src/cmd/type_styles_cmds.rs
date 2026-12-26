@@ -851,14 +851,36 @@ pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Doc
     Ok(shown)
 }
 
-/// The reference application's History names for two steps, which Redefine records one after the other (#27592).
+/// The reference application's History names for two steps, which Redefine records one after the other (#27592, #31558).
 const CLEAR_CHARACTER_OVERRIDES: &str = "Clear Character Overrides";
 const MODIFY_CHARACTER_STYLE: &str = "Modify named Character Style";
+const CLEAR_PARAGRAPH_OVERRIDES: &str = "Clear Paragraph Overrides";
+const MODIFY_PARAGRAPH_STYLE: &str = "Modify named Paragraph Style";
 
-/// Whether the active layer is type with text in the character style `id`.
-fn active_layer_uses(s: &Session, id: u32) -> bool {
+/// Whether the active layer is type with text in the named character or paragraph style `id`.
+fn active_layer_uses(s: &Session, id: u32, paragraph: bool) -> bool {
     let text = s.active().and_then(|st| text_of(&st.doc, st.active_layer?));
-    text.is_some_and(|t| t.char_runs().iter().any(|run| run.style.style_sheet == Some(id)))
+    text.is_some_and(|t| {
+        if paragraph {
+            id != 0 && t.paragraph_runs().iter().any(|run| run.style.style_sheet == Some(id))
+        } else {
+            t.char_runs().iter().any(|run| run.style.style_sheet == Some(id))
+        }
+    })
+}
+
+/// Whether `target` is one type layer, and every paragraph of it that the range touches is in a named style.
+fn in_named_paragraph_styles(s: &Session, target: &[Target]) -> bool {
+    let [(layer, range)] = target else { return false };
+    let Some(t) = s.active().and_then(|st| text_of(&st.doc, *layer)) else { return false };
+    let (a, b) = range.unwrap_or((0, t.text.len()));
+    let mut at = 0;
+    t.paragraph_runs().into_iter().all(|run| {
+        let start = at;
+        at += run.len;
+        let touched = range.is_none() || (start < b && at > a) || (a == b && a >= start && (a < at || at == t.text.len()));
+        !touched || run.style.style_sheet.is_some_and(|id| id != 0)
+    })
 }
 
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
@@ -874,14 +896,13 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     };
     let mut v = list(s, &json!({}), paragraph)?;
     v["layers"] = json!(layers);
-    // A style of a layer that isn't active was not measured and keeps the name (#27592), and so does a state that an
-    // earlier command made and this one joined.
-    if !paragraph
-        && state(s) != before
-        && active_layer_uses(s, id)
+    // A style of a layer that isn't active was not measured and keeps the name (#27592, #31558), as Basic Paragraph does,
+    // and so does a state that an earlier command made and this one joined.
+    if state(s) != before
+        && active_layer_uses(s, id, paragraph)
         && let Some(st) = s.active_mut()
     {
-        st.history.set_current_label(MODIFY_CHARACTER_STYLE);
+        st.history.set_current_label(if paragraph { MODIFY_PARAGRAPH_STYLE } else { MODIFY_CHARACTER_STYLE });
     }
     v["id"] = json!(id);
     Ok(v)
@@ -985,8 +1006,9 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         Op { set_char: Some(r), clear_char: clear, ..Op::default() }
     };
-    // None and several layers at once were not measured and keep the name (#27592).
+    // None, Basic Paragraph and several layers at once were not measured and keep the name (#27592, #31558).
     let label = match (r, target.as_slice()) {
+        (Some(_), [_]) if paragraph => "Apply named Paragraph Style",
         _ if paragraph => "Apply Paragraph Style",
         (Some(_), [_]) => "Apply named Character Style",
         _ => "Apply Character Style",
@@ -999,8 +1021,13 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     let st = styles(s)?;
     let target = target_ranges(s, p)?;
     let op = if paragraph { Op { clear_para: true, clear_char: true, ..Op::default() } } else { Op { clear_char: true, ..Op::default() } };
-    // In a text edit it was not measured and keeps the name (#27592).
-    let label = if paragraph || s.coalesce_request.is_some() { "Clear Override" } else { CLEAR_CHARACTER_OVERRIDES };
+    // In a text edit and on text in Basic Paragraph it was not measured and keeps the name (#27592, #31558).
+    let label = match paragraph {
+        _ if s.coalesce_request.is_some() => "Clear Override",
+        true if in_named_paragraph_styles(s, &target) => CLEAR_PARAGRAPH_OVERRIDES,
+        true => "Clear Override",
+        false => CLEAR_CHARACTER_OVERRIDES,
+    };
     let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
@@ -1034,13 +1061,22 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         None if paragraph => para.style_sheet.unwrap_or(0),
         None => run.style_sheet.ok_or_else(|| bad(cmd, "the selected text has no character style"))?,
     };
-    // Redefine was measured outside a text edit, on text with something the style lacks (#27592).
-    let mut two_states = !paragraph && s.coalesce_request.is_none();
+    // Redefine was measured outside a text edit, on text with something the style lacks (#27592, #31558).
+    let mut two_states = s.coalesce_request.is_none() && span.0 < span.1;
+    // All the text that lets go of its overrides in the first state, when that is more than the sampled run.
+    let mut cleared = Vec::new();
     if paragraph {
+        cleared = target_ranges(s, p)?;
+        let overridden = current(s, p).is_some_and(|c| c["paragraphOverride"] == true || c["characterOverride"] == true);
+        // One active layer in named styles was measured.
+        let active = s.active().is_some_and(|d| d.active_layer == Some(layer));
+        two_states &= id != 0 && active && overridden && in_named_paragraph_styles(s, &cleared);
         let char_keys: HashSet<String> = run.style_sheet.and_then(|c| st.char_style(c)).map(|d| d.attrs.keys().cloned().collect()).unwrap_or_default();
         let c_over: StyleAttrs = st.char_overrides(&run, Some(id).filter(|i| *i != 0), FAMILY).into_iter().filter(|(k, _)| !char_keys.contains(k)).collect();
         let base_para = st.resolve_para(Some(id));
         let p_over = ts::diff_attrs(&para, &base_para);
+        // Overrides past the sampled run are not the style's to take.
+        two_states &= !(c_over.is_empty() && p_over.is_empty());
         let d = st.para_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
@@ -1051,7 +1087,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let in_style = run.style_sheet == Some(id);
         let run = CharStyle { style_sheet: Some(id), ..run };
         let over = st.char_overrides(&run, para.style_sheet, FAMILY);
-        two_states &= span.0 < span.1 && !(in_style && over.is_empty());
+        two_states &= !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         // Text that already looks like another style than its own adds nothing to that one.
         if fill && !over.is_empty() {
@@ -1061,20 +1097,27 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
+    let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     // Two states, as in the reference application: the text lets go of its overrides, then the style takes them.
     // Anything else stays the one state it was.
     if two_states {
         let old = styles(s)?;
         let written = s.active().and_then(|st| text_of(&st.doc, layer)).cloned();
-        let take = Op { set_char: Some(Some(id)), ..Op::default() };
-        commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { clear_char: true, ..take })?;
-        let modified = s.edit(MODIFY_CHARACTER_STYLE, |doc, _| {
+        let (clear, modify) = if paragraph { (CLEAR_PARAGRAPH_OVERRIDES, MODIFY_PARAGRAPH_STYLE) } else { (CLEAR_CHARACTER_OVERRIDES, MODIFY_CHARACTER_STYLE) };
+        s.edit(clear, |doc, _| {
+            let drop = Op { clear_char: true, clear_para: paragraph, ..Op::default() };
+            if !cleared.is_empty() {
+                apply_styles(doc, &old, &cleared, drop);
+            }
+            Ok(apply_styles(doc, &old, &target, Op { set_char: op.set_char, set_para: op.set_para, ..drop }))
+        })?;
+        let modified = s.edit(modify, |doc, _| {
             // From the text as it was before the first state: a run over paragraphs of different styles can have more
             // overrides than the style took, and those stay.
             if let (Some(LayerContent::Text(t)), Some(written)) = (doc.layer_mut(layer).map(|l| &mut l.content), written) {
                 *t = written;
             }
-            Ok(apply_styles(doc, &st, &target, take))
+            Ok(apply_styles(doc, &st, &target, op))
         });
         return match modified {
             Ok(n) => Ok(json!({ "id": id, "layers": n, "current": current(s, p) })),
@@ -1084,7 +1127,6 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
             }
         };
     }
-    let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     let n = commit(s, if paragraph { "Redefine Paragraph Style" } else { "Redefine Character Style" }, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
 }
@@ -1180,6 +1222,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "../character_styles_history_names_tests.rs"]
 mod character_styles_history_names_tests;
+#[cfg(test)]
+#[path = "../paragraph_styles_history_names_tests.rs"]
+mod paragraph_styles_history_names_tests;
 #[cfg(test)]
 mod tests;
 
