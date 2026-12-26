@@ -462,7 +462,7 @@ pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
 
 /// Edit › Free Transform's label and Edit › Transform's title while they transform a path (#19685, #29673).
 pub(super) const FREE_TRANSFORM_PATH: &str = "Free Transform Path";
-const TRANSFORM_PATH: &str = "Transform Path";
+pub(super) const TRANSFORM_PATH: &str = "Transform Path";
 
 /// What Edit › Free Transform and the Transform submenu read now, when it is not their catalogue names.
 fn transform_names(app: &PhotocraftApp) -> Option<(&'static str, &'static str)> {

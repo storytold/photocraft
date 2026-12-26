@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use super::items::TRANSFORM_POINTS;
+use super::items::{TRANSFORM_PATH, TRANSFORM_POINTS};
 use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::app_harness;
 use crate::state::Tool;
@@ -179,7 +179,8 @@ fn no_two_edit_rows_share_a_letter() {
 #[test]
 fn a_translated_edit_menu_holds_no_letter_for_its_submenus() {
     let german = crate::i18n::fixture_lang("de", "\tFade…\tFarbe…\n");
-    let app = PhotocraftApp::new(Session::new(), Default::default());
+    let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
     let mut h: Harness<'static, Box<PhotocraftApp>> = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
@@ -201,6 +202,9 @@ fn every_preferred_row_is_in_the_menu() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     // The macOS layout has Preferences in the application menu.
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
+    // Transform has another title with no document open (#29673) and while anchors are selected.
+    let no_document_bar = super::fresh_bar(&app);
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     let bar = super::fresh_bar(&app);
     fn label_of<'a>(nodes: &'a [craft::menu::Node], key: &str) -> Option<&'a str> {
         nodes.iter().find_map(|node| match node {
@@ -215,12 +219,14 @@ fn every_preferred_row_is_in_the_menu() {
             _ => None,
         })
     }
-    // Transform has its other title only while anchors are selected.
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     select_an_anchor(&mut app);
     let anchors_bar = super::fresh_bar(&app);
     for (key, letter) in super::bar::PREFERRED {
-        let bar = if key == TRANSFORM_POINTS { &anchors_bar } else { &bar };
+        let bar = match key {
+            TRANSFORM_POINTS => &anchors_bar,
+            TRANSFORM_PATH => &no_document_bar,
+            _ => &bar,
+        };
         let label = bar.menus.iter().find_map(|menu| if menu.title == key { Some(key) } else { label_of(&menu.children, key) });
         let label = label.unwrap_or_else(|| panic!("{key} is not in the menu bar"));
         let mut starts_a_word = label.char_indices().filter(|(_, c)| c.eq_ignore_ascii_case(&letter)).map(|(at, _)| at == 0 || label[..at].ends_with(' '));
