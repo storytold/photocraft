@@ -99,6 +99,25 @@ fn a_vector_mask_and_a_mask_on_a_fill_layer_are_applied_too() {
     assert!(flat.mask.is_none() && matches!(flat.content, LayerContent::Raster(_)));
 }
 
+/// A mask that hides the effects keeps today's path: it stays live on the baked pixels and masks them once.
+#[test]
+fn a_mask_that_hides_the_effects_stays_and_the_look_is_kept() {
+    let (mut s, id) = session();
+    mask(&mut s);
+    s.edit("hides effects", |doc, _| {
+        doc.layer_mut(id).unwrap().advanced.layer_mask_hides_effects = true;
+        Ok(())
+    })
+    .unwrap();
+    let (before, kept) = (shown(&s), layer(&s, id).mask.clone());
+    assert!(before[60 * 20 + 26][0] > 0.99, "the mask hides the stroke: the white page shows");
+
+    assert_eq!(run(&mut s, FLATTEN, json!({}))["flattened"], 1);
+    assert_same(&shown(&s), &before);
+    let flat = layer(&s, id);
+    assert!(flat.mask == kept && flat.mask.as_ref().is_some_and(|m| m.enabled) && flat.effects.items.is_empty());
+}
+
 /// A layer whose bake area is past the compositor's render cap is an error that leaves the document,
 /// its effects and its masks as they were, instead of a blank raster without them.
 #[test]

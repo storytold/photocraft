@@ -673,12 +673,22 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
                 continue;
             }
             // The effects are drawn around the shape that the masks leave, so the masks are applied with
-            // them (#30001). A disabled one hides nothing and stays on the layer.
-            let px = bake(doc, l, true)?;
+            // them (#30001). A disabled one hides nothing and stays on the layer. A mask that hides the
+            // effects (Layer / Vector Mask Hides Effects) keeps today's path: the pixels are baked without
+            // it and it stays live, so it masks the baked effects once.
+            let (keep_mask, keep_vector) = (l.advanced.layer_mask_hides_effects, l.advanced.vector_mask_hides_effects);
+            let mut src = l.clone();
+            if keep_mask {
+                src.mask = None;
+            }
+            if keep_vector {
+                src.vector_mask = None;
+            }
+            let px = bake(doc, &src, true)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
-            l.mask = l.mask.take().filter(|m| !m.enabled);
-            l.vector_mask = l.vector_mask.take().filter(|m| !m.enabled);
+            l.mask = l.mask.take().filter(|m| !m.enabled || keep_mask);
+            l.vector_mask = l.vector_mask.take().filter(|m| !m.enabled || keep_vector);
             l.effects = Default::default();
             l.fill_opacity = 1.0;
             l.fill_cache = None;
