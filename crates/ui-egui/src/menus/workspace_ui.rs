@@ -87,6 +87,13 @@ const CUSTOM_PAR: &str = "view.pixelAspectRatio.custom";
 const DELETE_PAR: &str = "view.pixelAspectRatio.delete";
 const PREVIEW32: &str = "view.thirtyTwoBitPreviewOptions";
 const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
+
+/// The Grid box of Show Extras Options.
+const GRID_BOX: &str = "grid";
+
+/// The Artboard Names box of Show Extras Options.
+const ARTBOARD_NAMES_BOX: &str = "artboard_names";
+
 /// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios…: a prompt, not a parameter dialog.
 const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 
@@ -671,9 +678,20 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(json!({"dialog": id.value().to_string()}))
 }
 
-fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
+/// The active document's Show flags by [`extras_options`] field: [`crate::view_cmds::Show`], and Grid and Artboard Names,
+/// which are kept outside it.
+fn extras_state(app: &mut PhotocraftApp) -> Value {
     app.sync_document_show();
-    let show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
+    let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
+    if let Some(flags) = show.as_object_mut() {
+        flags.insert(GRID_BOX.to_owned(), Value::Bool(app.ui.extras.grid));
+        flags.insert(ARTBOARD_NAMES_BOX.to_owned(), Value::Bool(!app.session.prefs().artboard_names_hidden));
+    }
+    show
+}
+
+fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let show = extras_state(app);
     let mut fields = DialogFields::new();
     let mut params = Vec::new();
     for (key, label) in extras_options() {
@@ -755,8 +773,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         RESET_PAR => reset_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
         EXTRAS_OPTIONS => {
-            app.sync_document_show();
-            let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
+            let mut show = extras_state(app);
             if let (Some(o), Some(p)) = (show.as_object_mut(), params.as_object()) {
                 for (k, v) in p {
                     if !o.contains_key(k) || !v.is_boolean() {
@@ -778,6 +795,18 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 }
                 if p.contains_key("canvas_guides") || p.contains_key("artboard_guides") {
                     app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+                }
+                if let Some(on) = p.get(GRID_BOX).and_then(Value::as_bool) {
+                    // OK sends every box. Setting an unchanged Grid again with Extras off would bring the hidden grid back.
+                    if on != app.ui.extras.grid {
+                        app.set_show_grid(on);
+                    }
+                    app.ui.document_show.defaults.grid = on;
+                }
+                if let Some(on) = p.get(ARTBOARD_NAMES_BOX).and_then(Value::as_bool)
+                    && on == app.session.prefs().artboard_names_hidden
+                {
+                    app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
                 }
             }
             Ok(show)
@@ -1103,25 +1132,30 @@ pub(crate) fn answer_reset_par(app: &mut PhotocraftApp, _ctx: &egui::Context, an
     true
 }
 
-/// The Show Extras Options… checkboxes as (field, label). The fields are the serialized
-/// [`crate::view_cmds::Show`] names, the keys the dialog is seeded with and its command accepts.
+/// The Show Extras Options… checkboxes as (field, label), in the order they are listed. The fields are the keys of
+/// [`extras_state`], which the dialog is seeded with and its command accepts. Pixel Grid and Brush Preview have no box;
+/// the command still takes them.
 fn extras_options() -> [(&'static str, &'static str); 13] {
     [
-        ("layer_edges", tl!("Layer Edges")),
         ("selection_edges", tl!("Selection Edges")),
         ("target_path", tl!("Target Path")),
         ("notes", tl!("Notes")),
-        ("pixel_grid", tl!("Pixel Grid")),
-        ("slices", tl!("Slices")),
+        ("layer_edges", tl!("Layer Edges")),
         ("count", tl!("Count")),
-        ("smart_guides", tl!("Smart Guides")),
-        ("brush_preview", tl!("Brush Preview")),
-        ("mesh", tl!("Mesh")),
         ("edit_pins", tl!("Edit Pins")),
+        (GRID_BOX, tl!("Grid")),
         ("canvas_guides", tl!("Canvas Guides")),
         ("artboard_guides", tl!("Artboard Guides")),
+        (ARTBOARD_NAMES_BOX, tl!("Artboard Names")),
+        ("smart_guides", tl!("Smart Guides")),
+        ("slices", tl!("Slices")),
+        ("mesh", tl!("Mesh")),
     ]
 }
+
+#[cfg(test)]
+#[path = "show_extras_options_items_tests.rs"]
+mod show_extras_options_items_tests;
 
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
@@ -1246,10 +1280,10 @@ mod tests {
         assert_eq!(checked(&app, CUSTOM_PAR), Some(true));
 
         // Every Show key reaches its flag; an unknown key is refused.
-        let before = serde_json::to_value(app.ui.view.show).unwrap();
+        let before = extras_state(&mut app);
         let flipped: Map<String, Value> = extras_options().iter().map(|(k, _)| ((*k).to_owned(), json!(!before[*k].as_bool().unwrap()))).collect();
         ok(&mut app, EXTRAS_OPTIONS, Value::Object(flipped));
-        let after = serde_json::to_value(app.ui.view.show).unwrap();
+        let after = extras_state(&mut app);
         for (k, _) in extras_options() {
             assert_eq!(after[k].as_bool(), before[k].as_bool().map(|b| !b), "{k}");
         }
