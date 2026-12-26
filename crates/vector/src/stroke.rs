@@ -437,13 +437,37 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
                 c.knot.push(!at_end || b_knot);
             }
             if left <= 1e-12 {
-                idx = (idx + 1) % pat.len();
-                left = pat[idx];
+                // A zero-length gap does not end the dash: skip it and keep `cur` open, or the
+                // seam is capped like a dash end — with square or round caps a solid line
+                // (`[2, 0]`) bulges at every period. Zero-length dashes stay: they draw dots
+                // under those caps.
+                let mut merged = false;
+                loop {
+                    idx = (idx + 1) % pat.len();
+                    left = pat[idx];
+                    if idx.is_multiple_of(2) || left > 1e-12 {
+                        break;
+                    }
+                    merged = true;
+                }
+                if merged
+                    && idx.is_multiple_of(2)
+                    && !at_end
+                    && let Some(c) = cur.as_mut()
+                    && c.pts.len() > 1
+                {
+                    // The seam point just pushed lies inside this segment: drop it, or the
+                    // artificial vertex shortens the neighbouring segments and changes how
+                    // a curve's outline is decomposed (smooth ribbons vs join pieces).
+                    // Merging across a zero gap then yields the merged pattern's polyline.
+                    c.pts.pop();
+                    c.knot.pop();
+                }
                 if idx % 2 == 1 {
                     if let Some(c) = cur.take() {
                         out.push(c);
                     }
-                } else {
+                } else if cur.is_none() {
                     cur = Some(Polyline { pts: vec![p], knot: vec![true], closed: false });
                 }
             }
@@ -495,6 +519,96 @@ mod tests {
         assert!((d[3].pts.last().unwrap().0 - 10.0).abs() < 1e-9);
         let o = dash_polyline(&pl, &[2.0, 1.0], 1.0);
         assert!((o[0].pts.last().unwrap().0 - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zero_length_gaps_do_not_split_the_dash() {
+        // `[2, 0]` is a solid line: one piece, not five capped at every seam.
+        let pl = line(&[(0.0, 0.0), (10.0, 0.0)], false);
+        let d = dash_polyline(&pl, &[2.0, 0.0], 0.0);
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].pts.first(), d[0].pts.last()), (Some(&(0.0, 0.0)), Some(&(10.0, 0.0))));
+        // A zero gap between unequal dashes merges them: on 3 + 2, off 1.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (12.0, 0.0)], false), &[3.0, 0.0, 2.0, 1.0], 0.0);
+        assert_eq!(d.iter().map(|p| (p.pts.first().unwrap().0, p.pts.last().unwrap().0)).collect::<Vec<_>>(), [(0.0, 5.0), (6.0, 11.0)]);
+        // So square caps add no bulge at the seams: the stroked area is the solid line's.
+        let area = |st: &StrokeStyle| stroke_polygons(std::slice::from_ref(&pl), st, 0.1).iter().map(|p| signed_area(p)).sum::<f64>();
+        let dashed = StrokeStyle { width: 4.0, cap: LineCap::Square, dashes: vec![2.0, 0.0], ..Default::default() };
+        let solid = StrokeStyle { dashes: Vec::new(), ..dashed.clone() };
+        assert!((area(&dashed) - area(&solid)).abs() < 1e-9, "{} vs {}", area(&dashed), area(&solid));
+    }
+
+    #[test]
+    fn zero_length_gap_keeps_a_closed_path_closed() {
+        // `[2, 0]` around a closed square is the solid outline: one closed piece with a join at
+        // the closing vertex, not capped pieces meeting there or at every 2 px seam.
+        let square = line(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true);
+        let d = dash_polyline(&square, &[2.0, 0.0], 0.0);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].closed);
+        assert_eq!((d[0].pts.first(), d[0].pts.last()), (Some(&(0.0, 0.0)), Some(&(0.0, 0.0))));
+        for corner in &square.pts {
+            assert!(d[0].pts.contains(corner), "{corner:?}");
+        }
+        let area = |st: &StrokeStyle| stroke_polygons(std::slice::from_ref(&square), st, 0.1).iter().map(|p| signed_area(p)).sum::<f64>();
+        let dashed = StrokeStyle { width: 4.0, cap: LineCap::Square, dashes: vec![2.0, 0.0], ..Default::default() };
+        let solid = StrokeStyle { dashes: Vec::new(), ..dashed.clone() };
+        assert!((area(&dashed) - area(&solid)).abs() < 1e-9, "{} vs {}", area(&dashed), area(&solid));
+        // A zero gap inside a longer pattern merges across it on a closed path too: on 3 + 2,
+        // off 5 around the 40 px perimeter is four 5 px dashes, none of them split at 3 px.
+        let d = dash_polyline(&square, &[3.0, 0.0, 2.0, 5.0], 0.0);
+        assert_eq!(
+            d.iter().map(|p| (*p.pts.first().unwrap(), *p.pts.last().unwrap())).collect::<Vec<_>>(),
+            [((0.0, 0.0), (5.0, 0.0)), ((10.0, 0.0), (10.0, 5.0)), ((10.0, 10.0), (5.0, 10.0)), ((0.0, 10.0), (0.0, 5.0))]
+        );
+        assert!(d.iter().all(|p| !p.closed));
+    }
+
+    #[test]
+    fn zero_length_gap_does_not_cap_a_curved_path() {
+        use photocraft_doc::{Knot, Subpath};
+        use photocraft_geom::Point;
+
+        // A flattened cubic arch (non-knot points along the curve): `[2, 0]` is one piece from
+        // end to end, and square caps add no bulge at the seams along the curve.
+        let arch = Subpath {
+            closed: false,
+            knots: vec![
+                Knot { anchor: Point::new(0.0, 20.0), in_ctrl: Point::new(0.0, 20.0), out_ctrl: Point::new(0.0, 0.0), smooth: false },
+                Knot { anchor: Point::new(40.0, 20.0), in_ctrl: Point::new(40.0, 0.0), out_ctrl: Point::new(40.0, 20.0), smooth: false },
+            ],
+            op: Default::default(),
+        };
+        let pl = crate::flatten::flatten_subpath(&arch, 0.1);
+        assert!(pl.pts.len() > 8 && pl.knot.iter().any(|k| !k) && pl.pts.iter().any(|p| p.1 < 10.0), "{:?}", pl.pts);
+        let d = dash_polyline(&pl, &[2.0, 0.0], 0.0);
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].pts.first(), d[0].pts.last()), (pl.pts.first(), pl.pts.last()));
+        assert_eq!((&d[0].pts, &d[0].knot), (&pl.pts, &pl.knot), "the merged dash is the solid polyline, seam vertices included");
+        let area = |st: &StrokeStyle| stroke_polygons(std::slice::from_ref(&pl), st, 0.1).iter().map(|p| signed_area(p)).sum::<f64>();
+        let dashed = StrokeStyle { width: 4.0, cap: LineCap::Square, dashes: vec![2.0, 0.0], ..Default::default() };
+        let solid = StrokeStyle { dashes: Vec::new(), ..dashed.clone() };
+        assert!((area(&dashed) - area(&solid)).abs() < 1e-6, "{} vs {}", area(&dashed), area(&solid));
+    }
+
+    #[test]
+    fn mixed_zero_length_dashes_and_gaps() {
+        let spans = |d: &[Polyline]| d.iter().map(|p| (p.pts.first().unwrap().0, p.pts.last().unwrap().0)).collect::<Vec<_>>();
+        // Two zero gaps in one period merge all three dashes: on 3 + 2 + 1, off 2.
+        assert_eq!(spans(&dash_polyline(&line(&[(0.0, 0.0), (16.0, 0.0)], false), &[3.0, 0.0, 2.0, 0.0, 1.0, 2.0], 0.0)), [(0.0, 6.0), (8.0, 14.0)]);
+        // An offset landing exactly on the zero gap starts with the dash after it, then merges
+        // across the gap in later periods: on 2, off 1, on 3 + 2, off 1, on 3 + 2 (cut off).
+        assert_eq!(spans(&dash_polyline(&line(&[(0.0, 0.0), (12.0, 0.0)], false), &[3.0, 0.0, 2.0, 1.0], 3.0)), [(0.0, 2.0), (3.0, 8.0), (9.0, 12.0)]);
+        // A zero-length dash right after a zero-length gap is the merged dash's endpoint, not an
+        // extra dot capped at the seam: on 2, off 3.
+        assert_eq!(spans(&dash_polyline(&line(&[(0.0, 0.0), (12.0, 0.0)], false), &[2.0, 0.0, 0.0, 3.0], 0.0)), [(0.0, 2.0), (5.0, 7.0), (10.0, 12.0)]);
+        // But a zero-length dash between real gaps still draws its dots.
+        let pl = line(&[(0.0, 0.0), (9.0, 0.0)], false);
+        assert_eq!(spans(&dash_polyline(&pl, &[0.0, 4.0], 0.0)), [(0.0, 0.0), (4.0, 4.0), (8.0, 8.0)]);
+        let dots = StrokeStyle { width: 2.0, cap: LineCap::Square, dashes: vec![0.0, 4.0], ..Default::default() };
+        let polys = stroke_polygons(std::slice::from_ref(&pl), &dots, 0.1);
+        assert_eq!(polys.len(), 3);
+        assert!((polys.iter().map(|p| signed_area(p)).sum::<f64>() - 12.0).abs() < 1e-9);
     }
 
     #[test]
