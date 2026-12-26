@@ -8,12 +8,10 @@ use super::*;
 
 const MATCH_ROTATION: &str = "window.arrange.matchRotation";
 
-/// A document area with `n` tabbed documents.
-fn documents(n: usize) -> (Box<PhotocraftApp>, egui::Context) {
+/// A document area with one tabbed document.
+fn document() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    for i in 0..n {
-        app.run("file.new", json!({ "width": 64, "height": 48, "name": format!("W{}", i + 1) })).unwrap();
-    }
+    app.run("file.new", json!({ "width": 64, "height": 48, "name": "W1" })).unwrap();
     app.sync_views();
     let ctx = app.ctx().clone();
     (app, ctx)
@@ -31,14 +29,8 @@ fn match_rotation_enabled(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool 
 }
 
 #[test]
-fn no_document_greys_match_rotation() {
-    let (mut app, ctx) = documents(0);
-    assert!(!match_rotation_enabled(&mut app, &ctx), "no document open");
-}
-
-#[test]
 fn one_tabbed_document_enables_match_rotation_and_choosing_it_changes_nothing() {
-    let (mut app, ctx) = documents(1);
+    let (mut app, ctx) = document();
     crate::menus::invoke(&mut app, &ctx, "view.rotateView", json!({"angle": 45.0})).unwrap();
     app.sync_views();
     assert!(match_rotation_enabled(&mut app, &ctx), "one tabbed document");
@@ -52,12 +44,4 @@ fn one_tabbed_document_enables_match_rotation_and_choosing_it_changes_nothing() 
     assert_eq!(after.zoom, before.zoom, "the zoom stays");
     assert_eq!(after.center, before.center, "the centre stays");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
-}
-
-#[test]
-fn two_and_three_documents_enable_match_rotation_as_before() {
-    for n in [2, 3] {
-        let (mut app, ctx) = documents(n);
-        assert!(match_rotation_enabled(&mut app, &ctx), "{n} tabbed documents");
-    }
 }

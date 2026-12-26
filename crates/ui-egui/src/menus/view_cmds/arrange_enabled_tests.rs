@@ -51,57 +51,32 @@ fn greyed(rows: &[(String, bool)], ids: &[&str], state: &str) {
 }
 
 const THREE_UP: [&str; 3] = ["window.arrange.threeUpHorizontal", "window.arrange.threeUpVertical", "window.arrange.threeUpStacked"];
-const FOUR_AND_SIX_UP: [&str; 2] = ["window.arrange.fourUp", "window.arrange.sixUp"];
 const MATCH_ONE_ENOUGH: [&str; 3] = ["window.arrange.matchZoom", "window.arrange.matchLocation", "window.arrange.matchAll"];
 
-/// Two documents: 2-up is on, and everything that would leave a cell empty is greyed.
+/// Each n-up entry comes on with the document that fills its last cell, and Consolidate All to Tabs and the Match
+/// entries (Match Rotation: #19791) with the first document.
 #[test]
-fn two_documents_grey_every_layout_that_needs_more_documents() {
-    let (mut app, ctx) = documents(2);
-    let rows = menu_rows(&mut app, &ctx);
-    enabled(&rows, &["window.arrange.twoUpHorizontal", "window.arrange.twoUpVertical"], "two documents");
-    greyed(&rows, &THREE_UP, "two documents");
-    greyed(&rows, &FOUR_AND_SIX_UP, "two documents");
-}
-
-/// Three documents: the three 3-up entries are enabled, 4-up and 6-up stay greyed.
-#[test]
-fn three_documents_enable_the_three_up_entries_only() {
-    let (mut app, ctx) = documents(3);
-    let rows = menu_rows(&mut app, &ctx);
-    enabled(&rows, &THREE_UP, "three documents");
-    greyed(&rows, &FOUR_AND_SIX_UP, "three documents");
-}
-
-/// Six documents: 4-up and 6-up are enabled.
-#[test]
-fn six_documents_enable_four_up_and_six_up() {
-    let (mut app, ctx) = documents(6);
-    let rows = menu_rows(&mut app, &ctx);
-    enabled(&rows, &FOUR_AND_SIX_UP, "six documents");
-}
-
-/// Four and five documents: 4-up is enabled and 6-up waits for a sixth document window, as #19909 measured later
-/// (arrange_n_up_window_count_tests::six_up_waits_for_the_sixth_document_window).
-#[test]
-fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
-    for n in [4usize, 5] {
-        let (mut app, ctx) = documents(n);
+fn each_entry_comes_on_with_the_last_document_it_needs() {
+    let needs: [(usize, &[&str]); 6] = [
+        (1, &["window.arrange.consolidateAllToTabs", "window.arrange.matchRotation"]),
+        (1, &MATCH_ONE_ENOUGH),
+        (2, &["window.arrange.twoUpHorizontal", "window.arrange.twoUpVertical"]),
+        (3, &THREE_UP),
+        (4, &["window.arrange.fourUp"]),
+        (6, &["window.arrange.sixUp"]),
+    ];
+    let (mut app, ctx) = documents(0);
+    for open in 0..=6 {
+        if open > 0 {
+            app.run("file.new", json!({ "width": 64, "height": 64, "name": format!("W{open}") })).unwrap();
+            app.sync_views();
+        }
         let rows = menu_rows(&mut app, &ctx);
-        enabled(&rows, &FOUR_AND_SIX_UP[..1], &format!("{n} documents"));
-        greyed(&rows, &FOUR_AND_SIX_UP[1..], &format!("{n} documents"));
+        let state = format!("{open} documents");
+        for (needed, ids) in needs {
+            if open >= needed { enabled(&rows, ids, &state) } else { greyed(&rows, ids, &state) }
+        }
     }
-}
-
-/// One document in one tab bar: Consolidate All to Tabs and every Match entry are enabled (Match Rotation then changes
-/// nothing, #19791), Cascade is greyed.
-#[test]
-fn one_tabbed_document_greys_only_cascade() {
-    let (mut app, ctx) = documents(1);
-    let rows = menu_rows(&mut app, &ctx);
-    enabled(&rows, &["window.arrange.consolidateAllToTabs"], "one tabbed document");
-    enabled(&rows, &MATCH_ONE_ENOUGH, "one tabbed document");
-    greyed(&rows, &["window.arrange.cascade"], "one tabbed document");
 }
 
 /// Cascade goes grey while every document is tabbed, comes up as soon as one document floats, and goes grey again
