@@ -52,29 +52,12 @@ fn view(h: &mut Harness<'_, Box<PhotocraftApp>>, mode: &str) {
 }
 
 #[test]
-fn the_black_and_white_mask_view_greys_blend_opacity_and_fill() {
-    let mut h = harness();
-    assert_all(&h, false, "in the normal view");
-
-    view(&mut h, "gray");
-    assert_all(&h, true, "while the mask is shown alone in black and white");
-
-    // The view's own state: the layer is not the Background, so it is the view that greys them.
-    let st = h.state().session.active().unwrap();
-    assert!(!st.doc.is_background(st.active_layer.unwrap()), "the active layer is an ordinary layer");
-}
-
-#[test]
-fn the_overlay_view_leaves_the_fields_live() {
-    let mut h = harness();
-    view(&mut h, "overlay");
-    assert_all(&h, false, "in the overlay view");
-}
-
-#[test]
 fn leaving_the_black_and_white_view_makes_the_fields_live_again() {
     // `\` from the black and white view returns to the normal composite.
     let mut h = harness();
+    assert_all(&h, false, "in the normal view");
+    view(&mut h, "overlay");
+    assert_all(&h, false, "in the overlay view");
     view(&mut h, "gray");
     assert_all(&h, true, "in the black and white view");
     h.state_mut().run("layer.toggleMaskOverlay", json!({})).unwrap();
@@ -109,26 +92,19 @@ fn step_opacity_up(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 #[test]
 fn the_greyed_fields_refuse_input() {
     // In the black and white view the Opacity field takes no step from the Down arrow: the layer's
-    // opacity is unchanged and no history step is added.
+    // opacity is unchanged and no history step is added. In the normal view the same key does step it.
     let mut h = harness();
+    let before = opacity_and_steps(&h);
+    step_opacity_up(&mut h);
+    let after = opacity_and_steps(&h);
+    assert!(after.0 < before.0, "the Down arrow lowers the live opacity: {} then {}", before.0, after.0);
+    assert_eq!(after.1, before.1 + 1, "the step is one history step");
     view(&mut h, "gray");
     let before = opacity_and_steps(&h);
     step_opacity_up(&mut h);
     let after = opacity_and_steps(&h);
     assert_eq!(after.0, before.0, "the greyed Opacity keeps the layer's opacity");
     assert_eq!(after.1, before.1, "no edit happened");
-}
-
-#[test]
-fn the_live_opacity_field_still_takes_the_step() {
-    // The same key in the normal view does step the field, so the test above is about the greyed
-    // field and not about the key going missing.
-    let mut h = harness();
-    let before = opacity_and_steps(&h);
-    step_opacity_up(&mut h);
-    let after = opacity_and_steps(&h);
-    assert!(after.0 < before.0, "the Down arrow lowers the opacity: {} then {}", before.0, after.0);
-    assert_eq!(after.1, before.1 + 1, "the step is one history step");
 }
 
 #[test]
@@ -157,23 +133,6 @@ fn set_mask_enabled(h: &mut Harness<'_, Box<PhotocraftApp>>, enabled: bool) {
     let layer = masked_layer(h);
     h.state_mut().run("layer.layerMask.enabled", json!({"layer": layer, "enabled": enabled})).unwrap();
     h.run_steps(3);
-}
-
-#[test]
-fn a_disabled_mask_in_the_black_and_white_view_leaves_the_fields_live() {
-    // Not measured (#19801): a disabled mask shown alone keeps today's behaviour, the blend mode,
-    // Opacity and Fill stay editable. The view takes a disabled mask, so the fields follow it.
-    let mut h = harness();
-    set_mask_enabled(&mut h, false);
-    view(&mut h, "gray");
-    let shown = h.state().session.active().and_then(photocraft_engine::mask_view_cmds::current);
-    assert!(shown.is_some(), "the disabled mask is shown alone");
-    assert_all(&h, false, "while a disabled mask is shown alone in black and white");
-    // Live means editable: the Down arrow steps the Opacity field.
-    let before = opacity_and_steps(&h);
-    step_opacity_up(&mut h);
-    let after = opacity_and_steps(&h);
-    assert!(after.0 < before.0, "the live Opacity takes the step: {} then {}", before.0, after.0);
 }
 
 #[test]

@@ -828,9 +828,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             src_layer.duplicate()
         };
-        // A dragged Background arrives as an ordinary layer (the destination keeps its own).
+        // A Background arrives as an ordinary layer (the destination keeps its own). Duplicate Layer (`centerOutside`)
+        // keeps its name, also among several layers (#32915); a drag was not measured.
         if sdoc.is_background(*id) {
-            l.name = ddoc.next_layer_name("Layer");
+            if !flag("centerOutside") {
+                l.name = ddoc.next_layer_name("Layer");
+            }
             l.locks = Default::default();
         }
         copies.layers.push(l);
@@ -1108,6 +1111,9 @@ fn land_copies(
                 }
             }
             place = crate::layer_place::Place::Above;
+        } else if duplicated && above.and_then(|a| doc.layer(a)).is_some_and(|l| l.children().is_some() && l.artboard().is_none()) {
+            // Duplicate Layer puts the copies above an active group, open or not (#32895); a drag was not measured.
+            place = crate::layer_place::Place::AboveNew;
         }
         for l in layers {
             let id = crate::layer_place::insert_new(doc, above, l, place);
