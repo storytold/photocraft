@@ -1530,3 +1530,35 @@ fn a_new_step_or_purge_forgets_the_cleared_states() {
     assert!(!h.can_undo() && !h.is_cleared());
     assert!(!h.clear_states(), "a single state can't be cleared");
 }
+
+/// #33252: `rework_undone` goes over the redo states in list order, gives each the state before it
+/// (after a discarded one, the one before that) and keeps a replaced state's place and name.
+#[test]
+fn rework_undone_discards_and_replaces_in_list_order() {
+    let mut cur = Arc::new(base());
+    let mut h = History::default();
+    let start = cur.clone();
+    for (label, size) in [("A", 70), ("B", 80), ("C", 90)] {
+        edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+    }
+    for _ in 0..3 {
+        cur = h.undo(cur).unwrap().0;
+    }
+    let mut seen = Vec::new();
+    let replaced = Arc::new(Document { name: "replaced".into(), ..(*cur).clone() });
+    let changed = h.rework_undone(&cur, |before, state| {
+        seen.push((before.size.width, state.size.width));
+        match state.size.width {
+            80 => UndoneState::Discard,
+            90 => UndoneState::Replace(replaced.clone()),
+            _ => UndoneState::Keep,
+        }
+    });
+    assert!(changed);
+    assert_eq!(seen, [(start.size.width, 70), (70, 80), (70, 90)], "each state is given the one it now follows");
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["A", "C"]);
+    cur = h.redo(cur).unwrap().0;
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!(cur.name, "replaced", "the replaced state redoes to its new document");
+    assert!(!h.rework_undone(&cur, |_, _| UndoneState::Discard), "nothing left to go over");
+}

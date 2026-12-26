@@ -222,3 +222,87 @@ fn cancelling_a_type_mask_keeps_a_canvas_size_made_meanwhile() {
         assert!(!st.history.can_redo(), "undo={undo}: nothing to redo");
     }
 }
+
+/// #33252: undoing a whole Type Mask keeps the redo of another command's step made while it was
+/// open, without the working layer: Canvas Size comes back on Redo, and no text layer with it. The
+/// mask's own step does not come back. In non-linear History too, where a later state is a row.
+#[test]
+fn undoing_a_type_mask_keeps_the_redo_of_a_canvas_size_made_meanwhile() {
+    for non_linear in [false, true] {
+        let what = format!("non-linear={non_linear}");
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        app.session.active_mut().unwrap().history.non_linear = non_linear;
+        let layers = app.session.active().unwrap().doc.layers.len();
+        type_mask(&mut app, false);
+        app.run("image.canvasSize", json!({"width": 900, "height": 500})).unwrap();
+        for _ in 0..10 {
+            if app.ui.text_edit.is_some() {
+                app.run("edit.undo", json!({})).unwrap();
+            }
+        }
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        assert_eq!(app.session.active().unwrap().history.redo_labels().count(), 1, "{what}: only the Canvas Size is left to redo");
+        app.run("edit.redo", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!((st.doc.size.width, st.doc.size.height), (900, 500), "{what}: Redo brings the new canvas size back");
+        assert_eq!(st.doc.layers.len(), layers, "{what}: no layer of the mask comes with it");
+        assert!(!st.doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))), "{what}: no text layer");
+        assert!(!st.history.can_redo(), "{what}: nothing more to redo");
+    }
+}
+
+/// #33252: Image Size that changes only the resolution is another command's step too, though it
+/// leaves the layers as they were but for the working layer's type: Cancel keeps it, also with a
+/// step of the mask after it, and takes back only the mask.
+#[test]
+fn cancelling_a_type_mask_keeps_a_resolution_change_made_meanwhile() {
+    let mut app = new_app(Tool::HorizontalTypeMask);
+    let (layers, dpi) = {
+        let st = app.session.active().unwrap();
+        (st.doc.layers.len(), st.doc.resolution_dpi)
+    };
+    type_mask(&mut app, false);
+    app.run("image.imageSize", json!({"resolution": dpi * 2.0, "resample": "none"})).unwrap();
+    let size = app.session.active().unwrap().doc.size;
+    toggle_bold(&mut app);
+    cancel(&mut app);
+    let st = app.session.active().unwrap();
+    assert!(st.doc.resolution_dpi > dpi, "the new resolution stays");
+    assert_eq!(st.doc.size, size, "the pixel size is as Image Size left it");
+    assert_eq!(st.doc.layers.len(), layers, "no layer of the mask stays");
+}
+
+/// #33252: an Undo that takes the working layer away while a Type transform is held ends the edit
+/// with the transform, during the command; the mask's undone state still leaves nothing to redo.
+#[test]
+fn an_undone_type_mask_with_a_held_transform_leaves_no_layer_to_redo() {
+    use craft::behavior::geometry::quad::BoxState;
+    use craft::draw::ui::transform::TransformSession;
+    // A box held over the typed line at the current revision. The hidden working layer shows no box
+    // until ⌘ is held, so this one stands in for it.
+    let hold = |app: &mut PhotocraftApp| {
+        let ed = app.ui.text_edit.as_ref().unwrap();
+        let st = app.session.active().unwrap();
+        let photocraft_doc::LayerContent::Text(text) = &st.doc.layer(photocraft_doc::LayerId(ed.layer)).unwrap().content else {
+            panic!("the working layer is a text layer")
+        };
+        let rect = craft::behavior::kurbo::Rect::new(100.0, 170.0, 200.0, 210.0);
+        let quad = crate::type_transform::quad_of(rect, &text.transform).unwrap();
+        let session = TransformSession::with_state(rect, BoxState::new(quad, quad[0].midpoint(quad[2])));
+        app.ui.type_transform =
+            Some(crate::state::TypeTransform { document: st.doc.id.0, revision: st.revision, original: text.transform, session, from_reach: false });
+    };
+    let mut app = new_app(Tool::HorizontalTypeMask);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    type_mask(&mut app, false);
+    for _ in 0..10 {
+        if app.ui.text_edit.is_some() {
+            hold(&mut app);
+            app.run("edit.undo", json!({})).unwrap();
+        }
+    }
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert!(!app.session.active().unwrap().history.can_redo(), "nothing to redo");
+    let _ = app.run("edit.redo", json!({}));
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "Redo changes no layer");
+}

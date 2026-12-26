@@ -298,6 +298,8 @@ impl PhotocraftApp {
             crate::layer_filter_ui::per_document::follow_document(self);
             self.session.listed_layers = crate::layer_filter_ui::listed_layers(self);
         }
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
@@ -347,7 +349,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
-        crate::type_tool::end_undone_mask(self);
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
