@@ -122,6 +122,10 @@ fn a_working_rgb_change_shows_on_an_untagged_document_while_the_dialog_is_open()
     assert!(near(on_screen(&app, &shown), want, 2), "the preview shows what OK will: {:?} vs {want:?}", on_screen(&app, &shown));
     assert_eq!(untouched(&app), before, "no pixel, History step or committed setting changes while previewing");
     assert!(near(committed_screen(&app), plain, 0), "the session's own display is still the committed one");
+    set_field(&mut app, id, "preview", json!(false));
+    assert!(previewed(&mut app).is_none(), "Preview off: the canvas shows the document through the committed settings");
+    set_field(&mut app, id, "preview", json!(true));
+    assert!(previewed(&mut app).is_some(), "Preview on again shows the pending working space");
 }
 
 #[test]

@@ -102,7 +102,11 @@ fn out_of_range_values_show_the_alert_and_ok_applies_the_closest_limit() {
     let (mut h, id) = open();
     let cases = [
         ("Radius", "radius", "600", 500.0, "An integer between 1 px and 500 px is required. Closest value inserted."),
+        ("Saturation", "saturation", "-200", -100.0, "An integer between -100 and 100 is required. Closest value inserted."),
+        ("Detail", "detail", "400", 300.0, "An integer between -100 and 300 is required. Closest value inserted."),
+        ("Gamma", "gamma", "20", 9.99, "A number between 0.01 and 9.99 is required. Closest value inserted."),
         ("Strength", "strength", "0", 0.1, "A number between 0.1 and 4 is required. Closest value inserted."),
+        ("Exposure", "exposure", "-9", -5.0, "A number between -5 and 5 is required. Closest value inserted."),
     ];
     for (label, key, typed, limit, alert) in cases {
         type_field(&mut h, label, typed);
@@ -127,10 +131,13 @@ fn out_of_range_values_show_the_alert_and_ok_applies_the_closest_limit() {
 #[test]
 fn whole_number_fields_round_and_decimal_fields_keep_two_places() {
     let (mut h, id) = open();
-    for (label, key, typed, want) in [("Radius", "radius", "12.6", 13.0), ("Radius", "radius", "x", 13.0), ("Strength", "strength", "1.234", 1.23)] {
+    for (label, key, typed, want) in [("Radius", "radius", "x", 7.68), ("Radius", "radius", "12.6", 13.0), ("Strength", "strength", "1.234", 1.23)] {
         type_field(&mut h, label, typed);
         assert_eq!(val(&h, id, key), want, "{label} {typed}");
     }
+    type_field(&mut h, "Exposure", "-0.004");
+    let v = val(&h, id, "exposure");
+    assert!(v == 0.0 && v.is_sign_positive(), "rounds to a plain zero: {v}");
     focus(&mut h, "Gamma");
     h.key_press(Key::ArrowUp);
     h.run_steps(2);
@@ -145,8 +152,7 @@ fn tabbing_through_the_fields_does_not_round_the_factory_values() {
     // Leaving fields that show "7" and "0.52" without typing keeps 7.68 and 0.5296.
     let (mut h, id) = open();
     focus(&mut h, "Radius");
-    // Past the Strength field: each row has a field and a slider.
-    for _ in 0..6 {
+    for _ in 0..12 {
         h.key_press(Key::Tab);
         h.run_steps(2);
     }

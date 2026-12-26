@@ -104,12 +104,24 @@ fn edit_menu_stores_targeted_saved_path_and_combines_with_shape_layer() {
     let stored_work = confirm_edit_menu(&mut h, "From Work").unwrap();
     assert_eq!(stored_work, work);
 
+    // A path the pixel layer does not have is refused, not replaced by the Work Path.
+    let before = h.state().session.edit_state.custom_shapes.len();
+    for bad_path in ["Missing Path", "layer", ""] {
+        let res = h.state_mut().run(COMMAND, json!({"path": bad_path, "name": "Nope"}));
+        assert!(res.is_err(), "path={bad_path:?} must fail on a pixel layer with no matching path");
+    }
+    assert_eq!(h.state().session.edit_state.custom_shapes.len(), before);
+
     // With a shape layer active AND a saved path targeted, both are stored together in one shape.
     add_shape_layer(h.state_mut(), "Card", l);
     h.state_mut().ui.selected_path = Some("First".into());
     let combined = confirm_edit_menu(&mut h, "Card + First").unwrap();
     assert_eq!(combined.subpaths.len(), 2, "both the shape layer and targeted saved path are stored");
     assert_eq!(combined.control_bounds(), Some((20.0, 80.0, 190.0, 210.0)));
+
+    // With the shape layer's own path targeted, that path alone is stored.
+    h.state_mut().ui.selected_path = Some("layer".into());
+    assert_eq!(confirm_edit_menu(&mut h, "Card alone").unwrap(), layer_shape);
 }
 
 #[test]

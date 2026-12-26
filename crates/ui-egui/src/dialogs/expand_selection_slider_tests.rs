@@ -124,9 +124,18 @@ fn expanding_a_rectangle_by_a_dragged_radius_leaves_no_half_selected_edge() {
 /// A radius remembered with a fraction, from before the slider moved in whole pixels.
 #[test]
 fn a_remembered_fraction_expands_by_the_number_shown() {
-    let (h, id) = dialog(EXPAND, |app| remember(app, EXPAND, 250.5));
+    let (mut h, id) = dialog(EXPAND, |app| remember(app, EXPAND, 250.5));
     assert_eq!(shown(&h), "250");
     assert_eq!(sent(&h, id, EXPAND), 250.0, "OK expands by the number in the field");
+
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(2);
+    remember(h.state_mut(), EXPAND, 11.85);
+    crate::menus::invoke(h.state_mut(), &ctx, EXPAND, json!({})).unwrap();
+    let id = top(h.state());
+    h.run_steps(4);
+    assert_eq!((shown(&h).as_str(), sent(&h, id, EXPAND)), ("12", 12.0), "rounded, not cut off");
 }
 
 /// The slider takes the keyboard focus too: an arrow key moves it by one pixel, not by a share of its range.

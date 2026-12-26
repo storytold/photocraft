@@ -66,7 +66,9 @@ fn changing_a_control_shows_custom() {
     let id = open_dialog(&mut app, 1);
     dialog_set(&mut app, id, "preset", json!("Japan Prepress 2"));
     show(&mut app, 2);
-    assert_eq!(fields(&app, id)["preset"], "Japan Prepress 2");
+    dialog_set(&mut app, id, "monitorProfile", json!("display-p3"));
+    show(&mut app, 2);
+    assert_eq!(fields(&app, id)["preset"], "Japan Prepress 2", "the monitor profile is no part of a setup");
     // As the control would change it.
     crate::new_layer_ui::testing::set(&mut app, id, "workingRgb", json!("display-p3")).unwrap();
     show(&mut app, 1);
@@ -117,10 +119,12 @@ fn ok_stores_the_setup_and_cancel_discards_it() {
 fn a_control_set_by_script_shows_custom_before_the_next_draw() {
     let name = "North America General Purpose 2";
     let stored = preset_setup(&ColorSettings::default(), name, "srgb").unwrap();
-    // The engine keeps a named setup's name over a changed gamma (it is no part of a setup), so
-    // only the dialog can tell it changed. Setting the value a
+    // The engine keeps a named setup's name over the first two (gamma is no part of a setup, and
+    // the setup loads over a reset), so only the dialog can tell they changed. Setting the value a
     // control already shows is no change.
-    for (key, value, expected) in [("blendTextGamma", json!(1.8), CUSTOM_SETTINGS), ("blendTextGamma", json!(1.45), name)] {
+    for (key, value, expected) in
+        [("blendTextGamma", json!(1.8), CUSTOM_SETTINGS), ("reset", json!(true), CUSTOM_SETTINGS), ("blendTextGamma", json!(1.45), name)]
+    {
         // A fresh app each time: the dialog reopens with the last confirmed values.
         let mut app = app_with(stored.clone());
         let id = open_dialog(&mut app, 1);
@@ -135,9 +139,12 @@ fn a_control_set_by_script_shows_custom_before_the_next_draw() {
 fn a_control_set_before_the_first_pass_shows_custom() {
     let name = "North America General Purpose 2";
     let stored = preset_setup(&ColorSettings::default(), name, "srgb").unwrap();
-    // Before the first pass the dialog has no baseline yet: a changed control is still an edit.
+    // Before the first pass the dialog has no baseline yet: a changed control is still an edit,
+    // and setting the value it already shows is none.
     let mut app = app_with(stored);
     let id = open_dialog(&mut app, 0);
+    dialog_set(&mut app, id, "blendTextGamma", json!(1.45));
+    assert_eq!(fields(&app, id)["preset"], name);
     dialog_set(&mut app, id, "blendTextGamma", json!(1.8));
     assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
     show(&mut app, 2);
@@ -195,6 +202,7 @@ fn monitor_color_follows_a_monitor_profile_change() {
     let f = fields(&app, id);
     assert_eq!(f["preset"], "Monitor Color");
     assert_eq!(f["workingRgb"], "display-p3", "the working RGB follows the monitor profile");
+    assert_eq!((&f["policyRgb"], &f["policyCmyk"], &f["policyGray"]), (&json!("off"), &json!("off"), &json!("off")));
     show(&mut app, 2);
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     let c = &app.session.color().settings;

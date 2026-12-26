@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::command_params;
 use crate::PhotocraftApp;
-use crate::new_layer_ui::testing::{fields, top};
+use crate::new_layer_ui::testing::{fields, set, top};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -108,6 +108,16 @@ fn remember(app: &mut PhotocraftApp, command: &str, radius: f64) {
 #[test]
 fn a_radius_is_sent_as_the_tenths_the_field_shows() {
     let (mut h, id) = dialog(FEATHER, |_| {});
+    // The window shows the dialog's texts (#27217).
+    assert!(h.query_all_by_label("Feather Selection").next().is_some(), "the window's title");
+    let bounds = window(&h);
+    let names = |role| -> Vec<String> {
+        let inside = h.query_all_by_role(role).filter(|n| bounds.contains(n.rect().center()));
+        inside.map(|n| n.accesskit_node().label().unwrap_or_default().trim_end_matches(':').to_owned()).collect()
+    };
+    assert_eq!(names(Role::SpinButton), ["Feather Radius"]);
+    assert_eq!(names(Role::CheckBox), ["Apply effect at canvas bounds"]);
+
     for (typed, kept) in [("0.1", 0.1), ("12.36", 12.4), ("2", 2.0)] {
         type_radius(&mut h, typed);
         assert_eq!(sent(&h, id, FEATHER), kept, "{typed} typed");
@@ -123,8 +133,11 @@ fn a_radius_is_sent_as_the_tenths_the_field_shows() {
 
     drag_slider(&mut h, 0.31);
     let radius = sent(&h, id, FEATHER);
-    assert_ne!(radius, 3.0, "the drag moved the radius");
+    assert!(radius > 0.1 && radius < 1000.0 && radius != 3.0, "the drag moved the radius: {radius}");
     assert_eq!(shown(&h), radius.to_string(), "dragged: the field shows what OK sends");
+
+    set(h.state_mut(), id, "radius", json!(2.5)).unwrap();
+    assert_eq!(sent(&h, id, FEATHER), 2.5, "a script's fraction is kept");
 }
 
 /// A slider position kept with more digits than the field shows.
@@ -147,7 +160,7 @@ fn a_remembered_radius_reopens_in_tenths_and_is_sent_that_way() {
     }
 }
 
-/// The other Modify dialogs work in whole pixels.
+/// Contract works in whole pixels, like every Modify dialog but Feather.
 #[test]
 fn contract_rounds_a_typed_fraction() {
     const CONTRACT: &str = "select.modify.contract";

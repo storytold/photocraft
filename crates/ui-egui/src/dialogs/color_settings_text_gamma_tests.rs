@@ -109,7 +109,7 @@ fn confirm(h: &mut H, id: DialogId) {
 }
 
 #[test]
-fn the_box_off_keeps_the_value_also_when_reopened() {
+fn the_box_off_keeps_the_value_and_on_again_uses_it() {
     let (mut h, id) = dialog(ColorSettings { blend_text_gamma: 2.4, ..ColorSettings::default() });
     toggle_box(&mut h);
     assert!(!checked(&h));
@@ -119,8 +119,12 @@ fn the_box_off_keeps_the_value_also_when_reopened() {
     assert_eq!((c.blend_text_gamma_on, c.blend_text_gamma), (false, 2.4));
     assert_eq!(c.text_gamma(), 1.0);
 
-    let (h, id) = dialog(c);
+    let (mut h, id) = dialog(c);
     assert_eq!(shown(&h, id), (false, 240), "reopened with the box off and the value");
+    toggle_box(&mut h);
+    confirm(&mut h, id);
+    let c = &h.state().session.color().settings;
+    assert_eq!((c.blend_text_gamma_on, c.text_gamma()), (true, 2.4));
 }
 
 #[test]
@@ -132,6 +136,7 @@ fn typing_checks_the_box_and_focusing_alone_does_not() {
     assert_eq!(shown(&h, id), (false, 145), "clicking into the field and tabbing out leaves the box off");
     type_into(&mut h, "2.2");
     assert_eq!(shown(&h, id), (true, 220), "the field is editable with the box off, and typing checks it");
+    assert_eq!(field(&h).accesskit_node().numeric_value().map(|v| (v * 100.0).round()), Some(220.0), "announced as 2.20");
     assert!(checked(&h));
     confirm(&mut h, id);
     let c = &h.state().session.color().settings;
@@ -143,12 +148,14 @@ fn out_of_range_alerts_and_puts_in_the_closest_value() {
     // "1.00" and "3.00" in the system's number format.
     let message = format!("A number between {} and {} is required. Closest value inserted.", local("1.00"), local("3.00"));
     let (mut h, id) = dialog(ColorSettings::default());
-    type_into(&mut h, "3.01");
-    assert_eq!(alerts(&h), std::slice::from_ref(&message));
-    assert_eq!(shown(&h, id).1, 300);
-    close_alert(&mut h);
-    assert!(alerts(&h).is_empty(), "OK closes the alert");
-    assert_eq!(shown(&h, id).1, 300, "the closest value stays");
+    for (typed, closest) in [("0.5", 100), ("3.01", 300)] {
+        type_into(&mut h, typed);
+        assert_eq!(alerts(&h), std::slice::from_ref(&message), "{typed}");
+        assert_eq!(shown(&h, id).1, closest, "{typed}");
+        close_alert(&mut h);
+        assert!(alerts(&h).is_empty(), "{typed}: OK closes the alert");
+        assert_eq!(shown(&h, id).1, closest, "{typed}: the closest value stays");
+    }
     // Two decimals: 1.234 is 1.23, with no alert. An emptied field puts its value back.
     for typed in ["1.234", ""] {
         type_into(&mut h, typed);

@@ -116,7 +116,9 @@ fn enter_is_ok_unless_opacity_is_out_of_range_and_escape_is_cancel() {
 
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.fade", json!({})).unwrap();
+    let id = crate::new_layer_ui::testing::top(h.state());
     h.run_steps(4);
+    assert!(is_open(&h, id), "Fade is open again");
     type_opacity(&mut h, "50");
     h.key_press(egui::Key::Enter);
     h.run_steps(6);

@@ -61,6 +61,8 @@ fn each_method_shows_its_own_controls() {
     let all = fields_shown(&h);
     for label in ["Radius", "Strength", "Gamma", "Exposure", "Detail", "Shadow", "Highlight", "Vibrance", "Saturation"] {
         assert!(all.iter().any(|s| s == label), "{label} in {all:?}");
+        let slider = h.query_all_by_role(Role::Slider).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == label));
+        assert!(slider, "the {label} slider is announced by its name");
     }
     assert!(!note_shown(&h));
 

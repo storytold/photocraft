@@ -86,6 +86,9 @@ fn reset_returns_to_the_last_confirmed_values() {
     assert!(!is_open(&h, id), "Cancel closes the dialog");
     let id = invert_and_open_fade(&mut h);
     assert_eq!(values(&h, id), at(20.0, "screen"), "Cancel drops its values");
+    set(&mut h, id, 5, "lighten");
+    alt_reset(&mut h);
+    assert_eq!(values(&h, id), at(20.0, "screen"), "and Reset does not return to them");
 }
 
 #[test]
@@ -125,6 +128,14 @@ fn reset_after_a_mode_change_and_typing_100_returns_to_the_last_confirmed_values
     assert_eq!(values(&h, id), at(100.0, "normal"));
     alt_reset(&mut h);
     assert_eq!(values(&h, id), at(20.0, "screen"));
+
+    // The same with the Mode left alone.
+    set(&mut h, id, 20, "normal");
+    click(&mut h, "OK");
+    let id = invert_and_open_fade(&mut h);
+    set(&mut h, id, 100, "normal");
+    alt_reset(&mut h);
+    assert_eq!(values(&h, id), at(20.0, "normal"));
 }
 
 #[test]

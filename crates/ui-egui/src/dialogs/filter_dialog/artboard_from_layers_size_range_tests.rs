@@ -68,6 +68,9 @@ fn width_and_height_clamp_to_4_to_32000_when_the_field_is_left() {
         assert!(alerts(&h).is_empty(), "{name} {typed}: OK closes the alert");
     }
     assert_eq!((int(&h, id, "width"), int(&h, id, "height")), (Some(32_000), Some(4)));
+    type_and_tab(&mut h, "Width", "640");
+    assert_eq!(int(&h, id, "width"), Some(640), "a size in the range stays as typed");
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }
 
 /// A union of 30000 to 32000 px fits the field now, so the dialog opens at it.

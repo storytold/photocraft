@@ -1,9 +1,9 @@
 //! #14737: after OK, the next HDR Toning dialog opens at its factory defaults, as in the reference
-//! application, and values an earlier version remembered for it are ignored. Other schema dialogs
-//! still reopen with their last values.
+//! application, and values an earlier version remembered for it are ignored.
 
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -55,7 +55,7 @@ fn values(app: &PhotocraftApp, id: DialogId) -> Vec<Option<f64>> {
 }
 
 #[test]
-fn hdr_toning_reopens_at_its_defaults_after_ok() {
+fn hdr_toning_reopens_at_its_defaults_after_ok_and_over_old_saved_values() {
     let mut app = new_app();
     let id = open(&mut app, HDR);
     let defaults = values(&app, id);
@@ -66,4 +66,13 @@ fn hdr_toning_reopens_at_its_defaults_after_ok() {
     ok(&mut app, id);
     let again = open(&mut app, HDR);
     assert_eq!(values(&app, again), defaults);
+
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, again);
+    passes(&mut app, 2);
+    let old =
+        DialogFields::from_pairs([("radius", FieldValue::Number(50.0)), ("strength", FieldValue::Number(2.0)), ("saturation", FieldValue::Number(-30.0))]);
+    set_saved_value::<Option<DialogFields>>(&ctx, &SaveKey::named(crate::dialogs::params::memory_scope(HDR)), Some(old));
+    let again = open(&mut app, HDR);
+    assert_eq!(values(&app, again), defaults, "values an earlier version remembered");
 }

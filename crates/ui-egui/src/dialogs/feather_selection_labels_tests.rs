@@ -28,8 +28,10 @@ fn the_feather_dialog_s_texts_are_translated() {
 
 #[test]
 fn the_other_modify_dialogs_keep_their_texts() {
-    let (shown, rows) = texts("select.modify.expand");
-    assert_eq!(shown, "Expand");
-    assert_eq!(rows.first(), Some(&pair("radius", "Radius")));
-    assert!(rows.iter().all(|(_, label)| label != "Apply effect at canvas bounds"), "{rows:?}");
+    for (command, title) in [("select.modify.expand", "Expand"), ("select.modify.contract", "Contract"), ("select.modify.smooth", "Smooth")] {
+        let (shown, rows) = texts(command);
+        assert_eq!(shown, title);
+        assert_eq!(rows.first(), Some(&pair("radius", "Radius")), "{command}");
+        assert!(rows.iter().all(|(_, label)| !label.contains("Feather") && label != "Apply effect at canvas bounds"), "{command}: {rows:?}");
+    }
 }
