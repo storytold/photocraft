@@ -68,6 +68,8 @@ fn a_listed_factor_renames_its_entry_and_a_new_one_goes_to_the_end() {
     save(&mut app, "Cinema", 1.25);
     let ids = |app: &PhotocraftApp| list(app).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
     let before = ids(&app);
+    save(&mut app, "Cinema", 3.0);
+    assert_eq!(list(&restart(&app)), list(&app), "the ids are kept too, where a renamed entry has a later one's name");
     save(&mut app, "Wide", 3.0);
     assert_eq!(ids(&app), before);
     assert_eq!(labels(&app)[factory.len()..], ["Untitled (0.1)", "Wide (3)", "Cinema (1.25)"]);
@@ -115,10 +117,27 @@ fn entries_that_share_a_name_are_chosen_and_deleted_on_their_own_and_kept() {
     save(&mut app, "Untitled", 5.0);
     let (before, ctx) = (list(&app), app.ctx().clone());
     assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}saved.Untitled"), json!({})).is_err());
-    for preset in ["saved.Untitled", "Untitled"] {
-        assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}delete"), json!({"preset": preset})).is_err(), "{preset}");
+    assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}delete"), json!({"preset": "saved.Untitled"})).is_err());
+    // A shared name does not say which entry; the refusal names the keys, which do.
+    for (item, key) in [("delete", "preset"), ("custom", "delete"), ("custom", "select")] {
+        let error = crate::menus::invoke(&mut app, &ctx, &format!("{PAR}{item}"), json!({key: "Untitled"})).unwrap_err();
+        assert!(error.contains("saved.Untitled:4, saved.Untitled:5"), "{item} {key}: {error}");
     }
     assert_eq!(list(&app), before);
+    invoke(&mut app, "custom", json!({"select": "saved.Untitled:4"}));
+    assert_eq!(checked(&app), ["Untitled (4)"]);
+}
+
+/// An empty name is a name (#27905): its entry keeps an id of its own when it is renamed.
+#[test]
+fn an_entry_without_a_name_keeps_its_id_when_renamed() {
+    let mut app = app();
+    save(&mut app, "", 3.0);
+    save(&mut app, "Wide", 4.0);
+    save(&mut app, "Wide", 3.0);
+    let want = [(format!("{PAR}saved."), "Wide (3)".to_owned()), (format!("{PAR}saved.Wide"), "Wide (4)".to_owned())];
+    assert!(list(&app).ends_with(&want), "{:?}", list(&app));
+    assert_eq!(list(&restart(&app)), list(&app));
 }
 
 /// Earlier versions listed a factor once per name.

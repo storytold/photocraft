@@ -160,7 +160,8 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
-/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's; one that several have gets the factor too (#27908).
+/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's; one that
+/// several have gets the factor too (#27908).
 pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
     let pars = &app.ui.shell.custom_pars;
     let label = |c: &crate::workspace_ui::CustomPar| {
