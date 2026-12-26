@@ -760,6 +760,7 @@ fn build(app: &PhotocraftApp) -> Built {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
         let shown = if row.command.id.starts_with("view.pixelAspectRatio.") { crate::workspace_ui::region_par_label(app, &row.label, shown) } else { shown };
+        let shown = if crate::view_cmds::show_bracketed(app, &row.command.id) { format!("<{shown}>") } else { shown };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }

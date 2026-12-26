@@ -241,6 +241,9 @@ mod view_show_extras_dash_tests;
 mod show_extras_options_scope_tests;
 
 #[cfg(test)]
+mod view_show_left_out_brackets_tests;
+
+#[cfg(test)]
 mod arrange_menu_order_tests;
 
 #[cfg(test)]
