@@ -164,3 +164,35 @@ fn a_quick_mask_hidden_by_hand_over_an_alpha_channel_stays_hidden() {
         assert!(!quick_eye(&s), "{leave}");
     }
 }
+
+/// The target stays at the same index while the channel there becomes a spot channel, which does not hide the mask.
+#[test]
+fn a_targeted_channel_made_a_spot_channel_gives_the_quick_mask_eye_back() {
+    let mut s = quick_mask();
+    click(&mut s, "Alpha 1");
+    assert!(!quick_eye(&s));
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "spot"})).unwrap();
+    assert_eq!(shown(&s), ["Alpha 1", "Quick Mask"]);
+    click(&mut s, "composite");
+    assert_eq!(shown(&s), QUICK_MASK_ROW);
+}
+
+/// A jump in the History panel puts a spot channel where the targeted alpha channel was.
+#[test]
+fn a_history_jump_that_puts_a_spot_channel_under_the_target_gives_the_quick_mask_eye_back() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 2, "width": 10, "height": 5})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let with_spot = s.active().unwrap().history.past_len();
+    s.execute("channel.delete", json!({"channel": "Ink"})).unwrap();
+    click(&mut s, "Alpha 1");
+    assert!(!quick_eye(&s));
+    s.execute("history.selectState", json!({"state": with_spot})).unwrap();
+    assert!(s.active().unwrap().doc.channels[0].spot.is_some());
+    assert_eq!(target(&s), ChannelTarget::Alpha(0));
+    assert!(quick_eye(&s));
+}

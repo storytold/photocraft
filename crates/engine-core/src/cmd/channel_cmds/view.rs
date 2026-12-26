@@ -366,6 +366,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
     let multichannel = st.doc.mode == ColorMode::Multichannel;
     let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
+    let hides_target = hides_quick_mask(&st.doc, st.channel_view.target);
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
@@ -382,6 +383,11 @@ pub(crate) fn fix_view(st: &mut DocState) {
             // Entered again, also by a redo, its row is the active one and shows.
             v.activate_quick_mask();
             v.before_quick_mask = None;
+        }
+        // The slot no longer holds a channel that hides the Quick Mask (a history jump put a spot channel there,
+        // Channel Options made it one, the mode or Quick Mask itself changed): the eye it turned off comes back (#28367).
+        if v.quick_mask_hidden_by_alpha && !hides_target {
+            v.leave_alpha_target();
         }
         match v.target {
             ChannelTarget::Alpha(i) if i >= n => {
