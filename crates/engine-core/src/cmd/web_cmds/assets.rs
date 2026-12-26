@@ -311,7 +311,7 @@ fn cleanup_key(name: &str) -> String {
 
 /// [`generate_assets`] for the document at `index`. A file that an earlier run of this session wrote is removed when
 /// its layer is gone or names other files now (#29958). It stays when another layer still names it, when another open
-/// document wrote it to the same folder, when its layer is hidden or could not write its new files, when its layer
+/// document wrote it to the same folder from a layer that still names it, when its layer is hidden or could not write its new files, when its layer
 /// names no file at all, when only the `default` layer changed, and when another program changed it: the last three
 /// were not measured. A file that could not be looked at (or whose folder is not there, as on a drive that is not
 /// connected) is reported and kept for a later run; one that is confirmed gone is forgotten, and so is a record whose
@@ -319,9 +319,10 @@ fn cleanup_key(name: &str) -> String {
 /// closes, and a folder spelled another way counts as the same folder.
 pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<String>, Vec<Value>) {
     let Some(doc) = s.documents().get(index).map(|d| d.doc.clone()) else { return Default::default() };
+    // Before the run, which makes a missing folder.
+    let folder_there = std::path::Path::new(dir).is_dir();
     let AssetRun { files, mut errors, written, named, failed } = run_assets(&doc, dir);
     let Some(named) = named else { return (files, errors) };
-    let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let open: Vec<DocId> = s.documents().iter().map(|d| d.doc.id).collect();
     let fresh: std::collections::HashMap<_, _> = written
         .iter()
@@ -333,10 +334,12 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         .collect();
     let mut same_dir = std::collections::HashMap::<String, bool>::new();
     let mut kept = std::mem::take(&mut s.file_menu.written_assets);
-    // What other open documents wrote to this folder: one folder can be the output of several documents.
+    // What other open documents wrote to this folder from layers that still name it: one folder can be the output of
+    // several documents.
     let shared: std::collections::HashSet<String> = kept
         .iter()
-        .filter(|old| old.doc != doc.id && open.contains(&old.doc) && same_folder(&old.dir, dir))
+        .filter(|old| old.doc != doc.id && same_folder(&old.dir, dir))
+        .filter(|old| s.documents().iter().any(|other| other.doc.id == old.doc && !names_other_files(&other.doc, old)))
         .filter_map(|old| Some(cleanup_key(&asset_path_components(&old.file).ok()?.join("/"))))
         .collect();
     kept.retain(|old| {
@@ -351,11 +354,7 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         if hidden || failed.contains(&old.layer) {
             return true;
         }
-        let renamed = doc.layer(old.layer).is_none_or(|l| {
-            let assets = parse_asset_name(&l.name, dpi);
-            // A `default` layer names no file of its own, whatever its name ends with.
-            parse_defaults(&l.name, dpi).is_none() && !assets.is_empty() && assets.iter().all(|a| a.file != old.asset)
-        });
+        let renamed = names_other_files(&doc, old);
         // In its parts, since a layer can write its folder with either separator.
         let Ok(parts) = asset_path_components(&old.file) else { return false };
         let seen = parts.iter().fold(std::path::PathBuf::from(dir), |path, part| path.join(part));
@@ -372,7 +371,9 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         // A file that could not be looked at may still be there, and so may one in a folder that is not there (a drive
         // that is not connected): reported and kept for a later run.
         let now = inspect(&seen).and_then(|now| match now {
-            None if !std::path::Path::new(dir).is_dir() => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the output folder is not there")),
+            None if !folder_there || !std::path::Path::new(dir).is_dir() => {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the output folder is not there"))
+            }
             now => Ok(now),
         });
         let now = match now {
@@ -403,6 +404,16 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
     kept.extend(written);
     s.file_menu.written_assets = kept;
     (files, errors)
+}
+
+/// Whether the layer of `doc` that wrote `old` is gone or names other files now.
+fn names_other_files(doc: &Document, old: &WrittenAsset) -> bool {
+    let dpi = f64::from(doc.resolution_dpi.max(1.0));
+    doc.layer(old.layer).is_none_or(|l| {
+        let assets = parse_asset_name(&l.name, dpi);
+        // A `default` layer names no file of its own, whatever its name ends with.
+        parse_defaults(&l.name, dpi).is_none() && !assets.is_empty() && assets.iter().all(|a| a.file != old.asset)
+    })
 }
 
 /// The name that two spellings of one asset file share.
@@ -455,11 +466,14 @@ fn run_assets(doc: &Document, dir: &str) -> AssetRun {
         return too_many(MAX_ASSET_REQUESTS, "asset names");
     }
     let mut named = std::collections::HashMap::<String, std::collections::HashSet<String>>::new();
+    // Counted as they are written ([`asset_key`]): two spellings of one accent are two files there.
+    let mut outputs = std::collections::HashSet::new();
     for (_, spec) in &jobs {
         for name in variants.iter().filter_map(|v| Some(asset_path_components(&relative(spec, v)).ok()?.join("/"))) {
+            outputs.insert(name.to_lowercase());
             named.entry(cleanup_key(&name)).or_default().insert(name);
         }
-        if named.len() > MAX_ASSET_FILES {
+        if outputs.len() > MAX_ASSET_FILES {
             return too_many(MAX_ASSET_FILES, "asset files");
         }
     }

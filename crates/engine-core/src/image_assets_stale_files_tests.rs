@@ -210,6 +210,51 @@ fn a_file_another_open_document_wrote_to_the_folder_stays() {
     assert_eq!(listed(dir.path()), ["red.png", "red2.png"]);
 }
 
+/// Neither document names the file any more, so it goes with the run of the one that wrote it last.
+#[test]
+fn a_file_no_open_document_names_any_more_is_removed() {
+    let (mut s, dir, id) = session(&["red.png"]);
+    let other = new_document(&mut s, &["red.png"], &[]);
+    assets(&mut s, dir.path());
+    rename(&mut s, other[0], "blue.png");
+    assert!(s.set_active(0));
+    rename(&mut s, id[0], "red2.png");
+    assets(&mut s, dir.path());
+    assert!(s.set_active(1));
+    assets(&mut s, dir.path());
+    assert_eq!(listed(dir.path()), ["blue.png", "red2.png"]);
+}
+
+/// The run makes the missing folder again for the other layer. That does not show that the old file is gone.
+#[test]
+fn a_folder_made_again_by_the_run_keeps_the_record() {
+    let (mut s, dir, id) = session(&["red.png", "blue.png"]);
+    let away = tempfile::tempdir().unwrap();
+    let assets_away = away.path().join("assets");
+    std::fs::rename(dir.path(), &assets_away).unwrap();
+    run(&mut s, "layer.delete", json!({"layer": id[0].0}));
+    let reply = run(&mut s, ASSETS, json!({"on": true, "dir": dir.path().to_string_lossy()}));
+    assert_eq!(reply["files"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    std::fs::rename(&assets_away, dir.path()).unwrap();
+    assets(&mut s, dir.path());
+    assert_eq!(listed(dir.path()), ["blue.png"], "the record was kept, so the file goes now");
+}
+
+/// Two spellings of an accent are two files where they are written, so both count towards the most files of one run,
+/// which is refused before the first one.
+#[test]
+fn the_limit_counts_both_spellings_of_a_name() {
+    let names: Vec<String> = (0..2100).flat_map(|i| [format!("e\u{301}{i}.png"), format!("\u{e9}{i}.png")]).collect();
+    let (mut s, _) = document(&[&names.join(",")], &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let reply = run(&mut s, ASSETS, json!({"on": true, "dir": dir.path().to_string_lossy()}));
+    assert_eq!(reply["files"], json!([]));
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{:?}", reply["errors"].as_array().map(Vec::len));
+    assert!(listed(dir.path()).is_empty());
+}
+
 /// A composed and a decomposed accent are one name to a file system that normalizes: the other layer, which has nothing
 /// to write, still names the old file.
 #[test]
