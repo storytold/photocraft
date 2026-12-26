@@ -506,7 +506,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // The document's guides on an artboard document draw on their boards (#8650); a preview's draw as canvas guides.
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
     let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
-    let shown = guides_of(list, kinds, &looks, &boards, app.ui.extras.lock_guides);
+    let shown = guides_of(list, kinds, &looks, &boards, app.document_guide_lock(Some(doc.id)));
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };

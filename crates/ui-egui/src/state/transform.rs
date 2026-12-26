@@ -548,3 +548,14 @@ impl Default for Extras {
         Self { rulers: false, grid: false, guides: true, snap: true, lock_guides: false }
     }
 }
+
+/// Lock Guides belongs to each open document (#30845), kept like the Snap master: `Extras::lock_guides` is the
+/// active document's, `values` the others'. A document that opens beside another starts unlocked; one that opens
+/// while none is open takes the lock shown then, the last toggle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DocumentGuideLock {
+    pub(crate) active: Option<photocraft_doc::DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: std::collections::HashMap<photocraft_doc::DocId, bool>,
+    pub(crate) last_toggle: bool,
+}

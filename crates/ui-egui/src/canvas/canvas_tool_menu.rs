@@ -1958,7 +1958,7 @@ pub fn available(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> b
 pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
     match &menu.kind {
         MenuKind::Crop { .. } => crop_checked(app, command),
-        MenuKind::Guide => command == "view.lockGuides" && app.ui.extras.lock_guides,
+        MenuKind::Guide => command == "view.lockGuides" && menu.doc.is_some_and(|doc| app.document_guide_lock(Some(doc))),
         MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.pasteboard(crate::prefs_ui::active_pasteboard_slot(app)).0),
         MenuKind::TypeEdit { .. } if indexed_antialias_row(app, command) => false,
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),

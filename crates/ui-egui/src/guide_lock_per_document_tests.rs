@@ -1,0 +1,187 @@
+//! View › Guides › Lock Guides belongs to each document, as Snap and View › Show do (#30845).
+
+use egui::{Key, Modifiers};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::canvas_tool_menu::{self, CanvasToolMenu, MenuKind};
+use crate::state::Tool;
+
+const LOCK: &str = "view.lockGuides";
+
+fn app_without_document() -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
+}
+
+/// A new 200 × 100 document, active, with a vertical guide at 100 and the Move tool.
+fn new_doc(app: &mut PhotocraftApp) -> usize {
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 100})).unwrap();
+    app.session.active_index().unwrap()
+}
+
+fn activate(app: &mut PhotocraftApp, index: usize) {
+    app.session.set_active(index);
+    app.sync_views();
+}
+
+fn toggle(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, LOCK, json!({})).unwrap();
+}
+
+/// The View › Guides › Lock Guides check.
+fn menu_checked(app: &PhotocraftApp) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    crate::menus::row(&rows, LOCK).and_then(|row| row.kind.checked()).unwrap()
+}
+
+fn guide_x(app: &PhotocraftApp) -> Vec<f64> {
+    app.session.active().unwrap().doc.guides.vertical.clone()
+}
+
+/// Drags across the active document's guide from x 100 to x 140 with the Move tool.
+fn drag_guide(app: &mut PhotocraftApp) {
+    testing::press(app, [100.0, 50.0], Modifiers::NONE);
+    testing::move_to(app, [120.0, 50.0], Modifiers::NONE);
+    testing::move_to(app, [140.0, 50.0], Modifiers::NONE);
+    testing::release(app, [140.0, 50.0], Modifiers::NONE);
+}
+
+/// The guide's right-click menu, opened on the active document's unlocked guide and closed again.
+fn guide_menu(app: &mut PhotocraftApp) -> CanvasToolMenu {
+    testing::secondary_click(app, [100.0, 50.0], Modifiers::NONE);
+    let menu = app.ui.canvas_tool_menu.take().unwrap();
+    assert_eq!(menu.kind, MenuKind::Guide);
+    menu
+}
+
+/// What the readers of the lock say for the active document: the View menu check, that guides take no clicks, and
+/// the check in the guide's right-click menu opened on it.
+fn readers(app: &PhotocraftApp, menu: &CanvasToolMenu) -> [bool; 3] {
+    let menu = CanvasToolMenu { doc: app.session.active().map(|st| st.doc.id), ..menu.clone() };
+    [menu_checked(app), !crate::guide_select::interactive(app), canvas_tool_menu::mode_checked(app, &menu, LOCK)]
+}
+
+#[test]
+fn locking_one_document_leaves_a_new_document_unlocked() {
+    let mut app = app_without_document();
+    new_doc(&mut app);
+    let menu = guide_menu(&mut app);
+    toggle(&mut app);
+    assert_eq!(readers(&app, &menu), [true; 3], "A is locked");
+    new_doc(&mut app);
+    assert_eq!(readers(&app, &menu), [false; 3], "B starts unlocked");
+    drag_guide(&mut app);
+    assert_eq!(guide_x(&app), vec![140.0], "B's guide moves");
+}
+
+#[test]
+fn switching_back_shows_the_first_document_locked_again() {
+    let mut app = app_without_document();
+    let a = new_doc(&mut app);
+    let menu = guide_menu(&mut app);
+    toggle(&mut app);
+    let b = new_doc(&mut app);
+    activate(&mut app, a);
+    assert_eq!(readers(&app, &menu), [true; 3], "A is still locked");
+    drag_guide(&mut app);
+    assert_eq!(guide_x(&app), vec![100.0], "A's guide stays put");
+    activate(&mut app, b);
+    assert_eq!(readers(&app, &menu), [false; 3], "B is still unlocked");
+    toggle(&mut app);
+    activate(&mut app, a);
+    toggle(&mut app);
+    assert_eq!(readers(&app, &menu), [false; 3], "unlocking A");
+    activate(&mut app, b);
+    assert_eq!(readers(&app, &menu), [true; 3], "keeps B locked");
+}
+
+#[test]
+fn the_shortcut_and_the_guides_right_click_menu_lock_the_current_document_only() {
+    let mut app = app_without_document();
+    let a = new_doc(&mut app);
+    let b = new_doc(&mut app);
+    testing::key(&mut app, Key::Semicolon, Modifiers::COMMAND | Modifiers::ALT);
+    assert!(menu_checked(&app), "the shortcut locks B");
+    activate(&mut app, a);
+    assert!(!menu_checked(&app), "but not A");
+    testing::secondary_click(&mut app, [100.0, 50.0], Modifiers::NONE);
+    assert_eq!(app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind), Some(&MenuKind::Guide));
+    let ctx = app.ctx().clone();
+    canvas_tool_menu::choose(&mut app, &ctx, LOCK);
+    assert!(menu_checked(&app), "the guide's menu locks A");
+    activate(&mut app, b);
+    testing::key(&mut app, Key::Semicolon, Modifiers::COMMAND | Modifiers::ALT);
+    assert!(!menu_checked(&app), "the shortcut unlocks B");
+    activate(&mut app, a);
+    assert!(menu_checked(&app), "and leaves A locked");
+}
+
+#[test]
+fn locking_adds_no_history_step_and_leaves_the_document_alone() {
+    let mut app = app_without_document();
+    let a = new_doc(&mut app);
+    new_doc(&mut app);
+    for index in [a, a, 1, 1] {
+        activate(&mut app, index);
+        let before = app.session.active().unwrap();
+        let (revision, steps, doc) = (before.revision, before.history.past_len(), before.doc.clone());
+        toggle(&mut app);
+        let after = app.session.active().unwrap();
+        assert_eq!(after.history.past_len(), steps, "no history step");
+        assert_eq!(after.revision, revision, "the document doesn't change, so the lock isn't saved with it");
+        assert!(std::sync::Arc::ptr_eq(&after.doc, &doc));
+    }
+}
+
+/// Edit Selected Guides keeps its draft while its document's lock stays as it was: another document's lock doesn't
+/// make it stale.
+#[test]
+fn another_documents_lock_leaves_edit_selected_guides_open() {
+    let mut app = app_without_document();
+    let a = new_doc(&mut app);
+    let b = new_doc(&mut app);
+    activate(&mut app, a);
+    testing::click(&mut app, [100.0, 50.0], Modifiers::NONE);
+    assert_eq!(crate::guide_select::selected(&app), Some((true, 0)));
+    crate::new_guide_ui::open_edit(&mut app).unwrap();
+    assert!(crate::guide_edit::retryable(&app));
+    activate(&mut app, b);
+    toggle(&mut app);
+    activate(&mut app, a);
+    assert!(crate::guide_edit::retryable(&app), "A's lock didn't change");
+    toggle(&mut app);
+    assert!(!crate::guide_edit::retryable(&app), "locking A does");
+}
+
+/// Not measured in the reference: a lock set with no document open. As today, it is checked in the menu and the
+/// next document opens with it.
+#[test]
+fn a_lock_set_with_no_document_open_carries_into_the_next_document() {
+    let mut app = app_without_document();
+    toggle(&mut app);
+    assert!(menu_checked(&app));
+    new_doc(&mut app);
+    assert!(menu_checked(&app), "the new document opens locked");
+    assert!(!crate::guide_select::interactive(&app));
+    toggle(&mut app);
+    assert!(!menu_checked(&app));
+    assert!(crate::guide_select::interactive(&app));
+}
+
+/// Not measured in the reference: whether the lock lasts past a restart. As today, the remembered View items leave
+/// it out.
+#[test]
+fn the_lock_is_not_remembered_across_restarts() {
+    let mut app = app_without_document();
+    new_doc(&mut app);
+    toggle(&mut app);
+    let ctx = app.ctx().clone();
+    crate::menus::view_cmds::persist(&mut app, &ctx);
+    let saved = app.session.prefs().view_extras.to_string();
+    assert!(!saved.to_lowercase().contains("lock"), "{saved}");
+}

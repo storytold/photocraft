@@ -55,7 +55,7 @@ impl Draft {
 fn context(app: &PhotocraftApp) -> Option<Context> {
     let st = app.session.active()?;
     let units = &app.session.prefs().units_and_rulers;
-    Some(Context { doc: st.doc.id, revision: st.revision, rulers: units.rulers, points: units.point_size, locked: app.ui.extras.lock_guides })
+    Some(Context { doc: st.doc.id, revision: st.revision, rulers: units.rulers, points: units.point_size, locked: app.document_guide_lock(Some(st.doc.id)) })
 }
 
 /// Read a guide and its explicit colour without trusting a saved index.

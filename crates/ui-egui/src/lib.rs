@@ -1650,6 +1650,9 @@ mod guide_cursor_tests;
 mod guide_lock_deselect_tests;
 
 #[cfg(test)]
+mod guide_lock_per_document_tests;
+
+#[cfg(test)]
 mod canvas_menu_tests;
 
 #[cfg(test)]

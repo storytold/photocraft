@@ -571,7 +571,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.show.grid" => return Some(app.active_show().grid),
         "view.show.guides" => return Some(app.active_show().guides),
         "view.snap" => return Some(app.active_snap()),
-        "view.lockGuides" => return Some(e.lock_guides),
+        "view.lockGuides" => return Some(app.active_guide_lock()),
         _ => {}
     }
     let shown = |panel: &str| crate::panel_docking::is_checked(app, panel);

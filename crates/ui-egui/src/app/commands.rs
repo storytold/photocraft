@@ -400,6 +400,7 @@ impl PhotocraftApp {
 
     fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
+        self.sync_document_guide_lock();
         self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
@@ -856,6 +857,49 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles the active document's Lock Guides and initialises newly attached documents (#30845).
+    pub(crate) fn sync_document_guide_lock(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        let lock = &mut self.ui.document_guide_lock;
+        if lock.active == active && lock.generation == generation {
+            return;
+        }
+        let inherited = lock.active.is_none() && self.ui.extras.lock_guides;
+        if let Some(previous) = lock.active {
+            lock.values.insert(previous, self.ui.extras.lock_guides);
+        }
+        let docs = self.session.documents();
+        lock.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        for st in docs {
+            lock.values.entry(st.doc.id).or_insert(inherited);
+        }
+        self.ui.extras.lock_guides = active.and_then(|id| lock.values.get(&id).copied()).unwrap_or(lock.last_toggle);
+        lock.active = active;
+        lock.generation = generation;
+    }
+
+    pub(crate) fn document_guide_lock(&self, document: Option<DocId>) -> bool {
+        let lock = &self.ui.document_guide_lock;
+        match document {
+            Some(id) if lock.active == Some(id) => self.ui.extras.lock_guides,
+            Some(id) => lock.values.get(&id).copied().unwrap_or(lock.active.is_none() && self.ui.extras.lock_guides),
+            None => lock.last_toggle,
+        }
+    }
+
+    pub(crate) fn active_guide_lock(&self) -> bool {
+        self.document_guide_lock(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_guide_lock(&mut self, on: bool) {
+        self.sync_document_guide_lock();
+        if self.active_guide_lock() != on {
+            self.ui.extras.lock_guides = on;
+            self.ui.document_guide_lock.last_toggle = on;
+        }
+    }
+
     /// Reconciles per-document View › Show flags and initialises newly attached documents (#18534).
     pub(crate) fn sync_document_show(&mut self) {
         let active = self.session.active().map(|st| st.doc.id);
@@ -950,6 +994,7 @@ impl PhotocraftApp {
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        self.sync_document_guide_lock();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
         self.sync_document_show();
