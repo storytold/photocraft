@@ -9,6 +9,7 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::panels::type_panels_ui::color_picker::Kind;
 use crate::panels::type_panels_ui::{options_dialog, styles};
 
 pub(crate) type Window = Harness<'static, Box<PhotocraftApp>>;
@@ -274,9 +275,9 @@ fn a_style_that_holds_the_values_shows_them() {
 #[test]
 fn paragraph_style_options_keep_their_rows() {
     let (mut h, _, style) = window(true, json!({"size": 20}));
-    h.state_mut().ui.type_panels.options = Some((true, style));
+    options_dialog::open_kind(h.state_mut(), Kind::Paragraph, style).unwrap();
     h.run_steps(4);
-    let has = |row: &str| h.query_all_by_label(&format!("Include {row}")).next().is_some();
-    assert!(has("Tracking"), "the form is open");
+    let has = |row: &str| h.root().children_recursive().any(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == row));
+    assert!(has("Tracking"), "the options are open");
     assert!(!["Kerning", "Case", "Position", ROMAN].into_iter().any(has));
 }

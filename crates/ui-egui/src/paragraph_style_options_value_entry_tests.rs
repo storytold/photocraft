@@ -27,7 +27,7 @@ fn a_refused_entry_shows_one_alert_titled_as_the_options() {
             assert!(titles.is_empty() && messages.is_empty(), "{typed}: {messages:?}");
         } else {
             assert_eq!(titles, ["Paragraph Style Options"], "{typed}");
-            assert!(messages.len() == 1 && messages[0].ends_with(end), "{typed}: {messages:?}");
+            assert!(messages.len() == 1 && messages[0].replace([',', '\u{a0}'], "").contains("1296") && messages[0].ends_with(end), "{typed}: {messages:?}");
         }
         close_alert(&mut h);
     }

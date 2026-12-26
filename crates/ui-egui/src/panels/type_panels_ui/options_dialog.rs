@@ -76,9 +76,21 @@ impl Page {
         }
     }
 
-    /// The style attributes the page sets.
-    fn rows(self) -> &'static [StyleAttribute] {
+    /// The style attributes the page sets for a style of `kind`. A paragraph style's kerning, case, position and Roman
+    /// alignment follow with #29170.
+    fn rows(self, kind: Kind) -> &'static [StyleAttribute] {
         match self {
+            Page::Basic if kind.paragraph() => &[
+                StyleAttribute::Font,
+                StyleAttribute::Size,
+                StyleAttribute::Leading,
+                StyleAttribute::Tracking,
+                StyleAttribute::Color,
+                StyleAttribute::FauxBold,
+                StyleAttribute::FauxItalic,
+                StyleAttribute::Underline,
+                StyleAttribute::Strikethrough,
+            ],
             Page::Basic => &[
                 StyleAttribute::Font,
                 StyleAttribute::Size,
@@ -328,10 +340,10 @@ impl StackDialog for TextStyleOptionsDialog {
                         |row| ListRow::new(row.title()),
                         |ui| {
                             let entry = entry(styles, kind, pending);
-                            let (values, char_style) = option_values(&entry, kind.paragraph(), shown_page.rows());
+                            let (values, char_style) = option_values(&entry, kind.paragraph(), shown_page.rows(kind));
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(kind), &families, &faces)
                                 .unit(*unit)
                                 .page(shown_page.title())
                                 .checked_entries();
@@ -355,7 +367,7 @@ impl StackDialog for TextStyleOptionsDialog {
                                     edits.extend(edit_of(&entry, kind.paragraph(), after));
                                 }
                             }
-                            if shown_page.rows().is_empty() {
+                            if shown_page.rows(kind).is_empty() {
                                 Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
                             }
                         },
@@ -544,12 +556,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
-        let title = Label::from(title(kind));
+        let (title, parent) = (Label::from(title(kind)), Some(dialog_id(key(kind))));
         if let Some((range, env)) = out_of_range {
-            crate::dialogs::alerts::show(app, Alert::range(title.clone(), &range, &env));
+            crate::dialogs::alerts::show_under(app, Alert::range(title.clone(), &range, &env), parent);
         }
         if let Some((range, env)) = invalid_entry {
-            crate::dialogs::alerts::show(app, Alert::restored(title, &range, &env));
+            crate::dialogs::alerts::show_under(app, Alert::restored(title, &range, &env), parent);
         }
         let picker = if pick_color { color_picker::open(app, kind, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {
