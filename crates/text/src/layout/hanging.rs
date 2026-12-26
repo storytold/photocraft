@@ -5,8 +5,8 @@
 //! outermost character of the line hangs (the last of "..."), by all or half of its advance; the
 //! mark doesn't count when a line is broken, so a period the box has no room for stays with its
 //! word; a line that breaks inside a word keeps the mark that starts it in the box. A hyphen drawn
-//! at a hyphenation point doesn't hang, and point text ignores the setting. Area text wasn't
-//! measured and ignores it too.
+//! at a hyphenation point doesn't hang, and point text ignores the setting. Area text and Dynamic
+//! Text weren't measured and ignore it too.
 
 use parley::{BreakLines, BreakReason, BreakerState, Layout, LineBreakData, YieldData};
 
@@ -19,7 +19,8 @@ use super::shaping::Para;
 const FIT_SLACK: f32 = 0.05;
 
 /// How much of its advance the character `text` hangs outside the text edge: 0 for one that
-/// stays inside. Full-width punctuation, brackets, "!", "?" and single guillemets stay inside.
+/// stays inside. Full-width characters, brackets, "!", "?" and single guillemets stay inside; how
+/// quotes and dashes a font draws full-width hang wasn't measured.
 pub(super) fn hang_share(text: &str) -> f32 {
     let mut chars = text.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return 0.0 };
@@ -45,9 +46,24 @@ struct Pieces {
     all: Vec<Piece>,
     /// Whether the mark that starts a line hangs.
     leading: bool,
+    /// How far the advances from each piece on can fall back: the sum of their negative ones.
+    dips: Vec<f32>,
 }
 
 impl Pieces {
+    fn new(all: Vec<Piece>, leading: bool) -> Self {
+        let mut dips: Vec<f32> = all
+            .iter()
+            .rev()
+            .scan(0.0, |dip, p| {
+                *dip += p.advance.min(0.0);
+                Some(*dip)
+            })
+            .collect();
+        dips.reverse();
+        Self { all, leading, dips }
+    }
+
     /// How far the mark that starts a line at piece `at` hangs.
     fn lead(&self, at: usize) -> f32 {
         if !self.leading {
@@ -56,19 +72,28 @@ impl Pieces {
         self.all[at..].iter().find(|p| p.advance != 0.0 || p.newline).map_or(0.0, |p| p.hang)
     }
 
-    /// The first piece after a line from piece `at` that is `advance` long.
+    /// The first piece after a line from piece `at` that is `advance` long. Tracking can make
+    /// advances negative, so it is the place whose distance from `at` comes closest, not the first
+    /// one further away.
     fn after(&self, at: usize, advance: f32, reason: BreakReason) -> usize {
-        let mut x = 0.0;
-        for (i, p) in self.all.iter().enumerate().skip(at) {
-            if p.newline {
-                return if reason == BreakReason::Explicit { i + 1 } else { i };
-            }
+        let newline = |p: &Piece| p.newline;
+        match reason {
+            BreakReason::None => return self.all.len(),
+            BreakReason::Explicit => return self.all.iter().skip(at).position(newline).map_or(self.all.len(), |i| at + i + 1),
+            _ => {}
+        }
+        let (mut x, mut end, mut off) = (0.0, at, f32::INFINITY);
+        for (i, (p, dip)) in self.all.iter().zip(&self.dips).enumerate().skip(at) {
             x += p.advance;
-            if reason != BreakReason::Explicit && p.advance != 0.0 && x > advance + FIT_SLACK {
-                return i;
+            if p.newline || x + dip - advance > off {
+                break;
+            }
+            // Characters without width stay with the line they follow.
+            if (x - advance).abs() <= off {
+                (end, off) = (i + 1, (x - advance).abs());
             }
         }
-        self.all.len()
+        end
     }
 
     /// The last piece of the line `at..end` that isn't trailing whitespace.
@@ -183,19 +208,35 @@ impl Para<'_> {
 
     /// The clusters of `layout`, broken without a width limit.
     fn pieces(&self, layout: &Layout<RunBrush>) -> Pieces {
+        let rtl = layout.is_rtl();
         let mut all: Vec<(usize, Piece)> = Vec::new();
         for line in layout.lines() {
             for run in line.runs() {
                 for c in run.clusters() {
                     let range = c.text_range();
                     let advance = c.advance();
-                    let hang = (advance * self.hang_share(range.clone())).max(0.0);
+                    // Against the paragraph's direction it isn't at the line's edge.
+                    let hang = if c.is_rtl() == rtl { (advance * self.hang_share(range.clone())).max(0.0) } else { 0.0 };
                     all.push((range.start, Piece { advance, space: c.is_space_or_nbsp(), newline: c.is_hard_line_break(), hang }));
                 }
             }
         }
         // Runs come in visual order.
         all.sort_by_key(|p| p.0);
-        Pieces { all: all.into_iter().map(|p| p.1).collect(), leading: self.hangs_leading_mark() }
+        Pieces::new(all.into_iter().map(|p| p.1).collect(), self.hangs_leading_mark())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tight tracking makes narrow letters step back, so a line can be shorter than its start.
+    #[test]
+    fn a_line_ends_at_its_length_when_advances_are_negative() {
+        let piece = |advance| Piece { advance, space: false, newline: false, hang: 0.0 };
+        let pieces = Pieces::new([5.0, 6.0, -2.0, -3.0, 0.0, 7.0, 4.0].map(piece).into(), true);
+        assert_eq!(pieces.after(0, 6.0, BreakReason::Regular), 5);
+        assert_eq!(pieces.after(5, 7.0, BreakReason::Regular), 6);
     }
 }

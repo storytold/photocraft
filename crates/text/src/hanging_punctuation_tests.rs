@@ -2,7 +2,7 @@
 //! measured in box text at both edges.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape};
 
 use crate::{ClusterInfo, TextEngine, TextLayout};
 
@@ -40,7 +40,10 @@ fn near(a: f32, b: f32) -> bool {
 #[test]
 fn the_outermost_mark_hangs_by_its_share_at_either_edge() {
     let mut e = TextEngine::new();
-    for (mark, share) in [(".", 1.0), ("\u{201D}", 1.0), (":", 0.5), ("\u{2014}", 0.5), ("!", 0.0), (")", 0.0), ("\u{FF0C}", 0.0)] {
+    let full = ".,-'\"\u{2018}\u{2019}\u{201A}\u{201C}\u{201D}\u{201E}\u{AB}\u{BB}".chars().map(|c| (c, 1.0));
+    let half = ":;*\u{2013}\u{2014}\u{2026}".chars().map(|c| (c, 0.5));
+    let none = "!?()]/\u{2039}\u{203A}\u{FF0C}".chars().map(|c| (c, 0.0));
+    for (mark, share) in full.chain(half).chain(none) {
         // Right edge: the mark stands `share` of its advance outside the box.
         let l = lay(&mut e, &format!("nn{mark}"), SIDE, TextAlign::Right, true);
         let c = l.clusters.last().unwrap();
@@ -113,11 +116,114 @@ fn justified_letters_fill_the_box_between_the_hanging_marks() {
 }
 
 #[test]
+fn letters_are_aligned_without_their_marks_in_every_alignment_and_direction() {
+    let mut e = TextEngine::new();
+    let (mid, hebrew) = (SIDE / 2.0, "\u{5E9}\u{5DC}\u{5D5}\u{5DD}.");
+    // Where the letters' left end, middle or right end stands: 0, 0.5 or 1 of the way through them.
+    for (text, align, direction, part, at) in [
+        ("nn.", TextAlign::Center, TextDirection::Ltr, 0.5, mid),
+        ("nn.", TextAlign::JustifyCenter, TextDirection::Ltr, 0.5, mid),
+        ("nn.", TextAlign::JustifyRight, TextDirection::Ltr, 1.0, SIDE),
+        (hebrew, TextAlign::Left, TextDirection::Rtl, 0.0, 0.0),
+        (hebrew, TextAlign::Center, TextDirection::Rtl, 0.5, mid),
+        (".\u{5E9}\u{5DC}", TextAlign::Right, TextDirection::Rtl, 1.0, SIDE),
+    ] {
+        let mut t = layer(text, SIDE, align, true);
+        t.paragraphs[0].style.direction = direction;
+        let l = e.layout(&t, 72.0);
+        let letters = || l.clusters.iter().filter(|c| &text[c.range.clone()] != ".");
+        let (x0, x1) = letters().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| (a.min(c.x), b.max(end(c))));
+        assert!(near(x0 + (x1 - x0) * part, at), "{text:?} {align:?}: {x0} to {x1}");
+    }
+    // A mark alone on its line hangs off the edge that line is set against.
+    for (text, align, direction, right) in [
+        (".\u{3}nn", TextAlign::JustifyRight, TextDirection::Ltr, false),
+        (".\u{3}nn", TextAlign::JustifyCenter, TextDirection::Ltr, false),
+        (".", TextAlign::JustifyRight, TextDirection::Ltr, true),
+        (".", TextAlign::JustifyLeft, TextDirection::Rtl, true),
+    ] {
+        let mut t = layer(text, SIDE, align, true);
+        t.paragraphs[0].style.direction = direction;
+        let l = e.layout(&t, 72.0);
+        let c = &l.clusters[0];
+        assert!(if right { near(c.x, SIDE) } else { near(end(c), 0.0) }, "{text:?} {align:?}: {} to {}", c.x, end(c));
+    }
+}
+
+#[test]
+fn a_mark_that_does_not_reach_the_edge_gets_no_room() {
+    let mut e = TextEngine::new();
+    // The comma belongs to the Hebrew words, so it stands left of them, inside the line.
+    let text = "nn \u{5E9}\u{5DC}\u{5D5}\u{5DD}, \u{5E2}\u{5D5}\u{5DC}\u{5DD}";
+    let mut t = layer(text, SIDE, TextAlign::Left, true);
+    t.paragraphs[0].style.direction = TextDirection::Ltr;
+    let l = e.layout(&t, 72.0);
+    let width = |part: &str| l.clusters.iter().filter(|c| c.range.end <= part.len()).map(|c| c.advance).sum::<f32>();
+    let (with, without) = (width(&text[..text.find(',').unwrap() + 1]), width(&text[..text.find(',').unwrap()]));
+    let room = (with + without) / 2.0;
+    t.shape = TextShape::Box { x: 0.0, y: 0.0, width: room, height: SIDE };
+    let l = e.layout(&t, 72.0);
+    let widest = l.clusters.iter().filter(|c| !text[c.range.clone()].trim().is_empty()).map(end).fold(0.0, f32::max);
+    assert!(widest <= room + 0.05, "{widest} in {room}: {:?}", l.lines);
+}
+
+#[test]
+fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
+    let mut e = TextEngine::new();
+    let text = "\u{201C}nn";
+    // Manual kerning, and whole-pixel spacing (fractional widths off).
+    for (kerning, fractional) in [(-80.0, true), (0.0, false)] {
+        let mut t = layer(text, SIDE, TextAlign::Left, true);
+        t.size_pt = 37.3;
+        t.fractional_widths = fractional;
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 37.3, kern: kerning, ..Default::default() };
+        t.runs = vec![TextRun { len: text.len(), style }];
+        let l = e.layout(&t, 72.0);
+        assert!(l.clusters[0].x < -1.0 && near(l.clusters[1].x, 0.0), "{kerning} {fractional}: {:?}", l.clusters);
+    }
+    // A character without width before the mark doesn't keep it in.
+    let l = lay(&mut e, "\u{200B}\u{201C}nn", SIDE, TextAlign::Left, true);
+    assert!(near(l.clusters.iter().find(|c| c.range.start == 6).unwrap().x, 0.0), "{:?}", l.clusters);
+    // One word filling the last line: its letters reach both edges.
+    let l = lay(&mut e, "\u{201C}nnn.", SIDE, TextAlign::JustifyAll, true);
+    let c = &l.clusters;
+    assert!(near(end(&c[0]), 0.0) && near(c[1].x, 0.0) && near(end(&c[3]), SIDE) && near(c[4].x, SIDE), "{c:?}");
+}
+
+#[test]
+fn a_hyphen_from_hyphenation_stays_in_the_box() {
+    if craft::proof::hyphen::hyphen_points_in("hyphenation", &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let mut e = TextEngine::new();
+    let text = "\u{201C}hyphenation nn";
+    let whole = lay(&mut e, "hyphenation", SIDE, TextAlign::Left, false).lines[0].x1;
+    let hyphen = lay(&mut e, "-", SIDE, TextAlign::Left, false).glyphs[0].id;
+    let quote = lay(&mut e, "\u{201C}", SIDE, TextAlign::Left, false).lines[0].x1;
+    let set = |e: &mut TextEngine, room: f32, hanging: bool| {
+        let mut t = layer(text, room, TextAlign::Left, hanging);
+        t.paragraphs[0].style.hyphenate = true;
+        e.layout(&t, 72.0)
+    };
+    // The narrowest box that takes `hyphen-`, with the quote inside; without it, the same break fits.
+    let first = |l: &TextLayout| l.lines[0].range.end;
+    let fits = (1..whole as u32).map(|w| w as f32).find(|&w| first(&set(&mut e, w, false)) == "\u{201C}hyphen".len()).expect("a break after hyphen");
+    let l = set(&mut e, fits - quote + 1.0, true);
+    assert_eq!(first(&l), "\u{201C}hyphen".len(), "{:?}", l.lines);
+    let mark = l.glyphs.iter().find(|g| g.id == hyphen).expect("a hyphen");
+    assert!(mark.x > 0.0 && mark.x < fits - quote + 1.0 && l.lines[0].x1 <= fits - quote + 1.05, "{:?}", l.lines);
+}
+
+#[test]
 fn a_psd_keeps_the_setting() {
     let text = "One.\rTwo.";
     let mut t = layer(text, SIDE, TextAlign::Left, true);
     t.paragraphs[0].len = 5;
     t.paragraphs.push(ParagraphRun { len: 4, style: ParagraphStyle::default() });
-    let back = crate::psd::text_layer_from_tysh(&crate::psd::build_tysh(&t, 72.0, None).unwrap(), 72.0).unwrap();
+    let block = crate::psd::build_tysh(&t, 72.0, None).unwrap();
+    // The key the reference application writes.
+    assert!(block.windows(13).any(|w| w == b"/Hanging true"));
+    let back = crate::psd::text_layer_from_tysh(&block, 72.0).unwrap();
     assert_eq!(back.paragraphs.iter().map(|p| p.style.hanging_punctuation).collect::<Vec<_>>(), [true, false]);
 }

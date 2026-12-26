@@ -49,6 +49,7 @@ fn character_and_paragraph_style_changes_are_named_apart() {
     let hanging = |s: &mut Session| s.execute("type.info", json!({"layer": id.0})).unwrap()["paragraphs"][0]["style"]["hanging_punctuation"].clone();
     assert_eq!(hanging(&mut s), false);
     assert_eq!(step(&mut s, "type.setStyle", json!({"layer": id.0, "hangingPunctuation": true})), "Set Paragraph Style");
+    assert!(s.execute("type.setStyle", json!({"layer": id.0, "hangingPunctuation": "off"})).is_err());
     assert_eq!(hanging(&mut s), true);
     // Not measured: both kinds in one call keep today's name.
     assert_eq!(step(&mut s, "type.setStyle", json!({"layer": id.0, "size": 30, "align": "right"})), "Set Type Style");
