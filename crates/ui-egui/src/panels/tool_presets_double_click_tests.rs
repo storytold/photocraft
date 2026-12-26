@@ -108,17 +108,18 @@ fn a_single_click_and_enter_apply_the_preset_without_a_rename() {
     assert_eq!(rename_field(&h), None);
 
     for held in [false, true] {
-        h.state_mut().session.tools.brush.size = 5.0;
-        // Assistive technology puts the keys on the row; a click may leave them with the canvas (#31171).
-        h.get_by_label_contains(ROW).focus();
-        h.run_steps(3);
         if held {
-            // A mouse button that is down for something else does not make Enter a double click.
+            // A mouse button that is down for something else does not make Enter a double click. The press comes before
+            // the focus because it makes the row under it the list's current one.
             let pos = h.get_by_label_contains(OTHER).rect().center();
             h.event(Event::PointerMoved(pos));
             h.event(Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE });
             h.run_steps(2);
         }
+        h.state_mut().session.tools.brush.size = 5.0;
+        // Assistive technology puts the keys on the row; a click may leave them with the canvas (#31171).
+        h.get_by_label_contains(ROW).focus();
+        h.run_steps(3);
         press(&mut h, Key::Enter);
         assert_eq!(h.state().session.tools.brush.size, 37.0, "Enter on the focused row applies its preset, button held: {held}");
         assert_eq!(rename_field(&h), None, "Enter opens no rename, button held: {held}");
