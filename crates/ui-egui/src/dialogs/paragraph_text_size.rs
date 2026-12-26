@@ -5,10 +5,11 @@
 //! the placeholder text lands selected exactly as it does there; Cancel closes the dialog and
 //! creates nothing.
 //!
-//! Only what the ticket measured is here. No field rule was measured — no unit menu, no minimum,
-//! no maximum — so the number goes to `type.create` as typed and the engine refuses a box it
-//! cannot make. A drag upwards or to the left of its start keeps today's rule (the box is the
-//! rectangle between the two points), and Cancel beyond closing the dialog is not specified.
+//! Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
+//! is not a number (#29450); [`size_row`] has the rule for each case. There is no unit menu. The
+//! engine still refuses a box it cannot make (a size of 0). A drag upwards or to the left of its
+//! start keeps today's rule (the box is the rectangle between the two points), and Cancel beyond
+//! closing the dialog is not specified.
 //!
 //! The Vertical Type Mask tool's rule (#12090) reuses this dialog: a drag with no selection is
 //! drawn from the centre, as with the marquee, so it opens through [`open_centred`] prefilled
@@ -22,8 +23,16 @@
 //! than at OK, because the reference application's dialog is modal — the layer keeps what was active
 //! at the drag (#12044).
 
-use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamResult};
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use craft::behavior::{EditEvent, NumberCodec};
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::{Alert, DialogId};
+use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, Param, ParamDialog, ParamResult};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::text::{NumberField, RangeAlert};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -34,20 +43,113 @@ use crate::dialogs::params;
 const KEY: &str = "type.paragraphTextSize";
 const WIDTH: &str = "width";
 const HEIGHT: &str = "height";
+/// What Width and Height take, in document pixels (#29450).
+const SIZE_PX: RangeInclusive<f64> = 0.0..=300_000.0;
 
 /// Whether `key` is the Paragraph Text Size dialog's.
 pub fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The two rows, Width and Height in document pixels, opening at the size that was dragged. One
-/// decimal shows a dragged half pixel (99.5) as such; no range is measured, so the field keeps the
-/// number typed and `type.create` refuses a box it cannot make.
+/// The two rows, Width and Height in document pixels, opening at the size that was dragged.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |_fields: &mut DialogFields| {
-        let rows = vec![Param::number(WIDTH, tl!("Width"), w, 1.0, 1), Param::number(HEIGHT, tl!("Height"), h, 1.0, 1)];
+        let rows = vec![size_row(WIDTH, tl!("Width"), w), size_row(HEIGHT, tl!("Height"), h)];
         ParamDialog::new(KEY, tl!("Paragraph Text Size"), rows)
     }
+}
+
+/// A Width or Height row opening at `opening`. One decimal shows a dragged half pixel (99.5) as such.
+fn size_row(key: &'static str, label: impl Into<Label>, opening: f64) -> Param {
+    let label = label.into();
+    let name = label.clone();
+    Param::custom(key, label, move |ui, fields, cx| size_field(ui, fields, cx, key, &name, opening)).opens_with(FieldValue::Number(opening)).on_set(set_size)
+}
+
+/// The number field of a size row, with the reference application's checks (#29450). They run when the field is left
+/// or Enter commits it, and each one that fails leaves an alert for [`take_alert`] and keeps the dialog open:
+/// a number past [`SIZE_PX`] takes the closest end; text that is no number puts the value from before the edit back;
+/// so does the wrong decimal mark under a decimal comma; `50%` keeps the 50; an emptied field shows the range alert
+/// and keeps its value.
+fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, key: &str, name: &Label, opening: f64) -> egui::Response {
+    let env = Env::of(ui);
+    let stored = fields.number(key).filter(|v| v.is_finite()).unwrap_or(opening);
+    let reader = env.units().reader(None);
+    let comma = reader.decimal_separator() == ',';
+    // The codec reports any text it only reads the start of as one kind of invalid entry, so the pass that commits it
+    // notes here whether that text was a plain percentage, the one kind that keeps its number.
+    let percent = Arc::new(AtomicBool::new(false));
+    let (noted, plain) = (Arc::clone(&percent), reader.clone());
+    let codec = NumberCodec::new(reader, 1).at_least(0).keeps_leading_number().or_parse(move |text| {
+        let number = text.strip_suffix('%').filter(|number| !(comma && number.contains('.')));
+        let number = number.and_then(|number| plain.read(number.trim_end(), None).ok());
+        noted.store(number.is_some(), Ordering::Relaxed);
+        None
+    });
+    // Under a decimal point the comma was not measured and keeps its reading as a group mark.
+    let codec = if comma { codec.strict_decimal() } else { codec };
+    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening))).codec(codec).range(SIZE_PX).step(1.0).invalid_entries();
+    if let Some(key) = cx.part_key(key) {
+        field = field.automation_key(key);
+    }
+    let shown = field.show(ui);
+    // The value from before the edit: typing applies as it goes, so `stored` may already hold a part of the refused text.
+    let before = shown.edit.events.iter().find_map(|event| match event {
+        EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => before.same().copied().flatten(),
+        _ => None,
+    });
+    let mut next = shown.edit.events.landed().copied().flatten();
+    let alert = if let Some(entry) = shown.invalid_entry.clone() {
+        if !percent.load(Ordering::Relaxed) {
+            next = before.or(next);
+        }
+        Some((entry, true))
+    } else if let Some(emptied) = shown.emptied.clone() {
+        next = Some(emptied.kept);
+        Some((emptied, false))
+    } else {
+        shown.out_of_range.clone().map(|range| (range, false))
+    };
+    if let Some(next) = next.filter(|v| v.is_finite()) {
+        fields.set(key, FieldValue::Number(next));
+    }
+    cx.gesture(&shown.edit.events);
+    // The Enter that committed the entry shows its alert and does not also press OK.
+    cx.unparsed(shown.edit.unparsed || alert.is_some());
+    if let Some((mut range, invalid)) = alert {
+        // The field shows bare pixels; the alert names them.
+        (range.unit, range.unit_kind, range.decimals) = (None, Some(UnitKind::Pixels), 0..=0);
+        ui.data_mut(|data| data.insert_temp(alert_id(), Some(EntryAlert { range, invalid, env })));
+    }
+    shown.edit.response
+}
+
+/// An entry a size field did not take as typed, until [`take_alert`] words it.
+#[derive(Clone)]
+struct EntryAlert {
+    range: RangeAlert,
+    /// The entry was no number, rather than one past the range.
+    invalid: bool,
+    env: Env,
+}
+
+fn alert_id() -> egui::Id {
+    egui::Id::unique("pc-paragraph-text-size-alert")
+}
+
+/// The alert a size field left in this pass, once, under the dialog's title.
+pub(crate) fn take_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let EntryAlert { range, invalid, env } = ctx.data_mut(|data| data.remove_temp::<Option<EntryAlert>>(alert_id())).flatten()?;
+    let title = tl!("Paragraph Text Size");
+    Some(if invalid { Alert::restored(title, &range, &env) } else { Alert::range(title, &range, &env) })
+}
+
+/// A size set from outside the row (`ui.dialog.set`): no alert can ask about it, so one the field cannot hold is refused.
+fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let size = value.as_f64().filter(|v| SIZE_PX.contains(v));
+    let size = size.ok_or_else(|| format!("{key} must be a number from {} to {}, got {value}", SIZE_PX.start(), SIZE_PX.end()))?;
+    fields.set(key, FieldValue::Number(size));
+    Ok(())
 }
 
 /// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
@@ -82,6 +184,8 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    // An alert the last dialog closed on is not this one's.
+    let _ = take_alert(app.ctx());
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
     params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
 }
@@ -126,3 +230,6 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod entry_alerts_tests;

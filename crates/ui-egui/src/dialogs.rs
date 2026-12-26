@@ -536,6 +536,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Paragraph Text Size words its fields' alerts itself, invalid entries included (#29450).
+            if key.as_deref().is_some_and(paragraph_text_size::owns)
+                && let Some(alert) = paragraph_text_size::take_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
