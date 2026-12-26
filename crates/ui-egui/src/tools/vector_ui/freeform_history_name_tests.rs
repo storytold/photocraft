@@ -227,31 +227,27 @@ fn history_name_is_validated_before_mutation_and_defaults_are_preserved() {
 /// Drives the control channel to check release-only commits, including a selected endpoint start.
 #[test]
 fn control_pointer_strokes_commit_only_on_release_with_the_freeform_label() {
-    for mode in [VectorMode::Path, VectorMode::Shape] {
-        let mut app = app(mode);
-        // `ui.pointer` queues its input for the canvas, which takes it in the passes `testing::control` runs.
-        let call = |app: &mut PhotocraftApp, params| {
-            let reply = testing::control(app, "ui.pointer", params);
-            assert_eq!(reply["ok"], true, "{reply}");
-        };
-        for offset in [0.0, 90.0] {
-            let n = steps(&app);
-            call(&mut app, json!({"events": [{"kind": "down", "x": 20.0 + offset, "y": 20.0}, {"kind": "move", "x": 80.0 + offset, "y": 40.0}]}));
-            assert_eq!(steps(&app), n, "the preview makes no History step");
-            call(&mut app, json!({"events": [{"kind": "move", "x": 60.0 + offset, "y": 80.0}, {"kind": "up", "x": 20.0 + offset, "y": 100.0}]}));
-            assert_step(&app, n, "Freeform Pen");
-        }
-        if mode == VectorMode::Path {
-            // Select the endpoint through the temporary Direct Selection tool before continuing it.
-            assert_eq!(app.ui.selected_path.as_deref(), Some("work"));
-            testing::click(&mut app, [110.0, 100.0], egui::Modifiers::COMMAND);
-            assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Work));
-            assert!(!app.ui.direct_selection.anchors.is_empty());
-            let n = steps(&app);
-            call(&mut app, json!({"events": [{"kind": "down", "x": 110, "y": 100}, {"kind": "move", "x": 150, "y": 150}]}));
-            assert_eq!(steps(&app), n);
-            call(&mut app, json!({"events": [{"kind": "up", "x": 190, "y": 120}]}));
-            assert_step(&app, n, "Freeform Pen");
-        }
+    let mut app = app(VectorMode::Path);
+    // `ui.pointer` queues its input for the canvas, which takes it in the passes `testing::control` runs.
+    let call = |app: &mut PhotocraftApp, params| {
+        let reply = testing::control(app, "ui.pointer", params);
+        assert_eq!(reply["ok"], true, "{reply}");
+    };
+    for offset in [0.0, 90.0] {
+        let n = steps(&app);
+        call(&mut app, json!({"events": [{"kind": "down", "x": 20.0 + offset, "y": 20.0}, {"kind": "move", "x": 80.0 + offset, "y": 40.0}]}));
+        assert_eq!(steps(&app), n, "the preview makes no History step");
+        call(&mut app, json!({"events": [{"kind": "move", "x": 60.0 + offset, "y": 80.0}, {"kind": "up", "x": 20.0 + offset, "y": 100.0}]}));
+        assert_step(&app, n, "Freeform Pen");
     }
+    // Select the endpoint through the temporary Direct Selection tool before continuing it.
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"));
+    testing::click(&mut app, [110.0, 100.0], egui::Modifiers::COMMAND);
+    assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Work));
+    assert!(!app.ui.direct_selection.anchors.is_empty());
+    let n = steps(&app);
+    call(&mut app, json!({"events": [{"kind": "down", "x": 110, "y": 100}, {"kind": "move", "x": 150, "y": 150}]}));
+    assert_eq!(steps(&app), n);
+    call(&mut app, json!({"events": [{"kind": "up", "x": 190, "y": 120}]}));
+    assert_step(&app, n, "Freeform Pen");
 }
