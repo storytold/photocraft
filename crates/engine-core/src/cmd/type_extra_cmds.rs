@@ -365,6 +365,8 @@ fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32
         return 0.0;
     }
     let mut wide = t.clone();
+    // A Block without its box is no Block yet: in this one it would scale up to fill it.
+    wide.dynamic = None;
     wide.shape = TextShape::Box { x: 0.0, y: 0.0, width: UNBOUNDED_PX, height: UNBOUNDED_PX };
     let run_ends: Vec<usize> = paragraphs
         .iter()
@@ -417,7 +419,8 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     };
     // Keep the existing width floor and some slack for typing.
     let listed = if hang_lists { widest_list_line(t, &paragraphs, dpi) } else { 0.0 };
-    let width = ((x1 - x0).max(1.0) + indents).max(full_width).max(listed) + (size_px * 0.5).max(4.0);
+    // A list item needs an em of room beside its marker to have its text there.
+    let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
     let x = match ps.align {

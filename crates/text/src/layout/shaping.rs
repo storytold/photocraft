@@ -517,11 +517,12 @@ impl<'a> Para<'a> {
             ListMarker::Numbered { .. } => NUMBER_INDENT_EM,
         };
         let text = env.text.get(self.start..self.content_end).unwrap_or("");
-        // Right-to-left text can take the marker's gap along to its right. A tab after the marker
-        // goes to its own stop from there, which a paragraph's own hanging indent counts on.
+        // A right-to-left marker or text can take the marker's gap along to its right. A tab goes to
+        // its stop from where the marker ends, which a paragraph's own hanging indent counts on.
         if self.marker.is_empty()
+            || crate::digits::starts_rtl(&self.marker)
             || crate::digits::starts_rtl(text)
-            || (self.first_indent < 0.0 && text.starts_with('\t'))
+            || (self.first_indent < 0.0 && text.contains('\t'))
             || !env.is_box
             || env.vertical
             || self.prefix != LRM

@@ -1,7 +1,7 @@
 //! The wrapped lines of a list item hang under its text (#31460).
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, ListStyle, Numbering, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, ListStyle, Numbering, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape};
 
 use crate::{TextEngine, TextLayout};
 
@@ -88,4 +88,13 @@ fn other_lists_and_own_hanging_indents_keep_their_wrapped_lines() {
     // A left indent with the first line pulled back by it: the text joins the other lines there.
     let own = wrapped(&|p| (p.start_indent_pt, p.first_line_indent_pt) = (36.0, -36.0));
     assert!(own.len() > 1 && own.iter().all(|x| (x - 36.0).abs() < 0.01), "{own:?}");
+    // Right-to-left text in a left-to-right item was not measured either.
+    let mut t = layer(Some(ListStyle::default()), CharStyle::default());
+    t.text = "שלום עולם ".repeat(12);
+    t.runs[0].len = t.text.len();
+    t.paragraphs.truncate(1);
+    t.paragraphs[0].len = t.text.len();
+    t.paragraphs[0].style.direction = TextDirection::Ltr;
+    let l = e.layout(&t, 72.0);
+    assert!(l.lines.len() > 1 && l.lines[1..].iter().all(|line| line.x0.abs() < 0.01), "{:?}", l.lines);
 }
