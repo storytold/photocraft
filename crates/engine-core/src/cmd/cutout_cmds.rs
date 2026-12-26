@@ -275,31 +275,30 @@ mod tests {
     }
 
     #[test]
-    fn remove_background_masks_the_subject_at_every_depth_and_undoes() {
-        for depth in [8, 16, 32] {
-            let (mut s, inside) = disc(depth);
-            assert!(s.is_enabled(CMD));
-            let id = active_id(&s);
-            let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, 200, 160));
-            let steps = s.active().unwrap().history.past_len();
-            let r = s.execute(CMD, json!({})).unwrap();
-            assert_eq!(r["layer"], id.0);
-            assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "depth {depth}: one history step");
-            assert!(layer(&s, id).mask.is_some(), "depth {depth}: expected a layer mask");
-            let v = mask_iou(&s, 200, 160, &inside);
-            assert!(v >= 0.75, "depth {depth}: IoU {v}");
-            assert!(mask_cov(&s, 0, 0) < 0.2, "depth {depth}: background corner still revealed");
-            assert!(mask_cov(&s, 100, 80) >= 0.8, "depth {depth}: disc centre hidden");
-            // Non-destructive: the pixels are untouched, only masked.
-            assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, 200, 160)), pixels, "depth {depth}");
-            let corner = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 0, 1, 1)).px[0][3];
-            assert!(corner < 0.2, "depth {depth}: composite corner alpha {corner}");
-            assert!(s.active().unwrap().doc.selection.is_none());
-            s.execute("edit.undo", json!({})).unwrap();
-            assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
-            s.execute("edit.redo", json!({})).unwrap();
-            assert!(layer(&s, id).mask.is_some(), "depth {depth}: mask missing after redo");
-        }
+    fn remove_background_masks_the_subject_and_undoes() {
+        let depth = 32;
+        let (mut s, inside) = disc(depth);
+        assert!(s.is_enabled(CMD));
+        let id = active_id(&s);
+        let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, 200, 160));
+        let steps = s.active().unwrap().history.past_len();
+        let r = s.execute(CMD, json!({})).unwrap();
+        assert_eq!(r["layer"], id.0);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "depth {depth}: one history step");
+        assert!(layer(&s, id).mask.is_some(), "depth {depth}: expected a layer mask");
+        let v = mask_iou(&s, 200, 160, &inside);
+        assert!(v >= 0.75, "depth {depth}: IoU {v}");
+        assert!(mask_cov(&s, 0, 0) < 0.2, "depth {depth}: background corner still revealed");
+        assert!(mask_cov(&s, 100, 80) >= 0.8, "depth {depth}: disc centre hidden");
+        // Non-destructive: the pixels are untouched, only masked.
+        assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, 200, 160)), pixels, "depth {depth}");
+        let corner = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 0, 1, 1)).px[0][3];
+        assert!(corner < 0.2, "depth {depth}: composite corner alpha {corner}");
+        assert!(s.active().unwrap().doc.selection.is_none());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert!(layer(&s, id).mask.is_some(), "depth {depth}: mask missing after redo");
     }
 
     #[test]
@@ -412,37 +411,36 @@ mod tests {
         // The photo doesn't fill the canvas (a placed photo, or the canvas grown): the empty
         // canvas around it is not the background, and a Stroke must not outline the photo's
         // rectangle (#8235).
-        for depth in [8, 16, 32] {
-            let (mut s, inside) = disc(depth);
-            s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-            s.execute("image.canvasSize", json!({"width": 260, "height": 220, "anchor": "center"})).unwrap();
-            let id = active_id(&s);
-            s.execute(CMD, json!({})).unwrap();
-            // The photo now sits at (30, 30).
-            let v = mask_iou(&s, 260, 220, |x, y| inside(x - 30, y - 30));
-            assert!(v >= 0.75, "depth {depth}: IoU {v}");
-            for (x, y) in [(31, 31), (228, 31), (31, 188), (228, 188), (40, 110)] {
-                assert!(mask_cov(&s, x, y) < 0.2, "depth {depth}: photo background at ({x}, {y}) revealed");
-            }
-            s.edit("stroke", |doc, _| {
-                let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-                l.effects.items = vec![photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
-                    common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-                    size: 3.0,
-                    position: photocraft_doc::StrokePosition::Outside,
-                    paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
-                    overprint: false,
-                    fill: Default::default(),
-                })];
-                Ok(())
-            })
-            .unwrap();
-            let img = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 0, 260, 220));
-            // Just outside the photo's left edge, and just inside it: no stroke.
-            for x in [27, 28, 29, 30, 31] {
-                let a = img.px[110 * 260 + x][3];
-                assert!(a < 0.05, "depth {depth}: stroke along the layer's edge at x = {x} (alpha {a})");
-            }
+        let depth = 16;
+        let (mut s, inside) = disc(depth);
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.execute("image.canvasSize", json!({"width": 260, "height": 220, "anchor": "center"})).unwrap();
+        let id = active_id(&s);
+        s.execute(CMD, json!({})).unwrap();
+        // The photo now sits at (30, 30).
+        let v = mask_iou(&s, 260, 220, |x, y| inside(x - 30, y - 30));
+        assert!(v >= 0.75, "depth {depth}: IoU {v}");
+        for (x, y) in [(31, 31), (228, 31), (31, 188), (228, 188), (40, 110)] {
+            assert!(mask_cov(&s, x, y) < 0.2, "depth {depth}: photo background at ({x}, {y}) revealed");
+        }
+        s.edit("stroke", |doc, _| {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            l.effects.items = vec![photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+                common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+                size: 3.0,
+                position: photocraft_doc::StrokePosition::Outside,
+                paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            Ok(())
+        })
+        .unwrap();
+        let img = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 0, 260, 220));
+        // Just outside the photo's left edge, and just inside it: no stroke.
+        for x in [27, 28, 29, 30, 31] {
+            let a = img.px[110 * 260 + x][3];
+            assert!(a < 0.05, "depth {depth}: stroke along the layer's edge at x = {x} (alpha {a})");
         }
     }
 

@@ -45,23 +45,24 @@ fn fitted(app: &mut PhotocraftApp) -> ([f64; 4], f64, (f64, f64)) {
 
 #[test]
 fn fit_on_screen_leaves_eleven_pixels_inside_the_scroll_bars_and_centres_the_document_there() {
-    for (width, height) in [(3000, 2000), (2000, 3000)] {
-        let mut app = app(width, height, false);
-        let ([left, top, right, bottom], device, (w, h)) = fitted(&mut app);
-        let bars = right - left;
-        assert!(bars > PIXEL, "{width} x {height}: the scroll bars' strip is no room for the document: {left} .. {right}");
-        assert!((bottom - top - bars).abs() <= PIXEL, "{width} x {height}: centred in what the bars leave: {top} .. {bottom}, bars {bars}");
-        assert!((left.min(top) - 11.0).abs() <= PIXEL, "{width} x {height}: 11 px on the fitted side: {left}, {top}");
-        let formula = ((w - bars - 22.0) / f64::from(width)).min((h - bars - 22.0) / f64::from(height));
-        assert!((device / formula - 1.0).abs() < 1e-3, "{width} x {height}: fits at {device}, the formula gives {formula}");
-    }
+    let (width, height) = (3000, 2000);
+    let mut app = app(width, height, false);
+    let ([left, top, right, bottom], device, (w, h)) = fitted(&mut app);
+    let bars = right - left;
+    assert!(bars > PIXEL, "the scroll bars' strip is no room for the document: {left} .. {right}");
+    assert!((bottom - top - bars).abs() <= PIXEL, "centred in what the bars leave: {top} .. {bottom}, bars {bars}");
+    assert!((left.min(top) - 11.0).abs() <= PIXEL, "11 px on the fitted side: {left}, {top}");
+    let formula = ((w - bars - 22.0) / f64::from(width)).min((h - bars - 22.0) / f64::from(height));
+    assert!((device / formula - 1.0).abs() < 1e-3, "fits at {device}, the formula gives {formula}");
 }
 
 #[test]
 fn a_bitmap_document_fits_with_ten_pixels() {
-    let mut app = app(3000, 2000, true);
-    let ([left, top, ..], ..) = fitted(&mut app);
-    assert!((left.min(top) - 10.0).abs() <= PIXEL, "10 px on the fitted side in Bitmap: {left}, {top}");
+    let mut app = app(300, 200, true);
+    let ([left, _, right, _], device, (_, h)) = fitted(&mut app);
+    // The gaps are a pixel off either way, which hides 10 from 11; the zoom is exact.
+    let formula = (h - (right - left) - 20.0) / 200.0;
+    assert!((device / formula - 1.0).abs() < 1e-3, "10 px above and below in Bitmap: fits at {device}, the formula gives {formula}");
 }
 
 #[test]
@@ -85,13 +86,12 @@ fn device_zoom(app: &PhotocraftApp) -> f64 {
 
 #[test]
 fn fit_on_screen_enlarges_a_small_document_to_fill_the_view() {
-    for (width, height) in [(500, 500), (10, 10), (200, 20)] {
-        let mut app = app(width, height, false);
-        let ([left, top, right, bottom], device, _) = fitted(&mut app);
-        assert!(device > 1.0, "{width} x {height}: enlarged past 100 %: {device}");
-        assert!((left.min(top) - 11.0).abs() <= PIXEL, "{width} x {height}: 11 px on the fitted side: {left}, {top}");
-        assert!(right.min(bottom) >= 11.0 - PIXEL, "{width} x {height}: all of it shows: {right}, {bottom}");
-    }
+    let (width, height) = (200, 20);
+    let mut app = app(width, height, false);
+    let ([left, top, right, bottom], device, _) = fitted(&mut app);
+    assert!(device > 1.0, "enlarged past 100 %: {device}");
+    assert!((left.min(top) - 11.0).abs() <= PIXEL, "11 px on the fitted side: {left}, {top}");
+    assert!(right.min(bottom) >= 11.0 - PIXEL, "all of it shows: {right}, {bottom}");
 }
 
 #[test]

@@ -68,6 +68,27 @@ fn small_caps_superscript_and_subscript_keys_toggle_the_selection() {
     let all = styles(&h, id);
     assert_eq!(all[..3], [(normal, FontBaseline::Superscript); 3]);
 
+    // At a bare caret the keys style the characters typed next, and a second press takes that back.
+    let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (7, 7);
+    h.run_steps(2);
+    let next = |h: &H| h.state().ui.type_insertion_style.as_ref().map(|next| (next.style.caps, next.style.baseline));
+    for (modifiers, key, typed) in [
+        (shift, Key::H, (Caps::SmallCaps, plain)),
+        (shift, Key::Plus, (Caps::SmallCaps, FontBaseline::Superscript)),
+        (alt, Key::Plus, (Caps::SmallCaps, FontBaseline::Subscript)),
+    ] {
+        h.key_press_modifiers(modifiers, key);
+        h.run_steps(2);
+        assert_eq!(next(&h), Some(typed), "{key:?} at the caret");
+    }
+    for (modifiers, key) in [(alt, Key::Plus), (shift, Key::H)] {
+        h.key_press_modifiers(modifiers, key);
+        h.run_steps(2);
+    }
+    assert_eq!(next(&h), None);
+    assert_eq!(styles(&h, id), all, "the text itself keeps its style");
+
     // Without Shift the key is the application's Zoom In.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
     h.run_steps(2);

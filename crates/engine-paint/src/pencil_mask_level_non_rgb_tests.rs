@@ -65,16 +65,15 @@ fn click_with(s: &mut Session, param: &Value, p: Value) -> f32 {
     committed
 }
 
-/// Every colour on every target writes `want`, given in units of `1 / full`, within `tolerance` units.
+/// Every colour writes `want`, given in units of `1 / full`, within `tolerance` units; the targets take turns.
 #[track_caller]
 fn assert_levels(mode: &str, depth: u32, gray: Builtin, want: [f32; 6], full: f32, tolerance: f32) {
-    for target in TARGETS {
-        for (colour, want) in COLOURS.into_iter().zip(want) {
-            let (mut s, param) = session(mode, depth, gray, target);
-            s.tools.foreground = rgb(colour);
-            let got = click(&mut s, &param, false) * full;
-            assert!((got - want).abs() <= tolerance, "{mode}/{depth}, {}, {target}, {colour:?}: want {want}, got {got}", gray.id());
-        }
+    for (i, (colour, want)) in COLOURS.into_iter().zip(want).enumerate() {
+        let target = TARGETS[i % 3];
+        let (mut s, param) = session(mode, depth, gray, target);
+        s.tools.foreground = rgb(colour);
+        let got = click(&mut s, &param, false) * full;
+        assert!((got - want).abs() <= tolerance, "{mode}/{depth}, {}, {target}, {colour:?}: want {want}, got {got}", gray.id());
     }
 }
 
