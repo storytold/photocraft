@@ -5,7 +5,7 @@ fn sine_wave_repeats_after_two_wavelengths_on_both_axes() {
     let bounds = Rect::new(0, 0, 256, 256);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: false };
     let mut src = Image::new(bounds, 3);
-    for (i, pixel) in src.data.chunks_exact_mut(3).enumerate() {
+    for (i, pixel) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         pixel[0] = (i % 256) as f32 / 255.0;
         pixel[1] = (i / 256) as f32 / 255.0;
     }
