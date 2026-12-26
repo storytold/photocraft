@@ -5,7 +5,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::brush_angle_field_tests::{alerts, angle_field, bar, local, shown_angle, type_angle};
+use super::brush_angle_field_tests::{alerts, angle_field, bar, shown_angle, type_angle};
 use crate::Tool;
 use crate::paint_mouse::sync_tool_brush;
 
@@ -61,7 +61,7 @@ fn a_fraction_keeps_its_whole_part_with_the_invalid_entry_alert() {
     let mut h = bar(Tool::Eraser);
     h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 45.0}})).unwrap();
     h.run_steps(2);
-    type_angle(&mut h, &local("12.5"));
+    type_angle(&mut h, "12.5");
     assert_eq!(h.state().session.tools.brush.angle, 12.0, "the whole part is kept, not rounded");
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "one alert: {shown:?}");
