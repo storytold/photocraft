@@ -10,6 +10,7 @@
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Vec2};
+use craft::draw::ui::transform::Interpolation;
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
 use serde_json::json;
@@ -418,4 +419,113 @@ fn one_anchor_on_a_shape_layer_frames_the_shape_and_moves_alone() {
     let mut moved: Vec<[f64; 2]> = p.subpaths[0].knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     moved.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap().then(a[1].partial_cmp(&b[1]).unwrap()));
     assert_eq!(moved, vec![[550.0, 50.0], [550.0, 200.0], [750.0, 200.0], [770.0, 70.0]], "only the corner moved");
+}
+
+/// A whole straight path (nothing selected, so no anchors are named) also turns about its own line:
+/// the reference point of its flat box sits on the line, not at the middle of the padding (#27075).
+#[test]
+fn a_whole_straight_path_stays_on_its_line() {
+    let horizontal = [[100.0, 500.0], [300.0, 500.0]];
+    let vertical = [[500.0, 100.0], [500.0, 300.0]];
+    for (line, id, expected) in [
+        (horizontal, "edit.transform.flipVertical", horizontal),
+        (horizontal, "edit.transform.rotate180", [horizontal[1], horizontal[0]]),
+        (vertical, "edit.transform.flipHorizontal", vertical),
+        (vertical, "edit.transform.rotate180", [vertical[1], vertical[0]]),
+    ] {
+        let mut app = saved_path_app();
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+        open_box(&mut app);
+        assert_eq!(box_params(&app), json!({"name": "Path 1"}), "{id}: the box takes the whole path");
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        commit_box(&mut app);
+        let after = anchors(&path1(&app), 0);
+        // Within the turn's rounding, far below the one pixel the path used to move.
+        let same = after.len() == expected.len() && after.iter().zip(&expected).all(|(a, e)| (a[0] - e[0]).abs() < 1e-6 && (a[1] - e[1]).abs() < 1e-6);
+        assert!(same, "{id}: the path stays on its line: {after:?}, not {expected:?}");
+    }
+}
+
+/// With Snap Vector Tools and Transforms to Pixel Grid on, a pointer drag rounds every corner of an
+/// upright box to whole pixels. Whichever handle takes it, a straight path on a whole pixel has to
+/// stay on one (#27075).
+#[test]
+fn dragging_a_straight_paths_box_keeps_the_line_on_a_whole_pixel() {
+    // The press as fractions of the box (along the line, across it), then the pull in pixels.
+    let drags = [
+        // Inside, with a little and with no movement across.
+        ([0.25, 0.5], [3.4, 0.3]),
+        ([0.25, 0.5], [3.4, 0.0]),
+        // The handle at the line's far end.
+        ([1.0, 0.5], [5.4, 0.0]),
+        // Corners, scaling by factors that make the box two and three pixels across.
+        ([1.0, 1.0], [6.0, 0.0]),
+        ([1.0, 1.0], [12.0, 0.0]),
+        ([0.0, 0.0], [-6.0, -0.2]),
+        // Both long sides.
+        ([0.5, 0.0], [0.0, -1.0]),
+        ([0.5, 1.0], [0.0, 0.6]),
+    ];
+    // `across` is the axis the line is flat on: y for the horizontal line, x for the vertical one.
+    for (line, middle, across) in [([[30.0, 50.0], [50.0, 50.0]], [40.0, 50.0], 1), ([[50.0, 30.0], [50.0, 50.0]], [50.0, 40.0], 0)] {
+        for (at, pull) in drags {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+            app.sync_views();
+            app.ui.extras.rulers = false;
+            app.ui.extras.snap = false;
+            app.ui.panels.context_task_bar = false;
+            app.ui.tool = Tool::DirectSelection;
+            assert!(app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid, "the preference is on by default");
+            app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+            app.ui.selected_path = Some("Path 1".into());
+            let idx = app.session.active_index().unwrap();
+            let ppp = app.ctx().pixels_per_point();
+            app.ui.views[idx].set_zoom(12.0, ppp);
+            app.ui.views[idx].center = middle;
+            app.ui.views[idx].clear_pending();
+            open_box(&mut app);
+            testing::shown(&mut app);
+            let quad = app.ui.transform.as_ref().unwrap().quad_array();
+            let along = 1 - across;
+            let mut press = [0.0; 2];
+            press[along] = quad[0][along] + at[0] * (quad[2][along] - quad[0][along]);
+            press[across] = quad[0][across] + at[1] * (quad[2][across] - quad[0][across]);
+            let mut to = press;
+            to[along] += pull[0];
+            to[across] += pull[1];
+            let before = anchors(&path1(&app), 0);
+            testing::press(&mut app, press, Modifiers::NONE);
+            testing::move_to(&mut app, to, Modifiers::NONE);
+            testing::release(&mut app, to, Modifiers::NONE);
+            commit_box(&mut app);
+            let after = anchors(&path1(&app), 0);
+            assert_ne!(after, before, "{press:?} to {to:?}: the drag moved the line");
+            for a in &after {
+                assert!((a[across] - a[across].round()).abs() < 1e-6, "{press:?} to {to:?}: the line stays on a whole pixel across: {after:?}");
+            }
+        }
+    }
+}
+
+/// A path's box opens with what every box opens with, though it starts on its own reference point:
+/// a 32-bit RGB document shows Bilinear for a stored Bicubic (#17881), and Show Reference Point
+/// follows the preference.
+#[test]
+fn a_straight_paths_box_keeps_the_settings_every_box_opens_with() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 100, "depth": 32})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::DirectSelection;
+    app.ui.tool_options.transform.interpolation = Some(Interpolation::Bicubic);
+    app.session.prefs.edit(|p| p.tools.show_reference_point = true);
+    app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": [[30, 50], [50, 50]]}]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    open_box(&mut app);
+    let session = &app.ui.transform.as_ref().unwrap().session;
+    assert_eq!(session.interpolation(), Interpolation::Bilinear);
+    assert!(session.reference_point());
+    assert!(session.allows().warp, "a path's box can warp");
+    assert_eq!(session.pivot(), Point::new(40.0, 50.0), "the reference point is on the line");
 }

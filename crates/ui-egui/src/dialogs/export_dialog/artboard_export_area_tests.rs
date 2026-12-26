@@ -7,9 +7,10 @@
 //! it again; File > Export As then used that canvas (`export_dialog::open` seeded the dialog from
 //! `doc.size`), so the empty ground where a deleted board was travels into the file - flattened
 //! over white when the format has no alpha. These tests pin the rule measured by the report:
-//! - on a document with artboards, File > Export As exports the boards' union, clipped to the
-//!   canvas: the empty ground outside it never enters the file, and the gap between the boards
-//!   stays inside it (a rect union, not a trim to painted pixels);
+//! - on a document with artboards, File > Export As fits its size to the boards' union, clipped to
+//!   the canvas, and a single board exports that area: the empty ground outside it never enters the
+//!   file. With two or more boards each ticked board is a file of its own since #18695, so neither
+//!   the union nor the gap between the boards is in any file;
 //! - a document without artboards, and one whose boards already cover the canvas, keep the canvas
 //!   exactly as today (guard tests: they pass before and after);
 //! - the boards define the exported area, so real content that lies outside every board is not in
@@ -99,7 +100,9 @@ fn export_with(h: &mut AppHarness, id: DialogId, options: &ExportOptions) {
     for (field, value) in fields {
         h.state_mut().framework.dialogs.set_json_field(&ctx, id, &field, value).unwrap();
     }
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "path", json!("/out/x")).unwrap();
+    // A folder of our own: several boards are written into it, and a link at a target is removed first.
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "path", json!(dir.path().join("x"))).unwrap();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("OK is enabled");
     h.run_steps(3);
 }
@@ -202,12 +205,12 @@ fn the_exported_file_holds_no_empty_ground_where_a_board_was() {
     assert_eq!(at(&jpg, 99, 99), [1.0, 1.0, 1.0, 1.0], "the board reaches the file's corner");
 }
 
-/// Red before the fix, and not the deletion case alone: the rule is the boards' union for any
-/// artboard document. With all three boards the export is their 350 x 150 union, not the
-/// grown canvas, and the gap between the boards (which belongs to no board) still travels
-/// inside it: a rect union, not a trim to painted pixels.
+/// Red before the fix, and not the deletion case alone: the dialog of any artboard document is
+/// fitted to the boards' 350 x 150 union, not the grown canvas. Since #18695 several boards are
+/// listed and each ticked one is a file of its own, so no file holds the grown canvas, nor the gap
+/// between the boards, which belongs to no board.
 #[test]
-fn file_export_as_with_all_boards_uses_the_boards_union_not_the_canvas() {
+fn file_export_as_with_all_boards_uses_the_boards_not_the_canvas() {
     let (mut app, sent) = artboard_app(300, 200);
     three_boards(app.as_mut());
     let mut h = harness(app);
@@ -216,10 +219,9 @@ fn file_export_as_with_all_boards_uses_the_boards_union_not_the_canvas() {
     sent.borrow_mut().clear();
     export_with(&mut h, id, &png_options());
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let png = exported(&sent);
-    assert_eq!((png.size.width, png.size.height), (350, 150));
-    assert_eq!(at(&png, 125, 125), [0.0, 0.0, 0.0, 0.0], "the gap between the boards travels with the union");
-    assert_eq!(at(&png, 300, 100), [1.0, 1.0, 1.0, 1.0], "the far board paints inside it");
+    let sizes: Vec<(u32, u32)> = sent.borrow().iter().map(|d| (d.size.width, d.size.height)).collect();
+    assert_eq!(sizes, vec![(100, 100); 3], "one file per board at the board's size, none of the canvas or the union");
+    assert!(sent.borrow().iter().all(|png| at(png, 50, 50) == [1.0, 1.0, 1.0, 1.0]), "each board paints its white background");
 }
 
 /// Neighbour, no artboards at all: the document canvas stays the export area.
@@ -307,8 +309,9 @@ fn content_outside_every_board_is_dropped_from_the_export() {
 
 /// Not measured by the issue; hidden boards currently count. `artboard_area` walks
 /// `doc.artboards()`, which lists every top-level board whatever its eye says, so hiding one board
-/// leaves the exported area as wide as if it were shown - while it paints nothing into it. Pinned
-/// as today's behaviour, not a claim that it is the rule to keep.
+/// leaves the dialog's area as wide as if it were shown. Pinned as today's behaviour, not a claim
+/// that it is the rule to keep. Since #18695 the boards are listed and each is its own file: the
+/// hidden board is listed and ticked too, and its file paints nothing.
 #[test]
 fn a_hidden_board_still_widens_the_exported_area() {
     let (mut app, sent) = artboard_app(300, 200);
@@ -324,10 +327,11 @@ fn a_hidden_board_still_widens_the_exported_area() {
     sent.borrow_mut().clear();
     export_with(&mut h, id, &png_options());
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let png = exported(&sent);
-    assert_eq!((png.size.width, png.size.height), (350, 150), "pin: hiding a board does not narrow the area");
-    assert_eq!(at(&png, 300, 100), [0.0, 0.0, 0.0, 0.0], "the hidden board widens the area but paints nothing in it");
-    assert_eq!(at(&png, 50, 50), [1.0, 1.0, 1.0, 1.0], "the boards that are shown still paint");
+    let files = sent.borrow().clone();
+    assert_eq!(files.len(), 3, "pin: the hidden board is written too");
+    // The list is in Layers panel order, top row first: the hidden board (the top one) is the first file.
+    assert_eq!(at(&files[0], 50, 50), [0.0, 0.0, 0.0, 0.0], "the hidden board paints nothing in its file");
+    assert_eq!(at(&files[2], 50, 50), [1.0, 1.0, 1.0, 1.0], "the boards that are shown still paint");
 }
 
 /// Scale All on an artboard document: each row scales the boards' area, not the canvas, because the

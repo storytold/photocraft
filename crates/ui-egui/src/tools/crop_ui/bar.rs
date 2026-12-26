@@ -1,7 +1,7 @@
 //! The Crop tool's options as the framework `CropBar`, and the preset list of the task bar. One handler turns the cells'
 //! outputs into app calls.
 
-use craft::draw::ui::crop::{CropBar, CropPresetList, CropRatioChange};
+use craft::draw::ui::crop::{CropBar, CropPresetList, CropRatioChange, CropSettings};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 
@@ -12,7 +12,8 @@ use crate::state::Tool;
 /// The Crop options inside the options bar's `Bar`.
 pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(document) = document(app) else { return };
-    let mut settings = app.ui.tool_options.crop.clone();
+    let before = app.ui.tool_options.crop.clone();
+    let mut settings = before.clone();
     let users = crate::crop_presets::user_presets(app);
     let (armed, modified, entry) = {
         let tool = &app.canvas_tools.crop.tool;
@@ -33,7 +34,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.settings_changed || out.ratio.is_some() || out.selection {
         app.ui.tool_options.crop = settings.clone();
     }
-    preset_outputs(app, out.ratio, out.new_preset, out.delete_preset, out.selection);
+    preset_outputs(app, &before, out.ratio, out.new_preset, out.delete_preset, out.selection);
     if out.straighten {
         toggle_straighten(app);
     }
@@ -74,20 +75,27 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The task bar's preset list.
 pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(document) = document(app) else { return };
-    let mut settings = app.ui.tool_options.crop.clone();
+    let before = app.ui.tool_options.crop.clone();
+    let mut settings = before.clone();
     let users = crate::crop_presets::user_presets(app);
     let entry = app.canvas_tools.crop.tool.shows_selection_entry(&settings);
     let out = CropPresetList::new(&mut settings, &document).user_presets(&users).selection_entry(entry).selection_chosen(entry).show(ui);
     if out.ratio.is_some() || out.selection {
         app.ui.tool_options.crop = settings;
     }
-    preset_outputs(app, out.ratio, out.new_preset, out.delete_preset, out.selection);
+    preset_outputs(app, &before, out.ratio, out.new_preset, out.delete_preset, out.selection);
 }
 
 /// What a preset pick asks of the app, for the bar and the task bar alike.
-fn preset_outputs(app: &mut PhotocraftApp, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
+fn preset_outputs(app: &mut PhotocraftApp, before: &CropSettings, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
     if let Some(change) = ratio {
-        refit(app, change.editing);
+        refit(app, before, change.editing);
+        // Only a row clicked in a list hands the keyboard over: a choice made with the keyboard, Clear, the swap button
+        // and the fields leave the focus where it is.
+        if !change.editing && crate::transform_tool::popup_just_clicked(app.ctx()) {
+            app.canvas_tools.crop.canvas_focus_pending = true;
+            app.ctx().request_repaint();
+        }
     }
     if selection {
         let event = app.canvas_tools.crop.tool.take_selection_frame();

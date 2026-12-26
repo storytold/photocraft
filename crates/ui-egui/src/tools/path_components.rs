@@ -58,8 +58,8 @@ pub(crate) fn lands_on(r: PathRef, path: &Path, at: [f64; 2], tol: f64) -> bool 
 /// The selected components: their path and the first subpath of each, in order. With Direct
 /// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
-/// tool (they show no selection, so they act on none), except a shape tool during a ⌘/Ctrl press
-/// (`DirectSelection::lent`).
+/// tool (they show no selection, so they act on none), except during a press
+/// that lent Path Selection (`DirectSelection::lent`).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     let (r, path) = selection_target(app)?;
     let components = path.components();
@@ -90,9 +90,15 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
     app.ui.direct_selection = DirectSelection::default();
 }
 
+/// The [`selected`] components a Path Operations pick acts on: none during a press that lent Path Selection, whose tool
+/// keeps the pick for its next path (#25463).
+fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+    selected(app).filter(|_| !app.ui.direct_selection.lent)
+}
+
 /// The operation every selected component has, for the menu's icon; `None` when they differ.
 pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
-    let (_, path, heads) = selected(app)?;
+    let (_, path, heads) = operated(app)?;
     let mut ops = heads.iter().filter(|h| **h < path.subpaths.len()).map(|h| op_value(path.effective_op(*h)));
     let first = ops.next()?;
     ops.all(|o| o == first).then_some(first)
@@ -108,7 +114,7 @@ pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
         crate::vector_ui::set_path_op(app, op);
         return Ok(());
     }
-    let selection = selected(app);
+    let selection = operated(app);
     if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
         crate::vector_ui::set_path_op(app, op);
     }
@@ -266,7 +272,7 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool 
         (false, false) => vec![hit.start],
     };
     select(app, r, &path, &heads);
-    app.ui.direct_selection.lent = crate::vector_ui::is_shape_tool(app.ui.tool);
+    app.ui.direct_selection.lent = crate::direct_select::lender(app.ui.tool);
     was_selected
 }
 
@@ -292,7 +298,7 @@ fn select(app: &mut PhotocraftApp, r: PathRef, path: &Path, heads: &[usize]) {
     };
 }
 
-/// Does Edit › Copy copy path components (#7321): some are selected, on a path other than a Type
+/// Do Edit › Copy and Cut act on path components (#7321, #33233): some are selected, on a path other than a Type
 /// Path (which holds one subpath).
 pub(crate) fn copies(app: &PhotocraftApp) -> bool {
     // The menus ask every frame: stop at the first selected anchor on a component rather than
@@ -309,14 +315,94 @@ pub(crate) fn copy(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
         selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or_else(|| EngineError::Other(tl!("no path components are selected").into()))?;
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
-    // An image copied in another app before now is older than these components: read it first, so
-    // Paste does not take it for a newer copy. A failed read leaves nothing to order against, but
-    // a pixel Copy job still running finishes after these components and would win Paste: wait.
+    // An image copied in another app before now is older than these components: read it first, so Paste
+    // does not take it for a newer copy. A failed read leaves nothing to order against, and Copy removes
+    // nothing, so it still copies (Paste reads again and pastes the components when they were copied last);
+    // but a pixel Copy job still running finishes after these components and would win Paste: wait.
     if let Some(why) = app.session.clipboard_busy() {
         return Err(EngineError::Other(why));
     }
     let _ = app.import_os_clipboard();
     app.run_typed("path.copyComponents", params)
+}
+
+/// As [`copy`] orders its copy after an image copied in another app before now, but for Cut, which removes the
+/// anchors from the path: an image that cannot be read for now would be read, and win, at Paste, and the cut
+/// components would not come back with it. So a read that fails for now is an error; with no clipboard to
+/// read at all there is nothing to order against. A pixel Copy job still running would win Paste too: wait.
+fn settle_older_copies(app: &mut PhotocraftApp) -> EngineResult<()> {
+    if let Some(why) = app.session.clipboard_busy() {
+        return Err(EngineError::Other(why));
+    }
+    app.import_os_clipboard_before_copy().map(|_| ()).map_err(EngineError::Other)
+}
+
+/// Does Edit › Cut act on the path (#33233): where Copy does, and with a segment selected, which [`cut`]
+/// refuses rather than taking the layer's pixels.
+pub(crate) fn cuts(app: &PhotocraftApp) -> bool {
+    copies(app) || segment_cut(app)
+}
+
+/// [`copies`] and [`cuts`] together, for the menu facts that ask both every frame: the selection's target
+/// is looked up once when the components decide it.
+pub(crate) fn copies_and_cuts(app: &PhotocraftApp) -> (bool, bool) {
+    let copy = copies(app);
+    (copy, copy || segment_cut(app))
+}
+
+/// A segment is selected on a path other than a Type Path: [`cut`] refuses it.
+fn segment_cut(app: &PhotocraftApp) -> bool {
+    app.ui.direct_selection.segment.is_some() && selection_target(app).is_some_and(|(r, _)| !matches!(r, PathRef::TypePath(_)))
+}
+
+/// Does `id`, `edit.copy` or `edit.cut`, act on the path rather than the layer's pixels.
+pub(crate) fn takes(app: &PhotocraftApp, id: &str) -> bool {
+    if id == "edit.cut" { cuts(app) } else { copies(app) }
+}
+
+/// Runs `id`, `edit.copy` or `edit.cut`, on the path; ask [`takes`] first.
+pub(crate) fn copy_or_cut(app: &mut PhotocraftApp, id: &str) -> EngineResult<serde_json::Value> {
+    if id == "edit.cut" { cut(app) } else { copy(app) }
+}
+
+/// The command [`cut`] runs.
+pub(crate) const CUT: &str = "path.cutAnchors";
+
+/// Edit › Cut with anchors or components selected (#33233): cuts them out of their path, not the layer's
+/// pixels. A live shape asks first, as for Delete.
+pub(crate) fn cut(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
+    let (r, path) = selection_target(app)
+        .filter(|(r, _)| !matches!(r, PathRef::TypePath(_)))
+        .ok_or_else(|| EngineError::Other(tl!("no path components are selected").into()))?;
+    if app.ui.transform.is_some() {
+        return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+    }
+    let anchors = &app.ui.direct_selection.anchors;
+    if anchors.is_empty() {
+        return Err(EngineError::Other(tl!("Cutting a path segment is not supported yet. Select its anchor points instead.").into()));
+    }
+    // A cut of the whole path of a shape is refused, so there is nothing to ask.
+    let some_left = anchors.len() < path.subpaths.iter().map(|sp| sp.knots.len()).sum();
+    let mut params = r.params(app);
+    params["anchors"] = json!(anchors);
+    if some_left && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, r, CUT, &params) {
+        return match asked {
+            Ok(id) => Ok(crate::menus::dialog_reply(id)),
+            Err(_) => Err(EngineError::Other(tl!("Answer the open question first.").into())),
+        };
+    }
+    run_cut(app, r, params)
+}
+
+/// Runs the cut `params` describe on `r`; the anchors left of the subpaths it cut
+/// are selected then, as in the reference application, so a second Cut takes the rest of the path.
+pub(crate) fn run_cut(app: &mut PhotocraftApp, r: PathRef, params: serde_json::Value) -> EngineResult<serde_json::Value> {
+    settle_older_copies(app)?;
+    let result = app.run_typed(CUT, params)?;
+    let anchors = result.get("anchors").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+    app.ui.direct_selection = DirectSelection { target: Some(r), anchors, owner: crate::direct_select::Owner::current(app), signature, ..Default::default() };
+    Ok(result)
 }
 
 /// Does Edit › Paste add copied path components: they were copied after any pixels, a document is
@@ -475,6 +561,12 @@ pub(crate) fn duplicated_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64, d: 
 }
 
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
+/// Whether a move would take only some of the targeted path's components ([`move_selected`]): a component selection
+/// on another path doesn't count.
+pub(crate) fn moves_some(app: &PhotocraftApp) -> bool {
+    moving_selected(app).is_some()
+}
+
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
