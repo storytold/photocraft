@@ -539,8 +539,10 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
         let c = flame_colour(u, spec.color);
         let r = half * (1.25 - u) + 2.0;
         // Limit the glow along the tangent near the base. The soft edge can
-        // reach another half radius, while the sideways spread stays wide.
-        let axial = r.min(u * len / 2.0);
+        // reach another half radius, so two thirds of the distance keeps it
+        // behind the base, while the sideways spread stays wide. The samples
+        // are 0.125 of the length apart, so these reaches still overlap.
+        let axial = r.min(u * len * (2.0 / 3.0));
         out.push(
             Prim::ellipse((px - dy * o, py + dx * o), axial, r * 1.2, dy.atan2(dx), [c[0], c[1], c[2], 0.16 * opacity], [c[0], c[1] * 0.6, c[2] * 0.3, 0.0])
                 .with_soft(axial.max(2.0))

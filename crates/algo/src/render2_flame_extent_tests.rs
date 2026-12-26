@@ -38,3 +38,26 @@ fn bottom_alignment_still_changes_the_lower_edge() {
     let edge = Rect::new(0, 235, 400, 260);
     assert_ne!(draw(0.0, 0.0).read_region(edge), draw(0.0, 100.0).read_region(edge));
 }
+
+#[test]
+fn the_glow_leaves_no_gap_along_a_wide_flame() {
+    let spec = FlameSpec {
+        flame_type: FlameType::MultipleFlamesOneDirection,
+        length: 200.0,
+        width: 200.0,
+        angle: 0.0,
+        turbulent: 0.0,
+        jag: 0.0,
+        opacity: 100.0,
+        flame_lines: 1.0,
+        ..Default::default()
+    };
+    let path = vec![(100.0, 300.0), (101.0, 300.0)];
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    composite(&mut surface, &flame(&spec, &[path]), Rect::new(-200, 0, 600, 400), None);
+    let (x, top) = (100, 300 - 150);
+    for y in top..295 {
+        let alpha = surface.pixel(x, y)[3];
+        assert!(alpha > 0.0, "transparent pixel at y={y}");
+    }
+}
