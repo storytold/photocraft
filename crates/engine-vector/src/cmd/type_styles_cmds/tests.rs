@@ -68,8 +68,9 @@ fn character_style_lifecycle() {
     let l = s.execute("type.characterStyle.list", json!({})).unwrap();
     assert_eq!(l["styles"].as_array().unwrap().len(), 2);
 
-    // Each command is one undo step.
+    // Rename, duplicate and delete are no undo steps (#27593): Undo takes back Clear Override.
     s.execute("edit.undo", json!({})).unwrap();
+    assert!(run_at(&layer(&s, id), 6).italic);
     assert_eq!(run_at(&layer(&s, id), 7).style_sheet, Some(cs as u32));
 }
 

@@ -1510,7 +1510,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
 /// or holds the layer's name.
 fn new_name(layer: &Layer, text: Option<&str>) -> Option<String> {
-    text.filter(|text| !text.trim().is_empty() && layer.name != *text).map(str::to_owned)
+    text.filter(|text| !text.is_empty() && layer.name != *text).map(str::to_owned)
 }
 
 /// `style` without the dialog's own angle (`localAngle`) kept while Use Global Light is on: the applied effect does not
