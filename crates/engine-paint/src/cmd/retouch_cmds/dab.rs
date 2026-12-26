@@ -244,7 +244,8 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
 /// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
 /// limit moves along, so the dabs of a drag that follow don't undo it. Such a dab deposits
-/// [`HELD_DODGE_SHARE`] of a full one, and darkens no channel further than the limit does.
+/// [`HELD_DODGE_SHARE`] of a full one, and in 8- and 16-bit documents darkens no channel further than
+/// the limit does.
 fn build_up_stroke(
     fmt: PixelFormat,
     limit: BoxedTone,
@@ -435,7 +436,8 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
-/// The share of a full dab that each dab of a held Airbrush Dodge deposits (#17182). Fitted to the one
+/// The share of a full dab that each dab of the airbrush's clock deposits in Dodge on a pixel the stroke
+/// already touched, held still or in a slow drag (#17182). A pixel's first dab is a full one. Fitted to the one
 /// hold measured in the reference, at the default rate of 10 dabs a second: 3 s at Exposure 10 % take
 /// grey 128 to 179, which full dabs pass within 2 s.
 const HELD_DODGE_SHARE: f32 = 0.475;
@@ -465,7 +467,7 @@ fn tone_colour(fmt: PixelFormat, c: [f32; 3], e: f32, range: ToneRange, burn: bo
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
+/// Dodge or Burn of a 32-bit colour, moving luma with [`tone_curve`] for Protect Tones: the
 /// reference's Protect Tones curves (#12680, #12663) weren't measured in 32 bits. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't

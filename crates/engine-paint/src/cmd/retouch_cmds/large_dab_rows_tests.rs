@@ -72,7 +72,7 @@ fn a_large_cmyk_dab_converts_every_row_through_the_callers_profile() {
     const WORKERS: usize = 4;
     let brush = BrushSettings { size: 150.0, hardness: 0.3, ..BrushSettings::default() };
     let template = photocraft_paint::dabs(&Stroke { points: vec![StrokePoint::new(0.0, 0.0, 1.0)], brush })[0];
-    let tone = |burn| DabTool::Tone { burn, range: ToneRange::Midtones, exposure: 0.6, protect: true, single: false, rgb_colour: true, alt_swap: false };
+    let tone = |burn| DabTool::Tone { burn, range: ToneRange::Midtones, exposure: 0.6, protect: true, single: false, rgb_colour: false, alt_swap: false };
     let sponge = DabTool::Sponge { saturate: true, vibrance: true, flow: 0.7, single: false };
     let fmt = PixelFormat::CMYKA8;
     let area = Rect::new(-90, -70, 120, 95);

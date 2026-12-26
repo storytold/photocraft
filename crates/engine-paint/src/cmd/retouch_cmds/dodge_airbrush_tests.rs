@@ -272,16 +272,19 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
 }
 
 #[test]
-fn a_held_highlights_dodge_does_not_darken_a_colour() {
+fn a_held_highlights_dodge_keeps_what_one_full_dab_lightens() {
     // #12680: Protect Tones scales a colour pushed above white back, which must not add up over a hold.
-    let mut s = grey();
-    airbrush(&mut s, true);
-    s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
-    let mut p = dodge(&held_points(20), 50.0);
-    p["range"] = json!("highlights");
-    s.execute("paint.dodge", p).unwrap();
-    let c = rgb_at(&s, 30, 20);
-    assert!(c[0] == 255 && c[1] >= 170 && c[2] >= 140, "220,170,140 held became {c:?}");
+    let dodged = |holds: usize, exposure: f64| {
+        let mut s = grey();
+        airbrush(&mut s, true);
+        s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
+        let mut p = dodge(&held_points(holds), exposure);
+        p["range"] = json!("highlights");
+        s.execute("paint.dodge", p).unwrap();
+        rgb_at(&s, 30, 20)
+    };
+    let (held, full) = (dodged(20, 50.0), dodged(0, 100.0));
+    assert!((0..3).all(|c| held[c] >= full[c]), "held {held:?}, one full dab {full:?}");
 }
 
 #[test]
