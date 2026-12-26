@@ -656,6 +656,12 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String
     if app.ui.transform.is_some() {
         return Err("finish Free Transform first".into());
     }
+    // OK names the workspace's layer, so several layers selected already are refused here, as the menu entry is (#30202).
+    if photocraft_engine::cmd::filter_must_name_layer(&app.session, VP, &json!({}))
+        && let Some(why) = app.session.disabled_reason(VP)
+    {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.ok_or("no active layer")?;
     let clip = app.session.clipboard.as_ref().and_then(|c| {
@@ -733,9 +739,10 @@ fn apply(app: &mut PhotocraftApp, layer: LayerId, clip: Option<&Clip>, command: 
         return Ok(None);
     }
     let mut params = serde_json::to_value(command).map_err(|e| e.to_string())?;
-    // The layer is named only when another one became active meanwhile, so a recorded action stays portable.
+    // The layer is named only when another one became active or was selected as well meanwhile (#30202), so a recorded
+    // action stays portable.
     if let Some(st) = app.session.active()
-        && st.active_layer != Some(layer)
+        && (st.active_layer != Some(layer) || photocraft_engine::cmd::filter_must_name_layer(&app.session, VP, &params))
         && st.doc.layer(layer).is_some()
     {
         params["layer"] = json!(layer.0);

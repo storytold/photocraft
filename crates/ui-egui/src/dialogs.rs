@@ -83,7 +83,7 @@ pub(crate) mod params {
     use craft::ui::runtime::env::Label;
     use craft::ui::runtime::memory::SaveKey;
     use craft::ui::runtime::requests::{PathKind, PathRequest};
-    use photocraft_doc::DocId;
+    use photocraft_doc::{DocId, LayerId};
     use serde_json::Value;
 
     use super::history_copy;
@@ -410,6 +410,13 @@ pub(crate) mod params {
         };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
+        // A smart filter's or filter layer's editor holds its own layer in `captured`.
+        let edits_filter = smart_filter_dialog::is_target(&captured) || super::filter_layer_dialog::is_target(&captured);
+        let alone = app.session.active().filter(|st| !edits_filter && st.selected_layers().len() == 1);
+        match alone.and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer))) {
+            Some(opened) => app.framework.opened_layer.insert(key.to_owned(), opened),
+            None => app.framework.opened_layer.remove(key),
+        };
         app.framework.captured.insert(key.to_owned(), captured);
         app.framework.dialogs.open(dialog)
     }
@@ -427,6 +434,11 @@ pub(crate) mod params {
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
     pub(crate) fn captured(app: &PhotocraftApp, key: &str) -> Value {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// The document and layer the dialog `key` was opened on; `None` when several layers were selected then, or none.
+    pub(crate) fn opened_layer(app: &PhotocraftApp, key: &str) -> Option<(DocId, LayerId)> {
+        app.framework.opened_layer.get(key).copied()
     }
 
     /// Frame forms, Paste, New Channel from a selection, Levels Auto Options, and Warp Text that removes Faux Bold
@@ -480,6 +492,7 @@ pub(crate) mod params {
             // the state it was opened with.
             if !app.framework.dialogs.stack().contains(id) {
                 app.framework.captured.remove(&key);
+                app.framework.opened_layer.remove(&key);
             }
         }
         answer_held(app);

@@ -231,17 +231,23 @@ pub fn visible_image(doc: &Document) -> Surface {
     crate::file_cmds::flattened(doc, doc.pixel_format())
 }
 
+/// The document-mode and depth part of [`has_layer`], which a refusal that comes before it can give first.
+/// Greyed in RGB 32-bit, CMYK 8-bit, Lab 8-bit and Indexed Color (#32371); the other modes and
+/// depths were not measured and keep their behaviour. Bitmap is refused for every filter.
+pub(crate) fn mode_and_depth(s: &Session) -> std::result::Result<(), String> {
+    let Some(d) = s.active() else { return Ok(()) };
+    match (d.doc.mode, d.doc.depth) {
+        (ColorMode::Indexed, _) => Err("Vanishing Point isn't available in Indexed Color mode".into()),
+        (ColorMode::Rgb, SampleType::F32) => Err("Vanishing Point isn't available in 32-bit RGB documents".into()),
+        (ColorMode::Cmyk, SampleType::U8) => Err("Vanishing Point isn't available in CMYK mode".into()),
+        (ColorMode::Lab, SampleType::U8) => Err("Vanishing Point isn't available in Lab mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    // Greyed in RGB 32-bit, CMYK 8-bit, Lab 8-bit and Indexed Color (#32371); the other modes and
-    // depths were not measured and keep their behaviour. Bitmap is refused for every filter.
-    match (d.doc.mode, d.doc.depth) {
-        (ColorMode::Indexed, _) => return Err("Vanishing Point isn't available in Indexed Color mode".into()),
-        (ColorMode::Rgb, SampleType::F32) => return Err("Vanishing Point isn't available in 32-bit RGB documents".into()),
-        (ColorMode::Cmyk, SampleType::U8) => return Err("Vanishing Point isn't available in CMYK mode".into()),
-        (ColorMode::Lab, SampleType::U8) => return Err("Vanishing Point isn't available in Lab mode".into()),
-        _ => {}
-    }
+    mode_and_depth(s)?;
     // Photoshop greys Vanishing Point out while a mask or channel is targeted (#10457).
     if crate::channel_cmds::filters_target_a_channel(s) {
         return Err("Vanishing Point isn't available while a mask or channel is targeted".into());
