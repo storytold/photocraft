@@ -1019,12 +1019,12 @@ impl PatchPress {
     }
 }
 
-/// Where a Patch drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
+/// Where a Patch or Content-Aware Move drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
 /// instead, so this never sees it) the end is held to the dominant axis from the start, 0 or 90
-/// degrees only (#12129). Other tools, and a drag without ⇧, end at `end`; so does a drag that
+/// degrees only (#12129, #33331). Other tools, and a drag without ⇧, end at `end`; so does a drag that
 /// never moved.
 pub(crate) fn patch_end(press: &PatchPress, end: [f64; 2], shift: bool) -> [f64; 2] {
-    if press.tool != Tool::Patch || !shift {
+    if !matches!(press.tool, Tool::Patch | Tool::ContentAwareMove) || !shift {
         return end;
     }
     let (dx, dy) = (end[0] - press.start[0], end[1] - press.start[1]);
@@ -1299,7 +1299,7 @@ fn lasso_selects_pixels(points: &[[f64; 2]], canvas: photocraft_geom::Rect, anti
     let (mut y, mut rows) = (window.y0, FIRST_STRIP);
     while y < window.y1 {
         let strip = photocraft_geom::Rect::new(window.x0, y, window.x1, y.saturating_add_unsigned(rows).min(window.y1));
-        if any_at_least(&photocraft_algo::selection::polygon_window(&pts, canvas, strip, anti_alias), least) {
+        if any_at_least(&photocraft_algo::selection::lasso_window(&pts, canvas, strip, anti_alias), least) {
             return true;
         }
         y = strip.y1;

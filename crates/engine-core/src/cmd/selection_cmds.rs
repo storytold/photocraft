@@ -745,7 +745,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "expand" => "Expand Selection",
         "contract" => "Contract Selection",
-        "border" => "Border Selection",
+        // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
+        "border" => "Border",
         "smooth" => "Smooth Selection",
         // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
         _ => "Feather",
@@ -927,7 +928,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         };
         let window = feather_window(bounds, area, feather);
         check_edge_samples(cmd, pts, window, p)?;
-        let mask = sel::polygon_window(pts, area, window, b(p, "antiAlias", true));
+        let mask = sel::lasso_window(pts, area, window, b(p, "antiAlias", true));
         let mask = sel::feather(&mask, window.width() as usize, window.height() as usize, feather);
         let selected = s.edit(label, |doc, _| {
             doc.selection = combine_band(doc.selection.as_ref(), &mask, window, mode(p));
@@ -936,16 +937,16 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         return Ok(json!({ "selected": selected }));
     }
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
-    // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
+    // keep `lasso_window`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
     // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
-    // row at the canvas's width. `polygon_window` keeps the whole-area arithmetic.
+    // row at the canvas's width. `lasso_window` keeps the whole-area arithmetic.
     let wide = lasso_area(pts, area);
     let band = polygon_window_rect(pts, wide);
     check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
-    let mut mask = sel::polygon_window(pts, wide, band, anti_alias);
+    let mut mask = sel::lasso_window(pts, wide, band, anti_alias);
     // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
     // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
     // before, so Fill and Delete keep today's result there.
@@ -954,7 +955,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         if !inner.is_empty() {
             let (w, iw) = (band.width() as usize, inner.width() as usize);
             let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
-            for (r, row) in sel::polygon_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
+            for (r, row) in sel::lasso_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
                 let at = (dy + r) * w + dx;
                 mask[at..at + iw].copy_from_slice(row);
             }
@@ -1134,6 +1135,8 @@ mod wand_rgb_channel_tests;
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
 
+#[cfg(test)]
+mod border_history_name_tests;
 #[cfg(test)]
 mod feather_history_name_tests;
 
