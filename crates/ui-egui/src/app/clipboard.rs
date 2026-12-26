@@ -10,13 +10,15 @@ fn holds_pixels(w: u32, h: u32, bytes: &[u8]) -> bool {
     w > 0 && h > 0 && bytes.len() == w as usize * h as usize * 4
 }
 
-/// A hash of every byte: a purged copy must not be taken for another image that differs only
-/// between the bytes [`clip_signature`] samples.
+/// A hash of every pixel: a purged copy must not be taken for another image that differs only
+/// between the bytes [`clip_signature`] samples. The colour of a pixel that is not opaque is left
+/// out, as an OS clipboard that premultiplies alpha changes it.
 fn full_hash(w: u32, h: u32, px: &[u8]) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    (w, h, px).hash(&mut hasher);
-    hasher.finish()
+    let size = (u64::from(w) << 32) | u64::from(h);
+    px.as_chunks::<4>().0.iter().fold(size, |hash, &[r, g, b, a]| {
+        let pixel = u32::from_le_bytes(if a == 255 { [r, g, b, a] } else { [0, 0, 0, a] });
+        (hash.rotate_left(5) ^ u64::from(pixel)).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    })
 }
 
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
@@ -85,7 +87,7 @@ impl PhotocraftApp {
             error
         })?;
         self.os_clip_sig = Some(svg_clip_signature(&clip));
-        self.os_clip_ours = false;
+        self.os_clip_ours = None;
         self.os_clip_svg = clip.svg.clone();
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
@@ -149,7 +151,9 @@ impl PhotocraftApp {
             let surface = clip.surface.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
-                let _ = tx.send((b.width(), b.height(), rgba8(&surface, b)));
+                let bytes = rgba8(&surface, b);
+                let hash = full_hash(b.width(), b.height(), &bytes);
+                let _ = tx.send((b.width(), b.height(), bytes, hash));
             });
             if spawned.is_ok() {
                 self.os_clip_export = Some(rx);
@@ -157,7 +161,8 @@ impl PhotocraftApp {
             }
         }
         let bytes = rgba8(&clip.surface, b);
-        self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+        let hash = full_hash(b.width(), b.height(), &bytes);
+        self.set_os_clipboard_image(b.width(), b.height(), &bytes, hash);
     }
 
     /// Hand a finished background conversion (see [`Self::export_os_clipboard`]) to the OS
@@ -165,12 +170,13 @@ impl PhotocraftApp {
     pub(crate) fn poll_os_clipboard_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.os_clip_export else { return };
         match rx.try_recv() {
-            Ok((w, h, bytes)) => {
+            Ok((w, h, bytes, hash)) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
-                } else {
-                    self.set_os_clipboard_image(w, h, &bytes);
+                } else if self.session.clipboard.is_some() {
+                    // A script's purge may have emptied it meanwhile (#29695).
+                    self.set_os_clipboard_image(w, h, &bytes, hash);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
@@ -183,12 +189,13 @@ impl PhotocraftApp {
         }
     }
 
-    fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
+    /// `hash` is the image's [`full_hash`].
+    fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8], hash: u64) {
         let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
         if set(w, h, bytes).is_ok() {
             self.os_clip_svg = None;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
-            self.os_clip_ours = true;
+            self.os_clip_ours = Some(hash);
             self.os_clip_purged = None;
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
@@ -196,14 +203,9 @@ impl PhotocraftApp {
         }
     }
 
-    /// Whether this OS image is our own copy, purged since (#29695). When the purge could not read
-    /// the OS clipboard, the copy is known only by its signature.
+    /// Whether this OS image is our own copy, purged since (#29695).
     fn is_purged_copy(&self, w: u32, h: u32, bytes: &[u8]) -> bool {
-        self.session.clipboard.is_none()
-            && match self.os_clip_purged {
-                Some(purged) => purged == full_hash(w, h, bytes),
-                None => self.os_clip_ours && self.os_clip_sig == Some(clip_signature(w, h, bytes)),
-            }
+        self.os_clip_purged.is_some_and(|purged| purged == full_hash(w, h, bytes))
     }
 
     /// Command `id` succeeded. When it was Edit › Purge › Clipboard or All (#29695), a copy still
@@ -215,13 +217,13 @@ impl PhotocraftApp {
             return;
         }
         self.drop_os_clipboard_export();
+        self.os_clip_purged = self.os_clip_ours.take().or(self.os_clip_purged);
         let Some(get) = self.services.clipboard_get_image.as_mut() else { return };
         match get() {
-            Ok(Some((w, h, bytes))) if holds_pixels(w, h, &bytes) => {
-                if !self.is_purged_copy(w, h, &bytes) {
-                    return;
-                }
-                self.os_clip_purged = Some(full_hash(w, h, &bytes));
+            Ok(Some((w, h, bytes))) if holds_pixels(w, h, &bytes) && !self.is_purged_copy(w, h, &bytes) => {
+                // An earlier purge may have greyed Paste.
+                crate::menus::forget_clipboard_kinds(self.ctx());
+                return;
             }
             Ok(_) => {}
             // A failed read says nothing about the contents: the next paste reads again. Not so
@@ -311,6 +313,13 @@ impl PhotocraftApp {
             return Ok((false, true));
         }
         if self.is_purged_copy(w, h, &bytes) {
+            if self.clip_external {
+                // Another application's image pasted since the purge is no longer there.
+                photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
+                *self.session.clipboard = None;
+                self.clip_external = false;
+                self.clip_unmirrored = true;
+            }
             // The window was away since the purge, but nothing newer was copied: grey Paste again.
             crate::menus::note_clipboard_purged(self);
             return Ok((false, false));
@@ -332,7 +341,7 @@ impl PhotocraftApp {
         // newer than it, so Paste As must not bring it back while it is unchanged.
         self.os_clip_svg = self.os_svg_now().flatten();
         self.os_clip_sig = Some(sig);
-        self.os_clip_ours = false;
+        self.os_clip_ours = None;
         self.clip_external = true;
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();

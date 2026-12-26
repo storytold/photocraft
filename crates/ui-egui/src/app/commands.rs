@@ -545,7 +545,9 @@ impl PhotocraftApp {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // The clipboard may well hold an image that can't be reached: say why.
                     notices::clipboard_unreadable(self);
-                    return Ok(serde_json::json!({"pasted": false}));
+                    if !crate::menus::clipboard_purged(self) {
+                        return Ok(serde_json::json!({"pasted": false}));
+                    }
                 }
                 // Enabled on the strength of the OS clipboard, which held no image: a quiet no-op.
                 // After a purge the engine refuses instead, with its reason (#29695).

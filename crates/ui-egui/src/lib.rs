@@ -770,18 +770,18 @@ pub struct PhotocraftApp {
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
-    /// `os_clip_sig` is a copy of ours, not another application's image.
-    os_clip_ours: bool,
-    /// Hash of our own copy that Edit › Purge found on the OS clipboard, which is not pasted again (#29695).
+    /// Hash of the copy of ours that `os_clip_sig` describes; `None` when that is another application's image.
+    os_clip_ours: Option<u64>,
+    /// Hash of our copy on the OS clipboard when Edit › Purge ran, which is not pasted again (#29695).
     os_clip_purged: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
-    /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
-    /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    /// The session clipboard's RGBA8 pixels and their hash, being converted on a worker for the OS
+    /// clipboard (see `export_os_clipboard`); `None` when no conversion is running.
+    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>, u64)>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

@@ -67,6 +67,12 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
         assert_eq!(app.session.active().unwrap().doc, before);
         assert_eq!(enabled(&app), [false; 3], "{purge}: grey again once the paste found nothing newer");
 
+        // Path components copied since paste in place.
+        let square = json!({"closed": true, "knots": [[2, 2], [9, 2], [9, 9], [2, 9]]});
+        app.run("path.set", json!({"name": "Saved", "path": {"subpaths": [square]}})).unwrap();
+        app.run("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+        assert_eq!(enabled(&app), [true, true, false], "{purge}, then path components copied");
+
         // The same pixels copied again are a new copy.
         app.run("edit.copy", json!({})).unwrap();
         assert_eq!(enabled(&app), [true; 3]);

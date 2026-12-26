@@ -223,7 +223,7 @@ impl PhotocraftApp {
             alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
-            os_clip_ours: false,
+            os_clip_ours: None,
             os_clip_purged: None,
             os_clip_svg: None,
             clip_unmirrored: true,
