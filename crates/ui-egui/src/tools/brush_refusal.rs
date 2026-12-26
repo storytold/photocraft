@@ -27,8 +27,8 @@ pub const CONTENT: &str = "Could not use the {tool} because the content of the l
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
-/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251) and the Clone Stamp's (#33264) alert
-/// when more than one layer is selected.
+/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264)
+/// and the Color Replacement tool's (#33324) alert when more than one layer is selected.
 pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
@@ -309,14 +309,11 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
-    // The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words. Which alert wins on
-    // a hidden, locked or group layer wasn't measured: those keep theirs.
     if tool == Tool::ColorReplacement
         && !hidden
-        && layer_refusal(app, tool).is_none()
-        && let Some(why) = app.session.active().and_then(|st| photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc))
+        && let Some(message) = color_replacement_alert(app, name, &target)
     {
-        return Some(tl!(why).to_owned());
+        return Some(message);
     }
     let template = if hidden {
         HIDDEN
@@ -328,6 +325,34 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
+}
+
+/// The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words, then the one for several
+/// selected layers (#33324). Which alert wins on a hidden, locked or group layer wasn't measured: those keep theirs, and an
+/// active type, shape, fill or Smart Object layer keeps the rasterize question.
+fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json::Value) -> Option<String> {
+    if layer_refusal(app, Tool::ColorReplacement).is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
+        return Some(tl!(why).to_owned());
+    }
+    let paints = *target == json!("pixels") && crate::dialogs::rasterize_prompt::needed(app).is_none();
+    (paints && several_paintable_layers(st)).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
+}
+
+/// Whether more than one layer is selected, none of them hidden, locked, a group, an adjustment or a filter layer: with one of those
+/// among them the reference wasn't measured (#33324), and a press does what it does on the active layer alone.
+fn several_paintable_layers(st: &photocraft_engine::DocState) -> bool {
+    let paintable = |layer: &photocraft_doc::Layer| {
+        !layer.is_group()
+            && !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_) | photocraft_doc::LayerContent::Filter(_))
+            && !locked(st.doc.effective_locks(layer.id), Tool::ColorReplacement)
+            && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path))
+    };
+    let selected = st.selected_layers();
+    selected.len() > 1 && selected.iter().all(|&id| st.doc.layer(id).is_some_and(paintable))
 }
 
 /// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image
