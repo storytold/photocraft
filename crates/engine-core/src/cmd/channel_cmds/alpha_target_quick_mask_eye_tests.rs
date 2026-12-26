@@ -186,6 +186,30 @@ fn undoing_exit_quick_mask_shows_the_targeted_alpha_channel_alone_again() {
     }
 }
 
+/// A History jump past the end of a Quick Mask session releases the eye an alpha channel turned off in it, as the redos
+/// it stands for do one by one.
+#[test]
+fn a_history_jump_past_the_end_of_quick_mask_matches_redo() {
+    let reached = |jump: bool| {
+        let mut s = quick_mask();
+        click(&mut s, "Alpha 1");
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(s.undo());
+        assert!(s.undo());
+        assert_eq!(shown(&s), ["Alpha 1"], "jump: {jump}");
+        if jump {
+            let last = s.active().unwrap().history.past_len() + 2;
+            s.execute("history.selectState", json!({"state": last})).unwrap();
+        } else {
+            assert!(s.redo());
+            assert!(s.redo());
+        }
+        (target(&s), shown(&s))
+    };
+    assert_eq!(reached(true), reached(false));
+}
+
 /// A command may set another target for the length of an edit, as the Pen tool's commit does, and put the alpha target
 /// back: the edit must not end the hide the alpha channel made.
 #[test]

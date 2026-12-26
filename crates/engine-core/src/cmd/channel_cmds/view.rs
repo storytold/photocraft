@@ -658,11 +658,13 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
-/// session the inactive row belonged to (a jump installs only its last document, so `fix_view` never sees the states in
+/// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
+/// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
 /// between); the step's own saved view, if any, then applies on top.
 pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
+        st.channel_view.leave_alpha_target();
     }
     let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
     let (from, to) = if undoing { (id, left) } else { (left, id) };
