@@ -77,3 +77,21 @@ fn a_run_over_two_paragraph_styles_is_compared_with_each_of_them() {
     assert_eq!(local([0, 3]), true, "24 pt is local on the base style");
     assert_eq!(local([4, 7]), false, "24 pt is what Head sets");
 }
+
+#[test]
+fn a_caret_at_a_paragraph_start_is_not_owned_by_the_paragraph_before() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = s.execute("type.create", json!({"x": 20, "y": 80, "text": "One\nTwo\nEnd", "size": 24})).unwrap()["layer"].clone();
+    let head = json!({"name": "Head", "attrs": {"size": 24}, "fromSelection": false});
+    let head = s.execute("type.paragraphStyle.new", head).unwrap()["id"].clone();
+    for range in [[0, 3], [8, 11]] {
+        s.execute("type.paragraphStyle.apply", json!({"id": head, "layer": layer, "range": range})).unwrap();
+    }
+    let mut local =
+        |caret: u32| s.execute("type.paragraphStyle.list", json!({"layer": layer, "range": [caret, caret]})).unwrap()["current"]["characterOverride"].clone();
+    assert_eq!(local(4), true, "24 pt is local in the middle paragraph");
+    assert_eq!(local(8), false, "the caret is in the last paragraph, whose style sets 24 pt");
+    assert_eq!(local(9), false, "inside the last paragraph");
+    assert_eq!(local(11), false, "the end of the text");
+}

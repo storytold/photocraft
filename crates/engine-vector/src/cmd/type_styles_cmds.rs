@@ -550,11 +550,19 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
             if targeted(s0, e0) {
                 chars.push(x.style.style_sheet.unwrap_or(0));
                 // One run can cover paragraphs of different styles: each part overrides its own paragraph's (#31484).
-                let mut parts: Vec<_> = para_spans.iter().filter(|p| p.0 < e0 && p.1 > s0).map(|p| (p.0.max(s0), p.1.min(e0), p.2)).collect();
+                // A part is (start, end, paragraph style, end of its paragraph).
+                let mut parts: Vec<_> = para_spans.iter().filter(|p| p.0 < e0 && p.1 > s0).map(|p| (p.0.max(s0), p.1.min(e0), p.2, p.1)).collect();
                 if parts.is_empty() {
-                    parts.push((s0, e0, para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2)));
+                    let own = para_spans.iter().rev().find(|p| p.0 <= s0);
+                    parts.push((s0, e0, own.and_then(|p| p.2), own.map_or(e0, |p| p.1)));
                 }
-                c_over |= parts.into_iter().any(|(s0, e0, pref)| targeted(s0, e0) && !styles.char_overrides(&x.style, pref, FAMILY).is_empty());
+                // A caret belongs to the paragraph it is in: a part ending at the end of its paragraph does not own a caret
+                // there, unless that is the end of the text.
+                let len = t.text.len();
+                let owns = |ps: usize, pe: usize, para_end: usize| {
+                    if a == b && !t.text.is_empty() { a >= ps && (a < pe || (a == pe && (pe < para_end || pe == len))) } else { targeted(ps, pe) }
+                };
+                c_over |= parts.into_iter().any(|(ps, pe, pref, para_end)| owns(ps, pe, para_end) && !styles.char_overrides(&x.style, pref, FAMILY).is_empty());
             }
         }
     }
