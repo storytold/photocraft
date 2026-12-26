@@ -348,11 +348,11 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", name), ("error", error)]));
         Stored::Failed
     };
-    // A photo whose file is another one now keeps its changes in the dialog: nothing of it is written beside that one,
-    // nor the settings a new sidecar gets from a photo nobody changed (Auto's).
-    let writes = opened != Some(params) || changed_marks(raw) != (None, None) || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != params);
-    let creates = || raw.sidecar_seen.is_none() && !is_dng(path) && !nothing_to_keep(raw, params) && matches!(find_sidecar(path), Ok(None));
-    if (raw.trash || raw.unconfirmed.is_some() || writes || creates()) && super::filmstrip::another_file_there(raw) {
+    // A photo whose file is another one now keeps its changes in the dialog, also where the sidecar needs no write for
+    // them. Each write asks this again. Auto's settings are what a photo that got them started with.
+    let started = raw.initial_auto.as_deref().or(opened);
+    let changed = started != Some(params) || changed_marks(raw) != (None, None) || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != params);
+    if (raw.trash || raw.unconfirmed.is_some() || changed) && super::filmstrip::another_file_there(raw) {
         let _ = failed(app, &crate::file_open::display_name(&sidecar_path(path)), tl!("the file has changed since it was opened"));
         return Stored::Skipped;
     }
@@ -424,9 +424,9 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             let sidecar = sidecar_path(path);
             let name = crate::file_open::display_name(&sidecar);
             let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
-            // Asked again: the content was compared above, and this costs no read. A file put there after it still gets
-            // the sidecar, as the write goes by the name.
-            if super::filmstrip::another_identity_there(raw) {
+            // Right before the write, whatever is written: Auto's settings of a photo nobody changed come here unasked.
+            // A file put there after this still gets the sidecar, as the write goes by the name.
+            if super::filmstrip::another_file_there(raw) {
                 let _ = failed(app, &name, tl!("the file has changed since it was opened"));
                 return Stored::Skipped;
             }
@@ -549,8 +549,8 @@ fn update_sidecar(app: &PhotocraftApp, sidecar: &str, raw: &RawOpen, params: &Ca
         return Ok(Updated::Held(seen));
     }
     let backups = app.services.sidecar_backups.as_deref().ok_or(tl!("there is no private folder for its backup"))?;
-    // As for a new sidecar ([`store_sidecar`]): asked again right before the write.
-    if super::filmstrip::another_identity_there(raw) {
+    // As for a new sidecar ([`store_sidecar`]): asked right before the write.
+    if super::filmstrip::another_file_there(raw) {
         return Err(tl!("the file has changed since it was opened").to_string());
     }
     let outcome = photocraft_io::xmp_sidecar::update(std::path::Path::new(sidecar), &old, &new, backups);

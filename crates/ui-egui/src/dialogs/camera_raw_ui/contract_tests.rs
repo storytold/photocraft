@@ -1289,6 +1289,21 @@ fn a_new_sidecar_published_by_a_failed_save_can_be_changed_back() {
     assert_eq!(shoot.settings_on_disk(0).map(|s| s.contrast), Some(0.0));
 }
 
+/// Sets every setting of the shown photo back to the plain defaults, as the user can.
+fn choose_defaults(shoot: &mut Shoot) {
+    let off = serde_json::to_value(CameraRaw::default()).unwrap();
+    let now = serde_json::to_value(shown(&shoot.app)).unwrap();
+    let changed: serde_json::Map<String, Value> = off
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, value)| now.get(name.as_str()) != Some(value))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    shoot.ui(json!({"set": changed}));
+    assert!(shown(&shoot.app).is_identity());
+}
+
 /// Beside a sidecar without settings, taking Auto back to the plain defaults is the user's choice and is kept.
 #[test]
 fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
@@ -1296,20 +1311,54 @@ fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
     let (mut shoot, raw) = auto_shoot("auto-to-defaults", json!({"rawDefaults.applyAutoTone": true}));
     shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
     std::fs::write(sidecar_path(&raw), PLACED).unwrap();
-    let off = serde_json::to_value(CameraRaw::default()).unwrap();
-    let auto = serde_json::to_value(shown(&shoot.app)).unwrap();
-    let changed: serde_json::Map<String, Value> = off
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(name, value)| auto.get(name.as_str()) != Some(value))
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    shoot.ui(json!({"set": changed}));
-    assert!(shown(&shoot.app).is_identity());
+    choose_defaults(&mut shoot);
     let reply = shoot.done();
     assert!(reply.is_ok(), "{reply:?}");
     shoot.app.open_file(&raw, &shoot.dng).unwrap();
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     assert!(shown(&shoot.app).is_identity(), "Auto is not applied again");
+}
+
+/// The defaults chosen over Auto go into a sidecar another program made since, but not when the raw beside it is another
+/// photograph by then, even one that the file's length and times don't tell.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn defaults_chosen_over_auto_are_not_written_beside_another_photograph() {
+    const RATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#;
+    let mut c = Clauses::default();
+    for commit in [false, true] {
+        for raw_is in ["the same", "rewritten", "replaced"] {
+            let case = format!("Open: {commit}, the raw is {raw_is}");
+            let tag = format!("auto-to-defaults-{commit}-{}", raw_is.replace(' ', "-"));
+            let (mut shoot, raw) = auto_shoot(&tag, json!({"rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": false}));
+            shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
+            choose_defaults(&mut shoot);
+            std::fs::write(sidecar_path(&raw), RATED).unwrap();
+            match raw_is {
+                // Other bytes of the same length, and the modification time put back.
+                "rewritten" => {
+                    let before = std::fs::metadata(&raw).unwrap();
+                    std::fs::write(&raw, vec![7; before.len() as usize]).unwrap();
+                    std::fs::File::options().write(true).open(&raw).unwrap().set_modified(before.modified().unwrap()).unwrap();
+                }
+                "replaced" => {
+                    let put = shoot.dir.join("other.tmp");
+                    std::fs::write(&put, b"another photograph").unwrap();
+                    std::fs::rename(&put, &raw).unwrap();
+                }
+                _ => {}
+            }
+            let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+            let kept = std::fs::read_to_string(sidecar_path(&raw)).unwrap() == RATED;
+            if raw_is == "the same" {
+                c.check(reply.is_ok() && !kept, "the user's choice is saved beside its photo", format!("{case}: {reply:?}"));
+                continue;
+            }
+            c.check(kept, "nothing is written beside another photograph", &case);
+            c.check(reply.is_err() && shoot.app.raw.is_some(), "the choice stays in the dialog", format!("{case}: {reply:?}"));
+            let told = shoot.app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened"));
+            c.check(told, "a notice says why", &case);
+        }
+    }
+    c.finish();
 }
