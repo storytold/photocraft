@@ -247,10 +247,12 @@ fn no_bar_for_a_hidden_layer_and_it_returns_when_the_layer_is_shown() {
     assert!(shown(&h), "the bar shows for the visible layer");
     run(&mut h, "layer.hideLayers", json!({"layer": id.0}));
     assert!(!h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "the layer is hidden");
-    assert!(!shown(&h) && !crate::tools::cutout_task_bar::eligible(h.state()), "a hidden layer is not on the canvas: no bar");
-    assert_eq!(inspect_task_bar(&mut h)["visible"], json!(false));
-    run(&mut h, "layer.showLayers", json!({"layer": id.0}));
-    assert!(shown(&h), "showing the layer again brings the bar back");
+    // The image bar takes the place of the cut-out bar, so only the cut-out bar's own members are looked for.
+    assert!(!shown(&h) && !crate::tools::cutout_task_bar::eligible(h.state()), "a hidden layer is not on the canvas: no cut-out bar");
+    // The hide step ended the cut-out state; undoing it is back at Remove Background with the layer shown.
+    run(&mut h, "edit.undo", json!({}));
+    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "undo shows the layer");
+    assert!(shown(&h), "undoing the hide brings the cut-out bar back");
 }
 
 #[test]
