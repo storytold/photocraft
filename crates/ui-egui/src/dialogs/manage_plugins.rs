@@ -13,42 +13,19 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::SurfaceKind;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::plugin_ui::{Listed, by_name};
 
 /// The list shows this many rows, then scrolls.
 const LIST_ROWS: u16 = 8;
 
-/// One installed plug-in as the window lists it.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-struct Entry {
-    id: String,
-    /// Its name, with the id after it when another plug-in has the same name.
-    name: String,
-    /// The Additional Plug-ins Folder keeps its file, which PhotoCraft reads again at the next start.
-    returns: bool,
-}
-
-/// The installed plug-ins by name.
-fn entries(app: &PhotocraftApp) -> Vec<Entry> {
-    let plugins = crate::plugin_ui::by_name();
-    let entry = |plugin: &std::sync::Arc<photocraft_plugins::Plugin>| {
-        let (id, name) = (plugin.id(), &plugin.manifest().name);
-        let shared = plugins.iter().any(|other| other.id() != id && other.manifest().name == *name);
-        Entry {
-            id: id.to_owned(),
-            name: if shared { format!("{name} ({id})") } else { name.clone() },
-            returns: photocraft_engine::plugin_cmds::returns_after_removal(&app.session, id),
-        }
-    };
-    plugins.iter().map(entry).collect()
-}
-
 /// The entries as the list's item source, keyed by the plug-in id.
-struct Entries<'a>(&'a [Entry]);
+struct Entries<'a>(&'a [Listed]);
 
 impl DisplayOrder<String> for Entries<'_> {
     fn len(&self) -> usize {
@@ -68,15 +45,18 @@ impl ItemSource<String> for Entries<'_> {}
 
 /// The window.
 pub(crate) struct ManagePlugins {
-    entries: Vec<Entry>,
+    entries: Vec<Listed>,
     selected: Selection<String>,
     /// The plug-in Remove was pressed for, until [`take`] runs the command.
     remove: Option<String>,
+    /// After a removal the list takes the focus from Remove, which greys. Nothing is selected then, so a second press of
+    /// the key cannot delete the next plug-in.
+    focus_list: bool,
     open: bool,
 }
 
 impl ManagePlugins {
-    fn picked(&self) -> Option<&Entry> {
+    fn picked(&self) -> Option<&Listed> {
         let id = self.selected.items.first()?;
         self.entries.iter().find(|entry| entry.id == *id)
     }
@@ -91,7 +71,7 @@ impl StackDialog for ManagePlugins {
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let picked = self.picked().cloned();
-        let ManagePlugins { entries, selected, remove, open } = self;
+        let ManagePlugins { entries, selected, remove, focus_list, open } = self;
         let close = FooterButton::new(tl!("Close"), DialogRole::Accept);
         let shown = Dialog::new(tl!("Manage Plugins")).buttons([close]).opened(Bind::bound(open)).show(ui, |ui, _| {
             if entries.is_empty() {
@@ -99,32 +79,33 @@ impl StackDialog for ManagePlugins {
                 return;
             }
             Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-                List::new(tl!("Installed Plug-ins"))
+                let mut list = List::new(tl!("Installed Plug-ins"))
                     .surface(SurfaceKind::Sunken)
                     .pad(Pad::Control)
                     .min_rows(LIST_ROWS)
                     .max_rows(LIST_ROWS)
                     .sizing(Sizing::FillWidth)
                     .select(SelectMode::Single)
-                    .selection(Bind::bound(selected))
-                    .show_items(ui, &Entries(entries), &mut |id, _| {
-                        let name = entries.iter().find(|entry| entry.id == *id).map_or("", |entry| entry.name.as_str());
-                        ListRow::new(Label::from(name.to_owned())).tooltip(id.clone())
-                    });
+                    .selection(Bind::bound(selected));
+                // A measuring run draws the list too but moves no focus.
+                if *focus_list && !craft::ui::runtime::measure::active(ui.ctx()) {
+                    *focus_list = false;
+                    list = list.request_focus(FocusRequest::Take);
+                }
+                list.show_items(ui, &Entries(entries), &mut |id, _| {
+                    let name = entries.iter().find(|entry| entry.id == *id).map_or("", |entry| entry.name.as_str());
+                    ListRow::new(Label::from(name.to_owned())).tooltip(id.clone())
+                });
                 Stack::new().show(ui, |ui, _| {
                     if clicked(&Button::new(tl!("Remove")).enabled(picked.is_some()).show(ui)) {
                         *remove = picked.as_ref().map(|entry| entry.id.clone());
                     }
                 });
             });
-            if let Some(entry) = &picked {
-                let note = if entry.returns {
-                    tl!("The Additional Plug-ins Folder has this plug-in too. Its file there is kept, so it is back the next time PhotoCraft starts.")
-                } else {
-                    tl!("Remove deletes this plug-in's file from PhotoCraft's plug-in folder.")
-                };
-                Text::new(note).show(ui);
-            }
+            Text::new(tl!(
+                "Remove deletes the plug-in's file from PhotoCraft's own plug-in folder. A file in the Additional Plug-ins Folder stays and loads again the next time PhotoCraft starts."
+            ))
+            .show(ui);
         });
         shown.output.closed.map(|_| DialogResult::Ok(()))
     }
@@ -153,8 +134,8 @@ impl StackDialog for ManagePlugins {
 
 /// Opens the window with nothing selected; an open one stays as it is.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
-    let entries = entries(app);
-    let window = ManagePlugins { entries, selected: Selection::default(), remove: None, open: true };
+    let entries = by_name();
+    let window = ManagePlugins { entries, selected: Selection::default(), remove: None, focus_list: false, open: true };
     app.framework.dialogs.open_unless_open(window).unwrap_or_else(|unopened| unopened.id())
 }
 
@@ -169,6 +150,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             Ok(_) => {
                 app.ui.status = crate::i18n::fmt(tl!("Removed the plug-in {name}"), &[("name", &name)]);
                 app.ui.status_error = false;
+                if let Some(window) = app.framework.dialogs.get_mut::<ManagePlugins>() {
+                    window.focus_list = true;
+                }
             }
             // The window covers the status bar, so a file that could not be deleted is said over it.
             Err(error) => {
@@ -176,7 +160,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
         }
     }
-    let now = entries(app);
+    let now = by_name();
     if let Some(window) = app.framework.dialogs.get_mut::<ManagePlugins>()
         && window.entries != now
     {

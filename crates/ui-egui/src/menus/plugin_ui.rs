@@ -25,17 +25,24 @@ pub(crate) fn engine_id(id: &str) -> &str {
     if id.starts_with(PREFIX) { photocraft_engine::plugin_cmds::RUN } else { id }
 }
 
-/// A plug-in's entry: its name, with an ellipsis when it asks for parameters.
-pub(crate) fn entry_label(manifest: &photocraft_plugins::Manifest) -> String {
-    let dots = if manifest.params.is_empty() || manifest.name.ends_with('…') { "" } else { "…" };
-    format!("{}{dots}", manifest.name)
+/// An installed plug-in as the Plugins panel and Manage Plugins… list it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct Listed {
+    pub(crate) id: String,
+    /// Its name, with the id after it when another plug-in has the same name.
+    pub(crate) name: String,
 }
 
-/// The installed plug-ins by name, for the Plugins panel and Manage Plugins….
-pub(crate) fn by_name() -> Vec<std::sync::Arc<photocraft_plugins::Plugin>> {
+/// The installed plug-ins by name.
+pub(crate) fn by_name() -> Vec<Listed> {
     let mut plugins = photocraft_plugins::registry::list();
     plugins.sort_by_cached_key(|plugin| plugin.manifest().name.to_lowercase());
-    plugins
+    let listed = plugins.iter().map(|plugin| {
+        let (id, name) = (plugin.id(), &plugin.manifest().name);
+        let shared = plugins.iter().filter(|other| other.manifest().name == *name).count() > 1;
+        Listed { id: id.to_owned(), name: if shared { format!("{name} ({id})") } else { name.clone() } }
+    });
+    listed.collect()
 }
 
 /// Held by tests that install a plug-in and by tests that compare two builds of the menus. The
@@ -82,7 +89,8 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         .iter()
         .map(|p| {
             let m = p.manifest();
-            Row::new(&path, command_id(&m.id).as_str(), entry_label(m)).enabled(enabled)
+            let dots = if m.params.is_empty() || m.name.ends_with('…') { "" } else { "…" };
+            Row::new(&path, command_id(&m.id).as_str(), format!("{}{dots}", m.name)).enabled(enabled)
         })
         .collect();
     if !extra.is_empty() {

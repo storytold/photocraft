@@ -38,11 +38,12 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut chosen = None;
     Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
         for plugin in &plugins {
-            let command = plugin_ui::command_id(plugin.id());
+            let command = plugin_ui::command_id(&plugin.id);
             let enabled = crate::menus::can_run(app, &command);
-            // The id tells two plug-ins of the same name apart.
-            let tip = if enabled { plugin.id().to_owned() } else { crate::shortcut_dispatch::disabled_reason(app, &command) };
-            let button = Button::new(plugin_ui::entry_label(plugin.manifest())).enabled(enabled).sizing(Sizing::FillWidth).id_salt(plugin.id()).tooltip(tip);
+            let mut button = Button::new(plugin.name.clone()).enabled(enabled).sizing(Sizing::FillWidth).id_salt(plugin.id.as_str());
+            if !enabled {
+                button = button.tooltip(crate::shortcut_dispatch::disabled_reason(app, &command));
+            }
             if button.show(ui).clicked() {
                 chosen = Some(command);
             }

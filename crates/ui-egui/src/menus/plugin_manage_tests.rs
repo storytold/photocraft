@@ -14,8 +14,10 @@ fn remove_uninstalls_the_selected_plugin_and_its_filter_entry_goes_away() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let installed = app.run("plugin.install", json!({"path": invert_wasm_path()})).unwrap();
     let entry = command_id(installed["id"].as_str().unwrap());
-    // It sorts first by name, so removing the first plug-in instead of the selected one shows.
-    super::plugin_ui::tests::install_amount_plugin(&mut app, "test.ui.manage.other", "amount");
+    // They sort first, so removing the first plug-in instead of the selected one shows. Their names are the same.
+    for id in ["test.ui.manage.a", "test.ui.manage.b"] {
+        super::plugin_ui::tests::install_amount_plugin(&mut app, id, "amount");
+    }
     let listed = |app: &PhotocraftApp| super::row(&super::menu_rows(app), &entry).is_some();
     assert!(listed(&app));
 
@@ -30,9 +32,11 @@ fn remove_uninstalls_the_selected_plugin_and_its_filter_entry_goes_away() {
     h.run_steps(8);
     assert!(!listed(h.state()), "Filter › Plug-ins no longer has it");
     assert!(h.query_by_label("Invert (WebAssembly)").is_none(), "nor has the window");
-    h.get_by_label("Amount").click();
-    h.run_steps(4);
-    h.get_by_label("Remove").click();
-    h.run_steps(8);
+    for label in ["Amount (test.ui.manage.a)", "Amount"] {
+        h.get_by_label(label).click();
+        h.run_steps(4);
+        h.get_by_label("Remove").click();
+        h.run_steps(8);
+    }
     assert!(h.query_by_label("No plug-ins are installed.").is_some());
 }

@@ -376,22 +376,6 @@ fn load_folder(folder: &str) -> Value {
     json!({"folder": folder, "error": "plug-in folders are not available on the web"})
 }
 
-/// Whether the installed plug-in `id` is back at the next start after `plugin.remove`: the Additional Plug-ins Folder had
-/// its file when it was last loaded, and a removal deletes files only in PhotoCraft's own folder.
-pub fn returns_after_removal(s: &Session, id: &str) -> bool {
-    let pi = &s.prefs().plug_ins;
-    let folder = pi.additional_plugins_folder.trim();
-    #[cfg(not(target_arch = "wasm32"))]
-    if user_dir().is_some_and(|own| own == std::path::Path::new(folder)) {
-        return false;
-    }
-    let last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    pi.use_additional_plugins_folder
-        && last.as_ref().is_some_and(|(loaded_from, report)| {
-            loaded_from == folder && report.get("loaded").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|loaded| loaded == id))
-        })
-}
-
 fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     let folder = match p.get("path") {
         Some(v) => v.as_str().filter(|f| !f.trim().is_empty()).ok_or_else(|| bad("plugin.reload", "`path` must be a folder"))?.trim().to_string(),

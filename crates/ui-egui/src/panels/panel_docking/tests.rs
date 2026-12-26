@@ -269,17 +269,19 @@ fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
     assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
 }
 
-/// Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
+/// Plugins or Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
 #[test]
-fn legacy_dock_tabs_leave_out_a_group_fronted_by_notes() {
-    let mut app = app();
-    run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
-    assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
-    run(&mut app, vec![Action::open(crate::tools::analysis::NOTES.to_owned(), None), Action::activate(crate::tools::analysis::NOTES.to_owned())]).unwrap();
-    let view = legacy_view(&app);
-    assert_eq!(view["panels"]["history"], json!(true));
-    assert!(view["dockTabs"].get("history").is_none(), "Notes has no index in the old tab order");
-    assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+fn legacy_dock_tabs_leave_out_a_group_fronted_by_plugins_or_notes() {
+    for panel in registry::STARTS_CLOSED {
+        let mut app = app();
+        run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
+        assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
+        run(&mut app, vec![Action::open(panel.to_owned(), None), Action::activate(panel.to_owned())]).unwrap();
+        let view = legacy_view(&app);
+        assert_eq!(view["panels"]["history"], json!(true));
+        assert!(view["dockTabs"].get("history").is_none(), "{panel} has no index in the old tab order");
+        assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+    }
 }
 
 /// `ui.set` maps the old panel and dock words onto workspace changes, all fields or none.
