@@ -735,7 +735,8 @@ impl PhotocraftApp {
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
         }
-        // Making a new selection reveals its outline after View > Extras was hidden (#5597).
+        // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
+        // what else it hides stay off (#21684).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
         if result.as_ref().is_ok_and(|v| v.get("changed") != Some(&Value::Bool(false)) && v.get("pending") != Some(&Value::Bool(true)))
@@ -766,7 +767,7 @@ impl PhotocraftApp {
             )
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
-            self.ui.view.extras = true;
+            self.reveal_selection_edges();
         }
         // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
@@ -907,6 +908,22 @@ impl PhotocraftApp {
     pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
         let show = self.document_show(document);
         show.grid && (self.ui.view.extras || show.grid_over_extras)
+    }
+
+    /// Shows the active document's selection outline while View › Extras is off, until Extras is next turned off
+    /// (#5597, #21684).
+    pub(crate) fn reveal_selection_edges(&mut self) {
+        self.sync_document_show();
+        if !self.ui.view.extras {
+            self.ui.document_show.selection_over_extras = true;
+        }
+    }
+
+    /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
+    /// unless the selection was made after Extras went off.
+    pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
@@ -1142,7 +1159,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
-/// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
+/// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
 /// open for editing, and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
@@ -1157,6 +1174,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1181,6 +1199,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        HIDDEN,
         SELECTED_AREA_EMPTY,
     ]
     .into_iter()
@@ -1194,6 +1213,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")

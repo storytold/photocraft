@@ -513,6 +513,11 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     if format == Some(Format::Tga) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
         tga_alpha_to_channel(&mut r.document)?;
     }
+    // A PBM file, as text or binary, holds 1-bit pixels: it opens in Bitmap mode like a 1-bit
+    // TIFF, its pixels kept as gray (#31000).
+    if format == Some(Format::Pnm) && (bytes.starts_with(b"P1") || bytes.starts_with(b"P4")) {
+        r.document.mode = ColorMode::Bitmap;
+    }
     // OpenEXR and Radiance HDR hold linear, scene-referred values (Rec. 709 primaries unless
     // stated otherwise, and an OpenEXR `Y` is linear luminance): tag them linear sRGB or linear
     // gray so they display and convert correctly.
@@ -3841,6 +3846,10 @@ mod png_stream_tests;
 
 #[cfg(test)]
 mod jpeg_stream_tests;
+
+#[cfg(test)]
+#[path = "pbm_bitmap_tests.rs"]
+mod pbm_bitmap_tests;
 
 #[cfg(test)]
 mod bilevel_tiff_tests {

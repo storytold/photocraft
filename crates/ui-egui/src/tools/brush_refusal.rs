@@ -57,12 +57,13 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
     }
 }
 
-/// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the
+/// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the Pencil (#32950), the
 /// Blur tool (#12653), the Pattern Stamp (#12886), the Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Red Eye tool (#12574), the Art History Brush
 /// (#12638), the Clone Stamp (#12608), the Paint Bucket (#12537), the Color Replacement tool (#11924) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
+        Tool::Pencil => Some(tl!("pencil")),
         // Measured on a pixel layer: its pixels while it is hidden or has Lock All (#28506), its mask with
         // Lock All (#17708) or, for Erase to History, while the layer is hidden (#28522). Other Eraser targets keep
         // their existing refusal path.
@@ -232,13 +233,6 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
             None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
         };
     }
-    // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
-    // the Pencil alerts instead of painting the mask that `paint_target` falls back to (#17563).
-    // Kept before `tool_name`: the Pencil's hidden and locked alerts are not wired yet.
-    // A targeted vector mask isn't the content: the Pencil keeps painting the layer mask there.
-    if !hidden && tool == Tool::Pencil && !app.vector_mask_targeted() && adjustment_content_targeted(app) {
-        return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", tl!("pencil"))]));
-    }
     // The History Brush's measured alerts, on a layer's pixels (#12850) and, for the hidden and locked
     // ones, on a pixel layer's mask (#28462): other masks, a channel target, and Indexed or Bitmap
     // documents (not measured) keep today's messages.
@@ -302,11 +296,11 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
         return (layer_refusal(app, tool)? == GROUP).then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
     }
     // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
-    // the Brush (#17640) and the Mixer Brush (#17750) alert instead of painting the mask that `paint_target`
-    // falls back to. Measured for those two only, apart from the Eraser's own Levels refusal above (#17710);
+    // the Brush (#17640), the Pencil (#17563) and the Mixer Brush (#17750) alert instead of painting the mask that
+    // `paint_target` falls back to. Measured for those three only, apart from the Eraser's own Levels refusal above (#17710);
     // the other tools keep painting the mask.
     let measured = match tool {
-        Tool::Brush => true,
+        Tool::Brush | Tool::Pencil => true,
         Tool::MixerBrush => app.session.active().is_some_and(crate::app::mixer_refuses_adjustment_content),
         _ => false,
     };
@@ -335,7 +329,8 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
 
-/// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), and Lock All on a pixel layer (#12552).
+/// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image
+/// (#32973), and Lock All on a pixel layer (#12552).
 /// A hidden target, a type, shape, Smart Object or fill layer were not measured and keep today's behaviour.
 fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
     if hidden {
@@ -345,20 +340,21 @@ fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
         return (!app.ui.tool_options.sample_all.remove).then(|| tl!(REMOVE_GROUP).to_owned());
     }
     let st = app.session.active()?;
+    if st.doc.mode == photocraft_doc::ColorMode::Indexed && pixels_target(&crate::canvas::paint_target(app)) {
+        return Some(crate::i18n::fmt(tl!(INDEXED), &[("tool", tl!("remove tool"))]));
+    }
     let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
     (pixel_layer && layer_refusal(app, Tool::Remove) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string())
 }
 
-/// The Pencil's, the Eraser's and the Healing Brush's alerts over a shown group's pixels (#13090). The Pencil is kept
-/// out of [`tool_name`], which would also turn on its hidden and locked alerts; the Eraser has a name there only for a
-/// pixel layer (#28506).
+/// The Eraser's and the Healing Brush's alerts over a shown group's pixels (#13090). The Eraser has a name in
+/// [`tool_name`] only for a pixel layer (#28506).
 fn named_group_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden || !group_pixels_targeted(app) {
         return None;
     }
     let options = &app.ui.tool_options;
     let (template, name) = match tool {
-        Tool::Pencil => (GROUP, tl!("pencil")),
         Tool::Eraser => (GROUP, tl!("eraser")),
         // Measured with a sampled source and Sample: Current Layer. Pattern mode reads no source, and the source is the
         // active Clone Source slot's, the one the stroke reads.
@@ -432,7 +428,7 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
-fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
+pub(crate) fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let Some(st) = app.session.active() else { return false };
     if !crate::adjustment_layer_active(st) || app.ui.mask_target || app.vector_mask_targeted() || st.channel_view.target == ChannelTarget::LayerMask {
@@ -500,13 +496,13 @@ fn eraser_group_or_filter_mask_refusal(app: &PhotocraftApp) -> Option<&'static s
     Some(if layer.locks.all { LOCKED } else { GROUP_LOCKED })
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush, the Art History
-/// Brush (#18337) and the History Brush (#28462) on a locked layer mask. A Brush press that paints a new layer above the locked one is not
-/// refused (#31702).
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush, the Pencil (#32950), the Art History
+/// Brush (#18337) and the History Brush (#28462) on a locked layer mask. A Brush press that paints a new layer above the
+/// locked one is not refused (#31702).
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    let target = crate::canvas::paint_target(app);
+    let target = if tool == Tool::Remove { crate::retouch_ui::remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     // The Eraser's Lock All alert on a pixel layer's pixels (#28506) reads the layer's own lock: a locked group around
     // it has its own reason, which stays on the status bar. Lock Image Pixels alone was not measured either.
     if tool == Tool::Eraser && pixels_target(&target) {
@@ -515,7 +511,7 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     if target != json!("pixels") {
         // Lock All protects the mask; pixel, transparency and position locks do not.
         // The Eraser was measured only on a shown raster layer's mask (#17708).
-        let measured_tool = tool == Tool::Brush
+        let measured_tool = matches!(tool, Tool::Brush | Tool::Pencil)
             || (tool == Tool::ArtHistoryBrush && art_history_mask_measured(app))
             || (tool == Tool::HistoryBrush && history_brush_mask_measured(app))
             || (tool == Tool::Eraser
@@ -524,11 +520,19 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         (mask_target(&target) && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
-    } else if locked(st.doc.effective_locks(layer.id), tool) && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool) {
+    } else if (locked(st.doc.effective_locks(layer.id), tool) || classic_gradient_pixel_lock(st, layer, tool))
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool)
+    {
         Some(LOCKED)
     } else {
         None
     }
+}
+
+/// Whether Lock Image Pixels stops the Classic gradient on a pixel layer (#32954). Type, smart object, shape and fill
+/// layers were not measured with it and keep their rasterize alerts. The live Gradient has no name in [`tool_name`].
+fn classic_gradient_pixel_lock(st: &photocraft_engine::DocState, layer: &photocraft_doc::Layer, tool: Tool) -> bool {
+    tool == Tool::Gradient && matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && st.doc.effective_locks(layer.id).pixels
 }
 
 /// Whether `locks` refuse `tool`: Lock All, and for the Blur, Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
@@ -851,6 +855,39 @@ mod gradient_classic_indexed_alert_tests {
         assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
+    }
+}
+
+#[cfg(test)]
+mod gradient_classic_lock_pixels_alert_tests {
+    use serde_json::json;
+
+    use super::brush_refusal_alert_tests::{alerts, app, refused, steps, stroke};
+    use super::*;
+
+    /// #32954: the drag painted nothing and said nothing.
+    #[test]
+    fn classic_gradient_alerts_on_locked_pixels_and_paints_with_locked_transparency() {
+        let mut app = app(Tool::Gradient);
+        app.ui.tool_options.gradient_classic = true;
+        app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        refused(&mut app, "Could not use the gradient tool because the layer is locked.");
+
+        app.run("layer.lockLayers", json!({"pixels": false, "transparency": true})).unwrap();
+        let before = steps(&app);
+        let pixels = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            match &layer.content {
+                photocraft_doc::LayerContent::Raster(surface) => surface.read_region(st.doc.bounds()),
+                _ => panic!("a pixel layer"),
+            }
+        };
+        let before_pixels = pixels(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+        assert_eq!(steps(&app), before + 1, "the gradient was painted");
+        assert_ne!(pixels(&app), before_pixels, "the gradient changed the layer's pixels");
     }
 }
 

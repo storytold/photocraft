@@ -207,6 +207,9 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     }
     if let Some(p) = pattern {
         out.texture.pattern = p;
+    } else if !touches(&["texture", "patternId"]) {
+        // The patch's own pattern is not the library's any more, which `load_brush_tips` would put in its place.
+        out.texture.pattern_id = None;
     }
     if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
         let new_size = out.size;
@@ -652,7 +655,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour.
                 auto_erase_background = Some(apply_auto_erase(
                     &mut brush,
-                    surf,
+                    (surf, sel.is_some()),
                     pts.first(),
                     fg,
                     AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
@@ -835,16 +838,19 @@ struct AutoEraseBackground {
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
 /// the stroke paints (#13060), not as its RGB stand-in converted back. In a Lab layer one picked
 /// as Lab matches a pixel holding either the picked values, as the Pencil writes them (#28551), or
-/// those of its RGB stand-in, as Fill and the Brush write it.
+/// those of its RGB stand-in, as Fill and the Brush write it. An 8- or 16-bit Lab layer compares
+/// 8-bit levels (#28550, #32220); in 16 bit only for the strokes #32220 measured, so one with a
+/// selection (`selected`), in Behind or Clear mode, or started with a pen below full pressure keeps
+/// the exact match.
 fn apply_auto_erase(
     brush: &mut BrushSettings,
-    surf: &Surface,
+    (surf, selected): (&Surface, bool),
     start: Option<&StrokePoint>,
     fg: [f32; 4],
     bg: AutoEraseBackground,
     background: Option<bool>,
 ) -> bool {
-    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg)));
     if background {
         let rgb = [bg.color[0], bg.color[1], bg.color[2]];
         brush.color = bg.color;
@@ -854,7 +860,7 @@ fn apply_auto_erase(
     background
 }
 
-fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &StrokePoint, fg: [f32; 4]) -> bool {
+fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected: bool, p0: &StrokePoint, fg: [f32; 4]) -> bool {
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
@@ -866,20 +872,36 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     {
         channels.copy_from_slice(&inks);
     }
-    // In an 8-bit Lab layer one exact level matches, the nearest to the foreground. The Pencil may store another one
-    // (`photocraft_color::lab8`), and then its own pixel does not match (#28550). Compared as stored: outside sRGB
-    // two levels can read as the same RGB.
-    if (format.mode, format.sample) == (photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U8)
+    // An 8- or 16-bit Lab layer compares 8-bit levels, with the one nearest to the foreground. In 8 bit the Pencil may
+    // store another level (`photocraft_color::lab8`), and then its own pixel does not match (#28550). In 16 bit about
+    // 128 of the 32768 steps share a level; the pixel's a and b are scaled a little differently from the foreground's
+    // (255 / 256), so there too the Pencil's own pixel misses for some colours (#32220). Compared as stored: outside
+    // sRGB two Lab colours can read as the same RGB.
+    // 16-bit strokes outside what was measured keep the exact match below (#32220). A mouse has full pressure.
+    let measured_16 = !selected && !brush.behind && !brush.erase && !(p0.pressure_present && p0.pressure < 1.0);
+    let levelled = match format.sample {
+        photocraft_color::SampleType::U8 => true,
+        photocraft_color::SampleType::U16 => measured_16,
+        photocraft_color::SampleType::F32 => false,
+    };
+    if format.mode == photocraft_color::ColorMode::Lab
+        && levelled
         && let [l, a, b, ..] = px[..]
     {
+        // The 15-bit steps of a full sample: L x 327.68, (a + 128) x 128.
+        const STEPS: [f32; 3] = [32768.0, 32640.0, 32640.0];
+        let level = |v: f32, steps: f32| match format.sample {
+            photocraft_color::SampleType::U16 => ((v * steps).round() * 255.0 / 32768.0).round(),
+            _ => (v * 255.0).round(),
+        };
         let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
         // A foreground picked as Lab is also the picked samples themselves, as the Pencil writes them (#28551), and
-        // the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
+        // in 8 bit the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
         let picked = brush.picked_lab_samples([fg[0], fg[1], fg[2]]);
-        let stored_too = picked.is_some();
+        let stored_too = picked.is_some() && format.sample == photocraft_color::SampleType::U8;
         return c[3] > 0.0
             && std::iter::once([l, a, b]).chain(picked).any(|lab| {
-                let matches = |levels: [u8; 3]| pixel.iter().zip(levels).all(|(v, level)| (v * 255.0).round() == f32::from(level));
+                let matches = |levels: [u8; 3]| pixel.iter().zip(STEPS).zip(levels).all(|((v, steps), want)| level(*v, steps) == f32::from(want));
                 matches(photocraft_color::lab8::compared_levels(lab)) || (stored_too && matches(photocraft_color::lab8::stored_levels(lab)))
             });
     }
@@ -958,6 +980,9 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let colors = crate::color_channels::stroke_target(s, p)?;
     // The Eraser's Pencil and Block modes and a stroke into single colour channels were not measured (#28550).
     brush.lab8_levels = colors.is_none() && !brush.erase && !block;
+    // One channel takes the colour's grey level (#28557); the composite and 32 bit are not part of #28564.
+    brush.native_multiply =
+        colors.is_some_and(|set| set.len() > 1) && !brush.erase && !block && s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if let Some(set) = colors.filter(|set| set.len() == 1)
@@ -1213,8 +1238,9 @@ fn with_blend_mode(s: &Session, mut b: BrushSettings, p: &Value, target_fallback
     b
 }
 
-/// A layer mask and transparency-protected pixels refuse the stored mode. RGB/32 Behind and
-/// separate channel targets retain their existing rendering. `behind` is Behind, otherwise Clear.
+/// A layer mask, an alpha channel, the Quick Mask, the Background and transparency-protected pixels
+/// refuse the stored mode (#17552, #28569). RGB/32 Behind on a protected layer and separate colour
+/// channels retain their existing rendering. `behind` is Behind, otherwise Clear.
 /// The canvas asks this at a Pencil press: a refused mode paints as Normal, so the stroke takes
 /// Normal's Auto Erase ⇧-click chain.
 pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
@@ -1222,13 +1248,11 @@ pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
     use photocraft_color::{ColorMode, SampleType};
 
     let Some(st) = s.active() else { return false };
-    if behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32 {
-        return false;
-    }
+    let rgb32_behind = behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32;
     match target_of(p) {
-        Target::Mask => true,
+        Target::Mask | Target::Alpha(_) | Target::QuickMask => true,
         Target::Pixels if crate::color_channels::target(s, p).is_ok_and(|channels| channels.is_none()) => {
-            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency)
+            layer_id(s, p).is_ok_and(|id| if rgb32_behind { st.doc.is_background(id) } else { st.doc.effective_locks(id).transparency })
         }
         _ => false,
     }
@@ -1612,7 +1636,7 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
-                surf,
+                (surf, sel.is_some()),
                 pts.first(),
                 fg,
                 AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
@@ -2035,6 +2059,7 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
     let (mut stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
+    let selection = s.active().and_then(|st| st.doc.selection.clone());
     // The same Anti-alias gate as the commit: only the Anti-alias-off branch of the effect reads a
     // footprint's modulation map (#13160), so only that preview pays the second rasterising pass.
     let keep_mods = !rs.anti_alias;
@@ -2045,7 +2070,7 @@ pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_c
     // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let live = crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
-            Box::new(color_replacement_effect(pre.clone(), rs))
+            Box::new(color_replacement_effect(pre.clone(), rs, selection))
         })?;
         let live = if keep_mods {
             let mut live = live.with_footprint_mods();
@@ -2825,19 +2850,45 @@ fn remembered_brush(s: &Session) -> Option<Value> {
 
 /// A brush as JSON for the preferences (the last brush, each painting tool's own brush): its
 /// settings with stored tips as references, never their full bitmaps. `None` while a sampled
-/// bitmap too big to embed is in it (only before the preset store externalizes it).
+/// bitmap too big to embed is in it (only before the preset store externalizes it). A texture made
+/// from a library pattern (`pattern_id`) too big to embed is remembered by that id alone: the
+/// tile is made again from the library when the brush is read back ([`restored_settings`]). The
+/// too big pattern of a texture that is off and names no library pattern is left out instead.
 pub fn remembered_settings(b: &BrushSettings) -> Option<Value> {
-    let (tip, dual, pattern) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?, ref_pattern(&b.texture.pattern)?);
+    let (tip, dual) = (ref_tip(&b.tip)?, ref_tip(&b.dual_brush.tip)?);
     let mut c = b.clone();
-    (c.tip, c.dual_brush.tip, c.texture.pattern) = (tip.into(), dual, pattern);
+    (c.tip, c.dual_brush.tip) = (tip.into(), dual);
+    match ref_pattern(&b.texture.pattern) {
+        Some(pattern) => c.texture.pattern = pattern,
+        // The library pattern comes back by its id, with the texture on or off (#27447).
+        None if b.texture.pattern_id.is_some() => c.texture.pattern = Pattern::placeholder(),
+        // A texture that is off paints nothing, so its pattern does not keep the brush from being remembered (#27447).
+        None if !b.texture.enabled => (c.texture.pattern, c.texture.pattern_id) = (Pattern::default(), None),
+        None => return None,
+    }
     serde_json::to_value(&c).ok()
+}
+
+/// The brush of a recorded stroke as JSON: as [`remembered_settings`], or in full with a bitmap too big for that. A library
+/// pattern does not go by its id here: the stroke must not depend on what the library holds when it is painted. Neither does
+/// the generated pattern that stands in for one the library could not give.
+pub fn recorded_settings(b: &BrushSettings) -> Value {
+    if b.texture.pattern_id.is_some() && matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+        let mut painted = b.clone();
+        painted.texture.pattern_id = None;
+        return recorded_settings(&painted);
+    }
+    let references = ref_pattern(&b.texture.pattern).and_then(|_| remembered_settings(b));
+    references.unwrap_or_else(|| brush_json(b))
 }
 
 /// A brush remembered by [`remembered_settings`], read back at launch: `None` when the value is
 /// not a brush or fails the checks `tools.setBrush` makes (a size or scatter out of range). The
 /// options-bar values are clamped to the ranges their controls allow (size 1..max px; opacity
 /// 1..100 %; hardness, flow and smoothing 0..100 %), and stored tips load when the store is attached (else
-/// they paint with their previews until `PresetStoreExt::attach_preset_store`).
+/// they paint with their previews until `PresetStoreExt::attach_preset_store`). A texture
+/// remembered by the id of a library pattern gets its tile from the library (a saved pattern's
+/// again when the store is attached).
 pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
     if !v.is_object() {
         return None;
@@ -2964,6 +3015,11 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
         && let Some(obj) = patch.as_object_mut()
     {
         obj.insert("tipName".into(), Value::Null);
+    }
+    // The same for the texture's library pattern: a new pattern clears its id in `merge_brush`, and an id that is
+    // gone has no key to diff.
+    if old.texture.pattern_id.is_some() && (!skip.2 || new.texture.pattern_id.is_none()) {
+        patch["texture"]["patternId"] = json!(new.texture.pattern_id);
     }
     patch
 }
@@ -3307,12 +3363,20 @@ mod pencil_behind_clear_refused_stroke_tests;
 mod pencil_indexed_transparent_paint_tests;
 
 #[cfg(test)]
+#[path = "../pencil_behind_clear_channel_target_tests.rs"]
+mod pencil_behind_clear_channel_target_tests;
+
+#[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
 mod brush_indexed_transparent_slot_tests;
 
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]
 mod brush_bitmap_threshold_tests;
+
+#[cfg(test)]
+#[path = "../pencil_native_channel_multiply_tests.rs"]
+mod pencil_native_channel_multiply_tests;
 
 #[cfg(test)]
 #[path = "../pencil_duotone_grey_tests.rs"]

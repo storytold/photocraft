@@ -1397,12 +1397,14 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014), and an ink
-/// channel is named as pixels are (#27163); every other target (an alpha channel, Quick Mask; not measured)
-/// keeps the command's own name.
+/// The History step `p` makes: a drag names its target, pixels or layer mask (#12014), and on a layer mask
+/// also its mode, Gradient (`"classic": false`) or Classic (#32949). The Quick Mask (#32949) and an ink
+/// channel (#27163) are named as pixels are; every other target (an alpha channel, a filter mask; not
+/// measured) keeps the command's own name.
 pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
-        crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::QuickMask => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Mask if p.get("classic") == Some(&Value::Bool(false)) => GRADIENT_MODE_MASK_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
         _ if s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p)) => GRADIENT_PIXELS_STEP,
         _ => GRADIENT_STEP,
@@ -1413,8 +1415,10 @@ pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
 pub(crate) const GRADIENT_STEP: &str = "Gradient";
 /// The Classic gradient's step on a layer's own pixels (#12014).
 pub(crate) const GRADIENT_PIXELS_STEP: &str = "Draw classic gradient";
-/// The Classic gradient's step on a layer mask (#17519, #12014).
+/// The Classic gradient's step on a layer mask (#12014).
 pub(crate) const GRADIENT_MASK_STEP: &str = "Draw classic gradient on mask";
+/// Gradient mode's step on a layer mask (#17519, #32949).
+pub(crate) const GRADIENT_MODE_MASK_STEP: &str = "Draw gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
@@ -1511,7 +1515,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose History step on a layer mask and refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = Classic mode's step and the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,

@@ -292,6 +292,23 @@ impl Default for Pattern {
     }
 }
 
+/// The seed only [`Pattern::placeholder`] has: the panel gives 1, and the built-in presets have small ones.
+const PLACEHOLDER_SEED: u32 = u32::MAX;
+
+impl Pattern {
+    /// The generated pattern that stands for the library pattern [`Texture::pattern_id`] names until its tile is there.
+    /// Any other generated pattern is the brush's own, also next to an id: earlier builds kept the id of the library
+    /// pattern chosen before it, and saved both.
+    pub fn placeholder() -> Self {
+        Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: PLACEHOLDER_SEED }
+    }
+
+    /// Whether this is [`Self::placeholder`], whose size the Texture page can change.
+    pub fn is_placeholder(&self) -> bool {
+        matches!(self, Pattern::Procedural { seed: PLACEHOLDER_SEED, .. })
+    }
+}
+
 /// Texture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -716,6 +733,10 @@ pub struct BrushSettings {
     /// target (#28550). Set for the Pencil; the other tools were not measured.
     #[serde(skip)]
     pub lab8_levels: bool,
+    /// Multiply blends the stored values of a CMYK or Lab target instead of going through RGB (#28564). Set for the
+    /// Pencil on two or more targeted colour channels; the other cases were not measured.
+    #[serde(skip)]
+    pub native_multiply: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -778,6 +799,7 @@ impl Default for BrushSettings {
             threshold_opacity: false,
             threshold_selection: None,
             lab8_levels: false,
+            native_multiply: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -950,6 +972,7 @@ impl BrushSettings {
     pub fn with_protected_texture(mut self, current: &BrushSettings) -> Self {
         if current.protect_texture && current.texture.enabled && self.texture.enabled {
             self.texture.pattern = current.texture.pattern.clone();
+            self.texture.pattern_id = current.texture.pattern_id.clone();
             self.texture.scale = current.texture.scale;
             self.protect_texture = true;
         }

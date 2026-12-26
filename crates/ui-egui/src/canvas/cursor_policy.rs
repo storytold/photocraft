@@ -438,6 +438,13 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     {
         return true;
     }
+    // The Remove tool refuses an Indexed Color image's pixels (#32973); its other targets and modes were not measured.
+    if tool == Tool::Remove
+        && app.session.active().is_some_and(|state| state.doc.mode == photocraft_color::ColorMode::Indexed)
+        && crate::brush_refusal::pixels_target(&super::paint_target(app))
+    {
+        return true;
+    }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }

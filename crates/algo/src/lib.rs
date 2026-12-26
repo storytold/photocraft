@@ -737,8 +737,9 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
-    /// area is still clipped to the selection; Average also weights its mean by that coverage.
+    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), or limits its working
+    /// area to the canvas (Average). The output area is still clipped to the selection; Average
+    /// also weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
@@ -755,6 +756,7 @@ impl FilterParams {
                 | FilterParams::ChannelNoise(_)
                 | FilterParams::Convolution(_)
                 | FilterParams::Average
+                | FilterParams::Offset { .. }
         )
     }
 

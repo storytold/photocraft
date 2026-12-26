@@ -581,11 +581,11 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
-/// selected ones of the Add Anchor Point tool. An anchor the tool just added is selected but does not have the
-/// keyboard, so the overlay does not see the key.
+/// selected ones of the Add Anchor Point and Convert Point tools. An anchor the tool just added or converted is
+/// selected but does not always have the keyboard, and then the overlay does not see the key (#33039, #33113).
 pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::AddAnchorPoint
+    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::ConvertPoint)
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()

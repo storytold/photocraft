@@ -453,6 +453,9 @@ pub struct UiState {
     /// Last explicit writer of the shared Type size, separate from the currently active tab.
     #[serde(skip)]
     pub type_size_default_choice: Option<(u64, f32)>,
+    /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
+    #[serde(skip)]
+    pub type_aa_followed: Option<(u64, u64, &'static str)>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -559,6 +562,13 @@ pub struct UiState {
     pub brush_tool: Tool,
     #[serde(default)]
     pub tool_brushes: Vec<(Tool, photocraft_engine::paint::BrushSettings)>,
+    /// The library pattern Reset Tool gave the Brush's texture, while that reset is the last thing that set the
+    /// Brush's texture pattern: a Brush never reset (or reset with an empty library, or by Reset All Tools) has
+    /// none, even when its texture names the library's first pattern. A replacement is seen at the next frame, control
+    /// request or brush switch, so not one that an action or script takes back within a single run. Remembered across
+    /// restarts with the tool brushes (`tool_memory`), not with the UI state.
+    #[serde(skip)]
+    pub brush_reset_pattern: Option<String>,
     /// Pen path under construction. Not saved: its `EditSubpath` has no serde.
     #[serde(skip)]
     pub pen: Option<crate::vector_ui::PenPath>,
@@ -842,6 +852,7 @@ impl Default for UiState {
             styled_text_clipboard: None,
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
+            type_aa_followed: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
@@ -868,6 +879,7 @@ impl Default for UiState {
             selected_guide: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
+            brush_reset_pattern: None,
             clone_source: None,
             clone_offset: None,
             alt_click_grabbed: false,

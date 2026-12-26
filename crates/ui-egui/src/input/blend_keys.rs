@@ -176,12 +176,9 @@ fn set_behind(app: &mut PhotocraftApp) {
 }
 
 pub(crate) fn set_gradient_mode(app: &mut PhotocraftApp, mode: BlendMode) {
-    let before = app.ui.tool_options.clone();
     app.ui.tool_options.gradient_blend_mode = mode;
     // Any blend mode leaves Behind (#12011), as the Paint Bucket's does.
     app.ui.tool_options.gradient_behind = false;
-    // Live mode: a selected gradient fill layer follows, as with the dropdown.
-    crate::gradient_ui::options_changed(app, &before);
 }
 
 /// Sets `mode` on every selected layer that can take it, in one undo step: the locked Background

@@ -99,6 +99,8 @@ pub fn register(install: &mut Install) {
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            // The Remove tool's Indexed Color refusal (#32973), here so a floating selection stays; planning keeps its own.
+            "paint.remove" => return crate::retouch_cmds::remove_indexed_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             _ => None,
         };
         refusal.map_or(Ok(()), |why| Err(crate::EngineError::Other(why.into())))
