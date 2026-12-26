@@ -227,6 +227,58 @@ fn batch_rejects_too_many_steps() {
     assert!(error.to_string().contains("maximum is 256"));
 }
 
+/// Validation is per step, as each step is reached — like every other step error, an invalid
+/// step does not run, but it does not pre-validate (or roll back) the whole batch: valid steps
+/// before it have already run, and `stopOnError` decides whether later steps follow.
+#[test]
+fn batch_rejects_invalid_step_without_running_it() {
+    let h = session();
+    let mut g = h.lock().unwrap();
+    g.handle("doc.new", json!({"width": 16, "height": 16})).unwrap();
+    let before = g.inspect(None).unwrap();
+    // A typo'd `paramz` used to add the layer with default params and report ok.
+    let r = g.handle("batch", json!({"steps": [{"command": "layer.new.layer", "paramz": {"name": "A"}}]})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+    assert!(r["results"][0]["error"].as_str().unwrap().contains("unknown key `paramz`"), "{r}");
+    assert_eq!(g.inspect(None).unwrap(), before);
+    // `wait` on a method step used to be ignored while the close ran anyway.
+    let r = g.handle("batch", json!({"steps": [{"method": "doc.close", "wait": false}]})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+    assert!(r["results"][0]["error"].as_str().unwrap().contains("`wait` is only valid with `command`"), "{r}");
+    assert_eq!(g.inspect(None).unwrap(), before);
+    // Both `command` and `method` used to run the command and drop the method silently.
+    let r = g.handle("batch", json!({"steps": [{"command": "layer.new.layer", "method": "doc.close"}]})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+    assert!(r["results"][0]["error"].as_str().unwrap().contains("mutually exclusive"), "{r}");
+    assert_eq!(g.inspect(None).unwrap(), before);
+    // A wrong-typed `wait` used to coerce to `true` and run the step anyway.
+    for wait in [json!("false"), json!(0)] {
+        let r = g.handle("batch", json!({"steps": [{"command": "layer.new.layer", "wait": wait}]})).unwrap();
+        assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+        assert!(r["results"][0]["error"].as_str().unwrap().contains("`wait` must be a boolean"), "{r}");
+        assert_eq!(g.inspect(None).unwrap(), before);
+    }
+    // Well-formed steps still run; a null `wait` counts as absent.
+    let steps = json!([
+        {"command": "layer.new.layer", "params": {"name": "A"}, "wait": true},
+        {"method": "doc.inspect", "params": {}, "wait": null}
+    ]);
+    let r = g.handle("batch", json!({"steps": steps})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(2), json!(0)), "{r}");
+    assert!(r["results"][1]["result"].to_string().contains("\"A\""), "{r}");
+    // Per-step, not all-or-nothing: a valid step before an invalid one has already run when
+    // the invalid step is rejected (and, with the default `stopOnError`, nothing after it runs).
+    let steps = json!([
+        {"command": "layer.new.layer", "params": {"name": "B"}},
+        {"command": "layer.new.layer", "paramz": {"name": "C"}},
+        {"command": "layer.new.layer", "params": {"name": "D"}}
+    ]);
+    let r = g.handle("batch", json!({"steps": steps})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(1), json!(1)), "{r}");
+    let after = g.inspect(None).unwrap().to_string();
+    assert!(after.contains("\"B\"") && !after.contains("\"C\"") && !after.contains("\"D\""), "{after}");
+}
+
 #[test]
 fn render_rejects_malformed_requests_and_keeps_missing_or_null_path_behavior() {
     let h = session();
