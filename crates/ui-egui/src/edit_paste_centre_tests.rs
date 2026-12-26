@@ -9,10 +9,7 @@ use crate::{PhotocraftApp, Services};
 #[test]
 fn a_copied_layer_pastes_on_the_canvas_centre_only_while_the_whole_canvas_shows() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
-    for (id, params) in [
-        ("file.new", json!({"width": 400, "height": 300})),
-        ("type.create", json!({"x": 62, "y": 250, "text": "Paste"})),
-    ] {
+    for (id, params) in [("file.new", json!({"width": 400, "height": 300})), ("type.create", json!({"x": 62, "y": 250, "text": "Paste"}))] {
         app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
     app.sync_views();
