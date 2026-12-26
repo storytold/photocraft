@@ -29,7 +29,8 @@ fn style(word: [f32; 3], letter: [f32; 3], glyph: [f32; 3]) -> ParagraphStyle {
 fn layer(text: &str, width: f32, style: ParagraphStyle) -> TextLayer {
     let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 400.0 };
     let paragraphs = vec![ParagraphRun { len: text.len(), style }];
-    TextLayer { text: text.into(), font_family: "Inter".into(), size_pt: 18.0, underline: true, shape, paragraphs, ..Default::default() }
+    let runs = vec![TextRun { len: text.len(), style: CharStyle { font_family: "Inter".into(), size_pt: 18.0, underline: true, ..Default::default() } }];
+    TextLayer { text: text.into(), runs, shape, paragraphs, ..Default::default() }
 }
 
 fn lay(text: &str, width: f32, style: ParagraphStyle) -> TextLayout {
