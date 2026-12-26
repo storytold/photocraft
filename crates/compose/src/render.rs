@@ -61,6 +61,42 @@ pub(crate) fn render_tiled_with(doc: &Document, rect: Rect, tile: i32, cx: &Ctx)
     }
 }
 
+/// Render a full-resolution viewport page on the ordinary tile grid. Propagate cancellation
+/// through the compositor's fallible path so a partial tile never becomes a finished page.
+pub(crate) fn render_interruptible(doc: &Document, rect: Rect, interrupt: photocraft_raster::Interrupt<'_>) -> Result<Buffer, String> {
+    struct PageAlloc<'a>(photocraft_raster::Interrupt<'a>);
+
+    impl BufferAlloc for PageAlloc<'_> {
+        type Error = String;
+
+        fn check(&self) -> Result<(), String> {
+            self.0.check().map_err(|e| e.to_string())
+        }
+
+        fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, String> {
+            self.check()?;
+            FallibleBufferAlloc.filled(rect, color).map_err(|e| e.to_string())
+        }
+
+        fn clone(&self, buffer: &Buffer) -> Result<Buffer, String> {
+            self.check()?;
+            FallibleBufferAlloc.clone(buffer).map_err(|e| e.to_string())
+        }
+
+        fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, String> {
+            self.check()?;
+            FallibleBufferAlloc.scalar_filled(rect, value).map_err(|e| e.to_string())
+        }
+    }
+
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    let alloc = PageAlloc(interrupt);
+    let buf = render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, None, &alloc)?;
+    alloc.check()?;
+    Ok(buf)
+}
+
 /// [`render`] through a [`PrefixCache`]: the tiles resume from the composite of the lowest root
 /// layers the cache holds for them, unchanged since its last render, and keep it for the next.
 /// The pixels are the ones [`render`] gives.

@@ -204,6 +204,10 @@ impl Buffer {
 /// shared compositor core.
 pub(crate) trait BufferAlloc {
     type Error: Send;
+    /// Stop a cancelled render before the next layer, even when it draws directly into the backdrop.
+    fn check(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
     /// A scoped source conversion renders in its destination mode, bypassing native fast paths.
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         None
