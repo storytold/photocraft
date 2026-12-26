@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::tests::open_read;
 use super::{PhotocraftApp, describe, filmstrip, menu};
 
 /// An app that opens raws into the open-time dialog's filmstrip, and a small raw file.
@@ -142,7 +143,7 @@ fn a_crop_put_in_the_sidecar_since_the_raw_joined_is_not_taken() {
     for name in ["one.nef", "two.nef"] {
         let path = dir.path().join(name).to_string_lossy().into_owned();
         std::fs::write(&path, &dng).unwrap();
-        app.open_file(&path, &dng).unwrap();
+        open_read(&mut app, &path, &dng);
         paths.push(path);
     }
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
