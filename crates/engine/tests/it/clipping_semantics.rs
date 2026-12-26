@@ -91,6 +91,7 @@ fn deleting_a_hidden_base_releases_its_locked_clipped_layers() {
     }
     let group = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": group, "locks": lock})).unwrap();
+    assert!(clipped(&s, c1) && clipped(&s, c2));
     s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
     assert!(!clipped(&s, c1) && !clipped(&s, c2));
 }
