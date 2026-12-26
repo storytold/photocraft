@@ -248,8 +248,9 @@ pub struct MatchColor {
     /// lighter a pixel is, and white keeps its colour; otherwise the Lab a* and b* means are set to 0
     /// ([`match_color`]).
     pub neutralize: bool,
-    /// The pixels come from an 8-bit RGB document, the only format Neutralize's measured path
-    /// applies to. Not an option of the dialog: the caller sets it from the document.
+    /// The pixels, and those of a picked source, come from 8-bit RGB documents, the only format
+    /// Neutralize's measured path applies to. Not an option of the dialog: the caller sets it from
+    /// the documents.
     #[serde(default)]
     pub eight_bit_rgb: bool,
 }

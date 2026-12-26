@@ -255,6 +255,26 @@ fn match_color_options_with_a_16_bit_source_keep_the_plain_lab_transfer() {
     }
 }
 
+/// A CMYK source was not measured either, at 8 bits too.
+#[test]
+fn match_color_options_with_a_cmyk_source_keep_the_plain_lab_transfer() {
+    for (intensity, neutralize) in [(50.0, false), (100.0, true)] {
+        let mut s = session(8, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk"})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        // The composite, as the command reads the source.
+        let source = tone::lab_stats(&photocraft_compose::flatten(doc(&s)).into_px(), None).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let mut want = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": intensity, "neutralize": neutralize})).unwrap();
+
+        let target = tone::lab_stats(&want, None).unwrap();
+        tone::match_color_unmeasured(&mut want, &target, Some(&source), &MatchColor { intensity, neutralize, ..MatchColor::default() });
+        let off = pixels(&s).iter().zip(&want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        assert!(off < 1.5 / 255.0, "intensity {intensity}, neutralize {neutralize}: {off} from the Lab transfer");
+    }
+}
+
 /// A selection in the source document used for the statistics also keeps the plain Lab multiply.
 #[test]
 fn match_color_intensity_keeps_the_plain_multiply_with_a_source_selection() {
