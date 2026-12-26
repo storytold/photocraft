@@ -156,6 +156,31 @@ pub fn single_channel_midtones(v: f32, burn: bool) -> f32 {
     if burn { v - 0.236 * v * (1.0 - v).powf(1.15) } else { v + 0.094 * v.powf(0.2) * (1.0 - v) }
 }
 
+/// One Dodge dab with Protect Tones on of one grey value `v` (0..1) in a Grayscale document or on a
+/// layer mask, at exposure `e` (0..1). The change grows with Exposure; these are our own fits to the
+/// reference's 8-bit Grayscale results at 50 % and 100 % (#33510), each within 2 levels of the nine
+/// measured greys once rounded to 8 bits. Other exposures, and a mask with other than the default
+/// options, weren't measured and follow the same fit:
+///
+/// - Shadows: `v + 0.268·e·(1 − v)^1.28`, the only one that lifts black;
+/// - Midtones: [`single_channel_midtones`], its change scaled from 50 % to `e`;
+/// - Highlights: `v / (1 − 0.155·e)`, clipped at white.
+///
+/// White stays put, tones stay in order, and values outside 0..1 are returned as they are.
+#[inline]
+pub fn single_channel_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
+    if !(0.0..1.0).contains(&v) {
+        return v;
+    }
+    let e = e.clamp(0.0, 1.0);
+    let out = match range {
+        ToneRange::Shadows => v + 0.268 * e * (1.0 - v).powf(1.28),
+        ToneRange::Midtones => v + (single_channel_midtones(v, false) - v) * (e / 0.5),
+        ToneRange::Highlights => v / (1.0 - 0.155 * e),
+    };
+    out.min(1.0)
+}
+
 /// HSV-style saturation (chroma / max) of an RGB triple.
 #[inline]
 pub fn saturation(c: [f32; 3]) -> f32 {

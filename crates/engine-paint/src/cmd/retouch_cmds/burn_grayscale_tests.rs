@@ -97,8 +97,9 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
 }
 
 /// The cases the reference wasn't measured in keep the RGB curve: 16- and 32-bit Grayscale, a
-/// mask in a 16- or 32-bit document, the other ranges and exposures, Protect Tones off, an alpha
-/// channel and the Quick Mask.
+/// mask in a 16- or 32-bit document, Protect Tones off, an alpha channel, the Quick Mask and, for Burn,
+/// the other ranges and exposures (Dodge's ranges were measured at 50 % and 100 %, and its other
+/// exposures follow the same fit, #33510).
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
@@ -106,13 +107,15 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
         assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &mid(0.5, true), tol, &format!("{cmd} mask {depth}-bit"));
     }
-    let cases = [
-        (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
-        (json!({"range": "highlights"}), rgb_curve(0.5, ToneRange::Highlights, burn, true)),
-        (json!({"exposure": 100}), mid(1.0, true)),
-        (json!({"exposure": 49}), mid(0.49, true)),
-        (json!({"protectTones": false}), mid(0.5, false)),
-    ];
+    let mut cases = vec![(json!({"protectTones": false}), mid(0.5, false))];
+    if burn {
+        cases.extend([
+            (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
+            (json!({"range": "highlights"}), rgb_curve(0.5, ToneRange::Highlights, burn, true)),
+            (json!({"exposure": 100}), mid(1.0, true)),
+            (json!({"exposure": 49}), mid(0.49, true)),
+        ]);
+    }
     for (extra, want) in cases {
         // A rounding step: the 8-bit document stores whole levels.
         let want: Vec<f32> = want.iter().map(|v| v.round()).collect();

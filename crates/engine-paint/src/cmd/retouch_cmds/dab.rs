@@ -9,8 +9,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
-    sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge, single_channel_midtones, sponge_chroma_gain,
+    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -383,8 +383,9 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
-/// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the RGB curve.
+/// The default curve of Dodge and Burn in Grayscale and on layer masks was measured at Exposure 50 %
+/// (#12675, #12689). At other exposures Burn keeps the RGB curve and Dodge takes
+/// [`single_channel_dodge`] (#33510).
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
@@ -618,12 +619,18 @@ impl DabTool {
         };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
-            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured and keep the RGB curve.
+            // (#12675, #12689). Other depths, Protect Tones off, the other single-channel targets
+            // and Burn's other ranges and exposures weren't measured and keep the RGB curve.
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
+            }
+            // Dodge's other ranges and exposures there (#33510).
+            Self::Tone { burn: false, range, exposure, protect: true, single: true, .. }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 =>
+            {
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_dodge(v, exposure, range)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
