@@ -215,6 +215,20 @@ fn a_soft_edge_on_the_border_of_a_block_gets_no_softer() {
 }
 
 #[test]
+fn an_edge_of_24_levels_or_more_on_the_border_of_a_block_stays() {
+    // Flat on either side of the border at 88, rising and falling, from just 24 levels on.
+    for (low, high) in [(100.0, 124.0), (124.0, 100.0), (100.0, 144.0), (144.0, 100.0)] {
+        for turned in [false, true] {
+            let before = surface(|x, y| [if (if turned { y } else { x }) < 88 { low } else { high } / 255.0; 3]);
+            let (was, is) = (values(&before, AREA, brightness), values(&run(&before), AREA, brightness));
+            for (at, (was, is)) in was.iter().zip(&is).enumerate() {
+                assert!((was - is).abs() < 0.5, "turned {turned}, ({}, {}): {was} becomes {is}", at % WIDTH, at / WIDTH);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_blocks_are_counted_from_the_corner_of_the_document() {
     let before = noisy_edge();
     let tiled = |tile: i32| apply_tiled(&before, &JPEG, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);

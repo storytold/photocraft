@@ -33,7 +33,8 @@ const BLOCK: i32 = 8;
 const BLOCK_STEP: f32 = 12.0 / 255.0;
 /// How much of such a step the pixels on either side take, from the border on.
 const BLOCK_SPREAD: [f32; 4] = [0.5, 0.375, 0.25, 0.125];
-/// A neighbour whose luma differs by this much is on the other side of an edge.
+/// A neighbour whose luma differs by this much is on the other side of an edge. Across the border of a block, a step
+/// that [`is_edge_step`] is one already.
 const SAME_AREA: f32 = 45.0 / 255.0;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening and the borders of blocks).
@@ -41,11 +42,17 @@ pub(crate) fn reach() -> f32 {
     (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + SHARPEN_R + BLOCKS_R) as f32
 }
 
+/// Whether the step between two pixels beside each other is an edge of the picture: twice [`BLOCK_STEP`] or more. The
+/// margin, far below one 16-bit level, keeps a step of just that size from falling short of it by rounding.
+fn is_edge_step(a: f32, b: f32) -> bool {
+    (a - b).abs() >= 2.0 * BLOCK_STEP - 1e-6
+}
+
 /// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
 /// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays, and never more than the step
 /// itself: an edge one pixel further on is steep too, but there is nothing to spread. The [`BLOCK_STEP`] limits go by the
 /// whole step, so a soft edge with steep sides is not taken for a small one. On each side the spreading stops at the first
-/// pair of neighbours that differ by twice [`BLOCK_STEP`] or more, so the pixels beyond an edge beside the border stay.
+/// pair of neighbours whose step [`is_edge_step`], so the pixels beyond an edge beside the border stay.
 fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
     if before < 2 || after < 2 {
         return;
@@ -56,9 +63,8 @@ fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, af
     let whole = q0 - p0;
     let extra = (whole - ((p0 - p1) + (q1 - q0)) / 2.0).clamp(whole.min(0.0), whole.max(0.0));
     let step = extra.signum() * extra.abs().min((2.0 * BLOCK_STEP - whole.abs()).max(0.0));
-    let up_to_edge = |count: usize, at: &dyn Fn(usize) -> usize| {
-        (1..count.min(BLOCK_SPREAD.len())).find(|&i| (luma[at(i)] - luma[at(i - 1)]).abs() >= 2.0 * BLOCK_STEP).unwrap_or(count)
-    };
+    let up_to_edge =
+        |count: usize, at: &dyn Fn(usize) -> usize| (1..count.min(BLOCK_SPREAD.len())).find(|&i| is_edge_step(luma[at(i)], luma[at(i - 1)])).unwrap_or(count);
     let (before, after) = (up_to_edge(before, &ahead), up_to_edge(after, &from));
     for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
         if i < before {
@@ -70,12 +76,27 @@ fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, af
     }
 }
 
-/// The value halfway between the one at `at` and the mean of its 3 x 3 pixels of about the same luma.
-fn soften_within_area(luma: &[f32], at: usize, width: usize) -> f32 {
+/// Which of the three rows or columns around the pixel at `at`, counted in the document, lies beyond a border of blocks.
+fn across_border(at: i32) -> Option<usize> {
+    match at.rem_euclid(BLOCK) {
+        0 => Some(0),
+        7 => Some(2),
+        _ => None,
+    }
+}
+
+/// The value halfway between the one at `at` and the mean of its 3 x 3 pixels of about the same luma. `across_row` and
+/// `across_column` are those of the 3 x 3 pixels beyond a border of blocks: one of them does not count where the step at
+/// that border is an edge.
+fn soften_within_area(luma: &[f32], at: usize, width: usize, across_row: Option<usize>, across_column: Option<usize>) -> f32 {
     let own = luma[at];
     let (mut sum, mut weights) = (0.0, 0.0);
-    for row in [at - width, at, at + width] {
-        for v in &luma[row - 1..=row + 1] {
+    for (i, row) in [at - width, at, at + width].into_iter().enumerate() {
+        for (j, v) in luma[row - 1..=row + 1].iter().enumerate() {
+            // `luma[row]` and `luma[at - 1 + j]` are the pixels on this side of a border from `v`.
+            if across_column == Some(j) && is_edge_step(*v, luma[row]) || across_row == Some(i) && is_edge_step(*v, luma[at - 1 + j]) {
+                continue;
+            }
             let weight = (1.0 - ((v - own) / SAME_AREA).powi(2)).max(0.0);
             sum += weight * v;
             weights += weight;
@@ -99,12 +120,14 @@ fn remove_blocks(luma: &mut [f32], win: Rect) {
             spread_step(luma, y * w + x, w, y, h - y);
         }
     }
-    let beside_border = |at: i32| matches!(at.rem_euclid(BLOCK), 0 | 7);
     let spread = luma.to_vec();
     for y in 1..h.saturating_sub(1) {
-        let whole_row = beside_border(win.y0 + y as i32);
-        for x in (1..w.saturating_sub(1)).filter(|x| whole_row || beside_border(win.x0 + *x as i32)) {
-            luma[y * w + x] = soften_within_area(&spread, y * w + x, w);
+        let across_row = across_border(win.y0 + y as i32);
+        for x in 1..w.saturating_sub(1) {
+            let across_column = across_border(win.x0 + x as i32);
+            if across_row.is_some() || across_column.is_some() {
+                luma[y * w + x] = soften_within_area(&spread, y * w + x, w, across_row, across_column);
+            }
         }
     }
 }
