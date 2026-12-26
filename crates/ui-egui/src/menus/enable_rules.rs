@@ -163,7 +163,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
-        "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
+        // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
+        "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
         // What the command converts: type, shape, fill, Smart Object and generative layers, and
         // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
@@ -1054,6 +1055,10 @@ mod several_layers_distort_greyed_tests;
 #[cfg(test)]
 #[path = "../vector_mask_add_enabled_tests.rs"]
 mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_delete_enabled_tests.rs"]
+mod vector_mask_delete_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
