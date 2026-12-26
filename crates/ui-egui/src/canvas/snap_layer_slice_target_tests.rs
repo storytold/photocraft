@@ -58,9 +58,11 @@ fn drag_b(app: &mut PhotocraftApp, dx: f64) -> i32 {
 #[test]
 fn a_layer_based_slice_pulls_to_its_edges_and_the_canvas_edge() {
     let mut app = test_document();
+    assert_eq!(drag_b(&mut app, -496.0), -496, "no slice yet");
     slice_layer(&mut app, "A");
-    // B's left edge to 104, 4 px off the slice's, and its right edge to 996, 4 px off the canvas edge.
+    // B's left edge to 104 and to 304, 4 px off the slice's, and its right edge to 996, 4 px off the canvas edge.
     assert_eq!(drag_b(&mut app, -496.0), -500);
+    assert_eq!(drag_b(&mut app, -296.0), -300);
     assert_eq!(drag_b(&mut app, 246.0), 250);
     app.run("layer.select", json!({"name": "A"})).unwrap();
     app.run("layer.translate", json!({"dx": 40, "dy": 0})).unwrap();

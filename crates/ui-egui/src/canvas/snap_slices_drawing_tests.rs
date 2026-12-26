@@ -84,13 +84,17 @@ fn the_slice_is_a_target_of_the_drawing_tools_while_slices_show() {
     for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Rectangle, Tool::EllipseShape, Tool::Line, Tool::Crop] {
         app.ui.tool = tool;
         assert!(pulls(&app), "{tool:?}");
+        app.guide_dragging = true;
+        assert!(!pulls(&app), "{tool:?}, a dragged guide");
+        app.guide_dragging = false;
+        app.ui.view.show.slices = false;
+        assert!(!pulls(&app), "{tool:?}, slices hidden");
+        app.ui.view.show.slices = true;
+        app.ui.view.extras = false;
+        assert!(!pulls(&app), "{tool:?}, Extras off");
+        app.ui.view.extras = true;
     }
-    app.guide_dragging = true;
-    assert!(!pulls(&app), "a dragged guide");
-    app.guide_dragging = false;
+    app.ui.tool = Tool::RectMarquee;
     app.ui.view.show.slices = false;
-    assert!(!pulls(&app), "slices hidden");
-    app.ui.view.show.slices = true;
-    app.ui.view.extras = false;
-    assert!(!pulls(&app), "Extras off");
+    assert_eq!(drawn_start(&mut app), PRESS, "a marquee drawn with slices hidden");
 }

@@ -71,7 +71,7 @@ fn a_layer_dropped_near_its_start_stays_there() {
 fn an_exact_match_draws_its_line_with_smart_guides_on() {
     let mut app = document();
     // The layer lands on whole pixels, so a pointer between them (a zoomed view) still marks where the layer lands.
-    for (by, along, position) in [([0.25, -37.0], Axis::Y, START[0]), ([200.0, 120.0], Axis::X, START[3])] {
+    for (by, along, position) in [([0.25, -37.0], Axis::Y, START[0]), ([200.0, 120.0], Axis::X, START[3]), ([150.0, 200.0], Axis::Y, START[2])] {
         let (at, lines) = drag(&mut app, by);
         assert_eq!(at.map(f64::from), [START[0] + by[0].round(), START[1] + by[1]]);
         assert!(line_at(&lines, along, position), "moved by {by:?}: no line at {position}: {lines:?}");

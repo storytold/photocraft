@@ -49,6 +49,8 @@ fn a_board_in_reach_wins_over_the_start_position() {
     let mut app = document();
     // Sideways, P's left lands on Board1's left (50), and P's bottom goes from its start's 237 to Board2's centre at 230.
     assert_eq!(drag_p(&mut app, [-59.0, 0.0]), [50, 130]);
+    // Its centre lands on Board1's (250).
+    assert_eq!(drag_p(&mut app, [83.0, 0.0]), [200, 130]);
     // Up, P's top goes to Board2's top (80), 4 px away; P's centre is 3 px from its start's top.
     assert_eq!(drag_p(&mut app, [0.0, -53.0]), [113, 80]);
 }

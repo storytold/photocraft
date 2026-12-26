@@ -67,12 +67,14 @@ fn an_exact_match_draws_its_lines_and_one_pixel_off_none() {
     let lines = drag(&mut app, LOW, [667, 500]);
     assert_eq!(span(&lines, Axis::X, 540), Some((675.0, 742.0)), "centre to centre (#17238): {lines:?}");
     assert_eq!(span(&lines, Axis::X, 580), Some((600.0, 817.0)), "bottom to bottom: {lines:?}");
+    let lines = drag(&mut app, LOW, [560, 540]);
+    assert_eq!(span(&lines, Axis::X, 540), Some((560.0, 675.0)), "top on the start's centre (#28345): {lines:?}");
     let lines = drag(&mut app, LOW, [750, 537]);
     assert!(span(&lines, Axis::Y, 750).is_some(), "left on the start's right: {lines:?}");
     // With Snap on this one pairing draws no line (#25408).
     let lines = drag(&mut app, LOW, [150, 420]);
     assert_eq!(span(&lines, Axis::X, 500), Some((150.0, 750.0)), "bottom on the start's top: {lines:?}");
-    for to in [[667, 501], [751, 537]] {
+    for to in [[667, 501], [749, 537]] {
         let lines = drag(&mut app, LOW, to);
         for (along, at) in [(Axis::X, 540), (Axis::X, 580), (Axis::Y, 750)] {
             assert_eq!(span(&lines, along, at), None, "B at {to:?}: {lines:?}");
@@ -92,6 +94,8 @@ fn a_mask_or_another_zoom_draws_none() {
     let lines = drag(&mut app, START, [667, 400]);
     assert_eq!(span(&lines, Axis::X, 520), None, "zoom: {lines:?}");
     zoom(&mut app, 1.0);
+    let lines = drag(&mut app, START, [667, 400]);
+    assert!(span(&lines, Axis::X, 520).is_some(), "neither: {lines:?}");
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     let lines = drag(&mut app, START, [667, 400]);
     assert_eq!(span(&lines, Axis::X, 520), None, "mask: {lines:?}");
@@ -101,12 +105,18 @@ fn a_mask_or_another_zoom_draws_none() {
 #[test]
 fn type_draws_none_with_snap_off() {
     let mut app = document(START, true);
-    app.run("type.create", json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40})).unwrap();
-    for snap in [true, false] {
-        app.ui.extras.snap = snap;
-        let lines = drag_by(&mut app, [410.0, 570.0], [67.0, 0.0]);
-        assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "snap {snap}: {lines:?}");
-        app.run("edit.undo", json!({})).unwrap();
+    for params in [
+        json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40}),
+        json!({"box": [400, 560, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
+    ] {
+        app.run("type.create", params.clone()).unwrap();
+        for snap in [true, false] {
+            app.ui.extras.snap = snap;
+            let lines = drag_by(&mut app, [410.0, 570.0], [67.0, 0.0]);
+            assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        app.run("layer.delete", json!({})).unwrap();
     }
 }
 

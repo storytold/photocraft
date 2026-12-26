@@ -111,7 +111,7 @@ fn the_command_move_stand_in_still_snaps_to_the_selection() {
 #[test]
 fn command_pressed_during_a_line_drag_keeps_the_selection_out() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
-    let tool = Tool::SingleRowMarquee;
+    let tool = Tool::SingleColumnMarquee;
     let mut app = app(tool);
     let [x, y] = point(tool, 300.5);
     let [to_x, to_y] = point(tool, 320.5);

@@ -4,6 +4,7 @@
 //! an edge guide runs from the far end of the live box to the far end of the start box.
 
 use super::*;
+use crate::canvas::document_display::CanvasHost;
 use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use craft::behavior::geometry::SnapLine;
 use serde_json::json;
@@ -117,4 +118,18 @@ fn two_layers_dragged_together_draw_no_start_position_lines() {
     let lines = drag_move(&mut app, to);
     assert!(lines.iter().all(|l| l.kind != SnapKind::LayerEdge && l.kind != SnapKind::LayerCenter), "{lines:?}");
     drag_up(&mut app, to);
+    assert_eq!(["mover", "still"].map(|name| bounds_of(&app, name).x0), [M[0] as i32 + 100, S[0] as i32 + 100], "both moved");
+}
+
+/// A tool change or Escape cancels a running drag through the host: it moves nothing.
+#[test]
+fn a_cancelled_drag_moves_nothing() {
+    let mut app = app_with_mover();
+    drag_move(&mut app, [M[0] + 175.0, M[1] + 60.0]);
+    assert!(app.canvas_tools.mover.dragging());
+    let ctx = app.ctx().clone();
+    let host = CanvasHost::primary(&app, 0);
+    crate::canvas::tools::tool_changed(&mut app, &ctx, host);
+    assert!(!app.canvas_tools.mover.dragging(), "the cancel ended the drag");
+    assert_eq!(bounds_of(&app, "mover").x0, M[0] as i32);
 }

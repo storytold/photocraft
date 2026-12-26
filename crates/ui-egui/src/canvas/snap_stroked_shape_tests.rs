@@ -67,7 +67,7 @@ fn a_stroked_shape_snaps_by_its_path_dragged_or_as_a_target() {
         assert_eq!(drag(&mut app, [120.0, 180.0], [dx, 400.0])[0], moved, "the shape dragged by {dx}");
     }
     select(&mut app, "B");
-    for (left, ends) in [(93.0, 100), (313.0, 313)] {
+    for (left, ends) in [(93.0, 100), (303.0, 300), (313.0, 313)] {
         assert_eq!(600 + drag(&mut app, [675.0, 460.0], [left - 600.0, 200.0])[0], ends, "B dropped at {left}");
     }
 }

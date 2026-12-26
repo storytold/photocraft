@@ -61,6 +61,7 @@ fn line_at(lines: &[SnapLine], y: f64) -> bool {
 #[test]
 fn the_bottom_edge_passes_the_start_positions_top_and_leaves_the_pull_to_equal_gaps() {
     let mut app = column();
+    assert!(line_at(&release_at(&mut app, START[1]).1, START[1]), "top on the start's top draws its line");
     // 420 puts the bottom exactly on the start's top.
     for top in [420.0, 421.0] {
         let (ends, lines, _) = release_at(&mut app, top);
