@@ -275,6 +275,11 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
 }
 
 pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> photocraft_engine::Result<Value> {
+    // A save waiting on its format options has already decided whether it is a copy, which depends on Content
+    // Credentials being on (#27779): the setting stays as it was until the options are answered or canceled.
+    if id == "file.setContentCredentials" && app.save_options_open() {
+        return Err(photocraft_engine::EngineError::Other("Answer the TIFF, Targa, DDS, JPEG or PDF options before changing Content Credentials".into()));
+    }
     if app.session.job_conflict_reason(id).is_some() {
         settle_healing(app);
     }

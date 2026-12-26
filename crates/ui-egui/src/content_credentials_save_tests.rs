@@ -130,6 +130,31 @@ fn only_a_pcraft_save_leaves_a_document_with_credentials_on_saved() {
     assert!(!st.is_dirty() && st.path.as_deref() == Some("a.pcraft"));
 }
 
+/// A recorded Save replays on the document's own flat file only while it holds the document, as File › Save does:
+/// with the credentials on it is refused, instead of writing a copy over the file without asking.
+#[test]
+fn a_replayed_save_does_not_write_over_a_flat_file_with_credentials_on() {
+    let mut app = app();
+    app.run("file.setContentCredentials", json!({"enabled": false})).unwrap();
+    app.save_as(Some("flat.png".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("flat.png"));
+    assert!(app.replay_save("file.save", &json!({})).is_ok(), "without the credentials the flat file is written back");
+    app.run("file.setContentCredentials", json!({"enabled": true})).unwrap();
+    let error = app.replay_save("file.save", &json!({})).unwrap_err();
+    assert!(error.contains("with Content Credentials on only .pcraft"), "{error}");
+}
+
+/// A save waiting on its format options has decided whether it is a copy from the setting, so the setting stays
+/// as it was until the options are answered or canceled.
+#[test]
+fn the_credentials_stay_while_a_save_waits_on_its_format_options() {
+    let mut app = app();
+    crate::tiff_options_ui::park(&mut app, "a.tif".into(), true, "file.saveAs").unwrap();
+    let error = app.run("file.setContentCredentials", json!({"enabled": false})).unwrap_err();
+    assert!(error.contains("Answer the TIFF"), "{error}");
+    assert!(app.session.active().unwrap().doc.content_credentials);
+}
+
 /// File › Save writes a flat file straight back only while it holds the document: switching the credentials on
 /// ends that, and Save asks for a name instead.
 #[test]

@@ -613,6 +613,9 @@ impl PhotocraftApp {
             let flat_own = |p: &str| {
                 !photocraft_engine::file_cmds::saves_in_place(p)
                     && plain_raster(&st.doc).is_some()
+                    // A flat file can't hold the setting: with Content Credentials on, the write would be a copy over the
+                    // document's own file that Save asks about in Save As (#27779).
+                    && !loses_content_credentials(&st.doc, p)
                     && st.doc.file_encoding.source_images.is_none()
                     && photocraft_engine::file_cmds::extension(p).is_some_and(|e| {
                         photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
