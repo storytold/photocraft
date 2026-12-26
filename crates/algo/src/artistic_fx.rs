@@ -994,7 +994,8 @@ fn glow_share(tone: f32, amount: f32, clear: f32) -> f32 {
 /// Blurs `plane` with each pixel counted as much as its `cover`, if there is one.
 fn blur_covered(plane: &mut [f32], cover: Option<&[f32]>, (w, h): (usize, usize), sigma: f32) {
     let Some(cover) = cover else { return blur1(plane, w, h, sigma) };
-    plane.iter_mut().zip(cover).for_each(|(v, a)| *v *= a);
+    // A hidden colour can be anything, and infinity times 0 is no number.
+    plane.iter_mut().zip(cover).for_each(|(v, a)| *v = if *a > 0.0 { *v * a } else { 0.0 });
     blur1(plane, w, h, sigma);
     let mut weight = cover.to_vec();
     blur1(&mut weight, w, h, sigma);
