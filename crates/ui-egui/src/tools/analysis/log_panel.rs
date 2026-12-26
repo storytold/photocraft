@@ -59,12 +59,12 @@ fn cell_text(key: &str, value: Option<&Value>) -> String {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log)
-        .into_iter()
-        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
+    let columns: Vec<(&'static str, &'static str)> =
+        analysis_cmds::log_columns(log).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let rows: Vec<Row> = log
+        .iter()
+        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
         .collect();
-    let rows: Vec<Row> =
-        log.iter().map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() }).collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {

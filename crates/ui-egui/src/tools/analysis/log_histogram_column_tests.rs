@@ -23,7 +23,8 @@ fn app(histogram: bool) -> Box<PhotocraftApp> {
     if histogram {
         selection.push("histogram");
     }
-    app.run("image.analysis.selectDataPoints", json!({"selection": selection, "ruler": ["label", "source", "length"], "count": ["label", "source", "count"]})).unwrap();
+    app.run("image.analysis.selectDataPoints", json!({"selection": selection, "ruler": ["label", "source", "length"], "count": ["label", "source", "count"]}))
+        .unwrap();
     app
 }
 
