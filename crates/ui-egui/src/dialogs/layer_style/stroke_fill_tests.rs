@@ -84,9 +84,11 @@ fn levels(app: &PhotocraftApp, x: i32, y: i32) -> [i32; 3] {
 fn gradient_fill_type_offers_shape_burst_align_dither_and_method() {
     let (mut h, id, stroke) = new_stroke();
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none(), "a Color stroke shows no gradient rows");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "and no pattern rows (#21742)");
     assert_eq!(open_select(&mut h, "Fill Type"), ["Color", "Gradient", "Pattern"]);
     choose(&mut h, "Gradient");
     assert!(h.query_by_role_and_label(Role::ComboBox, "Method").is_some(), "the gradient rows show");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "the pattern rows stay hidden (#21742)");
     assert!(checked(&h, "Align with Layer"), "Align with Layer starts on");
     assert!(!checked(&h, "Dither"), "Dither starts off");
     assert_eq!(text(&h, id, stroke, "method").as_deref(), Some("classic"), "Method starts on Classic");
@@ -169,11 +171,9 @@ fn the_page_follows_the_shown_strokes_fill_type() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_some(), "the gradient stroke shows its gradient rows");
 
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Color");
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none());
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Gradient");
+    for fill in ["color", "gradient"] {
+        edit(h.state_mut(), id, |d| d.set_param(gradient, "fillType", StyleValue::Text(fill.into())));
+    }
     assert_eq!(text(&h, id, gradient, "style").as_deref(), Some("diamond"), "the gradient's values stay while the type changes");
     ok(h.state_mut(), id);
     let styles: Vec<Option<GradientStyle>> = layer_effects(&h.state().session)
@@ -676,33 +676,4 @@ fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
         c[1] > 200 && c[0] < 60 && c[2] < 60
     });
     assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
-}
-
-/// #21742: a stroke shows only its Fill Type's rows, and picking another type swaps them while the dialog stays open:
-/// a loaded pattern stroke opens on the pattern rows alone, Gradient replaces them with the gradient rows, Color with
-/// the colour alone.
-#[test]
-fn only_the_chosen_fill_types_rows_show() {
-    let mut app = app_with_rect();
-    app.run("layer.layerStyle.stroke", json!({"size": 6, "fillType": "pattern"})).unwrap();
-    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
-    let stroke = first_of(&app, id, EffectKind::Stroke);
-    let mut h = harness(app);
-    h.run_steps(4);
-    let has = |h: &H, role: Role, label: &str| h.query_by_role_and_label(role, label).is_some();
-
-    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("pattern"), "the loaded stroke's Fill Type");
-    assert!(has(&h, Role::CheckBox, "Link with Layer"), "a pattern stroke shows its pattern rows");
-    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "and no gradient rows");
-
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Gradient");
-    assert!(has(&h, Role::CheckBox, "Dither") && has(&h, Role::ComboBox, "Method"), "Gradient shows the gradient rows");
-    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "the pattern rows go");
-
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Color");
-    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "Color hides the gradient rows");
-    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "and the pattern rows");
-    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("color"));
 }

@@ -21,12 +21,23 @@ pub(crate) struct LayerHost<'a> {
     app: &'a mut PhotocraftApp,
     layer: LayerId,
     copied: bool,
+    /// The canvas editor draws through this host: a hidden highlight (`edit_marks`) gives no quads.
+    draws_marks: bool,
 }
 
 impl<'a> LayerHost<'a> {
     /// The host of `layer` in the active document.
     pub(crate) fn new(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
-        Self { app, layer, copied: false }
+        Self { app, layer, copied: false, draws_marks: false }
+    }
+
+    /// The host the canvas editor draws the open edit through.
+    pub(super) fn for_editor(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
+        Self { draws_marks: true, ..Self::new(app, layer) }
+    }
+
+    pub(super) fn app(&mut self) -> &mut PhotocraftApp {
+        self.app
     }
 
     /// The shared editor queues plain text for egui after calling copy_html. Publish that
@@ -340,6 +351,9 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
+        if self.draws_marks && super::edit_marks::highlight_hidden(self.app, range.start, range.end) {
+            return Vec::new();
+        }
         let Some(g) = self.laid_out() else { return Vec::new() };
         let (a, b) = (byte_of(&g.text, range.start), byte_of(&g.text, range.end));
         let mut out = Vec::new();
@@ -480,6 +494,23 @@ impl TextEditorHost for LayerHost<'_> {
         }
     }
 
+    fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        if !forward {
+            super::edit_steps::take_press(self.app.ctx());
+        }
+        // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
+        let at = selection.caret;
+        let selected = selection.range();
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac || (forward && !selected.is_empty()) {
+            return None;
+        }
+        if selected.is_empty() && (forward || at >= self.text().chars().count()) {
+            return Some(selection);
+        }
+        let range = if selected.is_empty() { at..at + 1 } else { selected };
+        Some(super::edit_steps::delete_in_run(self, selection, range))
+    }
+
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
         // The formatting functions read their range from the session's selection.
         if let Some(ed) = self.app.ui.text_edit.as_mut() {
@@ -500,6 +531,7 @@ impl TextEditorHost for LayerHost<'_> {
             }
             StyleKey::Tracking(v) => step_char_metric(self.app, "trackingBy", v),
             StyleKey::Kern(v) => kern_pair(self.app, self.layer, selection.caret, v),
+            StyleKey::Reset(which) => super::editing::reset_char_setting(self.app, which),
             _ => return false,
         }
         true
@@ -551,6 +583,10 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 #[path = "leading_baseline_step_tests.rs"]
 mod leading_baseline_step_tests;
 
+#[cfg(test)]
+#[path = "edit_reset_keys_tests.rs"]
+mod edit_reset_keys_tests;
+
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "alt_delete_word_tests.rs"]
 mod alt_delete_word_tests;
@@ -570,3 +606,7 @@ mod ctrl_up_down_paragraph_tests;
 #[cfg(test)]
 #[path = "edit_alignment_keys_tests.rs"]
 mod edit_alignment_keys_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_delete_keys_tests.rs"]
+mod ctrl_delete_keys_tests;

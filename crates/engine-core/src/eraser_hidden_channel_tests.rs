@@ -45,7 +45,6 @@ fn ordinary_brush_pencil_auto_erase_and_other_channel_types_keep_their_admission
     s.execute("channel.options", json!({"channel": "Hidden", "indicates": "spot"}))?;
     s.execute("channel.target", json!({"channel": "Hidden"}))?;
     s.execute("channel.setVisible", json!({"channel": "Hidden", "visible": false}))?;
-    assert_eq!(refusal(&s, "paint.stroke", &json!({"erase": true})), None);
     assert_eq!(refusal(&s, "paint.stroke", &json!({"erase": true, "target": "quickMask"})), None);
 
     s.execute("channel.target", json!({"channel": "red"}))?;

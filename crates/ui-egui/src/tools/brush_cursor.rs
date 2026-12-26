@@ -17,7 +17,7 @@ use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTi
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
-use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
+use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle, pen_projection};
 
 use crate::PhotocraftApp;
 use crate::canvas::channel_view::Overlay;
@@ -157,6 +157,19 @@ fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
     borrowed.unwrap_or(&app.session.tools.brush)
 }
 
+/// The brush the tip's pose is worked out from: the session brush, with the tip, roundness and size of a stylus eraser's
+/// borrowed tip (`Stylus::eraser_tip_params`), whose projection the stroke decides from them. Its shape dynamics stay the
+/// session brush's, as they do in the stroke.
+pub(crate) fn posed_brush(app: &PhotocraftApp, tool: Tool) -> std::borrow::Cow<'_, BrushSettings> {
+    use std::borrow::Cow;
+    let session = &*app.session.tools.brush;
+    let painted = painted_brush(app, tool);
+    if std::ptr::eq(painted, session) {
+        return Cow::Borrowed(session);
+    }
+    Cow::Owned(BrushSettings { tip: painted.tip.clone(), roundness: painted.roundness, size: painted.size, ..session.clone() })
+}
+
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
 fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     let st = app.session.active()?;
@@ -274,8 +287,8 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     //   2000 -> 1999, with a share that grows with the log of the size from 40 to 2000 px.
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
-    // Normal is not clamped: a tip under 3 points across shows at its own size inside the framework's small-tip arms
-    // (#13602).
+    // Normal is not clamped: a plain round tip under 5 points across shows at its own size inside the framework's
+    // small-tip arms (#13602, #28576), unless a tilted pen flattens or lengthens it.
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
@@ -293,7 +306,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
-/// (pen tilt or barrel rotation), plus the barrel rotation and the tilt's shortening under Brush Projection. Upright
+/// (pen tilt or barrel rotation), plus the barrel rotation and the tip's projection along the tilt under Brush Projection. Upright
 /// without shape dynamics or a pen.
 pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose {
     let sd = &brush.shape_dynamics;
@@ -317,7 +330,22 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
     if sd.brush_projection {
         angle += point.rotation;
     }
-    TipPose::pen(f64::from(angle), sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
+    // The factor the painted dab has, along the lean (the engine's angle is y up). The ring is the nominal size, so
+    // the cap on its length is the nominal size's too, whatever the pressure.
+    let (lean, scale) = pen_projection(brush, &point, brush.size);
+    let (sin, cos) = f64::from(lean).sin_cos();
+    let along = Vec2::new(cos, -sin);
+    let project = |axis: Vec2| axis + along * (axis.dot(along) * (f64::from(scale) - 1.0));
+    let turned = TipPose::pen(f64::from(angle), None);
+    TipPose::new(project(turned.x_axis), project(turned.y_axis))
+}
+
+/// How far from 1 the length of an axis of a pose that only turns the tip may come out.
+const TURN_ROUNDING: f64 = 1e-3;
+
+/// Whether `pose` shortens or lengthens the tip (a tilted pen under Brush Projection) rather than only turning it.
+fn reshapes(pose: &TipPose) -> bool {
+    [pose.x_axis, pose.y_axis].iter().any(|axis| (axis.length() - 1.0).abs() > TURN_ROUNDING)
 }
 
 /// Preferences › Cursors › Painting Cursors as the framework names it.
@@ -619,14 +647,14 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
-    let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
-    // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
-    // Lock or a small tip give were not measured and stay as they are.
+    let brush = posed_brush(app, tool);
+    let pose = pose(&brush, cx.pointer.as_ref().map(|p| p.sample));
+    // The brush the tip was built from: only a plain round one shows small under 5 points across (#28576). A ring standing
+    // in for a shaped tip, or one a tilted pen flattens or lengthens, keeps the framework's limit of 3.
+    let plain = is_plain(painted_brush(app, tool)) && !reshapes(&pose);
+    let cursor = BrushCursor::new(tip).round_brush(plain).pose(pose).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
+    // Quick Selection's sign takes the place of the ring's centre mark, and stands beside the arms of a small tip. The icon and
+    // crosshair the other Painting Cursors settings or Caps Lock give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
     match (cursor, crate::canvas::cursor_policy::quick_selection_badge(app, held)) {
         (Cursor::Painted(ring), Some(badge)) => Cursor::Painted(ring.marked(false, Some(badge))),
@@ -650,6 +678,10 @@ mod sampled_cursor_hotspot_tests;
 mod brush_cursor_small_tip_limit_tests;
 
 #[cfg(test)]
+#[path = "brush_cursor_hard_small_tip_tests.rs"]
+mod brush_cursor_hard_small_tip_tests;
+
+#[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
 mod brush_tip_outline_tests;
 
@@ -668,10 +700,6 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
-
-#[cfg(test)]
-#[path = "brush_cursor_soft_ring_large_tests.rs"]
-mod brush_cursor_soft_ring_large_tests;
 
 #[cfg(test)]
 #[path = "brush_cursor_soft_ring_size_tests.rs"]
