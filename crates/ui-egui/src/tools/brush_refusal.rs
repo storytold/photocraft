@@ -315,17 +315,11 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
-    // The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words. Which alert wins on
-    // a hidden, locked or group layer wasn't measured: those keep theirs. So does the alert for several selected layers
-    // (#33324), measured with two pixel layers: it opens only where the tool would otherwise paint the layer's pixels.
-    if tool == Tool::ColorReplacement && !hidden && layer_refusal(app, tool).is_none() {
-        let st = app.session.active()?;
-        if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
-            return Some(tl!(why).to_owned());
-        }
-        if target == json!("pixels") && st.selected_layers().len() > 1 {
-            return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]));
-        }
+    if tool == Tool::ColorReplacement
+        && !hidden
+        && let Some(message) = color_replacement_alert(app, name, &target)
+    {
+        return Some(message);
     }
     let template = if hidden {
         HIDDEN
@@ -337,6 +331,21 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
+}
+
+/// The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words, then the one for several
+/// selected layers (#33324), measured with two pixel layers. Which alert wins on a hidden, locked or group layer wasn't
+/// measured: those keep theirs, and the several-layers alert opens only where the tool would otherwise paint the
+/// layer's pixels.
+fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json::Value) -> Option<String> {
+    if layer_refusal(app, Tool::ColorReplacement).is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
+        return Some(tl!(why).to_owned());
+    }
+    (*target == json!("pixels") && st.selected_layers().len() > 1).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
 }
 
 /// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), and Lock All on a pixel layer (#12552).
