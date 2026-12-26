@@ -2,7 +2,8 @@
 //! the group it joins, nothing where it will only float.
 
 use craft::ui::runtime::drag::{self, DropMark};
-use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+use craft::ui::style::StyleCx;
+use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -41,8 +42,8 @@ fn button(h: &mut App, pos: Pos2, pressed: bool) {
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
 }
 
-/// Drags the Channels tab to `to` and releases it there. Gives the mark shown while it was held.
-fn drop_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
+/// Drags the Channels tab to `to` and holds it there. Gives the mark shown.
+fn hold_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
     let from = tab(h, "Channels").center();
     h.event(Event::PointerMoved(from));
     h.run_steps(1);
@@ -52,10 +53,36 @@ fn drop_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
         h.event(Event::PointerMoved(from.lerp(to, step as f32 / 4.0)));
         h.run_steps(2);
     }
-    let mark = drag::mark(&h.ctx);
+    drag::mark(&h.ctx)
+}
+
+/// Drags the Channels tab to `to` and releases it there. Gives the mark shown while it was held.
+fn drop_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
+    let mark = hold_channels(h, to);
     button(h, to, false);
     h.run_steps(6);
     mark
+}
+
+/// The fills of the rects the last frame painted at `at`.
+fn fills(h: &App, at: Rect) -> Vec<Color32> {
+    fn walk(shape: &Shape, at: Rect, out: &mut Vec<Color32>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
+            Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| walk(&clipped.shape, at, out)),
+            Shape::Rect(rect) if (rect.rect.min - at.min).length() <= SLACK && (rect.rect.max - at.max).length() <= SLACK => out.push(rect.fill),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, at, &mut out));
+    out
+}
+
+/// Whether `fill` is a see-through tint of `ink`.
+fn tint_of(fill: Color32, ink: Color32) -> bool {
+    let full = ink.gamma_multiply(f32::from(fill.a()) / 255.0);
+    (1..u8::MAX).contains(&fill.a()) && fill.to_array().iter().zip(full.to_array()).all(|(shown, due)| shown.abs_diff(due) <= 1)
 }
 
 /// The line of a mark that paints nothing else.
@@ -93,8 +120,14 @@ fn a_drop_beside_a_dock_column_is_marked_with_a_line_as_tall_as_the_new_column()
 fn a_drop_into_a_group_is_marked_with_its_frame_and_tab_strip() {
     let mut h = harness();
     let (joined, tab) = (group(&h, "properties"), tab(&h, "Properties"));
-    let mark = drop_channels(&mut h, tab.center());
+    let mark = hold_channels(&mut h, tab.center());
     let Some(DropMark::Tabs { area, strip, .. }) = mark else { panic!("a tab drop marks the group: {mark:?}") };
+    let ink = StyleCx::with_root(&h.ctx, |cx| cx.color(cx.tokens.color.accent.indicator).egui());
+    let painted = fills(&h, strip);
+    assert!(painted.iter().any(|&fill| tint_of(fill, ink)), "the strip is tinted with the theme's drop mark {ink:?}: {painted:?}");
+    button(&mut h, tab.center(), false);
+    h.run_steps(6);
+    assert!(!fills(&h, strip).iter().any(|&fill| tint_of(fill, ink)), "the tint goes with the mark");
     assert!(probe::group_of(h.state(), "channels").contains(&"properties".to_owned()), "a tab of the group");
     assert!((area.min - joined.min).length() <= SLACK && (area.max - joined.max).length() <= SLACK, "the frame {area:?} is the group {joined:?}");
     assert!(strip.expand(SLACK).contains_rect(tab) && strip.height() < joined.height() / 2.0, "the strip {strip:?} holds {tab:?}");
