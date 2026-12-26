@@ -59,6 +59,8 @@ pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
 
 const RAW_SIDECAR_WRITE: &str = "rawDefaults.writeXmpSidecars";
 const RAW_SIDECAR_IGNORE: &str = "rawDefaults.ignoreXmpSidecars";
+const MEMORY_MB: &str = "performance.memoryUsageMb";
+const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 
 // ------------------------------------------------------------------ commands
 
@@ -102,6 +104,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
@@ -144,11 +147,30 @@ fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Resul
     } else if !sets_ignore && sets_write {
         candidate.prefs.raw_defaults.ignore_xmp_sidecars = false;
     }
+    // Set one after the other, the later of the two memory limits would replace the lower one.
+    if let (Some(mb), Some(percent)) = (requested(changes, MEMORY_MB), requested(changes, MEMORY_PERCENT)) {
+        let decode = |e: serde_json::Error| format!("invalid value for `{MEMORY_MB}` or `{MEMORY_PERCENT}`: {e}");
+        let performance = &mut candidate.prefs.performance;
+        performance.memory_usage_mb = serde_json::from_value(mb.clone()).map_err(decode)?;
+        performance.memory_usage_percent = serde_json::from_value(percent.clone()).map_err(decode)?;
+        performance.adopt_memory_percent(crate::memory::reachable_memory());
+    }
     if color_changed {
         crate::color_cmds::validate_settings(&candidate.color)?;
     }
     validate_grid_edit(changes, s.prefs().guides_grid_and_slices.grid_unit, &candidate.prefs.guides_grid_and_slices)?;
     Ok((candidate, color_changed))
+}
+
+/// The last value `changes` give the preference `key` (`section.leaf`): by its own path, in its section, or in the root
+/// object.
+fn requested<'a>(changes: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    let (section, leaf) = key.split_once('.')?;
+    changes.iter().rev().find_map(|(path, value)| match path.as_str() {
+        "" => value.get(key).or_else(|| value.get(section)?.get(leaf)),
+        path if path == section => value.get(leaf),
+        path => (path == key).then_some(value),
+    })
 }
 
 /// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
@@ -185,7 +207,10 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     match path {
-        Some("colorSettings") => s.color_mut().settings = Default::default(),
+        Some("colorSettings") => {
+            s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
+        }
         // One colour setting: `Preferences` has no `colorSettings`, so take the default
         // from `ColorSettings` and route it like `prefs.set` does.
         Some(path) if path.starts_with("colorSettings.") => {
@@ -196,6 +221,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
             s.edit_prefs(|p| p.reset(None)).map_err(|e| bad("prefs.reset", e))?;
         }
         Some(path) => {
@@ -208,6 +234,9 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
             }
             s.edit_prefs(|p| *p = next);
         }
+    }
+    if path.is_none_or(|path| matches!(path, "performance" | MEMORY_MB | MEMORY_PERCENT)) {
+        s.prefs.forget_stored_memory();
     }
     s.prefs.edit(|_| ());
     if path.is_none_or(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
@@ -263,7 +292,9 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
             Ok::<(), String>(())
         })
         .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.prefs.forget_stored_memory();
     s.color_mut().settings = Default::default();
+    s.color().release_unnamed_holds();
     Ok(true)
 }
 
