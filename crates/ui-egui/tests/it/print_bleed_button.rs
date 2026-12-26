@@ -148,6 +148,12 @@ fn a_refused_bleed_names_a_limit_the_dialog_takes_in_its_unit_and_keeps_the_blee
         let limit = stated_limit(&alert);
         let taken = bleed_after_ok(&mut h, id, unit, &limit.to_string());
         assert!(limit > 0.0 && (taken - limit / per_inch).abs() < 1e-6, "the stated limit {limit} is taken, not {taken}: {alert}");
+        // The next hundredth is refused and the bleed stays at the limit, so the alert's limit is the widest one.
+        let beyond = format!("{:.2}", limit + 0.01);
+        refusal_alert(&mut h, id, unit, &beyond);
+        close_alert(&mut h);
+        let kept = fields(&h, id)["bleed"].as_f64().expect("bleed is a number");
+        assert!((kept - taken).abs() < 1e-9, "{beyond} {unit} is refused, so the bleed stays {taken}, not {kept}");
     }
 }
 
