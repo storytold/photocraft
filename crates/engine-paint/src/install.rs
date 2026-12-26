@@ -80,6 +80,10 @@ pub fn register(install: &mut Install) {
         if id == "paint.redEye" {
             return crate::redeye_cmds::target_refusal(s, params);
         }
+        // Adjustment Brush's Add new adjustment, for a kind the document can't take, likewise.
+        if id == crate::adjustment_brush_cmds::ADD_LAYER {
+            return crate::adjustment_brush_cmds::add_layer_admit(s, id, params);
+        }
         let refusal = match id {
             // After the mode and target refusals, a locked layer before a generative one, as the commands do.
             "paint.magicEraser" => match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
@@ -95,6 +99,7 @@ pub fn register(install: &mut Install) {
                 None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
             },
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
+            "paint.bucket" => return crate::paint_cmds::bucket_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).

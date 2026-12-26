@@ -828,7 +828,7 @@ fn assignable_pick_layer_shortcut_follows_transformed_canvas_without_editing() {
 }
 
 #[test]
-fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
+fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     let mut h = harness();
     h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
     let ctx = h.ctx.clone();
@@ -847,10 +847,14 @@ fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the pointer drag created a selection");
-    assert!(h.state().ui.view.shows(h.state().ui.view.show.selection_edges), "a new marquee must become visible after hiding Extras");
-    crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
-    h.run_steps(2);
-    assert!(!h.state().ui.view.extras, "the user can hide the existing selection again");
+    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some();
+    assert!(ants(&h), "a new marquee must become visible after hiding Extras (#5597)");
+    assert!(!h.state().ui.view.extras, "Extras stays off (#21684)");
+    for on in [true, false] {
+        crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!((h.state().ui.view.extras, ants(&h)), (on, on), "the user can hide the existing selection again");
+    }
     h.state_mut().run("edit.fill", json!({"color": "#22cc44"})).unwrap();
-    assert!(!h.state().ui.view.extras, "painting an existing selection must preserve the user's hide choice");
+    assert!(!ants(&h), "painting an existing selection must preserve the user's hide choice");
 }
