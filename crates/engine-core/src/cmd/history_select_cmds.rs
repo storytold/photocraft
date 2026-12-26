@@ -131,7 +131,7 @@ mod tests {
         let played = s.execute("actions.play", json!({ "action": "Jump and edit" })).unwrap();
         assert!(played.get("failed").is_none(), "{played}");
         assert!(s.active().unwrap().doc.layers.iter().any(|l| l.name == "Blue"), "the play added the Blue layer");
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Jump and fill"));
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Jump and edit"));
         assert!(s.undo());
         assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref(), "one Undo returns to before the play (green), not the jumped-to red state");
         assert!(s.redo());
