@@ -10,7 +10,7 @@
 //! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
-//! over a range.
+//! over a range, in the style of the text around it or in a `font` and `fontStyle` it is given.
 
 use std::collections::HashSet;
 
@@ -19,7 +19,9 @@ use photocraft_text::spell::{self, Language, misspellings_for_layer_with, unchec
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::type_cmds::{check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text};
+use crate::type_cmds::{
+    apply_char_props, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text, style_range,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -420,12 +422,30 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (a.min(n), b.min(n));
     let (ba, bb) = (byte_at(t, a), byte_at(t, b));
     let label = p.get("label").and_then(Value::as_str).unwrap_or("Insert Glyph").to_string();
+    // The inserted text's own font: only the keys that are given, so the text keeps the style it takes otherwise.
+    let mut font = serde_json::Map::new();
+    for key in ["font", "fontStyle"] {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(v)) if v.is_empty() => {}
+            Some(Value::String(v)) => {
+                font.insert(key.into(), Value::String(v.clone()));
+            }
+            Some(_) => return Err(bad(cmd, format!("`{key}` must be a string"))),
+        }
+    }
+    let font = Value::Object(font);
     let follows = follows_text(s, id);
     s.edit(&label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         if let Some(l) = doc.layer_mut(id) {
             edit_text_renaming(l, follows, |t| {
                 replace_text(t, ba, bb, &new);
+                if font.as_object().is_some_and(|f| !f.is_empty()) {
+                    style_range(t, ba, ba + new.len(), &|st| {
+                        apply_char_props(st, &font);
+                    });
+                }
                 refresh_at(dpi, format, t);
             });
         }
@@ -462,7 +482,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Insert Glyph",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"label":str?} → {"layer","caret"}"#,
+            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":family?,"fontStyle":str? (the inserted text's own font and style; absent: it takes the style of the text around it),"label":str?} → {"layer","caret"}"#,
             enabled: has_text_layer,
             journal: true,
             run: insert_text,
@@ -656,6 +676,32 @@ mod tests {
         s.execute("type.insertText", json!({"text": "!"})).unwrap();
         assert_eq!(text_of(&s, id), "€b!");
         assert!(s.execute("type.insertText", json!({"text": ""})).is_err());
+    }
+
+    fn runs_of(s: &Session, id: u64) -> Vec<(usize, String, String)> {
+        let doc = &s.active().unwrap().doc;
+        let Some(LayerContent::Text(t)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("not text") };
+        t.char_runs().into_iter().map(|r| (r.len, r.style.font_family, r.style.font_style)).collect()
+    }
+
+    #[test]
+    fn inserted_glyph_takes_the_font_it_is_given_and_the_text_around_keeps_its_own() {
+        let (mut s, id) = session("ab");
+        let around = runs_of(&s, id)[0].clone();
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "font": "Georgia", "fontStyle": "Italic"})).unwrap();
+        let runs = runs_of(&s, id);
+        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 3, 1], "runs {runs:?}");
+        assert_eq!((runs[1].1.as_str(), runs[1].2.as_str()), ("Georgia", "Italic"));
+        assert_eq!((runs[0].1.as_str(), runs[0].2.as_str()), (around.1.as_str(), around.2.as_str()));
+        assert_eq!(runs[2].1, around.1);
+        // One undo step takes the glyph and its font back.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((text_of(&s, id).as_str(), runs_of(&s, id).len()), ("ab", 1));
+        // Without a font the glyph joins the text around it; a font that is not a string is refused.
+        s.execute("type.insertText", json!({"layer": id, "text": "→"})).unwrap();
+        assert_eq!(runs_of(&s, id).len(), 1);
+        assert!(s.execute("type.insertText", json!({"layer": id, "text": "→", "font": 3})).is_err());
+        assert_eq!(text_of(&s, id), "ab→");
     }
 }
 
