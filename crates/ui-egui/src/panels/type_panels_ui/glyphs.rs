@@ -130,8 +130,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
-/// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where it
-/// takes the first one.
+/// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where a
+/// glyph in the panel's font takes the first one; a recent glyph in another font keeps its own (#30286).
 fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
     let Some(text) = type_tool::target_text(app) else { return false };
     let len = text.text.len();
@@ -146,12 +146,14 @@ fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
         // Empty text has one empty run: the font of what is typed first.
         (len == 0 || (start < b && end > a)).then(|| font_of(&run.style))
     });
-    fonts.next().is_some_and(|first| (first.0.as_str(), first.1.as_str()) != (family, style) && fonts.all(|other| other == first))
+    let is = |font: &(String, String)| (font.0.as_str(), font.1.as_str()) == (family, style);
+    let Some(first) = fonts.next() else { return false };
+    let several = fonts.any(|other| other != first);
+    if several { !is(&face(app)) } else { !is(&first) }
 }
 
-/// Inserts `g` into the type being edited, replacing the selection, in `font` (a family and style; default, and over a
-/// selection with several fonts: the font there). Without an open text edit it changes nothing. Returns whether it was
-/// inserted.
+/// Inserts `g` into the type being edited, replacing the selection, in `font` where [`brings_font`] says so (a family
+/// and style), else in the font there. Without an open text edit it changes nothing. Returns whether it was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
     let font = font.filter(|font| brings_font(app, *font));

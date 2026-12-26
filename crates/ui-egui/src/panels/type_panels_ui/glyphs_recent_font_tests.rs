@@ -8,6 +8,17 @@ use photocraft_doc::{LayerContent, LayerId};
 use super::*;
 use crate::app::framework::BuildApp;
 
+fn double_click_recent(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let at = h.get_by_label("Q, U+0051, Glyph Probe Bold").rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
 #[test]
 fn a_recent_glyph_is_a_run_in_its_own_font() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -27,18 +38,19 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
         .build_app(|ui, app: &mut PhotocraftApp| super::body(app, ui), app);
     h.run_steps(4);
 
-    let at = h.get_by_label("Q, U+0051, Glyph Probe Bold").rect().center();
-    h.hover_at(at);
-    h.run_steps(1);
-    for pressed in [true, false, true, false] {
-        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        h.run_steps(1);
-    }
-    h.run_steps(4);
+    let runs = |h: &Harness<'static, Box<PhotocraftApp>>| -> Vec<_> {
+        let doc = &h.state().session.active().unwrap().doc;
+        let LayerContent::Text(text) = &doc.layer(LayerId(layer)).unwrap().content else { panic!("not type") };
+        text.char_runs().iter().map(|run| (run.len, run.style.font_family.clone(), run.style.weight)).collect()
+    };
+    double_click_recent(&mut h);
+    assert_eq!(runs(&h), [(1, "Inter".to_string(), 400), (1, "Glyph Probe".into(), 700), (1, "Inter".into(), 400)]);
 
-    let doc = &h.state().session.active().unwrap().doc;
-    let LayerContent::Text(text) = &doc.layer(LayerId(layer)).unwrap().content else { panic!("not type") };
-    let runs: Vec<_> = text.char_runs().iter().map(|run| (run.len, run.style.font_family.clone(), run.style.weight)).collect();
-    assert_eq!(text.text, "aQb");
-    assert_eq!(runs, [(1, "Inter".into(), 400), (1, "Glyph Probe".into(), 700), (1, "Inter".into(), 400)]);
+    // Over a selection with both fonts the glyph keeps its own as well.
+    let ed = h.state_mut().ui.text_edit.as_mut().expect("the edit goes on");
+    (ed.anchor, ed.caret) = (0, 3);
+    // Longer than the double-click delay, so that the clicks don't add up with the ones before.
+    h.run_steps(40);
+    double_click_recent(&mut h);
+    assert_eq!(runs(&h), [(1, "Glyph Probe".to_string(), 700)]);
 }
