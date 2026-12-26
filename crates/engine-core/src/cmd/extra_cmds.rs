@@ -941,11 +941,7 @@ fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId
     if let Some(selected) = st.selected_layers().iter().copied().find(stays) {
         return Some(selected);
     }
-    let every: Vec<LayerId> = st.doc.walk().iter().map(|(_, _, layer)| layer.id).collect();
-    let rows = crate::layer_multi_cmds::layers_top_down(&st.doc, &every);
-    let at = rows.iter().position(|id| *id == active)?;
-    let (above, below) = rows.split_at(at);
-    below.iter().copied().find(stays).or_else(|| above.iter().rev().copied().find(stays))
+    crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().find(stays)
 }
 
 /// `layer` and every layer inside it.

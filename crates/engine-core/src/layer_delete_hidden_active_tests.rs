@@ -54,6 +54,20 @@ fn a_hidden_background_makes_the_layer_above_active() {
 }
 
 #[test]
+fn a_collapsed_group_above_becomes_active_not_a_layer_inside_it() {
+    let (mut s, ids) = layers(&["A", "B"]);
+    select(&mut s, &ids, ids[1]);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
+    hide(&mut s, &[background]);
+    select(&mut s, &[background], background);
+    s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(group));
+}
+
+#[test]
 fn a_selected_layer_that_stays_becomes_active() {
     let (mut s, ids) = layers(&["A", "B", "C", "D"]);
     hide(&mut s, &[ids[2]]);
