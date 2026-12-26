@@ -10,10 +10,10 @@
 //! `{"confirmed": true}` skips it, for agents that already asked.
 //!
 //! What a tool's options are: [`ToolOptions`] is one struct, not one per tool, and a few fields
-//! are shared by the tools that show them (Tolerance, Anti-alias and Contiguous by the Magic Wand,
-//! Paint Bucket and Magic Eraser; Feather by the marquees and lassos; Strength by Blur, Sharpen and
-//! Smudge). Resetting one of those tools resets the shared field too. Sample All Layers is kept per
-//! tool, as in Photoshop, so resetting a tool resets only its own.
+//! are shared by the tools that show them (Strength by Blur, Sharpen and Smudge). Resetting one of
+//! those tools resets the shared field too. Sample All Layers is kept per tool, and so are the
+//! Tolerance, Anti-alias and Contiguous of the Magic Wand, Paint Bucket and Magic Eraser (#27099) and
+//! the marquees' and lassos' Feather and Anti-alias: resetting a tool resets only its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -78,6 +78,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     if option_keys(tool).contains(&"type_size") {
         app.ui.type_size_default_choice = None;
+        app.ui.chosen_type_preset = None;
     }
     if tool == Tool::Type
         && let Some(document) = app.session.active_tracked()
@@ -136,6 +137,7 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 fn reset_all(app: &mut PhotocraftApp) {
     app.ui.type_size_overrides.clear();
     app.ui.type_size_default_choice = None;
+    app.ui.chosen_type_preset = None;
     crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
@@ -215,6 +217,12 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if ToolOptions::has_selection_mode(tool) {
         o.set_selection_mode(tool, 0);
     }
+    if ToolOptions::has_feather(tool) {
+        o.set_feather(tool, 0.0);
+    }
+    if ToolOptions::has_selection_anti_alias(tool) {
+        o.set_selection_anti_alias(tool, true);
+    }
     let keys = option_keys(tool);
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
@@ -268,6 +276,20 @@ pub fn sample_all_key(tool: Tool) -> Option<String> {
     m.into_iter().find(|(k, v)| b.get(k) != Some(v)).map(|(k, _)| k)
 }
 
+/// The fields that hold one entry per tool: a preset stores and applies its own tool's alone.
+pub(crate) const PER_TOOL_FIELDS: [&str; 3] = ["sample_all", "selection_feather", "selection_anti_aliases"];
+
+/// The name of `tool`'s own entry in `field`, one of [`PER_TOOL_FIELDS`], and its value now; `None`
+/// for a tool without that option.
+pub(crate) fn own_entry(o: &ToolOptions, tool: Tool, field: &str) -> Option<(String, Value)> {
+    match field {
+        "sample_all" => Some((sample_all_key(tool)?, json!(o.sample_all.get(tool)))),
+        "selection_feather" => ToolOptions::has_feather(tool).then(|| (tool.id().to_owned(), json!(o.feather(tool)))),
+        "selection_anti_aliases" => ToolOptions::has_selection_anti_alias(tool).then(|| (tool.id().to_owned(), json!(o.selection_anti_alias(tool)))),
+        _ => None,
+    }
+}
+
 /// The [`ToolOptions`] fields `tool` shows, by their serialized names: what Reset Tool resets
 /// (less [`kept_by_reset_tool`]) and what a tool preset made with + stores (#7356).
 pub fn option_keys(tool: Tool) -> &'static [&'static str] {
@@ -276,6 +298,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         // The one Align Edges checkbox goes by the reference application's script name.
         (align_edges) => {
             "useAlignedRendering"
+        };
+        // Its stored name; [`ToolOptions::anti_alias`] says why.
+        (anti_alias) => {
+            "shared_anti_alias"
         };
         ($f:ident) => {
             stringify!($f)
@@ -299,13 +325,12 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             warp_guides
         ),
         Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
+            reset!(marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
         }
-        // The single-pixel marquees are never anti-aliased: Feather is their only option.
-        Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
-        Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
-        Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
-        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
+        // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
+        Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
+        Tool::MagneticLasso => reset!(magnetic),
+        Tool::MagicWand => reset!(magic_wand_tolerance, magic_wand_anti_alias, magic_wand_contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),
         // Reset Tool restoring the Overlay Options Opacity is measured (0 back to 32 %); whether it
         // restores Color, Outline, the Show Overlay radios and Show all objects is not (#12860), so
@@ -336,7 +361,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
-        Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
+        Tool::MagicEraser => reset!(magic_eraser_tolerance, magic_eraser_anti_alias, magic_eraser_contiguous, magic_eraser_opacity),
         Tool::Gradient => reset!(
             gradient_style,
             gradient_reverse,
@@ -348,7 +373,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             gradient_transparency,
             fill_opacity
         ),
-        Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::PaintBucket => {
+            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
+        }
         Tool::OutlineFill => reset!(
             outline_fill_blend_mode,
             outline_fill_clear,
@@ -365,12 +392,12 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             anti_alias
         ),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
-            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
+            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults, type_color)
         }
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
         Tool::RotateView => reset!(rotate_all_windows),
-        Tool::SpotHealing => reset!(spot_type),
+        Tool::SpotHealing => reset!(spot_type, spot_mode),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
@@ -522,7 +549,7 @@ mod tests {
                 option_keys(tool)
                     .iter()
                     .copied()
-                    .chain(sample_all_key(tool).map(|_| "sample_all"))
+                    .chain(PER_TOOL_FIELDS.into_iter().filter(move |field| own_entry(&ToolOptions::default(), tool, field).is_some()))
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
@@ -551,18 +578,18 @@ mod tests {
         let mut app = app();
         let ctx = app.ctx().clone();
         app.ui.tool_options.move_auto_select = false;
-        app.ui.tool_options.feather = 12.0;
+        app.ui.tool_options.set_feather(Tool::RectMarquee, 12.0);
         app.ui.tool = Tool::Move;
         crate::menus::invoke(&mut app, &ctx, RESET, json!({})).unwrap();
         assert!(app.ui.tool_options.move_auto_select, "Move › Auto-Select is back to its default");
-        assert_eq!(app.ui.tool_options.feather, 12.0, "the marquee's Feather is not the Move tool's");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "the marquee's Feather is not the Move tool's");
 
         app.ui.tool_options.move_auto_select = false;
         let r = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap();
         let dialog = r["dialog"].as_str().expect("the id is a decimal string").to_string();
-        assert_eq!(app.ui.tool_options.feather, 12.0, "nothing changes before OK");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "nothing changes before OK");
         assert_eq!(answer_dialog(&mut app, &ctx, "ui.dialog.cancel", &dialog)["ok"], true);
-        assert_eq!(app.ui.tool_options.feather, 12.0, "Cancel keeps the options");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "Cancel keeps the options");
         assert!(!app.dialog_open());
 
         let dialog = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap()["dialog"].as_str().unwrap().to_string();

@@ -23,6 +23,8 @@ pub struct Runtime {
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,
+    /// Files to open once Scratch Disk Preferences closes, a list per request (see `scratch_launch`).
+    pub(crate) held_launch_files: Vec<Vec<String>>,
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
@@ -73,17 +75,18 @@ mod custom_rows;
 mod customize_toolbar;
 mod dialogs;
 mod fields;
-mod presets;
+pub(crate) mod presets;
 mod save;
+mod scratch_launch;
 pub(crate) mod shortcuts;
 mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
-pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
+pub(crate) use appearance::{cycle_appearance, interface_zoom, saved_look, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
-pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
+pub(crate) use customize_toolbar::{live_show as customize_toolbar_live_show, open as open_customize_toolbar, take as take_customize_toolbar};
 // The Hover layer bounds rows (#18994) are driven from their own test module.
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
@@ -96,6 +99,7 @@ pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
+pub(crate) use scratch_launch::{command_of as scratch_launch_command, take as take_scratch_launch, waiting as scratch_launch_waiting};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;
 pub(crate) use startup::{on_recovery_event, remember_rulers};
@@ -110,6 +114,8 @@ mod cursors_tooltips_tests;
 mod menus_panel_menus_tests;
 #[cfg(test)]
 mod menus_search_tests;
+#[cfg(test)]
+mod menus_tab_tests;
 #[cfg(test)]
 mod menus_tree_tests;
 #[cfg(test)]
@@ -160,15 +166,22 @@ mod grid_unit_conversion_tests;
 mod presentation_labels_tests;
 
 #[cfg(test)]
+mod workspace_page_tests;
+
+#[cfg(test)]
 mod prev_next_search_tests;
 
 #[cfg(test)]
 mod prev_next_alt_keys_tests;
 
 #[cfg(test)]
+mod enter_confirms_tests;
+#[cfg(test)]
 mod search_escape_tests;
 #[cfg(test)]
 mod search_field_place_tests;
+#[cfg(test)]
+mod search_results_tests;
 #[cfg(test)]
 mod search_suggestion_keys_tests;
 
