@@ -1625,6 +1625,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
+    } else if command == "layer.matting.defringe" {
+        // Defringe opens at Width 1 every time, also if an older version saved a width (#30573).
+        crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
     };
@@ -3178,6 +3181,10 @@ mod duotone_reopen_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+#[path = "defringe_width_memory_tests.rs"]
+mod defringe_width_memory_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
