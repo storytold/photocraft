@@ -27,8 +27,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use craft::behavior::NumberCodec;
-use craft::ui::contract::{Bind, EditEvent, Props as _, Show as _};
+use craft::behavior::{EditEvent, NumberCodec};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, Param, ParamDialog, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
