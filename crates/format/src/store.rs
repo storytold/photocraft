@@ -497,15 +497,24 @@ pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<
 pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
-    let mut loader = Loader {
-        fetch: &mut fetch,
-        preserve_ids: opts.preserve_ids,
-        id_map: HashMap::new(),
-        contents_id_map: HashMap::new(),
-        legacy_linked_contents: HashMap::new(),
-        tiles: HashMap::new(),
+    // Conversion compares pixels (duplicate patterns deduplicate by surface equality), and a
+    // tile evicted to scratch whose reload fails reads as zeros: that placeholder could match
+    // an earlier all-zero pattern and drop the later one, leaving nothing unhealthy in the
+    // returned document to notice. Refuse the load if any tile failed or recovered while it
+    // ran, checking after the loader (and its tile cache) is dropped.
+    let generation = photocraft_raster::spill::read_error_generation();
+    let document = {
+        let mut loader = Loader {
+            fetch: &mut fetch,
+            preserve_ids: opts.preserve_ids,
+            id_map: HashMap::new(),
+            contents_id_map: HashMap::new(),
+            legacy_linked_contents: HashMap::new(),
+            tiles: HashMap::new(),
+        };
+        loader.document(&m.document)?
     };
-    let document = loader.document(&m.document)?;
+    photocraft_raster::spill::check_since(generation).map_err(FormatError::corrupt)?;
     Ok((document, fetch.total))
 }
 

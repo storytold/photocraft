@@ -781,7 +781,13 @@ impl Loader<'_> {
         for p in &m.paths {
             paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)?, symmetry: p.symmetry.clone() });
         }
-        let mut patterns = Vec::with_capacity(m.patterns.len());
+        let mut patterns: Vec<Pattern> = Vec::with_capacity(m.patterns.len());
+        // Every stored id is reserved up front: a remapped pattern must not take an id a
+        // later pattern legitimately holds, or references to that id would re-point.
+        let stored_ids: std::collections::HashSet<&str> = m.patterns.iter().map(|p| p.id.as_str()).collect();
+        // Index of the first emitted pattern per id, so duplicate detection and suffix
+        // allocation stay O(1) per pattern instead of rescanning `patterns`.
+        let mut emitted: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(m.patterns.len());
         for p in &m.patterns {
             // Sizes come from the file: a pattern with no tiles can claim any size, and renderers
             // allocate per pixel.
@@ -792,7 +798,7 @@ impl Loader<'_> {
             if p.width > max || p.height > max {
                 return Err(FormatError::LimitExceeded(format!("pattern `{}` is {}×{} px (max {max} per side)", p.name, p.width, p.height)));
             }
-            patterns.push(Pattern {
+            let mut pattern = Pattern {
                 id: p.id.clone(),
                 name: p.name.clone(),
                 width: p.width,
@@ -800,7 +806,33 @@ impl Loader<'_> {
                 source_mode: p.source_mode,
                 source_table: p.source_table.clone(),
                 surface: self.surface(&p.surface)?,
-            });
+            };
+            // Pattern ids are unique and lookup is first-match, so a second pattern reusing an
+            // id would be shadowed. Remapping does not re-point existing references: fills
+            // naming the duplicate id still draw the first pattern's pixels, exactly as
+            // before; the remap only makes the second pattern reachable under its new id.
+            // A repeat with the same size and pixels deduplicates away (its name/source may
+            // differ; first-match lookup already made it unreachable by id); a pattern with
+            // different pixels under a taken id (a PSD import can carry one) is remapped
+            // rather than refused, so such a document still reopens. The suffix keeps the
+            // stored id recognisable without hashing pixels.
+            if let Some(&first) = emitted.get(&pattern.id) {
+                let first = &patterns[first];
+                if (first.width, first.height, &first.surface) == (pattern.width, pattern.height, &pattern.surface) {
+                    continue;
+                }
+                let mut n = 2;
+                loop {
+                    let candidate = format!("{}#{n}", p.id);
+                    if !emitted.contains_key(&candidate) && !stored_ids.contains(candidate.as_str()) {
+                        pattern.id = candidate;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            emitted.insert(pattern.id.clone(), patterns.len());
+            patterns.push(pattern);
         }
         let layer_comps = m.layer_comps.iter().map(|c| self.comp(c)).collect::<Result<Vec<_>>>()?;
         let last_document_state = m.last_document_state.as_ref().map(|c| self.comp(c)).transpose()?;

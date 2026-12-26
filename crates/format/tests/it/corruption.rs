@@ -596,6 +596,45 @@ fn pattern_sizes_from_the_file_are_checked() {
     assert_eq!(pattern.surface.tile_count(), ordinary.patterns[0].surface.tile_count());
 }
 
+#[test]
+fn a_duplicate_pattern_id_does_not_shadow_the_second_pattern() {
+    // Lookup by id is first-match, so two patterns sharing an id left the second unreachable
+    // and fills naming it drew the first pattern's pixels.
+    let mut doc = photocraft_doc::Document::new("Patterns", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    for (name, px) in [("Red", [1.0, 0.0, 0.0, 1.0]), ("Blue", [0.0, 0.0, 1.0, 1.0]), ("Green", [0.0, 1.0, 0.0, 1.0])] {
+        let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &px);
+        doc.patterns.push(photocraft_doc::Pattern::new(name, surface, 4, 4));
+    }
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let shared_id = doc.patterns[0].id.clone();
+    // Green legitimately holds the first suffix Blue would be remapped to; Blue must skip it.
+    let green_id = format!("{shared_id}#2");
+    let damaged = rebuild(&bytes, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let patterns = manifest["document"]["patterns"].as_array_mut().unwrap();
+        patterns[1]["id"] = patterns[0]["id"].clone();
+        patterns[2]["id"] = serde_json::Value::String(green_id.clone());
+        // An exact repeat of the first pattern deduplicates away instead of remapping.
+        let repeat = patterns[0].clone();
+        patterns.push(repeat);
+        Some(serde_json::to_vec(&manifest).unwrap())
+    });
+    let loaded = load_from_bytes(&damaged).unwrap();
+    assert_eq!(loaded.patterns.len(), 3, "the exact repeat is dropped, the different patterns kept");
+    assert_eq!(loaded.patterns[0].id, shared_id, "the first pattern keeps the stored id");
+    assert_eq!(loaded.patterns[1].id, format!("{shared_id}#3"), "the shadowed pattern skips the reserved suffix");
+    assert_eq!(loaded.patterns[2].id, green_id, "the later pattern keeps its legitimate id");
+    let found = photocraft_doc::pattern::find(&loaded.patterns, &loaded.patterns[1].id, "").expect("reachable by its new id");
+    assert_eq!(found.name, "Blue");
+    assert_eq!(found.surface, doc.patterns[1].surface, "with its own pixels");
+    let found = photocraft_doc::pattern::find(&loaded.patterns, &green_id, "").expect("reachable by its stored id");
+    assert_eq!(found.name, "Green", "references to the stored id still resolve to Green");
+}
+
 /// A canvas is a few bytes of manifest JSON; one past the budget is refused before any work (#2935).
 /// The default budget is the largest canvas the app creates (300000 × 300000, as `file.new`,
 /// Canvas Size and PSB import allow), so everything a user can save reopens.
