@@ -731,14 +731,22 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
     let alpha = surface_colours(&plane, out, &Ctx { alpha: false, ..*ctx }, radius, threshold);
     // A pixel that was empty takes the colour of the neighbours that make it visible, each as much as it does so.
     let limit = surface_limit(threshold);
+    // The colours are weighted by hand (and the box blur runs without alpha), so that the share of a neighbour is
+    // divided out by the sum of the shares, however small, and a colour stored in a pixel without a share (empty,
+    // possibly not finite) never reaches the result.
     let mut lent = src.clone();
-    for a in lent.data.chunks_exact_mut(n).filter_map(|px| px.last_mut()) {
-        *a *= (1.0 - *a / limit).max(0.0);
+    for px in lent.data.chunks_exact_mut(n) {
+        let (colour, a) = px.split_at_mut(n - 1);
+        let share = if a[0] > 0.0 { a[0] * (1.0 - a[0] / limit).max(0.0) } else { 0.0 };
+        colour.iter_mut().for_each(|c| *c = if share > 0.0 { *c * share } else { 0.0 });
+        a[0] = share;
     }
-    let lent = boxed(&lent, out, ctx, radius.max(0.0).round());
+    let lent = boxed(&lent, out, &Ctx { alpha: false, ..*ctx }, radius.max(0.0).round());
     for ((px, lent), a) in res.chunks_exact_mut(n).zip(lent.chunks_exact(n)).zip(alpha) {
         if px[n - 1] <= 0.0 && a > 0.0 {
-            px.copy_from_slice(lent);
+            let total = lent[n - 1];
+            let (colour, lent) = (&mut px[..n - 1], &lent[..n - 1]);
+            colour.iter_mut().zip(lent).for_each(|(c, l)| *c = if total > 0.0 { l / total } else { 0.0 });
         }
         px[n - 1] = a;
     }

@@ -1329,7 +1329,19 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+    windows
+        .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(surface_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What Surface Blur holds beyond the float windows when alpha varies: while it keeps the colour
+/// result, each worker also holds the alpha plane of its window and a weighted copy of the window.
+fn surface_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
+    let FilterParams::SurfaceBlur { .. } = params else { return 0 };
+    let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };
+    let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+    side.saturating_mul(side).saturating_mul(channels.saturating_add(1)).saturating_mul(4).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur

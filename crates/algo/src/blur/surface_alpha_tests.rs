@@ -52,6 +52,16 @@ fn an_empty_pixel_takes_the_colour_of_its_visible_neighbours() {
     assert!(middle[0] > 0.1 && middle[1] > 0.1 && (middle[0] + middle[1] - 1.0).abs() < 1e-5, "{middle:?}");
 }
 
+/// A colour that is not finite in an empty pixel never shows, and a donor that is almost opaque still lends its colour.
+#[test]
+fn hidden_colours_and_nearly_opaque_donors() {
+    let mut shape = layer(SampleType::F32);
+    shape.fill_rect(CANVAS, &[f32::NAN, f32::INFINITY, f32::NAN, 0.0]);
+    shape.fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0 - f32::EPSILON / 2.0]);
+    let out = blurred(&shape, 3.0, 100.0);
+    assert!(pixels(&out).filter(|(_, px)| px[3] > 0.0).all(|(_, px)| px[..3] == [1.0, 0.0, 0.0]));
+}
+
 /// 8 bits take a histogram and the other depths ranked sums at a large radius, and all of them the direct sum at a small one.
 #[test]
 fn all_depths_agree_on_soft_edges() {
@@ -71,6 +81,28 @@ fn all_depths_agree_on_soft_edges() {
                 assert!(!far, "radius {radius}, {at:?}: {a:?} and {b:?}");
             }
         }
+    }
+}
+
+/// Alpha values off the 8-bit grid at a large radius take the ranked sums, which must match the direct sum.
+#[test]
+fn off_grid_alpha_at_a_large_radius_matches_the_direct_sum() {
+    use crate::Ctx;
+    use crate::image::Image;
+    let ctx = Ctx { bounds: CANVAS, mode: ColorMode::Rgb, alpha: true };
+    let (mut img, mut plane) = (Image::new(CANVAS, 4), Image::new(CANVAS, 1));
+    for (i, (px, a)) in img.data.as_chunks_mut::<4>().0.iter_mut().zip(&mut plane.data).enumerate() {
+        let v = ((i * 37 + i / 40 * 11) % 97) as f32 / 97.0;
+        px.copy_from_slice(&[v, 1.0 - v, v * v, v]);
+        *a = v;
+    }
+    let out = Rect::new(8, 8, 32, 32);
+    let (radius, threshold) = (14, 60.0);
+    let res = super::surface(&img, out, &ctx, radius as f32, threshold);
+    let direct = super::surface_direct(&plane, out, &Ctx { alpha: false, ..ctx }, radius, super::surface_limit(threshold));
+    assert_eq!(res.len(), direct.len() * 4);
+    for (px, want) in res.as_chunks::<4>().0.iter().zip(&direct) {
+        assert!((px[3] - want).abs() < 1e-5, "{} and {want}", px[3]);
     }
 }
 

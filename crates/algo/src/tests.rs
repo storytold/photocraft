@@ -82,6 +82,23 @@ fn radius_filter_admission_counts_three_tile_buffers() {
     assert_eq!(working_bytes(&blur, area, area, 4), windows);
 }
 
+/// Surface Blur also holds an alpha plane and a weighted copy of its source window per worker
+/// (#32136), which the admission counts on top of the three tile buffers.
+#[test]
+fn surface_blur_admission_counts_its_alpha_buffers() {
+    let area = Rect::new(0, 0, 6000, 4000);
+    let surface = FilterParams::SurfaceBlur { radius: 20.0, threshold: 30.0 };
+    let box_blur = FilterParams::BoxBlur { radius: 20.0 };
+    let tile = auto_tile(&surface, area) as u64;
+    assert_eq!(tile, auto_tile(&box_blur, area) as u64);
+    let tiles = 6000u64.div_ceil(tile) * 4000u64.div_ceil(tile);
+    let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
+    let Halo::Radius(reach) = surface.halo_for(area) else { panic!("Surface Blur has a radius halo") };
+    let window = tile + 2 * reach as u64;
+    let extra = window * window * (4 + 1) * 4 * workers;
+    assert_eq!(working_bytes(&surface, area, area, 4), working_bytes(&box_blur, area, area, 4) + extra);
+}
+
 /// Issue #11493: Shape Blur radius 500 on 6000 x 4000 peaked at 5.37 GB on a 32-thread machine
 /// (24 workers, one per tile). Each worker holds its f32 source window, its f32 output tile and
 /// its f64 prefix sums (plus one f64 row): the admission counts exactly that, so the estimate
