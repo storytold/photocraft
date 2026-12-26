@@ -110,17 +110,20 @@ fn each_format_keeps_its_own_quality_scale_and_jpg_opens_on_six() {
 }
 
 /// Settings remembered from an export before the 1..7 scale carry a percent: a JPG remembered at 43
-/// opens on step 3, its nearest step, not on the top step the dialog's own clamp would give it.
+/// opens on step 3, its nearest step, not on the top step the dialog's own clamp would give it. A remembered
+/// step (1 to 7) is already on the scale and opens unchanged: 2 stays 2.
 #[test]
 fn a_remembered_percent_quality_opens_on_its_nearest_step() {
-    let app = quality_app();
-    let mut last = ExportOptions::default();
-    last.format = "jpg".into();
-    last.quality = 43;
-    craft::ui::runtime::memory::set_saved_value(app.ctx(), &REMEMBER, Some(last));
-    let h = harness_for(app);
-    assert_eq!(shown(&h).format, "jpg", "the remembered format opens");
-    assert_eq!(shown(&h).quality, 3, "a remembered 43 opens on step 3");
+    for (remembered, opens_on) in [(43, 3), (2, 2)] {
+        let app = quality_app();
+        let mut last = ExportOptions::default();
+        last.format = "jpg".into();
+        last.quality = remembered;
+        craft::ui::runtime::memory::set_saved_value(app.ctx(), &REMEMBER, Some(last));
+        let h = harness_for(app);
+        assert_eq!(shown(&h).format, "jpg", "the remembered format opens");
+        assert_eq!(shown(&h).quality, opens_on, "a remembered {remembered} opens on step {opens_on}");
+    }
 }
 
 /// A quality set in a session that ends without an export does not open the next one: JPG on 7,

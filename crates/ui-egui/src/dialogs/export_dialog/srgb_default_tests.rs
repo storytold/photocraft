@@ -94,8 +94,8 @@ fn checkbox_defaults_on_and_controls_png_pixels_and_embedding() {
     assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
 }
 
-/// A saved preset or a recorded step from before the default changed keeps the document profile it names; only a
-/// missing setting takes the new default.
+/// A saved preset from before the default changed keeps the document profile it names; only a missing setting
+/// takes the new default.
 #[test]
 fn an_existing_document_profile_setting_keeps_its_choice() {
     let preset = json!({"profile": "document", "format": "jpg"});

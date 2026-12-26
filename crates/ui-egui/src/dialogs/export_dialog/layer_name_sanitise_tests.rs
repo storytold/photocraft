@@ -58,10 +58,12 @@ fn each_illegal_character_becomes_one_underscore() {
     }
 }
 
-/// Spaces at either end are part of the name and stay, as they did before #14810.
+/// Spaces at either end are part of the name and stay, as they did before #14810, and so do other letters,
+/// hyphens, underscores and parentheses.
 #[test]
 fn boundary_spaces_stay() {
     assert_eq!(layer_export_suggestion(" Artboard 1 ", "png"), " Artboard 1 .png");
+    assert_eq!(layer_export_suggestion("ünï-cødé_(2)", "png"), "ünï-cødé_(2).png");
 }
 
 #[test]

@@ -562,6 +562,7 @@ fn temporarily_ineligible_export_keeps_the_requested_smaller_file_setting() {
     let mut source = document();
     source.icc_profile = Some(craft::cms::Builtin::DisplayP3.profile().to_bytes());
     let (mut h, writes) = harness_with_files(source, files);
+    h.state_mut().run("prefs.set", json!({"path": "export.convertToSrgb", "value": false})).unwrap();
     invoke(&mut h, COMMAND);
     allow_smaller_file(&mut h);
     click(&mut h, Role::CheckBox, "Smaller File");
@@ -586,6 +587,7 @@ fn temporarily_ineligible_export_keeps_the_requested_smaller_file_setting() {
     let bytes = writes.borrow();
     assert_eq!(bytes.len(), 2);
     assert!(photocraft_codecs::png_palette(&bytes[1]).unwrap().is_some());
+    assert!(!h.state().session.prefs().export.convert_to_srgb, "the dialog's own Convert to sRGB choice is not Quick Export's");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
