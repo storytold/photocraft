@@ -483,6 +483,30 @@ impl Mapper<'_> {
         }
     }
 
+    /// The main tip of a preset (`Brsh`) onto `b`; `None` when the file's tip can't be read.
+    fn main_tip(&mut self, t: &Descriptor, b: &mut BrushSettings) -> Option<()> {
+        // Only the main tip: a dual tip can't be made of bristles.
+        let (tip, sampled_size) = match bristle_tip(t) {
+            Some(tip) => (TipShape::Bristle(tip), None),
+            None => self.tip_shape(t)?,
+        };
+        b.tip_name = sampled_tip_name(t, &tip);
+        b.tip = tip.into();
+        b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
+        if let Some(v) = pct(t, "Hrdn") {
+            b.hardness = v.clamp(0.0, 1.0);
+        }
+        b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
+        b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
+        // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
+        b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
+        b.spacing_enabled = boolean(t, "Intr") != Some(false);
+        b.flip_x = boolean(t, "flipX").unwrap_or(false);
+        b.flip_y = boolean(t, "flipY").unwrap_or(false);
+        b.fit_to_tip();
+        Some(())
+    }
+
     /// The brush of one preset, and whether it captures tool settings.
     fn preset(&mut self, d: &Descriptor) -> Option<(BrushSettings, bool)> {
         for (k, _) in &d.items {
@@ -493,25 +517,7 @@ impl Mapper<'_> {
         }
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
-            // Only the main tip: a dual tip can't be made of bristles.
-            let (tip, sampled_size) = match bristle_tip(t) {
-                Some(tip) => (TipShape::Bristle(tip), None),
-                None => self.tip_shape(t)?,
-            };
-            b.tip_name = sampled_tip_name(t, &tip);
-            b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
-            if let Some(v) = pct(t, "Hrdn") {
-                b.hardness = v.clamp(0.0, 1.0);
-            }
-            b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
-            b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
-            // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
-            b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
-            b.spacing_enabled = boolean(t, "Intr") != Some(false);
-            b.flip_x = boolean(t, "flipX").unwrap_or(false);
-            b.flip_y = boolean(t, "flipY").unwrap_or(false);
-            b.fit_to_tip();
+            self.main_tip(t, &mut b)?;
         }
         // Shape Dynamics.
         if boolean(d, "useTipDynamics") == Some(true) {

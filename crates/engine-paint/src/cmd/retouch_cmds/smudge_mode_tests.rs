@@ -226,7 +226,9 @@ fn smudge_works_under_the_outer_bristles_of_a_fan() {
     let mut s = two_tone(8, "rgb", RED, BLUE);
     let before = image(&s);
     let tip = json!({"bristle": {"shape": "roundFan", "density": 1.0, "thickness": 2.0}});
-    s.execute("paint.smudge", json!({"points": [[80, 30], [130, 30]], "strength": 80, "brush": {"size": 30, "spacing": 0.05, "tip": tip}})).unwrap();
+    // The stroke paints with the session brush: only the shared params (Size, Spacing in %) are the command's own.
+    s.execute("tools.setBrush", json!({"tip": tip})).unwrap();
+    s.execute("paint.smudge", json!({"points": [[80, 30], [130, 30]], "strength": 80, "size": 30, "spacing": 5})).unwrap();
     let after = image(&s);
     // Beyond the Size's half (15 px) and the 2 px the buffer adds.
     let changed = |rows: std::ops::Range<usize>| rows.flat_map(|y| (0..200).map(move |x| y * 200 + x)).any(|i| before[i] != after[i]);
