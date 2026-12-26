@@ -883,6 +883,26 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
 /// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
 pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
+/// The `arrowLength` of a `shape.edit` that `live` takes as scaled with its line (a line end's drag, #33235), or `None`
+/// when it is not: `live` is a live line with an arrowhead on that the edit leaves on, the edit gives both new ends,
+/// and the length is the old one scaled by the new line length over the old, at least 0.1 px, as
+/// [`line_end_dragged`] gives it. A different length, or a line whose length stays, is no scaled one.
+fn scaled_head_length(live: &LiveShape, p: &Value) -> Option<f64> {
+    let LiveShape::ArrowLine { from, to, start, end, length, .. } = live else { return None };
+    if !(*start || *end) || p.get("arrowStart").is_some() || p.get("arrowEnd").is_some() {
+        return None;
+    }
+    let (new_from, new_to) = (nums::<2>(p, "from")?, nums::<2>(p, "to")?);
+    let given = p.get("arrowLength").and_then(Value::as_f64).filter(|v| v.is_finite())?;
+    let old_len = (to[0] - from[0]).hypot(to[1] - from[1]);
+    let new_len = (new_to[0] - new_from[0]).hypot(new_to[1] - new_from[1]);
+    if !(old_len > 0.0 && new_len > 0.0 && old_len.is_finite() && new_len.is_finite()) || ((new_len / old_len) - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let wanted = (length * new_len / old_len).max(0.1);
+    (wanted.is_finite() && (given - wanted).abs() <= 1e-6 * wanted.max(1.0)).then_some(given)
+}
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -938,10 +958,10 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             let kind = if kind == "rect" && radii(p).is_some_and(|r| r.iter().any(|v| *v > 0.0)) { "roundedRect".to_string() } else { kind };
             // A line end's drag (the "Transform Path" step) sends the arrowhead length it scaled with the line, which
             // may pass the 50,000 px an explicit length is held to, as a box transform's scaling may. It is taken
-            // as it is, from 0.1 px, and the rest of the edit is checked as usual.
-            let scaled_length = (label == crate::transform_cmds::TRANSFORM_PATH && matches!(sh.live, Some(LiveShape::ArrowLine { .. })))
-                .then(|| p.get("arrowLength").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.1))
-                .flatten();
+            // as it is only when it is that scaling of this line's length (see [`scaled_head_length`]); any other
+            // length is checked as usual, and the rest of the edit is checked as usual.
+            let scaled_length =
+                (label == crate::transform_cmds::TRANSFORM_PATH).then(|| sh.live.as_ref().and_then(|live| scaled_head_length(live, p))).flatten();
             let mut l = if scaled_length.is_some() {
                 let mut rest = p.clone();
                 if let Some(o) = rest.as_object_mut() {

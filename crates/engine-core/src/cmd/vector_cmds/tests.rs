@@ -1712,6 +1712,13 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
     dragged["stepName"] = json!("Transform Path");
     s.execute("shape.edit", dragged).unwrap();
     assert_eq!(sizes(&s, id), (20.0, 100_000.0));
+    // Only the length the line's own resize gives: not one that does not follow the ends, nor one with the ends kept.
+    for (to, length) in [([210, 20], 120_000), ([210, 20], 60_000), ([110, 20], 100_000), ([10, 20], 100_000)] {
+        let mut odd = json!({"layer": id, "from": [10, 20], "to": to, "arrowLength": length});
+        odd["stepName"] = json!("Transform Path");
+        assert!(s.execute("shape.edit", odd).is_err(), "{to:?} {length}");
+    }
+    assert_eq!(sizes(&s, id), (20.0, 100_000.0));
     let mut under = longer;
     under["stepName"] = json!("Transform Path");
     under["arrowLength"] = json!(0.05);
