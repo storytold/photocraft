@@ -391,7 +391,7 @@ fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
 const RETRACTED: f64 = 1e-9;
 
 /// The overlay's `EditPath` of a document path, keyed `key` (`PathRef::key`). A Type Path takes no copies of its
-/// subpaths: Direct Selection's ⌥ drag on its segment moves the subpath.
+/// subpaths: Direct Selection's ⌥ drag on its segment or anchor moves the subpath.
 pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     let point = |p: &photocraft_geom::Point| EditPoint::new(p.x, p.y);
     let handle = |anchor: EditPoint, h: &photocraft_geom::Point| {

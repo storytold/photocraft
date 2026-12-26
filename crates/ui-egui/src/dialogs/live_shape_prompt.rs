@@ -37,6 +37,9 @@ pub(crate) struct PathEdit {
     revision: u64,
     command: &'static str,
     params: Value,
+    /// The selection Yes leaves once `command` ran (the anchors of a copy it makes); a failed command and No keep
+    /// the selection as it is.
+    select: Option<Box<DirectSelection>>,
 }
 
 /// Whether `r` is a live shape layer, such as a rectangle from the Rectangle tool in Shape mode.
@@ -55,8 +58,9 @@ pub fn ask(app: &mut PhotocraftApp, r: PathRef, params: &Value) -> bool {
 /// Ask before the Direct Selection edit `command` runs on `r` with `params` (#13216): the same
 /// question, buttons, box and shared preference as the Delete Anchor Point tool's. True when the
 /// question is open, so the caller stops; false when the edit goes ahead.
-pub fn ask_edit(app: &mut PhotocraftApp, r: PathRef, command: &'static str, params: &Value) -> bool {
-    open(app, r, "Direct Selection", command, params)
+/// `select` is the selection Yes leaves after the command ran.
+pub fn ask_edit(app: &mut PhotocraftApp, r: PathRef, command: &'static str, params: &Value, select: Option<DirectSelection>) -> bool {
+    open_dialog(app, r, "Direct Selection", command, params, select).is_some()
 }
 
 /// Ask before the Free Transform box of `session` turns the live shape `layer` into a path. True when the box
@@ -87,7 +91,7 @@ pub(crate) fn close_if_box_ended(app: &mut PhotocraftApp) {
 /// control channel): `None` when the edit goes ahead, `Some(Ok(id))` when the question opened, and
 /// `Some(Err(id))` when another question is already open, so this one was not asked.
 pub(crate) fn ask_edit_dialog(app: &mut PhotocraftApp, r: PathRef, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
-    open_dialog(app, r, "Direct Selection", command, params)
+    open_dialog(app, r, "Direct Selection", command, params, None)
 }
 
 /// The live-shape question about a path edit, when it is open. The one about a Free Transform box doesn't count: its
@@ -130,18 +134,25 @@ fn query(id: &str, journal: bool) -> bool {
 
 /// The one question of the family; true when it is open or was already.
 fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
-    open_dialog(app, r, title, command, params).is_some()
+    open_dialog(app, r, title, command, params, None).is_some()
 }
 
 /// The one question of the family. `params` are what `app.run` gets when Yes answers: for a
 /// Direct Selection edit the target is merged at answer time, as `edits::command` does.
-fn open_dialog(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
+fn open_dialog(
+    app: &mut PhotocraftApp,
+    r: PathRef,
+    title: &str,
+    command: &'static str,
+    params: &Value,
+    select: Option<DirectSelection>,
+) -> Option<Result<DialogId, DialogId>> {
     let PathRef::Layer(layer) = r else { return None };
     let (document, revision) = app.session.active().map(|st| (st.doc.id.0, st.revision))?;
     if !is_live(app, r) || alerts::dismissed(app, PREF) {
         return None;
     }
-    Some(show(app, title, LiveShapeAsk::Edit(PathEdit { layer, document, revision, command, params: params.clone() })))
+    Some(show(app, title, LiveShapeAsk::Edit(PathEdit { layer, document, revision, command, params: params.clone(), select: select.map(Box::new) })))
 }
 
 /// Opens the one question of the family.
@@ -157,7 +168,7 @@ fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) -> Result<Dialo
     alerts::open_prompt(app, prompt)
 }
 
-/// The `PROMPTS` entry: Yes deletes the anchor (for ⌫ / Delete every selected one) in one "Delete Anchor Point" step and keeps a ticked
+/// The `PROMPTS` entry: Yes deletes the anchor in one "Delete Anchor Point" step and keeps a ticked
 /// "Don't show again"; No changes nothing. For a transform Yes applies the box and No cancels it.
 /// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
@@ -218,7 +229,12 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.
-        crate::direct_select::edits::command(app, r, ask.command, ask.params);
+        // The copy's selection stands in for the one held while the question waited; a refused command gives it back.
+        let before = ask.select.map(|copy| std::mem::replace(&mut app.ui.direct_selection, *copy));
+        let done = crate::direct_select::edits::command(app, r, ask.command, ask.params);
+        if let (Some(before), None) = (before, done) {
+            app.ui.direct_selection = before;
+        }
         return Ok(());
     }
     // A refused deletion is an `Err` here, so a ticked "Don't show again" is not kept for it.

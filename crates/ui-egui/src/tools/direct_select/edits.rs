@@ -44,7 +44,16 @@ impl PassPointer {
 /// Applies the reports of one overlay pass. `refs` are the refs of the `EditPath`s the pass showed
 /// (`edit_paths`); a report names its path by key, and only a key of `refs` is applied.
 pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[PathRef], tool: Tool, mods: Mods, pointer: PassPointer) {
-    if let Some(selection) = &output.select {
+    // A copy dragged back to where it began adds nothing, so the selection of its anchors names anchors that do not
+    // exist: the selection from before the release stays. Only the pass that commits the drag is held back; a
+    // press that selects (on a segment, or on an anchor with Direct Selection) does so in its own pass.
+    let commits = output.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. }));
+    let empty_copy = commits && matches!(&output.change, Some(PathEdit::DuplicateSubpath { by, .. }) if !moved(by.x, by.y));
+    // A copy that is refused (the 4096-knot limit, a live shape that asks first, a gesture of another revision) adds
+    // nothing either: the selection and owner from before the release come back when the document is as it was.
+    let held_back = (commits && !empty_copy && matches!(&output.change, Some(PathEdit::DuplicateSubpath { .. })))
+        .then(|| (app.ui.direct_selection.clone(), Owner::current(app)));
+    if let Some(selection) = output.select.as_ref().filter(|_| !empty_copy) {
         select(app, selection);
     }
     if pointer.press.is_some() {
@@ -78,7 +87,18 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if commit && let Some(change) = &output.change {
         let pointer_move = app.ui.direct_selection.press_at.zip(pointer.release).map(|(press, release)| release - press);
-        change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move });
+        let copy = held_back.as_ref().map(|_| {
+            let ds = app.ui.direct_selection.clone();
+            DirectSelection { editing: None, editing_mods: Mods::default(), editing_overlay: None, press_at: None, ..ds }
+        });
+        change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move, copy });
+    }
+    if let Some((before, owner)) = held_back
+        && Owner::current(app) == owner
+    {
+        let ds = std::mem::take(&mut app.ui.direct_selection);
+        app.ui.direct_selection =
+            DirectSelection { editing: ds.editing, editing_mods: ds.editing_mods, editing_overlay: ds.editing_overlay, press_at: ds.press_at, ..before };
     }
     if let Some(delete) = &output.delete
         && let Some(r) = known(delete.path, refs)
@@ -423,13 +443,15 @@ fn convert_handle_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, side: Han
 }
 
 /// How the pass that ends an edit left the pointer, for the Convert Point ⇧ lock (#12739).
-#[derive(Clone, Copy)]
 struct Release {
     /// ⇧ held at the gesture's end.
     shift: bool,
     /// The pointer's own move of the gesture, press to release, in document pixels, when both
     /// ends are known.
     pointer_move: Option<Vec2>,
+    /// The selection of the anchors of the copy an ⌥ drag makes. A live-shape question that waits holds it, and its
+    /// Yes selects it once the copy exists; No or a refused copy leave the selection as it was.
+    copy: Option<DirectSelection>,
 }
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
@@ -480,11 +502,14 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
             command_ask(app, r, tool, "path.moveAnchors", params);
         }
-        // Direct Selection's ⌥ drag on a segment: a copy of the subpath moves, the source stays (#13211).
-        PathEdit::DuplicateSubpath { subpath, by, .. } if moved(by.x, by.y) => {
+        // An ⌥ drag on a segment (#13211), or on an anchor with Direct Selection (#33524) or Add Anchor Point
+        // (#33085): a copy of the subpath moves, the source stays. The reference names the two steps differently.
+        PathEdit::DuplicateSubpath { subpath, by, grabbed, .. } if moved(by.x, by.y) => {
             let knots = super::path_of(app, &r).and_then(|path| path.subpaths.get(*subpath).map(|sub| sub.knots.len())).unwrap_or(0);
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
-            command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
+            let step = if grabbed.is_some() { "Duplicate Paths" } else { "Drag Path" };
+            let params = json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": step});
+            command_ask_selecting(app, r, tool, "path.moveAnchors", params, release.copy);
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
@@ -649,7 +674,13 @@ fn fail(app: &mut PhotocraftApp, error: String) {
 /// question waits, nothing runs; its Yes runs this command with these params
 /// (`dialogs::live_shape_prompt`).
 fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str, params: Value) -> Option<Value> {
-    if tool == Tool::DirectSelection && crate::dialogs::live_shape_prompt::ask_edit(app, r, id, &params) {
+    command_ask_selecting(app, r, tool, id, params, None)
+}
+
+/// [`command_ask`] for an edit that adds anchors: `select` is the selection of the new ones. A question that waits
+/// keeps it, and its Yes selects it after the command ran.
+fn command_ask_selecting(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str, params: Value, select: Option<DirectSelection>) -> Option<Value> {
+    if tool == Tool::DirectSelection && crate::dialogs::live_shape_prompt::ask_edit(app, r, id, &params, select) {
         return None;
     }
     command(app, r, id, params)
