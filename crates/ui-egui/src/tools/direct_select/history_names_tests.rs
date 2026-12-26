@@ -1,7 +1,7 @@
 //! #13205: a Direct Selection drag of one anchor is one History step "Drag Anchor Point", of two
 //! or more "Drag Anchor Points"; a handle drag (with or without ⌥) is "Drag Control Point" and a
-//! segment drag "Drag Segment"; an ⌥ drag of an anchor is "Duplicate Paths" (#33524). An arrow-key nudge is "Nudge Path" (#13204,
-//! `nudge_history_tests`).
+//! segment drag "Drag Segment"; an ⌥ drag of an anchor is "Duplicate Paths" (#33524).
+//! An arrow-key nudge is "Nudge Path" (#13204, `nudge_history_tests`).
 
 use egui::Modifiers;
 use serde_json::json;
@@ -64,4 +64,6 @@ fn an_alt_drag_of_an_anchor_copies_its_subpath_as_duplicate_paths() {
         assert!((by.x - 20.0).abs() < 0.5 && (by.y - 30.0).abs() < 0.5, "{by:?}");
     }
     assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0], [1, 1], [1, 2], [1, 3]], "the copy is selected");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(square(&app), before, "one Undo removes the copy");
 }

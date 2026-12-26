@@ -8,7 +8,8 @@
 //!   canvas to marquee-select anchors, click empty canvas to deselect.
 //! * Drag selected anchors to move them, a direction handle to turn it (a smooth point keeps its
 //!   handles collinear; ⌥ breaks them apart), or a segment to bend it (straight segments move).
-//!   The arrow keys nudge the selected anchors.
+//!   An ⌥ drag from an anchor or a segment moves a copy of its subpath. The arrow keys nudge the
+//!   selected anchors.
 //! * Convert Point (the tool, or Pen + ⌥): click an anchor to make it a corner, drag from it to
 //!   pull out smooth handles, drag a handle to move it alone.
 //! * While a Pen path is being drawn, ⌘/Ctrl edits it in place (its anchors, handles and
