@@ -53,7 +53,7 @@ fn type_smoothing(h: &mut H, text: &str) -> String {
 
 #[test]
 fn smoothing_keeps_typed_arithmetic() {
-    for (typed, kept) in [("50/2", 0.25), ("50+10", 0.6), ("30*2", 0.6), ("(20)", 0.2), ("+5", 0.05)] {
+    for (typed, kept) in [("50/2", 0.25), ("50÷2", 0.25), ("50+10", 0.6), ("30*2", 0.6), ("30×2", 0.6), ("(20)", 0.2), ("+5", 0.05)] {
         let mut h = bar("en-US");
         type_smoothing(&mut h, typed);
         let got = h.state().session.tools.brush.smoothing.amount;

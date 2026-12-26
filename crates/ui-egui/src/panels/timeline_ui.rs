@@ -71,9 +71,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if clicked(&Button::new(tl!("Create Video Timeline")).show(ui)) {
-                    act = Some(("timeline.create", json!({ "duration": 30, "fps": 30.0 })));
+                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
                 }
-                Text::new(tl!("30 frames @ 30 fps")).shade(Shade::Muted).show(ui);
+                Text::new(tl!("150 frames @ 30 fps")).shade(Shade::Muted).show(ui);
             });
         });
         if let Some((cmd, p)) = act {
