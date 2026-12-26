@@ -840,7 +840,10 @@ While the open-time dialog is open, the settings, ratings, labels and delete mar
 are kept in a private folder of the settings directory (`raw-review-recovery`), written at most once
 a second. Done, Open and Cancel remove that record; a crash or a quit leaves it. The next start asks
 once whether to reopen those photos: Reopen opens them and puts the changes back as unsaved changes,
-Discard removes the record, Not Now keeps it. Nothing is written beside a photo and no file moves
+Discard removes the record, Not Now keeps it. That changes are put back is recorded first: when that can't be
+written (`review.json` is locked, the disk is full), the photos open without them, the changes stay on offer
+and a notice says so. A change taken back after Reopen is not offered again, also when the record of the
+offered ones could not be updated. Nothing is written beside a photo and no file moves
 until Done or Open. A photo whose file, or whose saved settings, rating or label, changed since gets
 nothing back and keeps its record; so does one with a changed rating or label or a delete mark in it when anything
 in its sidecar changed. When another photo is recorded at the path of one that still waits for the answer, both
@@ -852,7 +855,7 @@ the earlier one stays, a delete mark included. When the photo's saved settings c
 two records stay on offer side by side and each goes back when the photo's saved settings are those it
 was made over; if both changed the same value, the earlier record is kept as
 `offered.replaced-<n>.json` in the same folder, is not offered any more, and a notice names the file and
-the photos. A record that can't be read is renamed where it is
+the photos, at each start until the question of one was answered. A record that can't be read is renamed where it is
 (`review.unreadable-<n>.json`, `offered.unreadable-<n>.json`), never removed or written over, and a
 notice names the file; settings read from a record are held to the slider ranges a sidecar's are.
 A control or MCP request is never asked.

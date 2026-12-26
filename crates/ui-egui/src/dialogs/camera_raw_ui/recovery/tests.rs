@@ -90,7 +90,7 @@ impl Shoot {
     }
 
     fn record(&self, file: &str) -> Vec<Photo> {
-        super::read(&self.folder().join(file)).unwrap()
+        super::read(&self.folder().join(file)).unwrap().photos
     }
 
     /// Nothing was written beside the photos, and each photo is as it was put there.
@@ -770,6 +770,16 @@ fn a_delete_mark_of_a_file_that_was_not_identified_is_not_put_back() {
         assert_eq!(shoot.record(LIVE).len(), 1, "the edit is this review's");
         let offered = shoot.record(OFFERED);
         assert!(offered.len() == 1 && offered[0].path == shoot.raws[1], "a mark alone is offered again after another crash");
+        if removed {
+            // Marked again by the user, it is this review's; taken off again, it is not offered.
+            ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+            for marked in [true, false] {
+                ui(&mut app, &ctx, json!({"set": {"markedForDeletion": marked}})).unwrap();
+                super::save(&mut app);
+                assert_eq!(shoot.record(LIVE).len(), 1 + usize::from(marked));
+                assert!(!shoot.folder().join(OFFERED).exists());
+            }
+        }
         done(&mut app, &ctx).unwrap();
         assert!(trashed.lock().unwrap().is_empty());
         assert!(!shoot.folder().join(LIVE).exists() && !shoot.folder().join(OFFERED).exists(), "the user has acted on both");
@@ -1280,4 +1290,221 @@ fn a_change_taken_back_after_reopen_does_not_return() {
     let photo = &app.raw_recovery.offered[0];
     let to = &photo.settings.as_ref().unwrap().to;
     assert_eq!((to.exposure, to.contrast, photo.delete), (0.0, 10.0, false));
+}
+
+/// What the user takes back after Reopen stays taken back while the offered record can't be written: a mark, a rating or an
+/// edit, cleared before or after the review was first recorded, with the record free again in the same run or not.
+#[test]
+fn a_change_cleared_after_reopen_does_not_return_while_the_offered_record_is_stuck() {
+    let cases = [
+        (json!({"markedForDeletion": true}), json!({"markedForDeletion": false})),
+        (json!({"rating": 4}), json!({"rating": 0})),
+        (json!({"exposure": 0.75}), json!({"exposure": 0.0})),
+    ];
+    for (at, (change, clear)) in cases.into_iter().enumerate() {
+        for (recorded, freed) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("{change}, recorded first: {recorded}, freed in the run: {freed}");
+            let shoot = interrupted(&format!("stuck-{at}-{recorded}-{freed}"), change.clone());
+            let (mut app, ctx) = shoot.start();
+            super::offer(&mut app);
+            // A folder with the offered record's name is in the way of writing it.
+            let path = shoot.folder().join(OFFERED);
+            let offered = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let free = || {
+                std::fs::remove_dir(&path).unwrap();
+                std::fs::write(&path, &offered).unwrap();
+            };
+            super::reopen(&mut app);
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+            if recorded {
+                super::save(&mut app);
+            }
+            ui(&mut app, &ctx, json!({"set": clear.clone()})).unwrap();
+            super::save(&mut app);
+            if freed {
+                free();
+                super::save(&mut app);
+                assert!(kept_files(&shoot).is_empty(), "{case}: nothing is left to keep");
+            }
+            drop(app);
+            if !freed {
+                free();
+            }
+            let (mut app, _) = shoot.start();
+            super::offer(&mut app);
+            assert!(!asked(&app) && app.raw_recovery.offered.is_empty(), "{case}: {:?}", told(&app.raw_recovery.offered));
+            assert!(kept_files(&shoot).is_empty(), "{case}");
+        }
+    }
+}
+
+/// The same with the record held open by another program, and Done or Cancel instead of a crash: what the user acted on is
+/// not offered again either.
+#[cfg(windows)]
+#[test]
+fn a_change_acted_on_does_not_return_after_another_program_held_the_offered_record() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for (clear, cancel) in [(true, false), (false, false), (false, true)] {
+        let case = format!("cleared: {clear}, Cancel: {cancel}");
+        let shoot = interrupted(&format!("held-{clear}-{cancel}"), json!({"markedForDeletion": true}));
+        let (mut app, ctx) = shoot.start();
+        let trashed = listing_trash(&mut app);
+        super::offer(&mut app);
+        // Others may read it, and not write, rename or remove it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(shoot.folder().join(OFFERED)).unwrap();
+        super::reopen(&mut app);
+        assert!(app.raw_shelf[0].raw.trash, "{case}: the mark is back");
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        frames(&mut app, 3);
+        if clear {
+            ui(&mut app, &ctx, json!({"set": {"markedForDeletion": false}})).unwrap();
+            super::save(&mut app);
+        } else if cancel {
+            ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+            frames(&mut app, 2);
+        } else {
+            done(&mut app, &ctx).unwrap();
+        }
+        assert_eq!(trashed.lock().unwrap().is_empty(), clear || cancel, "{case}");
+        assert_eq!(shoot.record(OFFERED).len(), 1, "{case}: it could not be updated");
+        drop(app);
+        drop(held);
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(!asked(&app) && app.raw_recovery.offered.is_empty(), "{case}");
+        shoot.untouched();
+    }
+}
+
+/// Nothing is put back when that can't be recorded first: the photos open as their files are, the user is told once, and
+/// the changes are offered whole at the next start.
+#[test]
+fn nothing_is_put_back_unless_that_is_recorded_first() {
+    let shoot = Shoot::crashed("not-recorded");
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    let offered = shoot.record(OFFERED);
+    // A folder with the name of the review's record is in its way.
+    let live = shoot.folder().join(LIVE);
+    std::fs::create_dir(&live).unwrap();
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 3);
+    for (at, held) in app.raw_shelf.iter().enumerate() {
+        assert!(held.kept.is_none() && held.raw.marks.is_empty() && !held.raw.trash, "photo {at} is as its file is");
+    }
+    let notices: Vec<_> = app.ui.notices.iter().filter(|notice| notice.title.contains("could not be put back")).collect();
+    assert!(notices.len() == 1 && notices[0].lines == shoot.raws, "{:?}", app.ui.notices);
+    // The record can be written again: what was not put back is still not this review's.
+    std::fs::remove_dir(&live).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::save(&mut app);
+    ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+    frames(&mut app, 2);
+    assert_eq!(shoot.record(OFFERED), offered);
+    drop(app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app));
+    super::reopen(&mut app);
+    assert!(kept(&app, 0) == Some(exposure(0.5)) && app.raw_shelf[1].raw.marks.rating == 4 && app.raw_shelf[2].raw.trash);
+    shoot.untouched();
+}
+
+/// A crash at any point between Reopen and the review's first record offers each change again, once.
+#[test]
+fn a_crash_right_after_reopen_offers_the_changes_again() {
+    let shoot = Shoot::crashed("right-after");
+    let changes = told(&shoot.record(LIVE));
+    for point in 0..4 {
+        let (mut app, ctx) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(told(&app.raw_recovery.offered), changes, "{point}");
+        super::reopen(&mut app);
+        if point > 0 {
+            super::save(&mut app);
+        }
+        if point > 1 {
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        }
+        if point > 2 {
+            super::save(&mut app);
+        }
+        drop(app);
+        // A start cut off before the review's record was removed takes it in again.
+        let live = std::fs::read(shoot.folder().join(LIVE)).ok();
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(told(&app.raw_recovery.offered), changes, "{point}");
+        drop(app);
+        if let Some(live) = live {
+            std::fs::write(shoot.folder().join(LIVE), live).unwrap();
+        }
+    }
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(told(&app.raw_recovery.offered), changes);
+    assert_eq!(kept_files(&shoot), [OFFERED]);
+}
+
+/// An older record set aside under its own name is mentioned at each start until the user has answered one: a start cut off
+/// after it was set aside has not told them.
+#[test]
+fn a_record_set_aside_is_mentioned_until_a_start_was_answered() {
+    let shoot = interrupted("mentioned", json!({"exposure": 0.75}));
+    developed_elsewhere(&shoot);
+    drop(interrupted_again(&shoot, true, json!({"exposure": 1.5})));
+    let live = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+    let mentions = |app: &PhotocraftApp| {
+        let notices: Vec<_> = app.ui.notices.iter().filter(|notice| notice.title.contains("offered.replaced-1.json")).collect();
+        assert!(notices.iter().all(|notice| notice.lines == [shoot.raws[0].clone()]), "{notices:?}");
+        notices.len()
+    };
+    for start in 0..3 {
+        // The last of these finds the review's record too, as after a start cut off before it was removed.
+        if start == 2 {
+            std::fs::write(shoot.folder().join(LIVE), &live).unwrap();
+        }
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(asked(&app));
+        assert_eq!(mentions(&app), 1, "start {start}: {:?}", app.ui.notices);
+        assert_eq!(kept_files(&shoot), [OFFERED, "offered.replaced-1.json"], "start {start}");
+    }
+    let (mut app, ctx) = shoot.start();
+    frames(&mut app, 2);
+    let id = crate::dialogs::alerts::prompt_tagged::<Offer>(&app).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    frames(&mut app, 2);
+    drop(app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app));
+    assert_eq!(mentions(&app), 0, "{:?}", app.ui.notices);
+    assert_eq!(kept_files(&shoot), [OFFERED, "offered.replaced-1.json"], "the file stays");
+}
+
+/// A photo closed and opened again in one run, with the offered record stuck in between, still gets the other record that
+/// waits for it, and not the one the user has acted on.
+#[test]
+fn a_photo_opened_again_gets_the_record_it_did_not_have() {
+    let shoot = interrupted("opened-again", json!({"exposure": 0.75}));
+    let side = developed_elsewhere(&shoot);
+    drop(interrupted_again(&shoot, true, json!({"rating": 4})));
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    let path = shoot.folder().join(OFFERED);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    super::reopen(&mut app);
+    assert!(kept(&app, 0).is_none() && app.raw_shelf[0].raw.marks.rating == 4, "the later one fits");
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::save(&mut app);
+    ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+    frames(&mut app, 2);
+    // Without the other program's sidecar the first one does.
+    std::fs::remove_file(&side).unwrap();
+    assert_eq!(app.open_paths(&shoot.raws), 1);
+    assert_eq!((kept(&app, 0), app.raw_shelf[0].raw.marks.rating), (Some(exposure(0.75)), 0), "{:?}", app.ui.notices);
 }
