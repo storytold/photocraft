@@ -462,7 +462,10 @@ pub struct UiSetParams {
     /// Selection tool's Select: choice) and toolPresetPicker (true opens the tool preset picker under
     /// the options bar's tool icon, false closes it; `ui.inspect` reports it). true is refused while
     /// the options bar is off, the Home screen is up, a drawn or changed crop is pending, text is being
-    /// typed or a transform box is open: commit or cancel that edit first. Other fields are an error.
+    /// typed or a transform box is open: commit or cancel that edit first. The edit is checked as it
+    /// is before the request, so a patch that also selects another tool (which would end a pending
+    /// crop) is refused too and applies nothing: send the tool in one call, then true in the next.
+    /// Other fields are an error.
     pub fields: Value,
 }
 
