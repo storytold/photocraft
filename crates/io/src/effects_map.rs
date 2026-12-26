@@ -261,10 +261,17 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
                 _ => String::new(),
             };
             // Link with Layer (`Lnkd`, on unless false) and the phase, as the Layer Style page edits them (#16766).
-            fill.link = !matches!(d.get("Lnkd"), Some(Value::Boolean(false)));
-            // A non-finite phase would render as NaN and make the document unsavable: that axis reads as 0.
+            // A file without `Lnkd` may keep it under `Algn`, the key a Pattern Overlay uses (#14998).
+            fill.link = match d.get("Lnkd") {
+                Some(Value::Boolean(on)) => *on,
+                _ => !matches!(d.get("Algn"), Some(Value::Boolean(false))),
+            };
+            // A non-finite phase or angle would render as NaN and make the document unsavable: it reads as 0.
             let axis = |p: &Descriptor, k: &str| Some(f(p, k, 0.0)).filter(|v| v.is_finite()).unwrap_or(0.0);
             fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
+            // Angle under the Pattern Overlay's key (#14998), clamped to ±360 as the Stroke command
+            // clamps `patternAngle`, so a style saved from the loaded stroke keeps the angle it shows.
+            fill.angle = axis(d, "Angl").clamp(-360.0, 360.0);
             FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
@@ -532,6 +539,7 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                     )
                     .with("Scl ", unit(b"#Prc", scale * 100.0))
                     .with("Lnkd", Value::Boolean(s.fill.link))
+                    .with("Angl", unit(b"#Ang", s.fill.angle))
                     .with(
                         "phase",
                         Value::Descriptor(
@@ -744,6 +752,8 @@ pub fn parse_lrfx(data: &[u8]) -> Option<(bool, Vec<Effect>)> {
     Some((true, out))
 }
 
+#[cfg(test)]
+mod stroke_pattern_tests;
 #[cfg(test)]
 #[allow(clippy::unreachable)] // clippy.toml exempts unwrap/expect/panic in tests, not unreachable!
 mod tests;

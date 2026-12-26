@@ -2470,6 +2470,14 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("stroke outside colour", vec![Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.95, 0.85, 0.1))))]),
         ("stroke inside gradient", vec![Effect::Stroke(stroke(3.0, StrokePosition::Inside, FxPaint::Gradient(gradient())))]),
         ("stroke centre pattern", vec![Effect::Stroke(stroke(5.0, StrokePosition::Center, pat_paint.clone()))]),
+        // #14998: a pattern stroke's own angle, link and phase place it on both renderers.
+        (
+            "stroke pattern unlinked rotated phased",
+            vec![Effect::Stroke(StrokeFx {
+                fill: photocraft_doc::StrokeFill { link: false, phase: (2.0, 3.0), angle: 30.0, ..photocraft_doc::StrokeFill::default() },
+                ..stroke(6.0, StrokePosition::Outside, FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.5 })
+            })],
+        ),
         // #16766: a stroke's own fill settings, an unlinked pattern with a phase and a dithered gradient.
         (
             "stroke outside pattern unlinked with phase",

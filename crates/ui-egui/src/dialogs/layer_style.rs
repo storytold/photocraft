@@ -1608,17 +1608,17 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
 }
 
-/// A loaded pattern stroke still of the Pattern Fill Type with its phase as `phaseX`/`phaseY` where `params` lack it:
-/// only the snapshot holds it (the page has no phase rows), and a style preset is built from the params alone, so a
-/// saved style keeps the pattern where OK puts it (#16766).
+/// A loaded pattern stroke still of the Pattern Fill Type with its phase as `phaseX`/`phaseY` and its angle as
+/// `patternAngle` where `params` lack them: only the snapshot holds them (the page has no phase or angle rows), and a
+/// style preset is built from the params alone, so a saved style keeps the pattern where OK puts it (#16766, #14998).
 fn with_stroke_phase(params: &mut StyleParams) {
     let Some(Effect::Stroke(st)) = fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) else { return };
     if !matches!(st.paint, FxPaint::Pattern { .. }) || stroke_fill::fill_type(params) != stroke_fill::PATTERN {
         return;
     }
-    for (key, phase) in [("phaseX", st.fill.phase.0), ("phaseY", st.fill.phase.1)] {
+    for (key, value) in [("phaseX", st.fill.phase.0), ("phaseY", st.fill.phase.1), ("patternAngle", st.fill.angle)] {
         if params.number(key).is_none() {
-            params.0.insert(key.into(), StyleValue::Number(f64::from(phase)));
+            params.0.insert(key.into(), StyleValue::Number(f64::from(value)));
         }
     }
 }

@@ -964,6 +964,41 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
     if let Some(x) = f_of(p, "phaseY") {
         s.fill.phase.1 = x;
     }
+    // Pattern › Angle (#14998): clamped as the reference application clamps a typed 400 to 360.
+    if let Some(x) = f_of(p, "patternAngle") {
+        s.fill.angle = x.clamp(STROKE_PATTERN_ANGLE.0, STROKE_PATTERN_ANGLE.1);
+    }
+}
+
+/// The range of a pattern stroke's Angle: the reference application clamps a typed 400 to 360.
+const STROKE_PATTERN_ANGLE: (f32, f32) = (-360.0, 360.0);
+
+/// Whether `fx` tiles a pattern from the layer's effects reference point (Link with Layer on).
+fn tiles_from_reference(fx: &Effect) -> bool {
+    let pattern = |p: &FxPaint| matches!(p, FxPaint::Pattern { .. });
+    match fx {
+        Effect::PatternOverlay { link, .. } => *link,
+        Effect::Stroke(s) => s.fill.link && pattern(&s.paint),
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => pattern(&g.paint),
+        Effect::BevelEmboss(b) => b.texture.as_ref().is_some_and(|t| t.link),
+        _ => false,
+    }
+}
+
+/// A new linked pattern stroke tiles from the document origin, as the reference application's
+/// does (#14998, `pBase`): a layer whose effects have no reference point gets 0 / 0, which then
+/// moves with the layer, so the pattern follows it (`pLinkMv`). Only when none of the layer's
+/// effects tiled from the reference point before and only pattern strokes do now, so no other
+/// effect's pattern moves. A pattern stroke already on the layer, linked or not, keeps its anchor:
+/// the Layer Style dialog converts a relinked stroke's phase against the layer's corner, so a pin
+/// would make it jump by that corner.
+fn pin_pattern_stroke_origin(effects: &mut photocraft_doc::Effects, before: &[Effect]) {
+    let linked = || effects.items.iter().filter(|e| tiles_from_reference(e));
+    let pattern_stroke = |e: &Effect| matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Pattern { .. }));
+    let kept = before.iter().any(|e| tiles_from_reference(e) || pattern_stroke(e));
+    if effects.reference.is_none() && !kept && linked().next().is_some() && linked().all(|e| matches!(e, Effect::Stroke(_))) {
+        effects.reference = Some((0.0, 0.0));
+    }
 }
 
 fn overlay_pattern(fx: &mut Effect, p: &Value) {
@@ -1351,7 +1386,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         if !l.is_group() && !l.effects.items.is_empty() && items.is_empty() {
             discard_preserved_style_blocks(l);
         }
-        l.effects.items = items;
+        let before = std::mem::replace(&mut l.effects.items, items);
+        pin_pattern_stroke_origin(&mut l.effects, &before);
         if let Some(visible) = visible {
             l.effects.enabled = visible;
         }
@@ -1384,6 +1420,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         let fx = fx.in_mode(doc.mode);
         crate::extra_cmds::background_to_layer(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let before = l.effects.items.clone();
         // Adding or replacing one effect leaves the list's master switch alone (#3648); a fresh
         // effects list already has the default `enabled: true`, so a first effect still shows.
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
@@ -1399,6 +1436,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
         // (drop shadow last); same-kind instances keep their relative order.
         photocraft_doc::sort_effects_canonical(&mut l.effects.items);
+        pin_pattern_stroke_origin(&mut l.effects, &before);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))
@@ -1514,7 +1552,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"patternAngle":-360..360=0,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1679,6 +1717,8 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+#[cfg(test)]
+mod stroke_pattern_tests;
 
 #[cfg(test)]
 mod drop_shadow_defaults_tests;

@@ -802,13 +802,13 @@ impl<'a> EffectPass<'a> {
     }
 
     /// A stroke's paint over its coverage `m`, as [`paint_fx`] paints it, with the stroke's own fill
-    /// settings (#16766): a gradient's Dither (as Gradient Overlay's, #14901), a pattern's Link with Layer
-    /// and phase (as Pattern Overlay's).
+    /// settings (#16766): a gradient's Dither (as Gradient Overlay's, #14901), a pattern's Link with Layer,
+    /// phase and angle (as Pattern Overlay's, #14998).
     fn paint_stroke_fill(&self, dst: &mut Buffer, m: &Map, st: &photocraft_doc::StrokeFx, blend: BlendMode, opacity: f32) {
         match &st.paint {
             FxPaint::Gradient(g) => paint_gradient(dst, m, g, st.fill.dither.then_some(self.quantum), self.stroke_frame(st), blend, opacity),
             FxPaint::Pattern { name, id, scale } => {
-                let place = Placement::anchored(self.anchor, st.fill.link, st.fill.phase, *scale, 0.0);
+                let place = Placement::anchored(self.anchor, st.fill.link, st.fill.phase, *scale, st.fill.angle);
                 paint_pattern(dst, m, self.patterns, name, id, place, self.big, blend, opacity);
             }
             FxPaint::Color(_) => paint_fx(dst, m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
