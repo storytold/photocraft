@@ -455,7 +455,18 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate:
         }
         return true;
     }
-    false
+    refuse_before_clip(app, tool)
+}
+
+/// A press that would paint a video layer before its clip starts is refused in the status bar, as the engine refuses the
+/// stroke. Returns whether it was refused.
+fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    let target = serde_json::json!({"target": super::paint_target(app)});
+    let refusal = photocraft_engine::video_cmds::paint_refusal(&app.session, "paint.stroke", &target);
+    let Some(why) = refusal.filter(|_| crate::rasterize_prompt::paints_pixels(app, tool)) else { return false };
+    app.ui.status = why.into();
+    app.ui.status_error = true;
+    true
 }
 
 /// A Remove press on a hidden active pixel layer does nothing and says nothing, as in Photoshop (#12554). Only that

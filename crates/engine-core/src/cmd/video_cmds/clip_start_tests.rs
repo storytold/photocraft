@@ -129,7 +129,7 @@ fn a_clip_past_the_frame_limit_is_refused_and_changes_nothing() {
     assert_eq!(duration(&s), limit);
 }
 
-/// Paint before the start is on no frame: every frame stays, and the paint goes with the next move.
+/// The paint commands are refused there. Any other edit is on no frame: every frame stays, and it goes with the next move.
 #[test]
 fn paint_before_the_start_changes_no_frame() {
     let mut s = session(5, 3);

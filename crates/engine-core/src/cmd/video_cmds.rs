@@ -98,6 +98,30 @@ fn store_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     }
 }
 
+/// Why painting is refused before a clip starts: no frame would keep it, so the next move of the playhead would drop it.
+pub const NOT_STARTED: &str = "the video layer's clip has not started at the playhead";
+
+/// [`NOT_STARTED`] when command `id` would paint or fill the pixels of a video layer whose clip starts later.
+pub fn paint_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    use crate::channel_cmds::{Target, inject_target, target_of};
+    if !paints_frame(id, params) || target_of(&inject_target(s, id, params.clone())) != Target::Pixels {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let video = doc.layer(crate::commands::layer_param(s, params).ok()?)?.video.as_ref()?;
+    video.frame_at(doc.timeline.as_ref()).is_none().then_some(NOT_STARTED)
+}
+
+/// Whether `id` puts new pixels on its target layer. The other filters and the adjustments leave a blank frame blank.
+fn paints_frame(id: &str, params: &Value) -> bool {
+    let makes_layer = params.get("newLayer").and_then(Value::as_bool) == Some(true);
+    let paints = id.starts_with("paint.") && crate::channel_cmds::follows_target(id);
+    let fills = id.starts_with("edit.fill")
+        || matches!(id, "edit.stroke" | "path.fill" | "path.stroke" | "shape.paint")
+        || matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers");
+    (paints || fills) && !makes_layer
+}
+
 /// The active layer, if it's a video layer.
 fn active_video(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document")?;
@@ -141,7 +165,7 @@ fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize) -> Result<(
 
 /// The frame `v` shows at `at` frames into its clip, as [`sync`] picks it. Refused where the clip has not started.
 fn shown_frame(v: &VideoData, at: Option<usize>) -> Result<usize> {
-    let at = at.ok_or_else(|| EngineError::Other("the video layer's clip has not started at the playhead".into()))?;
+    let at = at.ok_or_else(|| EngineError::Other(NOT_STARTED.into()))?;
     Ok(at.min(v.frames.len().saturating_sub(1)))
 }
 

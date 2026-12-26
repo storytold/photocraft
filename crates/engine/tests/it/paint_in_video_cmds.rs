@@ -285,3 +285,41 @@ fn a_recorded_reload_frame_step_reloads_only_the_current_frame() {
     assert_eq!(stack_px(&s, id, false), [YELLOW, MAGENTA]);
     assert_eq!(stack_px(&s, id, true), [RED, MAGENTA]);
 }
+
+/// Before the clip starts no frame would keep the paint. Its mask, another layer and the clip's own frames still take it.
+#[test]
+fn painting_a_clip_before_it_starts_is_refused() {
+    let mut s = session();
+    let path = format!("{}/still.png", tmpdir("before-start"));
+    write_png(&path, 16, 12, "#808080");
+    s.execute("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let clip = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].clone();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[1, 1], [9, 1], [9, 9]]}]}})).unwrap();
+    let points = json!([[2, 2], [9, 2], [9, 9]]);
+    let paints = [
+        ("paint.stroke", json!({"points": points, "color": "#ff0000"})),
+        ("paint.outlineFill", json!({"points": points})),
+        ("edit.fill", json!({"color": "#ff0000"})),
+        ("edit.fillForeground", json!({})),
+        ("path.fill", json!({"color": "#ff0000"})),
+        ("filter.render.clouds", json!({})),
+    ];
+
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    let states = s.active().unwrap().history.entries().len();
+    for (command, params) in &paints {
+        let error = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(error.contains(NOT_STARTED), "{command}: {error}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), states);
+    s.execute("edit.fill", json!({"color": "#000000", "target": "mask"})).unwrap();
+    s.execute("paint.outlineFill", json!({"points": points, "newLayer": true})).unwrap();
+
+    s.execute("layer.select", json!({"layer": clip})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    for (command, params) in paints {
+        s.execute(command, params).unwrap_or_else(|error| panic!("{command}: {error}"));
+    }
+}

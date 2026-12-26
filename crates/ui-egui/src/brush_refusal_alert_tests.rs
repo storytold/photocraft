@@ -49,3 +49,32 @@ pub(in crate::tools) fn refused(app: &mut PhotocraftApp, want: &str) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     assert!(alerts(app).is_empty(), "OK closes the alert");
 }
+
+/// Before a video layer's clip starts no frame would keep a stroke (#31263). Its mask still takes one.
+#[test]
+fn a_press_before_a_clip_starts_is_refused_in_the_status_bar() {
+    use photocraft_engine::video_cmds::NOT_STARTED;
+    let mut app = app(Tool::Brush);
+    app.run("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    app.session
+        .edit("Move Clip", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().start = 2;
+            Ok(())
+        })
+        .unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!((app.ui.status.as_str(), steps(&app)), (NOT_STARTED, before));
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    stroke(&mut app);
+    assert_eq!(steps(&app), before + 2, "the mask and the stroke on it");
+
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!(steps(&app), before + 1, "painted once the clip has started");
+}
