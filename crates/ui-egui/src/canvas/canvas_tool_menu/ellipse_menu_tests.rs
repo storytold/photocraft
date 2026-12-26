@@ -1,7 +1,7 @@
-//! #13232: the Ellipse tool's Shape-mode canvas right-click opens the shape menu, in the reference
-//! application's order: on a pixel layer with no path and on an ellipse shape layer, inside the
-//! ellipse or off it. Its rows run what the menu bar or the Pen's menu runs. Path and Pixels mode,
-//! and other layer kinds, open no menu, as before.
+//! #13232, #34022: the Ellipse tool's Shape-mode canvas right-click opens the shape menu, in the reference
+//! application's order: with no path on a pixel layer, a group, a smart object or a type layer, and
+//! on an ellipse shape layer, inside the ellipse or off it. Its rows run what the menu bar or the
+//! Pen's menu runs. Path and Pixels mode, and other layer kinds, open no menu, as before.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -211,15 +211,46 @@ fn a_pixel_layer_with_a_path_opens_no_menu() {
     assert!(app.ui.canvas_tool_menu.is_none());
 }
 
-/// Over the layer kinds the reference wasn't measured on, Shape mode opens no menu, as before.
+/// #34022: a group, a smart object and a type layer list the pixel layer's rows, and only the measured
+/// ones are live. An adjustment layer, which the reference wasn't measured on, opens no menu, as before.
 #[test]
-fn other_layer_kinds_open_no_menu() {
-    let kinds: [(&str, Value); 3] =
-        [("layer.new.group", json!({})), ("layer.newAdjustmentLayer.invert", json!({})), ("type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}))];
-    for (command, params) in kinds {
-        let mut app = app();
+fn a_group_smart_object_and_type_layer_open_the_menu() {
+    const RASTERIZE: &str = "Rasterize Layer";
+    let kinds: [(&str, Value, bool); 3] = [
+        ("layer.new.groupFromLayers", json!({}), false),
+        ("layer.smartObjects.convertToSmartObject", json!({}), true),
+        ("type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}), true),
+    ];
+    for (command, params, rasterizes) in kinds {
+        let mut app = pixel_layer();
         app.run(command, params).unwrap();
-        let mut h = harness(ellipse_tool(app, VectorMode::Shape));
-        assert_eq!(opened_at(&mut h, [2.0, 2.0]), (Value::Null, Value::Null), "{command}");
+        let layer = app.session.active().unwrap().active_layer;
+        let mut h = harness(app);
+        let entries = entries_at(&mut h, [2.0, 2.0]);
+        assert_eq!(shown(&entries), menu(PIXEL_MENU), "{command}");
+        let live: Vec<_> = entries.iter().filter(|e| e["enabled"] == json!(true)).filter_map(|e| e["label"].as_str()).collect();
+        let expected = ["Blending Options…", "New Guides From Shape", RASTERIZE, "Free Transform", "Isolate Layers"];
+        assert_eq!(live, expected.into_iter().filter(|label| rasterizes || *label != RASTERIZE).collect::<Vec<_>>(), "{command}");
+        // The rows act on that layer: Rasterize Layer converts it, Free Transform moves the group.
+        let app = h.state_mut();
+        pick(app, if rasterizes { "layer.rasterize.layer" } else { "edit.freeTransform" });
+        assert!(!app.ui.status_error, "{command}: {}", app.ui.status);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, layer, "{command}");
+        let raster = matches!(st.doc.layer(layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Raster(_));
+        let moved = app.ui.transform.as_ref().map(crate::transform_tool::moving_layers);
+        assert_eq!((raster, moved), (rasterizes, (!rasterizes).then(|| vec![layer.unwrap()])), "{command}");
     }
+
+    let mut app = app();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let mut h = harness(ellipse_tool(app, VectorMode::Shape));
+    assert_eq!(opened_at(&mut h, [2.0, 2.0]), (Value::Null, Value::Null), "an adjustment layer");
+
+    let mut app = pixel_layer();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    work_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    let mut h = harness(app);
+    assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "a smart object with an active Work Path");
 }
