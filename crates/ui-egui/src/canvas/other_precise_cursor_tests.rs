@@ -70,6 +70,9 @@ fn standard_eyedropper_and_unaffected_tools_keep_their_cursors() {
         h.state_mut().ui.tool = tool;
         other_cursor(&mut h, "standard");
         let standard = pointer(&mut h, Modifiers::NONE);
+        window.set_caps_lock(Some(true));
+        assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "{tool:?} keeps its cursor under Caps Lock");
+        window.set_caps_lock(Some(false));
         other_cursor(&mut h, "precise");
         assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "{tool:?} keeps its cursor");
     }
