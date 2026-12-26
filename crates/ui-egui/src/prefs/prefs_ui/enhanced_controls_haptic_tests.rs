@@ -68,14 +68,14 @@ fn off_is_stored_by_ok_and_dropped_by_cancel_and_the_other_rows_edit_their_own_s
     let saved = h.state().session.prefs().to_json();
     assert!(saved["enhancedControls"].get("hapticRequirements").is_none(), "the requirement line is not a setting: {saved}");
 
-    for name in ["Zoom with trackpad pinch", "Rotate view with trackpad"] {
+    // Haptics back on first, so that saving the other rows' edits has to keep it on.
+    for name in [ENABLE, "Zoom with trackpad pinch", "Rotate view with trackpad"] {
         h.get_by_role_and_label(Role::CheckBox, name).click();
         h.run_steps(2);
     }
     h.get_by_label("OK").click();
     h.run_steps(4);
     let expected = prefs::EnhancedControls {
-        haptic_feedback: false,
         zoom_with_trackpad_pinch: !before.zoom_with_trackpad_pinch,
         rotate_view_with_trackpad: !before.rotate_view_with_trackpad,
         ..before

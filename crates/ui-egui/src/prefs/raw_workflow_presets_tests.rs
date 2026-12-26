@@ -136,6 +136,7 @@ fn choosing_a_preset_fills_the_settings() {
     );
     assert_eq!(raw.resolution_unit, RawResolutionUnit::PixelsPerCentimeter);
     assert_eq!(raw.workflow_preset, "Web");
+    assert_eq!(raw.workflow_presets[0].resolution_unit, RawResolutionUnit::PixelsPerCentimeter, "the saved preset keeps its unit");
 }
 
 /// Each workflow setting, changed away from a chosen preset, shows Custom; settings outside the workflow do not.
