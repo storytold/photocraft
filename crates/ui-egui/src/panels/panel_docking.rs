@@ -736,7 +736,7 @@ impl DockPanels<String> for Panels<'_> {
         customized_rows(self.app, panel)
     }
 
-    /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
+    /// A panel tab's menu and a collapsed icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
     /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)
@@ -908,7 +908,7 @@ pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, C
     rows
 }
 
-/// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
+/// The host's rows of a panel tab's and a collapsed icon's menu: Auto-Show Hidden Panels, checked from the preference,
 /// and Interface Options…, which opens Preferences › Workspace.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![
@@ -1004,7 +1004,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
+    // A tab's right click opens its short tab menu (#11405, #27828); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
     let config = DockConfig::default()
         .group_order_items(true)
