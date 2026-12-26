@@ -943,7 +943,7 @@ fn is_healing(command: &str) -> bool {
 
 /// Waits for the healing stroke still being computed. People heal many spots in quick succession:
 /// a job that refused the next stroke, as other jobs do, would lose it.
-fn settle_healing(app: &mut PhotocraftApp) {
+pub(crate) fn settle_healing(app: &mut PhotocraftApp) {
     if let Some(job) = healing_job(app) {
         // Its end, also a failure, reaches `on_event` with the next poll.
         let _ = app.session.wait_job(job);
