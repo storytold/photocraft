@@ -87,6 +87,25 @@ fn a_size_or_colour_makes_the_first_group() {
     }
 }
 
+/// Stored PSD counts that could not be read are saved back only while there is no group (#33358).
+#[test]
+fn a_style_edit_does_not_replace_unloaded_psd_counts() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.edit("Import", |d, _| {
+        d.metadata.psd_resources.push((photocraft_io::annotations_map::COUNT_INFO, String::new(), vec![0].into()));
+        Ok(())
+    })
+    .unwrap();
+    let before = steps(&s);
+    for p in [json!({"color": "#204080"}), json!({"markerSize": 5}), json!({"labelSize": 20})] {
+        let err = s.execute("count.setGroup", p.clone()).unwrap_err().to_string();
+        assert!(err.contains("isn't loaded"), "{p}: {err}");
+    }
+    assert!(s.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert_eq!(steps(&s), before);
+}
+
 #[test]
 fn several_fields_at_once_keep_count_group_options() {
     let mut s = session();

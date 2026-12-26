@@ -1372,13 +1372,21 @@ fn whole_size(cmd: &str, p: &Value, key: &str, lo: u32, hi: u32) -> Result<Optio
     Ok(Some(u32::try_from(n).unwrap_or(hi)))
 }
 
-/// `count.setGroup`. In a document without a group, a colour or size makes the first one, as the first marker does.
+/// `count.setGroup`. In a document without a group, a colour or size makes the first one, as the first marker does,
+/// unless the document keeps PSD count data that isn't loaded.
 fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "count.setGroup";
     let d = doc(s)?;
     let given = |key: &str| p.get(key).filter(|v| !v.is_null());
     let styled = ["color", "markerSize", "labelSize"].iter().any(|key| given(key).is_some());
     let first = d.measurement.count_groups.is_empty() && styled && given("group").is_none_or(|v| v.as_u64() == Some(0));
+    // Saving writes that data back only while there is no group, so a style edit must not make one.
+    if first && d.metadata.psd_resources.iter().any(|(id, _, _)| *id == photocraft_io::annotations_map::COUNT_INFO) {
+        return Err(bad(
+            CMD,
+            "this document keeps PSD count data that isn't loaded, and a new group would replace it on save; place a marker to start new counts",
+        ));
+    }
     let (g, old) = if first {
         (0, new_group(&d, None, None, s.prefs().count_group))
     } else {
@@ -1962,7 +1970,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "count.setGroup",
             "Count Group Options",
             [],
-            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?} (in a document without a group, a color or size makes the first one)"##,
+            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?} (in a document without a group, a color or size makes the first one, unless it keeps PSD count data that isn't loaded)"##,
             has_doc,
             count_set_group,
             true

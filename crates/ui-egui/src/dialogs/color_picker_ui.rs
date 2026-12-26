@@ -762,7 +762,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
         PickTarget::Command { command, params, document, domain } => {
-            if *domain != PickerDomain::Legacy && *document != app.session.active().map(|st| st.doc.id) {
+            // The Count swatch's OK can make a first group (#33358), so it stays on its document at any depth.
+            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup";
+            if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
             }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);

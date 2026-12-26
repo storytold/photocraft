@@ -123,3 +123,17 @@ fn note_and_count_colours_open_the_color_picker() {
         assert_eq!(picked, want, "{groups} groups before: only the current one is recoloured");
     }
 }
+
+/// A command can switch documents under the open picker: OK then makes no group in the other one (#33358).
+#[test]
+fn a_count_colour_stays_on_its_document() {
+    let mut h = harness(|app| app.ui.tool = Tool::Count);
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert!(h.state().ui.status_error);
+}
