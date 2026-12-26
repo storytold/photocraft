@@ -210,3 +210,48 @@ fn a_turn_of_a_targeted_colour_channel_is_not_repeated() {
     s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
     assert!(!s.is_enabled(AGAIN), "Red picked in the Channels panel");
 }
+
+/// A repeat keeps the canvas of the turn, whatever size its document has by then.
+#[test]
+fn a_repeat_after_a_resize_does_not_spread_to_documents_of_the_new_size() {
+    let (mut s, _, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 1200, "height": 700})).unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    for (width, repeats) in [(1200, false), (1000, true)] {
+        s.execute("file.new", json!({"width": width, "height": 700})).unwrap();
+        assert_eq!(s.is_enabled(AGAIN), repeats, "{width}");
+    }
+}
+
+/// A transform that takes the journal place of a repeat a batch took back out goes anywhere.
+#[test]
+fn a_dropped_repeat_does_not_pass_for_the_transform_after_it() {
+    let (mut s, _, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    let journal = s.journal.len();
+    s.execute(AGAIN, json!({})).unwrap();
+    let repeat = s.journal.last().unwrap().1.clone();
+    s.journal.truncate(journal);
+    s.execute("edit.transform", repeat).unwrap();
+    s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
+    assert!(s.is_enabled(AGAIN));
+}
+
+#[test]
+fn a_turn_that_does_not_apply_gives_way_to_an_older_percent_scale() {
+    let (mut s, a, _) = session();
+    s.execute("edit.transform", json!({"scaleX": 50, "scaleY": 50, "interpolation": "nearest"})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(300, 225, 500, 375));
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 100, 200, 300), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, layer), Rect::new(200, 200, 300, 300), "halved about 400,300");
+}
