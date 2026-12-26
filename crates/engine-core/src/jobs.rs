@@ -2059,6 +2059,7 @@ impl Session {
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
+        // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
         // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
@@ -2069,6 +2070,7 @@ impl Session {
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
+            || id == "channel.merge"
             || requires_pixels
             || posterize
             || id == "filter.distort.displace"
