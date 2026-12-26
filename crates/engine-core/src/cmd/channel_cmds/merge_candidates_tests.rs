@@ -107,3 +107,30 @@ fn explicit_documents_merge_whatever_the_active_document() {
     s.execute("channel.merge", json!({"mode": "rgb", "documents": [0, 1, 2]})).unwrap();
     assert_eq!(s.documents().len(), 2, "the three sources closed; the RGB document stays");
 }
+
+/// `documents: null` is no list, to the precondition as to the command: two documents are not enough.
+#[test]
+fn a_null_document_list_is_judged_like_an_omitted_one() {
+    let mut s = crate::session();
+    open(&mut s, "a", json!({}));
+    open(&mut s, "b", json!({}));
+    assert!(!s.is_enabled_with("channel.merge", &json!({"documents": null})));
+}
+
+/// A refused merge leaves a floating selection on the active document floating, with no History step.
+#[test]
+fn a_refused_merge_keeps_the_floating_selection() {
+    let mut s = crate::session();
+    for name in ["a", "b", "c"] {
+        open(&mut s, name, json!({}));
+    }
+    open(&mut s, "deep", json!({"depth": 16}));
+    let active = open(&mut s, "unrelated", json!({"mode": "rgb"}));
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 3, "height": 3})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.documents()[active].history.past_len();
+    s.execute("channel.merge", json!({"mode": "rgb", "documents": [0, 1, 3]})).unwrap_err();
+    assert_eq!(s.documents().len(), 5, "nothing closed");
+    assert!(crate::float_cmds::floating(&s.documents()[active]).is_some(), "still floating");
+    assert_eq!(s.documents()[active].history.past_len(), steps, "no History step");
+}
