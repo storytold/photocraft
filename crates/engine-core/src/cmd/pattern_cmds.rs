@@ -809,7 +809,7 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
     }
     match st.channel_view.target {
         crate::channel_cmds::ChannelTarget::LayerMask => true,
-        crate::channel_cmds::ChannelTarget::Composite if st.doc.quick_mask.is_none() => {
+        crate::channel_cmds::ChannelTarget::Composite if !st.channel_view.quick_mask_takes_composite(&st.doc) => {
             let view = &st.channel_view;
             let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
             let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));

@@ -168,7 +168,21 @@ fn duplication() -> Vec<CommandSpec> {
 /// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// A layer that was alone in its group leaves that group active (#32055).
+/// `targetColors` in Quick Mask, as the Delete key asks: the colour channels are active afterwards, not the Quick Mask.
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let target_colors = p.get("targetColors").and_then(Value::as_bool).unwrap_or(false)
+        && s.active().is_some_and(|st| st.doc.quick_mask.is_some() && st.doc.mode != ColorMode::Multichannel);
+    if !target_colors {
+        return remove_layers(s, p);
+    }
+    let before = crate::channel_cmds::view_before_step(s);
+    let reply = remove_layers(s, p)?;
+    crate::channel_cmds::activate_colors_after_delete(s, before);
+    Ok(reply)
+}
+
+fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
         if group_only {
@@ -213,7 +227,8 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
-            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+            let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
+            *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
         Ok(())
     })?;
@@ -228,7 +243,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place)"##,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
             has_layer,
             delete_layer
         ),
@@ -271,13 +286,13 @@ fn order_and_clipping() -> Vec<CommandSpec> {
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Bring to Front",
+            "Bring To Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Send to Back",
+            "Send To Back",
             i32::MIN
         )),
         cmd!(
@@ -338,7 +353,7 @@ fn masks() -> Vec<CommandSpec> {
                 set_mask_and_deselect(s, p, "Add Layer Mask", mask)
             }
         ),
-        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, has_layer, |s, p| set_mask(
+        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, crate::extra_cmds::has_mask, |s, p| set_mask(
             s,
             p,
             "Delete Layer Mask",
@@ -359,7 +374,7 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, crate::layer_multi_cmds::can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             merge_down(s, id)
         }),
@@ -444,7 +459,7 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer: Levels in RGB, CMYK, Grayscale (no gray) and Lab (no gray), Curves in RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
         has_layer,
         |s, p| {
             // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
@@ -459,6 +474,14 @@ fn adjustments() -> Vec<CommandSpec> {
             }
             let p = &rest;
             let id = layer_param(s, p)?;
+            // Remember a changed Color Balance checkbox after the edit succeeds. A reset that leaves the
+            // checkbox alone (or an unrelated tone edit on an older layer) doesn't replace the session choice.
+            let color_balance_choice = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. })) => {
+                    p.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| choice != preserve_luminosity)
+                }
+                _ => None,
+            };
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
@@ -498,6 +521,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 };
                 Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
             if let Some(preserve) = photo_filter_preserve {
                 s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
             }
@@ -523,7 +549,7 @@ fn placement() -> Vec<CommandSpec> {
             "Move Layer",
             [],
             None,
-            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board)"##,
+            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
             has_layer,
             crate::layer_multi_cmds::translate
         ),
@@ -532,7 +558,7 @@ fn placement() -> Vec<CommandSpec> {
             "Set Layer Position",
             [],
             None,
-            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied, and a shape layer partly off the canvas is measured by its whole extent, as Align does, while the reply gives its render clipped to the canvas, as layer.list does; one Move step through layer.translate, so linked layers follow, a position lock (even when the layer is already there), a hidden layer or several targeted colour channels refuse it and an empty layer is an error; on a document with artboards canvas growth can shift the document's origin, so the reply's bounds are the final ones and may differ from x, y)"##,
+            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied, and a shape layer partly off the canvas is measured by its whole extent, as Align does, while the reply gives its render clipped to the canvas, as layer.list does; a smart object that the move draws anew, as layer.translate does after a change of the Image Interpolation preference, is placed by its new bounds; one Move step through layer.translate, so linked layers follow, a position lock (even when the layer is already there), a hidden layer or several targeted colour channels refuse it and an empty layer is an error; on a document with artboards canvas growth can shift the document's origin, so the reply's bounds are the final ones and may differ from x, y)"##,
             has_layer,
             crate::layer_multi_cmds::set_position
         ),

@@ -13,7 +13,7 @@ follow the files changed between `base` and HEAD:
   any crate's sources or manifests, a build script, or a workspace pin changes: an ordinary source
   edit can move the optimized bundle across the size limit, so crate sources keep pre-merge
   coverage of the gate. `gate / lint` also checks `wasm32-unknown-unknown`, but only for the
-  browser-reachable crates (layers 0-5, `ui-egui` and the standalone crates; not `automation`,
+  browser-reachable crates (layers 0-5, `ui-base`, `ui-egui` and the standalone crates; not `automation`,
   `testkit` or `oil-round-proof`), so the selection does not rely on it. `main` and `full-ci`
   always run the full size gate.
 - `windows` follows the paths the Windows legs are built from (the same rule as before, in this
@@ -43,7 +43,7 @@ WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.
                  r'|\.github/workflows/ci\.yml$)')
 # The paths the Windows legs are built from: the apps, the crates with platform-specific code,
 # the shared build inputs, and the shard wiring.
-WINDOWS = re.compile(r'^(apps/|crates/(ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$'
+WINDOWS = re.compile(r'^(apps/|crates/(ui-base|ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$'
                      r'|craft-i18n\.rev$|(.*/)?build\.rs$|\.cargo/config\.toml$|\.config/nextest\.toml$'
                      r'|\.config/ci-test-times\.tsv$|xtask/|scripts/ci-test-shard\.sh$'
                      r'|\.github/workflows/(ci|windows-xwin-gate)\.yml$)')

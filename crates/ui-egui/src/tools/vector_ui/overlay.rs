@@ -1,4 +1,5 @@
-use craft::draw::ui::pen::{AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, PathMode, PathSelection};
+use craft::behavior::{Buttons, CanvasView, PointerButton};
+use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
 use photocraft_doc::vector::Path;
@@ -50,7 +51,10 @@ fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool 
 
 /// The overlay tool of the editing tools (Direct Selection, the anchor tools, the Pen with ⌘);
 /// `None` for Path Selection, the Pen and the shape tools, whose paths are only shown.
-fn editing_tool(app: &PhotocraftApp, mods: Mods) -> Option<BezierTool> {
+fn editing_tool(app: &PhotocraftApp, mods: Mods, lent: bool) -> Option<BezierTool> {
+    if lent {
+        return None;
+    }
     // PLAN: assumed `direct_select::path_tool(Tool, Mods)` (R21; tools-w39)
     let tool = crate::direct_select::path_tool(app.ui.tool, mods)?;
     let mode = PathMode::resolve(tool, mods, app.ui.pen.is_some(), app.ui.tool_options.pen_auto_add_delete);
@@ -60,13 +64,10 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods) -> Option<BezierTool> {
 /// The paths a non-editing tool shows in the canvas of `doc`: the Work Path when shown, the
 /// selected saved path, the active shape layer's path, a targeted vector mask, a type path, the
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
-/// targets belong to the active document.
-fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef, EditPath)> {
+/// targets belong to the active document. `anchors`: the tool draws the paths' anchor squares. The Path Selection `lent`
+/// by another tool can move the Work Path, so it shows then too (#25464).
+fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
-    let tool = app.ui.tool;
-    let anchors = shows_anchors(tool);
-    // The Path Selection a shape tool lends can move the Work Path, so it shows then too (#25464).
-    let lent = crate::direct_select::lends_path_selection(tool, mods) || app.canvas_tools.vector.path_selection.drag().is_some();
     let mut out: Vec<(PathRef, EditPath)> = Vec::new();
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
     if paths_shown(app, Some(doc.id)) {
@@ -121,19 +122,21 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef,
 }
 
 /// What [`show_paths`] shows for the canvas of `doc` with `mods` held: the overlay tool and each
-/// path with its `PathRef` and whether its anchors show. The one builder of the overlay's paths.
-fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRef, EditPath, AnchorsShown)>) {
+/// path with its `PathRef` and whether its anchors show. The one builder of the overlay's paths. With `lent`
+/// the tool stands as Path Selection (`VectorTools::path_selection_lent`), whose paths are only shown.
+fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods, lent: bool) -> (BezierTool, Vec<(PathRef, EditPath, AnchorsShown)>) {
     let Some(state) = app.session.documents().iter().find(|s| s.doc.id == doc) else { return (BezierTool::Anchors, Vec::new()) };
     let active = app.session.active().is_some_and(|st| st.doc.id == doc);
     if active
         && paths_shown(app, Some(doc))
-        && let Some(bezier) = editing_tool(app, mods)
+        && let Some(bezier) = editing_tool(app, mods, lent)
     {
         let (paths, refs) = crate::direct_select::edit_paths(app, bezier);
         return (bezier, refs.into_iter().zip(paths).map(|(r, p)| (r, p, AnchorsShown::All)).collect());
     }
-    let anchors = if shows_anchors(app.ui.tool) { AnchorsShown::All } else { AnchorsShown::Hidden };
-    (BezierTool::Anchors, shown_paths(app, &state.doc, mods).into_iter().map(|(r, p)| (r, p, anchors)).collect())
+    let squares = shows_anchors(app.ui.tool) || (lent && !crate::vector_ui::is_shape_tool(app.ui.tool));
+    let anchors = if squares { AnchorsShown::All } else { AnchorsShown::Hidden };
+    (BezierTool::Anchors, shown_paths(app, &state.doc, squares, lent).into_iter().map(|(r, p)| (r, p, anchors)).collect())
 }
 
 /// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
@@ -163,21 +166,60 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
 /// Shows the paths of the canvas of `doc` as one `BezierOverlay` over `at` and returns
 /// its report with the path of each `EditPath`. `None` when no path shows; the editing state is
 /// then told so (`edits::not_shown`).
-pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId) -> Option<BezierShown> {
+pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId, view: &CanvasView) -> Option<BezierShown> {
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
-    let (tool, shown) = plan(app, doc, mods);
+    let lent = app.canvas_tools.vector.path_selection_lent(app, ui.ctx());
+    let (tool, shown) = plan(app, doc, mods, lent);
     if shown.is_empty() {
         crate::direct_select::edits::not_shown(app, doc);
         return None;
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let selection = overlay_selection(app, tool);
+    let selection = if app.ui.tool == Tool::Pen
+        && tool == BezierTool::Direct
+        && let Some((mut picked, endpoint)) = crate::direct_select::pen_draft_selection(app)
+    {
+        // The Pen draws the endpoint handles even when another anchor is picked.
+        // Expose those handles to the pointer, but leave anchor clicks (including
+        // Shift toggles) and keyboard edits to the real selection (#24011).
+        let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
+        // The pass that brings the release no longer holds the button, yet its release still ends the drag.
+        let held = pointer.buttons.contains(Buttons::PRIMARY) || pointer.release == Some(PointerButton::Primary);
+        let held_id = egui::Id::unique("pen-draft-handle-press");
+        // Whether the primary button is held, or released in this pass, after a press that hit one of the
+        // endpoint's handles. A key pressed during that drag, in the release pass too, must not take the
+        // handle out of the overlay's layout, or the drag is lost.
+        let mut on_handle = held && ui.ctx().data(|data| data.get_temp::<bool>(held_id)).unwrap_or(false);
+        if !picked.anchors.contains(&endpoint) {
+            if on_handle || !craft::ui::runtime::keys::keyed(ui.ctx()) {
+                // The overlay must declare the handles on hover, before the press
+                // that targets one, and keep them through the drag and release.
+                picked.anchors.push(endpoint);
+                if let Some(press) = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) {
+                    let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
+                    let hit = BezierOverlay::hit_test(&paths, &picked, HandlesShown::default(), view, press.origin, reach);
+                    on_handle = matches!(hit, Some(BezierHit::Handle { .. }));
+                    if !on_handle {
+                        picked.anchors.pop();
+                    }
+                }
+            } else {
+                on_handle = false;
+            }
+        } else {
+            on_handle = false;
+        }
+        ui.ctx().data_mut(|data| data.insert_temp(held_id, on_handle && pointer.buttons.contains(Buttons::PRIMARY)));
+        picked
+    } else {
+        overlay_selection(app, tool)
+    };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
     // Command temporarily edits with Direct Selection, but the selected tool still owns the cursor.
-    let overlay = match crate::direct_select::path_tool(app.ui.tool, mods) {
+    let overlay = match crate::direct_select::path_tool(app.ui.tool, mods).filter(|_| !lent) {
         Some(source) => overlay.cursor_tool(source),
         None => overlay,
     };
@@ -194,7 +236,7 @@ pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, Ed
 /// [`overlay_paths`] with `mods` held.
 #[cfg(test)]
 pub(crate) fn overlay_paths_with(app: &PhotocraftApp, doc: DocId, mods: Mods) -> Vec<(PathRef, EditPath, AnchorsShown)> {
-    let (tool, mut paths) = plan(app, doc, mods);
+    let (tool, mut paths) = plan(app, doc, mods, crate::direct_select::lends_path_selection(app.ui.tool, mods));
     let selection = overlay_selection(app, tool);
     for (_, path, anchors) in &mut paths {
         if !path.subpaths.is_empty() && (0..path.subpaths.len()).all(|subpath| !selection.shows(path.key, subpath)) {

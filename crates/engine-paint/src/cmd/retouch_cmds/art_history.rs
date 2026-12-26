@@ -1,14 +1,14 @@
 //! Art History Brush: stylized, oriented dabs sampled from a history state.
 
-use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, NativeBlend, RNG_SEED, StampError, StampParams, Style};
+use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, NativeBlend, RNG_SEED, StampError, StampParams, Style, Tip, TipMask, TipShape};
 use photocraft_color::BlendMode;
 use photocraft_engine_core::hidden_target::art_history_bits16_first;
-use photocraft_geom::Rect;
-use photocraft_paint::MAX_BRUSH_SIZE;
+use photocraft_geom::{Point, Rect};
 use photocraft_paint::retouch::{Region, alpha_index};
+use photocraft_paint::{BrushContext, BrushSettings, MAX_BRUSH_SIZE};
 use serde_json::{Value, json};
 
-use super::{EngineError, Result, Session, bad, blend_param, damage_json, parse_brush, run_stroke};
+use super::{EngineError, PresetStoreExt, Result, Session, bad, blend_param, damage_json, parse_brush, run_stroke};
 
 const CMD: &str = "paint.artHistoryBrush";
 const MAX_POINTS: usize = 4096;
@@ -84,10 +84,38 @@ fn style_of(p: &Value) -> Result<Style> {
     }
 }
 
-fn union_bounds(dabs: &[Dab]) -> Result<Rect> {
+/// Largest radius a picture tip is drawn at; a larger tip enlarges that drawing.
+const MAX_PICTURE_RADIUS: f32 = 1024.0;
+
+/// The shape `brush` gives the strokes' dabs (#31944): its picture tip, else its Roundness and
+/// Angle. `sizes_vary` also draws a picture at the smaller sizes a lighter press needs. The other
+/// Brush Settings sections were not measured with this tool and stay out.
+fn tip_shape(brush: &BrushSettings, size: f32, sizes_vary: bool) -> TipShape {
+    let computed = || TipShape::computed(brush.roundness, brush.angle);
+    if !brush.tip.bitmap().is_some_and(|t| t.is_valid()) {
+        return computed();
+    }
+    let ctx = BrushContext::new(&BrushSettings { tip: brush.tip.clone(), ..Default::default() });
+    let mut masks = Vec::new();
+    let mut radius = (size / 2.0).clamp(0.5, MAX_PICTURE_RADIUS);
+    loop {
+        let mut dab = photocraft_paint::Dab::round(Point::new(0.0, 0.0), radius, 1.0);
+        (dab.angle, dab.roundness) = (brush.angle.to_radians(), brush.roundness.clamp(0.01, 1.0));
+        (dab.flip_x, dab.flip_y) = (brush.flip_x, brush.flip_y);
+        let drawn = ctx.footprint(&dab, 0);
+        masks.push(TipMask { radius, centre: [-drawn.rect.x0 as f32, -drawn.rect.y0 as f32], width: drawn.rect.width() as usize, data: drawn.cov });
+        if !sizes_vary || radius <= 1.0 {
+            break;
+        }
+        radius /= 2.0;
+    }
+    TipShape::picture(masks).unwrap_or_else(computed)
+}
+
+fn union_bounds(dabs: &[Dab], shape: &TipShape) -> Result<Rect> {
     let mut r = Rect::EMPTY;
     for d in dabs {
-        let (x0, y0, x1, y1) = art_history::dab_bounds(d).ok_or_else(|| err("stroke too large"))?;
+        let (x0, y0, x1, y1) = shape.bounds(d).ok_or_else(|| err("stroke too large"))?;
         r = r.union(&Rect::new(x0, y0, x1, y1));
     }
     if r.is_empty() {
@@ -133,6 +161,7 @@ fn stamp_region(
     src: &Region,
     dabs: &[Dab],
     strokes: &[art_history::Stroke],
+    shape: &TipShape,
     hardness: f32,
     opacity: f32,
     flow: f32,
@@ -174,7 +203,7 @@ fn stamp_region(
         alpha,
         white,
     };
-    match art_history::stamp_strokes(&mut p, strokes, blend) {
+    match art_history::stamp_strokes(&mut p, strokes, shape, blend) {
         Ok(n) => Ok(n),
         Err(StampError::Empty) => Err(err("no stroke points")),
         Err(StampError::Mismatched) => Err(err("source and destination do not match")),
@@ -415,7 +444,14 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let _ = stroke;
+    // Only the tip itself counts here, and a stored tip that cannot be loaded does not stop the stroke:
+    // as with the Brush, it keeps painting with its preview (`TipShape::bitmap`), also with no preset store.
+    let mut brush = BrushSettings { dual_brush: Default::default(), texture: Default::default(), ..stroke.brush };
+    let _ = s.load_brush_tips(&mut brush);
+    let shape = tip_shape(&brush, size, pressure_size);
+    // Spacing counts from the short axis of a flattened tip, as with the Brush.
+    let across = if brush.spacing_enabled { brush.roundness.clamp(0.01, 1.0) } else { 1.0 };
+    let tip = Tip { size, spacing: brush.spacing, across };
     // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
     // to mix, and was not measured, so it refuses instead of painting as Normal.
     // A single selected colour component (`target: {"color": i}` or one component of the Channels panel) is one channel too.
@@ -453,7 +489,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let [r, g, b, _] = src_surface.rgba(px, py);
         Some(0.299 * r + 0.587 * g + 0.114 * b)
     };
-    let generated = art_history::generate_strokes(&pts, size, area, style, seed, pressure_for, light).map_err(|e| match e {
+    let generated = art_history::generate_strokes(&pts, tip, area, style, seed, pressure_for, light).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;
@@ -461,24 +497,33 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if dabs.is_empty() || strokes.is_empty() {
         return Err(err("no stroke points"));
     }
-    let mut bounds = union_bounds(&dabs)?;
+    let mut bounds = union_bounds(&dabs, &shape)?;
     // The stamp reads each dab's bounds plus one pixel for bilinear sampling, and a stroke's
     // colour a few pixels around its start, so only that margin counts against the coverage limit.
     let mut outer = bounds.inflate(4);
     let too_large = |r: Rect| r.is_empty() || (r.width() as u64).saturating_mul(r.height() as u64) > MAX_COVERAGE;
     if too_large(outer) {
-        // Strokes reach out from a large tip: what lies beyond the canvas is not painted.
+        // Strokes reach out from a large tip: what lies beyond the canvas is not painted. That can
+        // leave nothing of strokes beside the canvas, which paint nothing (#27170).
         outer = outer.intersect(&canvas);
         bounds = bounds.intersect(&outer);
-        if too_large(outer) || bounds.is_empty() {
+        if !bounds.is_empty() && too_large(outer) {
             return Err(err("stroke too large"));
         }
     }
 
     // A stroke that writes nothing even at tolerance 0 (wholly outside the selection, locked
-    // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636).
+    // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636),
+    // and so does one on the pasteboard (#27170).
+    let on_canvas = |&[x, y, _]: &[f32; 3]| canvas.contains(x.floor() as i32, y.floor() as i32);
+    let on_pasteboard = !pts.iter().any(on_canvas);
+    // `pasteboardState: false`: a stroke that writes nothing adds no state, also when the tolerance alone holds it
+    // back. The caller judges the pointer's own path: a held press adds stroke starts that can lie on the canvas.
+    let stateless = p.get("pasteboardState").and_then(Value::as_bool) == Some(false);
     let mut nothing_written = false;
-    let dmg = run_stroke(s, "Art History Brush", id, p, |_, surf, sel, lock| {
+    let dmg = run_stroke(s, "Art History Brush", id, p, |doc, surf, sel, lock| {
+        // Not measured with a selection or Lock Transparency, which the Background always has.
+        let adds_state = on_pasteboard && !stateless && sel.is_none() && (!lock || id.is_some_and(|id| doc.is_background(id)));
         let fmt = surf.format();
         // Only the tiles the stamp reads are converted (#11594).
         let src = super::heal::source_in_format(src_surface.clone(), fmt, outer);
@@ -491,6 +536,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // none near it paints nothing (#18336, not measured).
         let src_rect = outer.intersect(&canvas);
         if src_rect.is_empty() {
+            if adds_state {
+                return Ok(Rect::EMPTY);
+            }
             nothing_written = true;
             return Err(err("the stroke changed no pixel"));
         }
@@ -499,13 +547,43 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
-        let n =
-            stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), white, blend)?;
+        let n = stamp_region(
+            &mut dest,
+            &src_reg,
+            &dabs,
+            &strokes,
+            &shape,
+            hardness,
+            opacity,
+            flow,
+            tolerance,
+            sel_mask.as_deref(),
+            lock,
+            alpha_index(&fmt),
+            white,
+            blend,
+        )?;
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
-            if tolerance > 0.0
-                && stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), white, blend)?
-                    > 0
+            if adds_state
+                || !stateless
+                    && tolerance > 0.0
+                    && stamp_region(
+                        &mut dest,
+                        &src_reg,
+                        &dabs,
+                        &strokes,
+                        &shape,
+                        hardness,
+                        opacity,
+                        flow,
+                        0.0,
+                        sel_mask.as_deref(),
+                        lock,
+                        alpha_index(&fmt),
+                        white,
+                        blend,
+                    )? > 0
             {
                 return Ok(Rect::EMPTY);
             }
@@ -929,5 +1007,17 @@ mod art_history_mask_refusal_tests;
 mod art_history_hsl_lab_cmyk_tests;
 
 #[cfg(test)]
+#[path = "art_history_pasteboard_state_tests.rs"]
+mod art_history_pasteboard_state_tests;
+
+#[cfg(test)]
 #[path = "art_history_near_white_tests.rs"]
 mod art_history_near_white_tests;
+
+#[cfg(test)]
+#[path = "art_history_spacing_tests.rs"]
+mod art_history_spacing_tests;
+
+#[cfg(test)]
+#[path = "art_history_tip_shape_tests.rs"]
+mod art_history_tip_shape_tests;

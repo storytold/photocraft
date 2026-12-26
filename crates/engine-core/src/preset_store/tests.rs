@@ -1454,6 +1454,7 @@ fn a_group_write_that_cannot_succeed_is_not_retried_until_the_presets_change() {
     s.brush_presets_changed();
     s.sync_preset_store();
     assert!(s.preset_store().unwrap().retry_wanted, "a disk error may clear up");
+    assert!(!s.preset_store().unwrap().refuses_group("Fine"), "so the group is not refused");
     assert_eq!(s.preset_store().unwrap().stuck_rev, None, "so the next command tries again");
     backend.fail.store(false, SeqCst);
     s.sync_preset_store();

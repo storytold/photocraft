@@ -128,11 +128,33 @@ fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
     h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     click(&mut h, Modifiers::NONE);
     let id = pending(&h);
-    assert_eq!(
-        h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"],
-        false,
-        "the Full Screen notice starts unchecked after reset"
-    );
+    let skip = |h: &H, id| h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"].clone();
+    assert_eq!(skip(&h, id), true, "the reset brings the notice back with its box ticked (#32420)");
+
+    // Unticked and confirmed: the notice stays on and starts unticked from then on.
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog":id,"field":"skip","value":false}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":id}))["ok"], true);
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    h.state_mut().ui.view.screen_mode = ScreenMode::FullScreenWithMenuBar;
+    h.run_steps(4);
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(skip(&h, id), false, "the tick from the reset is used once");
+}
+
+#[test]
+fn cancelling_before_the_first_dialog_pass_still_uses_up_the_reset_tick() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
+    h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(alerts::restored(h.state(), PREF));
+    let id = ask(h.state_mut()).expect("the notice opens");
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
+    assert!(!alerts::restored(h.state(), PREF), "Cancel uses up the remembered tick");
+    h.run_steps(4);
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"], false);
 }
 
 #[test]
@@ -296,6 +318,7 @@ fn view_menu_selection_waits_for_confirmation() {
 
     let app = app(ScreenMode::Standard, false);
     let ctx = app.ctx().clone();
+    crate::canvas::testing::not_a_mac(&ctx);
     let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);

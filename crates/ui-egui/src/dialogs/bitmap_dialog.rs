@@ -1,9 +1,9 @@
 //! Image › Mode › Bitmap… (#5559), laid out like Photoshop's dialog: Resolution (Input, read-only,
 //! and Output, in pixels/inch or pixels/centimeter), Method (Use: 50% Threshold, Pattern Dither,
-//! Diffusion Dither, Halftone Screen, Custom Pattern) with the Custom Pattern picker, shown only
-//! for Custom Pattern. The Halftone Screen settings (Frequency in lines/inch or lines/centimeter,
-//! Angle, Shape), which Photoshop asks for in a second dialog after OK, show only while
-//! Halftone Screen is the method.
+//! Diffusion Dither, Halftone Screen, Custom Pattern) with the Custom Pattern picker over the
+//! pattern library, live only for Custom Pattern and greyed otherwise (#29013). The Halftone Screen
+//! settings (Frequency in lines/inch or lines/centimeter, Angle, Shape), which Photoshop asks for
+//! in a second dialog after OK, show only while Halftone Screen is the method.
 //!
 //! It is the filter dialog of `image.mode.bitmap` with its own rows ([`params`]): the fields are
 //! the command's params (`resolution` in pixels/inch, `frequency` in lines/inch), so OK, the live
@@ -75,7 +75,9 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
         .bounds(Some(RESOLUTION.0), Some(RESOLUTION.1)),
         Param::section(tl!("Method")),
         Param::new("method", tl!("Use:"), ParamKind::choice(choice(&METHODS), Some("diffusion".to_string()))),
-        Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(None)).visible_when("method", "customPattern"),
+        // Always in the dialog, as in the reference application: live only for Custom Pattern, greyed for the other methods
+        // (#29013).
+        Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(None)).enabled_when_in("method", ["customPattern"]),
         Param::number_with_units(
             "frequency",
             tl!("Frequency:"),
@@ -96,3 +98,6 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pattern_picker_tests;

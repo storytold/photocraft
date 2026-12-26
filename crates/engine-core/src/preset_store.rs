@@ -42,6 +42,8 @@
 //! A missing file is an empty list. A corrupt or oversized file is skipped with a warning.
 //! Headless sessions have no store, so their actions stay in memory.
 //!
+//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]).
+//!
 //! Patterns use `patterns.json` and lazily loaded per-pattern assets. On first startup a
 //! valid legacy `patterns.pat` is migrated by writing assets before the atomic index commit.
 //! Legacy and corrupt data are preserved; an existing index is authoritative even when corrupt.
@@ -62,6 +64,8 @@ use craft::automation::actions::ActionsFileError;
 
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
+mod type_styles;
+pub use type_styles::{MAX_TYPE_STYLES, MAX_TYPE_STYLES_BYTES, TYPE_STYLES_FILE};
 
 /// Group file extension.
 pub const GROUP_EXT: &str = "pcbrushes";
@@ -758,6 +762,9 @@ pub struct PresetStore {
     groups: HashMap<String, Synced>,
     /// Group files that failed to load: left on disk untouched, so a sync never writes them.
     skipped: HashSet<String>,
+    /// The groups (by name) whose file the last [`Self::sync`] could not write and never will for the same presets: over
+    /// a limit, or a file that could not be read and is left alone.
+    refused: HashSet<String>,
     /// Tip hash → file size, for every tip file the store owns.
     tips: HashMap<String, u64>,
     index: Option<IndexFile>,
@@ -891,6 +898,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         retry_wanted: false,
         groups: HashMap::new(),
         skipped: HashSet::new(),
+        refused: HashSet::new(),
         tips: HashMap::new(),
         index: None,
         actions_rev: 0,
@@ -1098,6 +1106,12 @@ impl PresetStore {
         std::mem::take(&mut self.warnings)
     }
 
+    /// Whether the group's file can't be written with the presets it has now, also not by a later command: what was
+    /// added to it since it was last saved is lost at the next start. A disk error or a full store is not that.
+    pub fn refuses_group(&self, group: &str) -> bool {
+        self.refused.contains(group)
+    }
+
     /// Total bytes of the files the store owns.
     pub fn bytes(&self) -> u64 {
         self.groups.values().map(|g| g.bytes).sum::<u64>() + self.tips.values().sum::<u64>()
@@ -1161,6 +1175,7 @@ impl PresetStore {
         // so the last saved copy is never dropped; every other change is still saved.
         let files: Vec<String> = order.iter().map(|(group, _)| group_file_name(group)).collect();
         self.retry_wanted = false;
+        self.refused.clear();
         let mut want = IndexFile::for_library(presets, files.clone());
         // Check before changing any group files, so the last readable library stays intact.
         if let Err(error) = want.encode() {
@@ -1203,6 +1218,7 @@ impl PresetStore {
                         self.warnings.push(message);
                     }
                     unsaved.insert(group);
+                    self.refused.insert(group.clone());
                     continue;
                 }
                 let retained = self.retained_presets(file, idx, presets, &unwritten);
@@ -1220,6 +1236,9 @@ impl PresetStore {
                         let is_full = e.message.starts_with(STORE_FULL);
                         full |= is_full;
                         self.retry_wanted |= e.retry && !is_full;
+                        if !e.retry {
+                            self.refused.insert(group.clone());
+                        }
                         pending = true;
                         unsaved.insert(group);
                         let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
@@ -1782,6 +1801,7 @@ impl PresetStoreExt for Session {
                 relocate_action_indices(list, &disk_rows);
             }
         }
+        warnings.extend(type_styles::write_kept_in_memory(self));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();

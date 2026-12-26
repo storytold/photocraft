@@ -65,7 +65,7 @@ fn usage_and_unknown_command() {
 #[test]
 fn every_subcommand_answers_help() {
     let d = tmp("help");
-    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"] {
+    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve", "perf-report"] {
         for help in ["--help", "-h"] {
             let o = bin().current_dir(&d).arg(sub).arg(help).arg("--out").arg("x.png").stdin(Stdio::null()).output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout);
@@ -2005,7 +2005,7 @@ fn invoke(args: &[&str]) -> Invoke {
     Invoke { code, stdout: String::from_utf8(stdout).unwrap(), stderr: String::from_utf8(stderr).unwrap() }
 }
 
-const SUBCOMMANDS: [&str; 8] = ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"];
+const SUBCOMMANDS: [&str; 9] = ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve", "perf-report"];
 
 /// Pins top-level dispatch: help and the version go to stdout (exit 0), no arguments is a usage
 /// error on stderr. There is no `version` subcommand.
@@ -2683,6 +2683,29 @@ fn mcp_rejects_mismatched_flags() {
     }
 }
 
+/// Where the open window may answer, `mcp --no-system-fonts` is refused, not ignored: the window has
+/// its own fonts (#27729).
+#[test]
+fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
+    let dir = tmp("mcp-no-system-fonts");
+    let root = dir.to_str().unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    let args = ["mcp", "--no-system-fonts", "--automation-read-root", root, "--automation-write-root", root];
+    let flags = dir.join("flags.toml");
+    let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", &flags).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "a usage error: {err}");
+    assert!(err.contains("--no-system-fonts requires headless MCP mode"), "{err}");
+    // Headless it starts and answers.
+    let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_FLAGS_FILE", flags.as_os_str())];
+    let r = mcp_session(&[&args[..], &["--headless"]].concat(), &env, &[("command_list", json!({}))]);
+    assert_ne!(r[0]["isError"], true, "{}", r[0]);
+    // A protocol error has no `result`, so look for the list itself.
+    let listed = r[0]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(listed.contains("type.create"), "{}", r[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
 /// automation roots, whatever the open window's agent settings are: a usage error that names both
 /// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
@@ -2837,4 +2860,18 @@ fn run_photomerge_warns_which_input_could_not_be_aligned() {
     assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
     assert!(output.is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn perf_report_writes_a_file_that_names_nobody() {
+    let dir = tmp("perf-report");
+    let path = dir.join("report.json");
+    ok(bin().args(["perf-report", "--quick", "--out"]).arg(&path).env("USER", "SecretPerson").env("USERNAME", "SecretPerson"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let rows = report["engine"]["rows"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.get("error").is_none()), "{text}");
+    assert!(report["environment"]["machine"]["threads"].as_u64() >= Some(1));
+    assert!(!text.contains("SecretPerson"));
 }

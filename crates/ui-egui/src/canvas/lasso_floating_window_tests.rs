@@ -177,8 +177,8 @@ fn click_outline(h: &mut AppHarness, tool: Tool) {
         h.event(button(at, true));
         h.run_steps(1);
         h.event(button(at, false));
-        // Long enough that the next click is not a double-click, which closes the outline.
-        h.run_steps(30);
+        // A step is a quarter of a second, so the next click is not a double-click, which closes the outline.
+        h.run_steps(2);
     }
     h.event(Event::PointerMoved(point(200.0, 240.0)));
     h.run_steps(2);

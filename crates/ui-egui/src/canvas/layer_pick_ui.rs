@@ -3,7 +3,8 @@
 //! visible pixels under the pointer, topmost first, as Photoshop does. Choosing one selects it.
 //! The Move tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
 //! that hold it (whether or not they have pixels there), so they can be selected from the canvas
-//! too (#9951, `hierarchy_rows`).
+//! too (#9951, `hierarchy_rows`). A plain right-click with the Move tool ends the list with
+//! Isolate Layers (#27740).
 //!
 //! The hit test is `layer.pickAt` with `"list": true` (non-transparent pixels, text bounds,
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
@@ -40,7 +41,7 @@ pub fn is_gesture(tool: Tool, mods: Mods) -> bool {
     tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(is_gradient_ctrl_gesture(tool, mods) && mods.alt))
 }
 
-/// The Frame tool's picker (#13885): a separator and Isolate Layers end it.
+/// The command of the row that ends the Frame (#13885), Move (#27740) and Gradient (#17509) pickers.
 pub const ISOLATE: &str = "select.isolateLayers";
 
 /// The Frame tool's rows (#13885): each layer inside a frame comes right after its frame, one
@@ -150,8 +151,11 @@ pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     app.ui.canvas_tool_menu = None;
-    if let Err(e) = app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
-        app.ui.status = e;
+    match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
+        Ok(_) => {
+            crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+        }
+        Err(e) => app.ui.status = e,
     }
 }
 
@@ -190,6 +194,10 @@ mod hierarchy_picker_tests;
 #[cfg(test)]
 #[path = "ctrl_right_click_isolate_tests.rs"]
 mod ctrl_right_click_isolate_tests;
+
+#[cfg(test)]
+#[path = "move_right_click_isolate_tests.rs"]
+mod move_right_click_isolate_tests;
 
 #[cfg(test)]
 mod tests {

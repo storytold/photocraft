@@ -84,8 +84,9 @@ fn only_documents_that_would_be_discarded_are_asked_about() {
     make_dirty(&mut app, 2);
     let ids = [doc_id(&app, 0), doc_id(&app, 2)];
     assert_eq!(discarded(&app, "file.closeOthers", &json!({"document": 0})), (Some(ids[0]), vec![ids[1]]));
-    assert_eq!(discarded(&app, "file.closeAll", &json!({})).1, ids);
-    assert_eq!(discarded(&app, EXIT, &json!({})).1, ids);
+    for command in ["file.closeAll", EXIT] {
+        assert_eq!(discarded(&app, command, &json!({})).1, [ids[1], ids[0]], "{command}: the document opened last is asked about first");
+    }
     assert!(discarded(&app, "view.zoomIn", &json!({})).1.is_empty());
 }
 
@@ -97,7 +98,8 @@ fn close_all_asks_per_dirty_document_then_runs() {
     make_dirty(&mut app, 2);
     crate::menus::invoke(&mut app, &ctx, "file.closeAll", json!({})).unwrap();
     advance(&mut app, &ctx);
-    assert_eq!(app.session.documents().len(), 2, "the answered document closes; still waiting on the second");
+    assert_eq!(app.session.documents().len(), 1, "the answered document and the unchanged one before the next question close");
+    assert!(app.discard.is_some(), "still waiting on the second");
     advance(&mut app, &ctx);
     assert!(app.session.documents().is_empty());
 }
@@ -108,10 +110,10 @@ fn a_document_dirtied_during_the_prompt_is_asked_about_before_the_final_close() 
     for command in ["file.closeAll", EXIT] {
         let mut app = app_with_docs(2);
         let ctx = app.ctx().clone();
-        make_dirty(&mut app, 0);
-        let late = doc_id(&app, 1);
-        crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
         make_dirty(&mut app, 1);
+        let late = doc_id(&app, 0);
+        crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+        make_dirty(&mut app, 0);
         advance(&mut app, &ctx);
         assert_eq!(app.discard.as_ref().map(|p| p.docs.clone()), Some(vec![late]), "{command}: asks about the newly dirty document");
         assert!(!app.allow_close, "{command}");
@@ -122,10 +124,10 @@ fn a_document_dirtied_during_the_prompt_is_asked_about_before_the_final_close() 
     // Close Others asks about the others too, but still not about the document it keeps.
     let mut app = app_with_docs(3);
     let ctx = app.ctx().clone();
-    make_dirty(&mut app, 0);
-    let (late, kept) = (doc_id(&app, 1), doc_id(&app, 2));
-    crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 2})).unwrap();
     make_dirty(&mut app, 1);
+    let (late, kept) = (doc_id(&app, 0), doc_id(&app, 2));
+    crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 2})).unwrap();
+    make_dirty(&mut app, 0);
     make_dirty(&mut app, 2);
     advance(&mut app, &ctx);
     assert_eq!(app.discard.as_ref().map(|p| p.docs.clone()), Some(vec![late]), "file.closeOthers: asks about the newly dirty other document");
@@ -141,10 +143,10 @@ fn close_others_closes_each_answered_document_and_keeps_its_target() {
     (0..3).for_each(|i| make_dirty(&mut app, i));
     let kept = doc_id(&app, 1);
     crate::menus::invoke(&mut app, &ctx, "file.closeOthers", json!({"document": 1})).unwrap();
-    assert_eq!(app.session.active_index(), Some(0), "the first one asked about is shown");
+    assert_eq!(app.session.active_index(), Some(2), "the one opened last is asked about first");
     advance(&mut app, &ctx);
     assert_eq!(app.session.documents().len(), 2);
-    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 1)), "the next one asked about is shown");
+    assert_eq!(app.session.active().map(|d| d.doc.id), Some(doc_id(&app, 0)), "the next one asked about is shown");
     advance(&mut app, &ctx);
     assert!(app.discard.is_none());
     assert_eq!(app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>(), [kept]);
@@ -352,11 +354,62 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
     assert!(documents[1].is_dirty());
 }
 
+/// A Revert of a missing file is refused as it is chosen (#30124), by F12 and by a control client's menu click: no
+/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper.
+#[test]
+fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
+    for dirty in [false, true] {
+        let mut app = app_with_docs(1);
+        let ctx = app.ctx().clone();
+        if dirty {
+            make_dirty(&mut app, 0);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("gone.png").to_string_lossy().into_owned();
+        app.session.active_mut().unwrap().path = Some(path.clone());
+        let reason = format!("{path} is not a file on disk");
+
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(app.ui.status, reason, "dirty {dirty}");
+        assert!(app.ui.status_error, "dirty {dirty}");
+
+        let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
+        assert_eq!(reply["ok"], false, "dirty {dirty}: {reply}");
+        assert_eq!(reply["errorCode"], "command_disabled", "dirty {dirty}: {reply}");
+        assert_eq!(reply["reason"], reason.as_str(), "dirty {dirty}: {reply}");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+    }
+}
+
+/// A file that goes while the Revert question is up is refused by the answer, which gives the reason alone.
+#[test]
+fn a_file_removed_under_the_revert_question_gives_the_reason() {
+    let mut app = app_with_docs(1);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("gone.png");
+    std::fs::write(&file, b"there while the question opens").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    make_dirty(&mut app, 0);
+    app.session.active_mut().unwrap().path = Some(path.clone());
+    let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
+    std::fs::remove_file(&file).unwrap();
+    answer(&mut h, "dontSave", false);
+
+    let app = h.state();
+    assert!(app.discard.is_none());
+    assert!(app.session.documents()[0].is_dirty(), "the changes are kept");
+    assert_eq!(app.ui.status, format!("{path} is not a file on disk"));
+    assert!(app.ui.status_error);
+}
+
 /// A save that was cancelled or failed brings its document back: asking again beats retrying forever.
 #[test]
 fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {
     let mut h = prompt_on(craft::host::target::Os::Windows);
-    let first = doc_id(h.state(), 0);
+    // Close All asks about the document opened last (tab 1) first.
+    let first = doc_id(h.state(), 1);
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Save), Some(first));
     }
@@ -371,11 +424,11 @@ fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {
 #[test]
 fn a_document_dirtied_after_apply_to_all_is_asked_about() {
     let mut app = app_with_docs(3);
-    make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
+    make_dirty(&mut app, 2);
     let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
-    let late = doc_id(h.state(), 2);
-    make_dirty(h.state_mut(), 2);
+    let late = doc_id(h.state(), 0);
+    make_dirty(h.state_mut(), 0);
     if let Some(p) = h.state_mut().discard.as_mut() {
         p.auto = Some(Answer::Discard);
     }
@@ -432,7 +485,8 @@ fn a_control_answer_clears_a_stale_apply_to_all() {
         make_dirty(&mut app, i);
     }
     let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
-    let (first, last) = (doc_id(h.state(), 0), doc_id(h.state(), 2));
+    // Close All asks about the document opened last (tab 2) first.
+    let (first, last) = (doc_id(h.state(), 2), doc_id(h.state(), 1));
     if let Some(p) = h.state_mut().discard.as_mut() {
         (p.auto, p.auto_answered) = (Some(Answer::Discard), Some(first));
     }
@@ -469,9 +523,9 @@ fn answering_no_closes_that_document_and_asks_about_the_next() {
         let mut app = app_with_docs(2);
         make_dirty(&mut app, 0);
         make_dirty(&mut app, 1);
-        let second = doc_id(&app, 1);
-        let first = doc_id(&app, 0);
         assert_eq!(app.session.active_index(), Some(1), "the last new document is active");
+        // The document opened last is asked about first.
+        let (first, second) = (doc_id(&app, 1), doc_id(&app, 0));
         let mut h = prompt_for(app, command, craft::host::target::Os::Windows);
         assert!(asks_about(&h, first), "{command}");
         assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(first), "{command}: the first tab asked about is shown");
@@ -496,7 +550,7 @@ fn cancel_after_no_keeps_the_unanswered_documents_and_the_app_open() {
     let mut app = app_with_docs(2);
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
-    let second = doc_id(&app, 1);
+    let second = doc_id(&app, 0);
     let mut h = prompt_for(app, EXIT, craft::host::target::Os::Windows);
     answer(&mut h, "dontSave", false);
     answer(&mut h, "cancel", false);
@@ -710,6 +764,9 @@ mod dds_tests;
 #[path = "tests/jpeg_tests.rs"]
 mod jpeg_tests;
 
+#[path = "tests/pdf_tests.rs"]
+mod pdf_tests;
+
 /// One frame with the window's close button pressed; the commands the close path sent.
 fn window_close_commands(app: &mut PhotocraftApp) -> Vec<egui::ViewportCommand> {
     let mut info = egui::ViewportInfo::default();
@@ -914,9 +971,6 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             let mut app = app_with_docs_over(0, None);
             app.run("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "A"})).unwrap();
             let origin = doc_id(&app, 0);
-            app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
-            make_dirty(&mut app, 1);
-            let prompted = doc_id(&app, 1);
             app.run("file.new", json!({"width": 8, "height": 8, "name": "C"})).unwrap();
             app.run("layer.new.layer", json!({})).unwrap();
             if mask_on_c {
@@ -925,10 +979,13 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             }
             let revision = app.session.active().unwrap().revision;
             app.session.active_mut().unwrap().saved_revision = revision;
-            assert!(app.session.documents()[2].doc.layers.len() > 1);
+            app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
+            make_dirty(&mut app, 2);
+            let prompted = doc_id(&app, 2);
+            assert!(app.session.documents()[1].doc.layers.len() > 1);
             assert!(!app.session.documents()[0].is_dirty());
-            assert!(app.session.documents()[1].is_dirty());
-            assert!(!app.session.documents()[2].is_dirty());
+            assert!(!app.session.documents()[1].is_dirty());
+            assert!(app.session.documents()[2].is_dirty());
             app.session.set_active(0);
             app.ui.tool = crate::state::Tool::PaintBucket;
             app.ui.tool_options.bucket_clear = !behind;
@@ -939,7 +996,7 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             assert!(asks_about(&h, prompted));
             assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(prompted), "the prompt activates B rather than its origin A");
             assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
-            // Removing active B selects its following tab C before the final Close All runs.
+            // Removing active B, the last tab, selects C before the final Close All runs.
             answer(&mut h, "dontSave", false);
             assert!(!h.state().ui.status_error, "the resumed Close All is valid: {}", h.state().ui.status);
             assert!(h.state().session.documents().is_empty());

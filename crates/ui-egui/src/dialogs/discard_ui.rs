@@ -13,6 +13,7 @@ use photocraft_engine::jobs::JobId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::state::ViewKey;
 
 const EXIT: &str = "file.exit";
 
@@ -24,7 +25,18 @@ pub struct Prompt {
     target: Option<DocId>,
     /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
     original_active: Option<DocId>,
+    /// `ask` made the document asked about the active tab.
+    shown: bool,
+    /// The tab the main window showed before that: not the active document's while that one floats.
+    original_tab: Option<ViewKey>,
+    /// The card of a file still opening that was in front before: `ask` took it away to show the document.
+    original_focus: Option<JobId>,
     docs: Vec<DocId>,
+    /// Every document the command closes, unchanged ones too, in the order it goes through them.
+    order: Vec<DocId>,
+    /// Unchanged documents held for a running save. Once the save ended without closing the document (it failed or was
+    /// cancelled), a later pass leaves it open, so Cancel at a later question keeps it.
+    held: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
     /// old prompt's and closed.
@@ -63,35 +75,64 @@ fn reach(id: &str) -> Option<Reach> {
     DISCARDING.iter().find(|(c, _)| *c == id).map(|(_, r)| *r)
 }
 
-/// The command's target document and the unsaved documents it would discard (empty for commands
-/// that discard nothing).
+/// The tab `params` aim a command at (`document`), else the active one.
+fn target_tab(app: &PhotocraftApp, params: &Value) -> Option<usize> {
+    params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index())
+}
+
+/// The command's target document and the unsaved documents it would discard, in the order they are asked about (empty
+/// for commands that discard nothing).
 fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, Vec<DocId>) {
+    let target = target_tab(app, params).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.id);
+    let mut docs = closing_order(app, id, params);
+    docs.retain(|&doc| is_unsaved(app, doc));
+    (target, docs)
+}
+
+/// Whether closing the open document `doc` would lose work: unsaved changes, or an open transform.
+fn is_unsaved(app: &PhotocraftApp, doc: DocId) -> bool {
+    Some(doc) == crate::transform_tool::unsaved_transform(app) || index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty())
+}
+
+/// The documents the command closes, unchanged ones too, in the order it goes through them: the one with an open
+/// transform first, then as [`affected`] says.
+fn closing_order(app: &PhotocraftApp, id: &str, params: &Value) -> Vec<DocId> {
     let docs = app.session.documents();
-    let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
     let transform = crate::transform_tool::unsaved_transform(app);
-    let mut dirty: Vec<_> =
-        affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
-    dirty.sort_by_key(|id| Some(*id) != transform);
-    (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
+    let mut order: Vec<DocId> = affected(app, id, target_tab(app, params)).into_iter().filter_map(|i| docs.get(i)).map(|d| d.doc.id).collect();
+    order.sort_by_key(|id| Some(*id) != transform);
+    order
 }
 
 /// The tab indices the command closes, relative to its target tab.
+///
+/// As in the reference application, the File menu, the shortcuts and quitting start with the document opened last and
+/// go back to the oldest, wherever the tabs are (#30329). The document tab's menu goes by the tabs: the active one,
+/// those to its left going left, then those to its right going right (#27771).
 fn affected(app: &PhotocraftApp, id: &str, target: Option<usize>) -> Vec<usize> {
-    let count = app.session.documents().len();
-    match reach(id) {
-        Some(Reach::Target) => target.into_iter().collect(),
-        Some(Reach::AllButTarget) => (0..count).filter(|&i| Some(i) != target).collect(),
-        Some(Reach::All) => (0..count).collect(),
-        None => Vec::new(),
+    let kept = match reach(id) {
+        Some(Reach::Target) => return target.into_iter().collect(),
+        Some(Reach::AllButTarget) => target,
+        Some(Reach::All) => None,
+        None => return Vec::new(),
+    };
+    let docs = app.session.documents();
+    let mut tabs: Vec<usize> = (0..docs.len()).filter(|&i| Some(i) != kept).collect();
+    if app.close_from_tab_menu {
+        let active = app.session.active_index().unwrap_or(0);
+        tabs.sort_by_key(|&i| if i <= active { (false, active - i) } else { (true, i) });
+    } else {
+        let opened = app.session.document_opening_order();
+        tabs.sort_by_key(|&i| std::cmp::Reverse(docs.get(i).and_then(|d| opened.iter().position(|id| *id == d.doc.id))));
     }
+    tabs
 }
 
 /// Close All / Close Others over clean documents, some of which are being saved. Closing a tab
 /// cancels its jobs, so each saving tab is held until its save succeeds (a failed or canceled
 /// save leaves it open) and the other tabs close now. False when no affected tab is saving.
 fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
-    let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
-    let ids: Vec<DocId> = affected(app, id, target).into_iter().filter_map(|i| app.session.documents().get(i)).map(|d| d.doc.id).collect();
+    let ids = closing_order(app, id, params);
     let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc)).collect();
     if saving.is_empty() {
         return false;
@@ -186,7 +227,12 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         params: params.clone(),
         target,
         original_active: app.session.active().map(|state| state.doc.id),
+        shown: false,
+        original_tab: crate::canvas::tabs::main_canvas_key(app),
+        original_focus: app.jobs.focus,
         docs,
+        order: closing_order(app, id, params),
+        held: Vec::new(),
         asked: None,
         auto: None,
         auto_answered: None,
@@ -207,19 +253,140 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     true
 }
 
-/// Puts up `prompt`. One over several documents shows the document it asks about first; each
-/// later one is shown as it comes up (see [`advance`]).
-fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
-    if !matches!(reach(&prompt.id), Some(Reach::Target)) {
+/// Puts up `prompt`. A close shows the document it asks about first (over several documents,
+/// each later one is shown as it comes up, see [`advance`]). A single Close does so only for a
+/// document in the tab strip: one with a floating view, or in an arranged layout, keeps what it shows.
+/// So does an edit still open in the active document: switching tabs would apply or drop it.
+fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
+    prompt.shown = match prompt.id.as_str() {
+        "file.revert" => false,
+        "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc) && !(edit_open(app) && app.active_doc_id().ok() != Some(doc))),
+        _ => true,
+    };
+    if prompt.shown {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
+    close_passed(app);
 }
 
-/// Makes `doc` the active tab, if it is still open.
+/// Closes the unchanged documents Close All, Close Others or quitting goes through before the one it asks about next.
+/// They close without a question when their turn comes, so Cancel keeps only those not reached yet (#30329). One still
+/// being saved closes once its save succeeded, and stays open when that save fails or is cancelled.
+///
+/// Each document is checked at its own turn, as an earlier close's script may have edited it since: one with unsaved
+/// work then stays open and is asked about before the final close (see [`advance`]). A document that is the parent, or
+/// further up the chain of contents tabs, of a Smart Object contents tab still to be asked about stays open too, as
+/// closing it would end that tab's link to it; it closes in a later pass, or with the final close.
+fn close_passed(app: &mut PhotocraftApp) {
+    let Some(p) = app.discard.as_ref().filter(|p| !matches!(reach(&p.id), Some(Reach::Target))) else { return };
+    let Some(&next) = p.docs.first() else { return };
+    let original_active = p.original_active;
+    let passed: Vec<DocId> = p.order.iter().copied().take_while(|&doc| doc != next).collect();
+    let ctx = app.ctx().clone();
+    for doc in passed {
+        let Some(p) = app.discard.as_ref() else { return };
+        if is_unsaved(app, doc) || p.held.contains(&doc) || has_contents_tab_to_ask(app, &p.docs, doc) {
+            continue;
+        }
+        if crate::jobs_ui::close_when_saved(app, doc) {
+            if let Some(p) = app.discard.as_mut() {
+                p.held.push(doc);
+            }
+            continue;
+        }
+        // Each close shifts the tabs after it: look the tab up again.
+        let Some(i) = index_of(app, doc) else { continue };
+        if let Err(e) = invoke_after_prompt(app, &ctx, "file.close", json!({"document": i}), original_active) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+}
+
+/// Whether a Smart Object contents tab in `asked`, the documents still to be asked about, is `doc`'s child or lies
+/// further down its chain of contents tabs (a contents tab can have contents tabs of its own). Closing `doc` would end
+/// the link to it of the tab below it, and saving that tab then could not reach the Smart Object any more.
+fn has_contents_tab_to_ask(app: &PhotocraftApp, asked: &[DocId], doc: DocId) -> bool {
+    let mut parents = vec![doc];
+    let mut seen = vec![doc];
+    while let Some(parent) = parents.pop() {
+        for link in app.session.smart_links.iter().filter(|link| link.parent == parent) {
+            if asked.contains(&link.child) {
+                return true;
+            }
+            // A clean contents tab in between is not asked about, but its own children may be.
+            if !seen.contains(&link.child) {
+                seen.push(link.child);
+                parents.push(link.child);
+            }
+        }
+    }
+    false
+}
+
+/// Whether the single canvas of the main window shows `doc` as a tab: no view of it floats in a
+/// window, and the docked views are not split into panes by Window › Arrange.
+fn in_tab_strip(app: &PhotocraftApp, doc: DocId) -> bool {
+    let windows = &app.ui.document_windows;
+    let floats = windows.floating.iter().any(|(group, _)| group.documents.iter().any(|key| key.doc == doc));
+    let in_panes = windows.arrangement.is_some() && windows.docked.len() >= 2;
+    !floats && !in_panes
+}
+
+/// Whether the active document has an edit open that ends when another document becomes active.
+fn edit_open(app: &PhotocraftApp) -> bool {
+    let ui = &app.ui;
+    ui.transform.is_some()
+        // A large layer's box still preparing is dropped with the layer made for it (a copy, a placed file).
+        || app.transform_preparing.is_some()
+        || ui.text_edit.is_some()
+        || ui.pen.is_some()
+        || ui.cam_transform.is_some()
+        // Puppet Warp and Perspective Warp.
+        || app.distort.active()
+        // A Lasso outline, the selection tools' or Outline Fill's.
+        || app.canvas_tools.selection.outline_open()
+        || app.canvas_tools.outline_fill.outline_open()
+        // Remove strokes waiting for an answer: they are bound to their document and dropped when another one is shown.
+        || crate::retouch_ui::bar::strokes_wait(app)
+        // An Author typed in the Notes bar and not committed: the bar reloads over it once another document is active.
+        || crate::analysis::author_draft_open(app)
+        || crate::crop_ui::pending(app)
+        || crate::perspective_crop_ui::pending(app)
+}
+
+/// Gives the tab `ask` switched away from back, before the tab it showed closes.
+fn show_original(app: &mut PhotocraftApp, doc: DocId) {
+    let Some((active, tab, focus)) =
+        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab, p.original_focus))
+    else {
+        return;
+    };
+    if app.session.active().is_none_or(|d| d.doc.id != doc) {
+        return;
+    }
+    // `ask` took the card away, so a card in front now is a newer one (a file opened while the question was up).
+    let newer = app.jobs.focus;
+    show_tab(app, active);
+    // The card that was in front comes back, unless its open has ended meanwhile or a newer card is in front.
+    let earlier = focus.filter(|job| app.jobs.opens.iter().any(|open| open.job == *job));
+    if let Some(job) = newer.or(earlier) {
+        app.jobs.focus = Some(job);
+    }
+    if let Some(tab) = tab
+        && let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&tab))
+    {
+        group.shown = Some(tab);
+    }
+}
+
+/// Makes `doc` the active tab, if it is still open, and shows it over a background open's card.
 fn show_tab(app: &mut PhotocraftApp, doc: Option<DocId>) {
     if let Some(i) = doc.and_then(|d| index_of(app, d)) {
         app.session.set_active(i);
+        // The card of a file still opening would be drawn instead of the document (the open keeps running).
+        app.jobs.focus = None;
     }
 }
 
@@ -236,6 +403,9 @@ impl PhotocraftApp {
 /// Quit, the close button, the OS's quit event, `app.quit`) ends up here as a close request. On
 /// `Close` the runtime leaves through the platform's own quit where there is one (macOS).
 pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
+    // Its test document is not the user's to save.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::perf_report::cancel(app);
     if !app.allow_close && intercept(app, EXIT, &Value::Null) {
         return CloseDecision::Hold;
     }
@@ -267,19 +437,23 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         show_tab(app, next);
     }
     if next.is_some() {
+        close_passed(app);
         return;
     }
     // A save or close hook may have dirtied a document that was clean when the prompt opened (or
     // made a new one): ask about those before the final close, which discards without checking.
     if one_by_one && let Some(p) = app.discard.as_ref() {
         let (id, target) = (p.id.clone(), p.target);
-        let rest: Vec<DocId> = app
+        let order = p.order.clone();
+        let mut rest: Vec<DocId> = app
             .session
             .documents()
             .iter()
-            .filter(|d| d.is_dirty() && (matches!(reach(&id), Some(Reach::All)) || Some(d.doc.id) != target))
+            .filter(|d| is_unsaved(app, d.doc.id) && (matches!(reach(&id), Some(Reach::All)) || Some(d.doc.id) != target))
             .map(|d| d.doc.id)
             .collect();
+        // In the command's order; a document opened since comes last.
+        rest.sort_by_key(|id| order.iter().position(|doc| doc == id).unwrap_or(usize::MAX));
         if !rest.is_empty() {
             show_tab(app, rest.first().copied());
             if let Some(p) = app.discard.as_mut() {
@@ -287,6 +461,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // Apply to All covered the documents asked about; these are asked about afresh.
                 (p.auto, p.auto_answered, p.auto_control) = (None, None, false);
             }
+            close_passed(app);
             return;
         }
     }
@@ -311,7 +486,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
-        app.ui.status = e;
+        app.ui.status = crate::app::refusal_status(&e);
         app.ui.status_error = true;
     }
 }
@@ -530,7 +705,10 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
-        Answer::Discard => advance(app, ctx),
+        Answer::Discard => {
+            show_original(app, doc);
+            advance(app, ctx);
+        }
         Answer::Save => {
             authorize_save(app, from_control)?;
             if save(app, ctx, doc, from_control).map_err(photocraft_engine::EngineError::Other)? {
@@ -627,3 +805,7 @@ fn answer_choice(given: UnsavedAnswer) -> Answer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "discard_order_tests.rs"]
+mod order_tests;

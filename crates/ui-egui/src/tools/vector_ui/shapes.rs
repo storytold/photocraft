@@ -491,7 +491,13 @@ fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'
         return None;
     }
     let st = app.session.active()?;
-    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+    if st.selected_layers().len() != 1 {
+        return None;
+    }
+    let id = super::options::selected_shape(&app.session)?;
+    // The engine applies inversion to the whole path, including an appended component.
+    // For Line's press shortcut, retain the options-bar behavior on inverted targets.
+    if kind == ShapeKind::Line && matches!(&st.doc.layer(id)?.content, photocraft_doc::LayerContent::Shape(shape) if shape.path.inverted) {
         return None;
     }
     match (press.shift, press.alt) {
