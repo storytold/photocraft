@@ -41,6 +41,14 @@ fn has_selection(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.doc.selection.is_some()).map(|_| ()).ok_or_else(|| "no selection".into())
 }
 
+fn grow_similar_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_selection(s)?;
+    if s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
+        return Err("not available in Bitmap mode".into());
+    }
+    Ok(())
+}
+
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
@@ -1097,8 +1105,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
-        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, has_selection, |s, p| grow_similar(s, p, true)),
-        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, has_selection, |s, p| grow_similar(
+        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
+            s, p, true
+        )),
+        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
             s, p, false
         )),
         spec!(
@@ -1126,3 +1136,7 @@ mod polygon_lasso_off_canvas_selection_tests;
 
 #[cfg(test)]
 mod feather_history_name_tests;
+
+#[cfg(test)]
+#[path = "select_modes_tests.rs"]
+mod select_modes_tests;

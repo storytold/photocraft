@@ -290,6 +290,30 @@ fn arrow_keys_nudge_the_selection_with_a_selection_tool() {
     app.ui.tool = Tool::PolygonLasso;
     assert!(!press_with(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE, 0.0, true));
 }
+
+/// #33336: Content-Aware Move's arrows nudge the selection outline too, but not behind an open
+/// Transform On Drop box, whose own the arrows are.
+#[test]
+fn arrow_keys_nudge_the_selection_with_content_aware_move() {
+    let mut app = app_with_layer();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.ui.tool = Tool::ContentAwareMove;
+    app.session.execute("select.rect", json!({"x": 4, "y": 4, "width": 10, "height": 10})).unwrap();
+    let sel = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let corner = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(8, 8);
+    let (h0, before) = (history(&app), corner(&app));
+    assert!(press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE));
+    assert!(press(&mut app, egui::Key::ArrowDown, egui::Modifiers::SHIFT));
+    let nudged = photocraft_geom::Rect::new(5, 14, 15, 24);
+    assert_eq!(sel(&app), nudged);
+    assert_eq!(history(&app), h0 + 1, "one run, one step");
+    assert_eq!(corner(&app), before, "the selected pixels stay put");
+    assert!(crate::cam_transform::begin(&mut app, [20, 0]));
+    assert!(!press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE), "left to the box");
+    assert_eq!(sel(&app), nudged);
+    assert!(crate::cam_transform::active(&app));
+}
+
 fn history(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
