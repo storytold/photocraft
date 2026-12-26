@@ -445,6 +445,16 @@ impl Session {
         i
     }
 
+    /// [`Self::add_document`] for a document a command made (a merge, a stack, a copy): no file holds it, so it counts
+    /// as unsaved. Closing it asks, and crash recovery keeps it.
+    pub(crate) fn add_unsaved_document(&mut self, doc: Document) -> usize {
+        let i = self.add_document(doc, None);
+        if let Some(st) = self.docs.get_mut(i) {
+            st.saved_revision = 0;
+        }
+        i
+    }
+
     /// Every open document holds its Layer Mask Display Options from now on
     /// ([`DocState::mask_overlay_own`]): before the value last confirmed changes.
     pub(crate) fn own_mask_overlays(&mut self) {

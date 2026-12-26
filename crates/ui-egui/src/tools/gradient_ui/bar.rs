@@ -19,7 +19,7 @@ use photocraft_doc::BlendMode;
 use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
 
-use super::{fill_layer_active, options_changed, stops};
+use super::{fill_layer_active, stops};
 use crate::state::Tool;
 use crate::{PhotocraftApp, panel_docking};
 
@@ -127,11 +127,11 @@ fn labelled(ui: &mut egui::Ui, label: &str, mut add: impl FnMut(&mut egui::Ui)) 
     Field::new(label.to_owned()).show(ui, |ui, _| add(ui));
 }
 
-/// The Gradient options cells over the tool options. Every change that also edits a selected gradient fill layer
-/// (style, Reverse, Dither) goes through [`options_changed`], once, after the cells.
+/// The Gradient options cells over the tool options. Type, Reverse, Dither and Method set up the next gradient
+/// and never edit the active layer (#32948).
 pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let before = app.ui.tool_options.clone();
-    // A selected gradient fill layer is edited live whatever the stored choice: the Mode cell reads Gradient and is greyed.
+    let opacity_before = app.ui.tool_options.fill_opacity;
+    // A drag redraws a selected gradient fill layer whatever the stored choice: the Mode cell reads Gradient and is greyed.
     let locked_live = fill_layer_active(app);
     // Any selected gradient fill layer, also a hidden or locked one, which the tool does not edit live.
     let fill_selected = app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| super::fill_of(l).is_some()));
@@ -295,11 +295,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(at) = presets {
         preset_picker(app, ui, at);
     }
-    if before.fill_opacity != app.ui.tool_options.fill_opacity {
+    if opacity_before != app.ui.tool_options.fill_opacity {
         // The swatch painted before the Opacity field accepted the edit.
         craft::ui::runtime::frame::request_repaint(ui.ctx());
     }
-    options_changed(app, &before);
 }
 
 #[cfg(test)]

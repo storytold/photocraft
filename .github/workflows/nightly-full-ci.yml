@@ -1,0 +1,52 @@
+name: Nightly full CI
+
+# The nightly's commit gets one complete CI run on main. A push that its pull request already tested
+# skips main's tests (ci.yml's `reuse` job), but the nightly is signed only when every job of the
+# push run passed on its commit (.github/nightly-signing-policy.json). So when a nightly starts,
+# this runs that push run again: a second attempt never reuses results. It is also the daily check
+# of what a pull request's part selection left out, and it renews main's build caches.
+on:
+  workflow_run:
+    workflows: [PhotoCraft unsigned nightly]
+    types: [requested]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  full-ci:
+    if: github.repository == 'storytold/photocraft' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Run the commit's push run again if it reused results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$SHA" \
+            --jq '.workflow_runs | max_by(.run_number) | .id // empty')
+          if [ -z "$run" ]; then
+            echo "::error::No push run of CI on main for $SHA, so its nightly cannot be signed."
+            exit 1
+          fi
+          # Only a finished run can run again; one that reused results ends within minutes.
+          while :; do
+            # The gate's own jobs are listed only when the gate ran.
+            if gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" --jq '.jobs[].name' | grep '^gate / ' > /dev/null; then
+              echo "CI run $run tests $SHA itself."
+              exit 0
+            fi
+            [ "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .status)" != completed ] || break
+            sleep 60
+          done
+          gh api -X POST "repos/$GH_REPO/actions/runs/$run/rerun"
+          echo "Started every job of CI run $run for $SHA."
