@@ -185,7 +185,10 @@ pub(crate) fn rgb_to_hsl(c: [f32; 3]) -> [f32; 3] {
     let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
     let d = mx - mn;
     let l = (mx + mn) / 2.0;
-    let s = if d <= 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-7) };
+    // Reconstructing the range from rounded lightness can make a fully saturated colour
+    // fall just below 1, which the Replace Color picker amplifies to a full slider change.
+    let range = if l <= 0.5 { mx + mn } else { (1.0 - mx) + (1.0 - mn) };
+    let s = if d <= 0.0 { 0.0 } else { d / range.max(1e-7) };
     [hue(c, mx, d), s.clamp(0.0, 1.0), l]
 }
 
