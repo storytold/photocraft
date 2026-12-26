@@ -995,16 +995,17 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 return;
             }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            let on_canvas = app.session.active().is_some_and(|state| {
+            let leaves_canvas = app.session.active().is_some_and(|state| {
                 let (w, h) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
-                points.iter().any(|&[x, y]| (0.0..w).contains(&x) && (0.0..h).contains(&y))
+                points.iter().any(|&[x, y]| x < 0.0 || y < 0.0 || x > w || y > h)
             });
             let mut params = json!({"points": points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
             }
-            // The Lasso selects only what lies on the canvas; the Polygonal Lasso keeps the rest too (#18117).
-            if tool == Tool::Lasso {
+            // The Lasso adds only what lies on the canvas (#34074); the Polygonal Lasso without a feather keeps the
+            // rest too (#18117). Subtract and Intersect still reach a selection's part past the canvas.
+            if tool == Tool::Lasso && matches!(op, SelectionOperation::New | SelectionOperation::Add) {
                 params["clipToCanvas"] = json!(true);
             }
             let tool_step = match tool {
@@ -1018,8 +1019,8 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             let done = run(app, "select.lasso", params) && op == SelectionOperation::New;
             if done && line {
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
-            } else if done && tool == Tool::Lasso && !on_canvas && app.session.active().is_some_and(|state| state.doc.selection.is_none()) {
-                // An outline drawn beside the canvas (#34074).
+            } else if done && tool == Tool::Lasso && leaves_canvas && app.session.active().is_some_and(|state| state.doc.selection.is_none()) {
+                // An outline that leaves the canvas and encloses none of its pixels (#34074).
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), LASSO_NO_PIXELS_PREF);
             }
         }
