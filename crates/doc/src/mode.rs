@@ -151,11 +151,18 @@ impl Duotone {
     /// A Gradient Map that turns the gray composite into the printed look; displays and flat
     /// exports put it on top of a copy of the document.
     pub fn display_adjustment(&self) -> crate::Adjustment {
-        let stops = (0..=32).map(|i| {
-            let t = i as f32 / 32.0;
-            (t, self.render(t))
-        });
-        crate::Adjustment::GradientMap { stops: stops.collect(), reverse: false, dither: false, source: None }
+        // Keep regular samples for the product of several inks, plus the bends in each
+        // ink's curve. The gradient runs from black to white, opposite to ink density.
+        let mut positions: Vec<_> = (0..=32).map(|i| i as f32 / 32.0).collect();
+        // A PSD has up to four 13-point curves. Keep longer custom curves on the regular
+        // grid so evaluating every stop through every curve cannot become quadratic.
+        for ink in self.inks.iter().take(4).filter(|ink| ink.curve.len() <= 13) {
+            positions.extend(ink.curve.iter().map(|p| 1.0 - p.input).filter(|&t| t > 0.0 && t < 1.0));
+        }
+        positions.sort_unstable_by(f32::total_cmp);
+        positions.dedup();
+        let stops = positions.into_iter().map(|t| (t, self.render(t))).collect();
+        crate::Adjustment::GradientMap { stops, reverse: false, dither: false, source: None }
     }
 }
 
@@ -258,6 +265,25 @@ mod tests {
         assert_eq!(t.nearest([0.9, 0.1, 0.1]), 2);
         assert_eq!(t.nearest([0.6, 0.6, 0.6]), 1);
         assert_eq!(t.rgb(2), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn duotone_display_keeps_a_narrow_ink_peak_between_regular_samples() {
+        let mut black = DuotoneInk::new("Black", [0.0; 3]);
+        black.curve = [(0.0, 0.0), (0.05, 1.0), (0.1, 0.0), (1.0, 0.0)].map(|(input, output)| CurvePoint { input, output }).to_vec();
+        // A second ink shares the same knots but transmits all red light. Red should follow
+        // the black curve exactly, even between two stops of the display gradient.
+        let orange = DuotoneInk { name: "Orange".into(), color: [1.0, 0.5, 0.0], curve: black.curve.clone() };
+        let d = Duotone { inks: vec![black, orange], psd_raw: None };
+        let crate::Adjustment::GradientMap { stops, .. } = d.display_adjustment() else { panic!("expected a gradient map") };
+        assert!(stops.windows(2).all(|w| w[0].0 < w[1].0));
+        let red: Vec<_> = stops.into_iter().map(|(input, rgb)| CurvePoint { input, output: rgb[0] }).collect();
+        for level in 0..=255 {
+            let gray = level as f32 / 255.0;
+            let shown = curve_eval(&red, gray);
+            let expected = d.render(gray)[0];
+            assert!((shown - expected).abs() < 1e-5, "gray {level}: displayed {shown}, expected {expected}");
+        }
     }
 
     #[test]
