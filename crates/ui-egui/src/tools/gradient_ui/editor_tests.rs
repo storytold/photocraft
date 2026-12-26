@@ -32,11 +32,12 @@ pub(super) fn editor(layer: bool) -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// The gradient of the active layer.
+/// The gradient of the active layer as the editor shows it: the rendered stops hold the Smooth method's baked curve
+/// (#27126).
 fn layer_fill(h: &Harness<Box<PhotocraftApp>>) -> Fill {
     let st = h.state().session.active().unwrap();
     match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
-        photocraft_doc::LayerContent::Fill(f @ Fill::Gradient { .. }) => f.clone(),
+        photocraft_doc::LayerContent::Fill(f @ Fill::Gradient { .. }) => cmds::source_view(f),
         other => panic!("{}", other.kind_name()),
     }
 }

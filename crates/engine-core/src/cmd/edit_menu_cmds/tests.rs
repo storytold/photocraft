@@ -96,12 +96,13 @@ fn fade_an_alpha_channel_or_the_quick_mask_at_all_depths() {
     }
 }
 
-/// A command that only edits layers (Auto Tone) fades the layer, even given a channel `target`.
+/// A command that only edits layers (Content-Aware Fill) fades the layer, even given a channel `target`.
 #[test]
 fn fade_ignores_a_target_the_command_doesnt_take() {
-    let mut s = session(8);
-    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("image.autoTone", json!({"target": "quickMask"})).unwrap();
+    let mut s = blob_session(8);
+    s.execute("channel.new", json!({"fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("edit.contentAwareFill", json!({"target": {"channel": 0}})).unwrap();
     assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
 }
 
@@ -577,6 +578,32 @@ fn content_aware_scale_places_the_result_and_previews_it_reduced() {
             assert!(super::ContentAwareScalePreview::new(&s, &bad, 64).is_err(), "{bad}");
         }
     }
+}
+
+#[test]
+fn content_aware_scale_on_a_hidden_layer_fails_the_same_way_in_the_command_and_its_preview() {
+    // The preview takes the command's params and refuses what it refuses (#29665); a call naming its layer is the
+    // open box's commit and live preview, which a hidden layer does not stop.
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 16, 16), &[0.2, 0.4, 0.6, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    assert!(super::ContentAwareScalePreview::new(&s, &json!({}), 64).is_ok());
+    s.edit("hide", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("edit.contentAwareScale", json!({})).is_err(), "the command refuses a hidden layer");
+    let err = super::ContentAwareScalePreview::new(&s, &json!({}), 64).err().expect("the preview refuses it too");
+    assert!(err.to_string().contains("hidden"), "{err}");
+    let named = json!({"layer": id.0, "scaleX": 50});
+    assert!(super::ContentAwareScalePreview::new(&s, &named, 64).is_ok(), "a named layer still previews");
+    assert!(s.execute("edit.contentAwareScale", named).is_ok(), "and commits");
 }
 
 #[test]

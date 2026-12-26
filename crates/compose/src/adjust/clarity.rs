@@ -73,8 +73,9 @@ const HAZE_100: Curve = Curve { exponent: 0.875, log_scale: [-0.8527, -1.2207, -
 /// Blur sums are whole numbers of 2^-24 steps: exact, so the order of the sum doesn't matter.
 const FIXED: f64 = 16_777_216.0;
 /// Values are clamped to this before the fixed-point sums: one pass of a 51-wide window sum of
-/// 1e4 · 2^24 stays far inside `i64` (each pass is divided back to a mean).
-const FIXED_LIMIT: f64 = 1.0e4;
+/// 1e8 · 2^24, doubled to round it, stays inside `i64` (each pass is divided back to a mean).
+/// [`local_contrast`] holds a pixel's own luma to it too, so a flat area keeps its value however bright.
+const FIXED_LIMIT: f64 = 1.0e8;
 
 thread_local! {
     /// The haze colour [`apply`] uses on this thread instead of its buffer's own ([`with_haze`]).
@@ -402,7 +403,8 @@ fn detail(diff: f32) -> f32 {
 
 /// Clarity, `amount` in −1..=1.
 fn local_contrast(px: &mut [[f32; 4]], w: usize, h: usize, amount: f32, hdr: bool) {
-    let lumas: Vec<f32> = px.iter().map(luma).collect();
+    let limit = FIXED_LIMIT as f32;
+    let lumas: Vec<f32> = px.iter().map(|p| luma(p).clamp(-limit, limit)).collect();
     let near = weighted_mean(px, &lumas, w, h, DETAIL_RADIUS);
     let mid = if amount < 0.0 { weighted_mean(px, &lumas, w, h, MID_RADIUS) } else { Vec::new() };
     let bins: Vec<u16> = px.iter().zip(&lumas).map(|(p, l)| if coverage(p) > 0.0 { bin(*l) } else { NO_BIN }).collect();
