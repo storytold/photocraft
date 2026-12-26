@@ -1675,19 +1675,19 @@ fn image_size_scales_every_mask_feather() {
     let mut s = feathered_layers(10.0);
     s.execute("image.imageSize", json!({"width": 20, "height": 10})).unwrap();
     let shrunk = feathers(&s);
-    assert!(shrunk.iter().all(|&f| f > 0.0 && f < 10.0), "half the size, feathers kept: {shrunk:?}");
+    assert_eq!(shrunk, [5.0; 4], "half the size, half of every feather");
     s.undo();
     assert_eq!(feathers(&s), [10.0; 4], "undo restores every feather");
 
     let mut s = feathered_layers(10.0);
     s.execute("image.imageSize", json!({"width": 80, "height": 40})).unwrap();
     let grown = feathers(&s);
-    assert!(grown.iter().all(|&f| f > 10.0), "twice the size, feathers kept: {grown:?}");
+    assert_eq!(grown, [20.0; 4], "twice the size, twice every feather");
 
     let mut s = feathered_layers(800.0);
     s.execute("image.imageSize", json!({"width": 80, "height": 40})).unwrap();
     let capped = feathers(&s);
-    assert!(capped.iter().all(|&f| f > 800.0 && f <= 1000.0), "feathers leave the range Properties allows: {capped:?}");
+    assert_eq!(capped, [1000.0; 4], "feathers stop at the limit Properties allows");
 
     let mut s = feathered_layers(10.0);
     s.execute("image.imageSize", json!({"resolution": 144, "resample": "none"})).unwrap();
