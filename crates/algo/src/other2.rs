@@ -289,8 +289,8 @@ mod tests {
                     for y in b.y0..b.y1 {
                         for x in b.x0..b.x1 {
                             let actual = out.pixel(x, y);
-                            for c in 0..actual.len() - 1 {
-                                assert_sample(actual[c], want, depth);
+                            for &sample in &actual[..actual.len() - 1] {
+                                assert_sample(sample, want, depth);
                             }
                             assert_eq!(actual[actual.len() - 1], src.pixel(x, y)[actual.len() - 1], "{depth:?} {mode:?} alpha kept");
                         }
