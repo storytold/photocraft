@@ -1,16 +1,56 @@
 //! Character Styles and Paragraph Styles panels: the framework's `TextStylesPanel` over the
 //! engine's `type.{character,paragraph}Style.*` commands.
 
-use craft::text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
+use std::sync::Arc;
+
+use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use photocraft_doc::text::CharStyle;
+use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
 use crate::dialogs::delete_character_styles_prompt;
 
-/// The panel menu's rows.
+/// The Type menu's commands that the Character Styles panel menu lists as well.
+const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
+/// The engine commands among the Character Styles panel menu's rows.
+const ENGINE_ROWS: [&str; 3] = [LOAD_CHARACTER_STYLES, DEFAULT_TYPE_STYLES[0], DEFAULT_TYPE_STYLES[1]];
+
+/// The Character Styles panel menu's rows, in the reference application's groups (#27590). Rename Style (#27589) goes
+/// after Delete Style.
+pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let command = |command: TextStyleCommand| PanelRow::Command(command.into());
+    let mut rows = vec![
+        PanelRow::Labelled(tl!("New Character Style").to_string().into(), TextStyleCommand::New.into()),
+        command(TextStyleCommand::Options),
+        PanelRow::Separator,
+        command(TextStyleCommand::Duplicate),
+        command(TextStyleCommand::Delete),
+        command(TextStyleCommand::Redefine),
+        PanelRow::Labelled(tl!("Load Character Styles…").to_string().into(), CommandRef::new(LOAD_CHARACTER_STYLES)),
+        PanelRow::Separator,
+        command(TextStyleCommand::ClearOverride),
+        PanelRow::Separator,
+    ];
+    rows.extend(DEFAULT_TYPE_STYLES.map(|id| PanelRow::Command(CommandRef::new(id))));
+    rows
+}
+
+/// The states of the [`ENGINE_ROWS`]: as the command is, and off while several styles are selected. The panel publishes
+/// the other rows' own.
+pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let several = app.ui.type_panels.style_selection[0].items.len() > 1;
+    let enabled = ENGINE_ROWS.map(|id| !several && crate::menus::is_enabled(app, id));
+    derived_states(app, name, &enabled, || {
+        ENGINE_ROWS.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect()
+    })
+}
+
+/// The Paragraph Styles panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     TextStylesPanel::panel_rows()
 }
@@ -20,6 +60,41 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
 pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
     false
+}
+
+/// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
+fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize, end: usize) -> bool {
+    let (mut at, mut last) = (0, None::<T>);
+    runs.into_iter().all(|(len, value)| {
+        let from = at;
+        at += len;
+        if at <= start || from >= end {
+            return true;
+        }
+        let same = last.as_ref().is_none_or(|last| *last == value);
+        last = Some(value);
+        same
+    })
+}
+
+/// Whether a running text edit has characters selected that all have the same formatting (whatever character style
+/// they are in; the new style replaces it). What New does with mixed
+/// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
+/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
+/// that stays in a background document is not one: the command applies in the active document, where its layer id
+/// is missing or names another layer.
+fn edits_one_look(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
+        return false;
+    }
+    let Some((_, Some([start, end]))) = crate::type_tool::target(app) else { return false };
+    let Some(text) = crate::type_tool::target_text(app) else { return false };
+    let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
+    let (start, end) = (byte(start), byte(end));
+    // The character style the characters are in is no part of their look: the new style replaces it.
+    alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end)
+        && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
 }
 
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
@@ -38,12 +113,27 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let has_target = !cur.is_null();
     let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
+    // With a type layer active, Shift+click applies a character style as a click does and Alt+click does nothing (#27583).
+    // A type layer selected along with another kind of active layer, and a text edit, keep the modifiers' other meaning.
+    let type_active =
+        app.session.active().and_then(|st| st.doc.layer(st.active_layer()?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
+    let layer_clicks = !paragraph && type_active && app.ui.text_edit.is_none();
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
+    // Without overrides a character style is redefined from the panel menu alone, and not during a text edit (#27586).
+    let redefine_unchanged = match (paragraph, app.ui.text_edit.is_some()) {
+        (true, _) => RedefineUnchanged::Everywhere,
+        (false, false) => RedefineUnchanged::PanelMenu,
+        (false, true) => RedefineUnchanged::Nowhere,
+    };
+
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+        .layer_clicks(layer_clicks)
+        .alt_click_tip(paragraph)
         .current(cur_id, overridden)
+        .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
         .empty(tl!("No document"))
@@ -74,12 +164,24 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
+            // The reference application starts a character style empty while no text is edited (#27572).
+            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
+            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // not made from the selection (no target in the active document) is not put on any text.
+            let applied = !paragraph && from_selection && edits_one_look(app);
+            if applied {
+                p["apply"] = json!(true);
+            }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
                 app.ui.type_panels.options = Some((paragraph, nid as u32));
+                // Applied, it is part of the edit's one state, also as its first step.
+                if applied {
+                    crate::type_tool::name_edit_history(app);
+                }
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
