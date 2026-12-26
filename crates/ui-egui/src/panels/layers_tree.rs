@@ -434,8 +434,8 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
 }
 
 /// Whether `l` is a type layer with a Warp Text style other than None. A style the text engine does not know draws
-/// flat and is None in the dialog, so it is None here too. Type on a path keeps the plain T: what the reference shows
-/// there is not measured.
+/// flat and is None in the dialog, so it is None here too. So is type on a path: it follows the path and its stored warp
+/// is not drawn.
 fn is_warped_type(l: &Layer) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     !matches!(t.shape, TextShape::Path { .. })
