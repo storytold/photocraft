@@ -423,6 +423,7 @@ impl Layouter {
             k,
             vertical,
             is_box,
+            dynamic: t.dynamic.is_some(),
             // Box and area text wrap, align within their lines and hide what doesn't fit.
             wraps: is_box || area.is_some(),
             box_rect,
@@ -538,6 +539,8 @@ struct Env<'a> {
     k: f32,
     vertical: bool,
     is_box: bool,
+    /// Whether the layer has Dynamic Text settings.
+    dynamic: bool,
     /// Box and area text wrap, align within their lines and hide what doesn't fit.
     wraps: bool,
     box_rect: (f32, f32, f32, f32),

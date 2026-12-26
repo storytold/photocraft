@@ -8,7 +8,7 @@ use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
-use super::limits::{Char, split};
+use super::limits::{Char, split, zero_width};
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
@@ -856,8 +856,10 @@ impl Para<'_> {
     /// its word spaces already; a stretch that only they take stays as it is, and so does a line of one word.
     fn fit_to_limits(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], fills: bool) -> Fitted {
         let kept = Fitted::default();
-        let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return kept };
-        let is_space = |j: usize, s: &KernSlot| s.space && j > first && j < last && s.start >= self.lead();
+        // The line's own text, without its list marker.
+        let visible = |s: &KernSlot| s.ink && s.start >= self.lead() && !zero_width(self.text_of(s.text_range.clone()));
+        let (Some(first), Some(last)) = (slots.iter().position(visible), slots.iter().rposition(visible)) else { return kept };
+        let is_space = |j: usize, s: &KernSlot| s.space && j > first && j < last;
         let inside = || slots.iter().enumerate().filter(|&(j, _)| hangs.get(j) == Some(&false));
         let spaces = inside().filter(|(j, s)| is_space(*j, s)).count();
         // What parley added to each space, also those before the text (before horizontal scale).
@@ -870,10 +872,10 @@ impl Para<'_> {
         let kerning: f32 = inside().filter_map(|(j, _)| kern_px.get(j)).sum();
         let room = self.justify_avail(f);
         let change = room - natural - kerning;
-        // Line breaking doesn't count kerning: it can bring a line that was to be squeezed back inside its room, which
-        // parley then left unjustified.
+        // Line breaking doesn't count kerning: it can take a line past its room, or bring one that was to be squeezed
+        // back inside it, which parley then left unjustified.
         let too_wide = natural > room + 0.01;
-        let squeezed = too_wide && change < 0.0;
+        let squeezed = change < -0.01;
         let reach = if squeezed { self.least } else { self.most };
         let keeps =
             if squeezed { !self.env.is_box || reach.is_zero() } else { !fills || spaces == 0 || (!too_wide && reach.letter == 0.0 && reach.glyph == 0.0) };
@@ -885,19 +887,19 @@ impl Para<'_> {
             .iter()
             .enumerate()
             .map(|(j, s)| {
-                if hangs.get(j) != Some(&false) || self.is_hidden_soft_hyphen(&s.text_range) {
+                if j < first || hangs.get(j) != Some(&false) || self.is_hidden_soft_hyphen(&s.text_range) {
                     return [0.0; 3];
                 }
                 let joined = slots.get(j + 1).is_some_and(|next| next.run == s.run && next.continues);
                 let advance = if s.scale == 0.0 { 0.0 } else { (s.advance - widened(s)) / s.scale };
-                let [word, letter, glyph] = self.changes(&reach, &Char { start: s.start, word_space: is_space(j, s), joined, advance });
+                let [word, letter, glyph] = self.changes(&reach, &Char { start: s.start, end: s.text_range.end, space: is_space(j, s), joined, advance });
                 [word * s.scale, if j < last { letter * s.scale } else { 0.0 }, glyph * s.scale]
             })
             .collect();
         let total = limits.iter().fold([0.0f32; 3], |t, l| [t[0] + l[0], t[1] + l[1], t[2] + l[2]]);
-        // Text that may not break can be wider than any squeeze makes room for: it stays as it is. The last character's
-        // letter spacing, which the line was broken with, and kerning come on top of the limits.
-        let spare = kerning.abs() + limits.get(last.saturating_sub(1)).map_or(0.0, |l| l[1].abs()) + 0.5;
+        // Text that may not break can be wider than any squeeze makes room for: it stays as it is. Kerning comes on top
+        // of the limits.
+        let spare = kerning.abs() + 0.5;
         if squeezed && -change > total.iter().sum::<f32>().abs() + spare {
             return kept;
         }

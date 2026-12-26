@@ -2,7 +2,10 @@
 //! words, letters and glyphs up to its maximum.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, ListStyle, Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextRun, TextShape};
+use photocraft_doc::text::{
+    CharStyle, DynamicLayout, DynamicText, ListStyle, Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextDirection, TextRun, TextShape,
+};
+use photocraft_doc::vector::{Path, Subpath};
 
 use crate::render::PathEl;
 use crate::{TextEngine, TextLayout};
@@ -145,6 +148,12 @@ fn every_wrapped_line_ends_at_the_box_edge() {
         ("changed desired values", with(style([1.0, 1.5, 2.0], [0.05, 0.1, 0.1], [0.8, 0.9, 1.0]))),
         ("leading spaces", layer(&format!("     {TEXT}"), 0.0, style([0.5, 1.0, 1.0], [0.0; 3], [1.0; 3]))),
         ("leading spaces, letters", base(&format!("     {TEXT}"))),
+        (
+            "leading spaces after a direction mark",
+            layer(&format!("     {TEXT}"), 0.0, ParagraphStyle { direction: TextDirection::Ltr, ..style([0.5, 1.0, 1.0], [0.0; 3], [1.0; 3]) }),
+        ),
+        ("far letter minimum", with(style([1.0; 3], [-0.5, 0.0, 0.0], [1.0; 3]))),
+        ("zero-width spaces", base(&TEXT.replace("ra", "r\u{200b}a"))),
         ("first-line indent", with(ParagraphStyle { first_line_indent_pt: 40.0, ..wide() })),
         ("list", with(ParagraphStyle { list: Some(ListStyle::bullet("\u{2022}")), ..wide() })),
         ("hyphenation", with(ParagraphStyle { hyphenate: true, ..wide() })),
@@ -177,11 +186,13 @@ fn other_text_ignores_the_minimum_and_maximum() {
         ("a right-to-left word", &hebrew, Orientation::Horizontal, TextAlign::JustifyLeft),
         ("vertical", TEXT, Orientation::Vertical, TextAlign::JustifyLeft),
         ("not justified", TEXT, Orientation::Horizontal, TextAlign::Left),
+        ("Dynamic Text", TEXT, Orientation::Horizontal, TextAlign::JustifyLeft),
     ];
     for (name, text, orientation, align) in cases {
         for width in [300.0, 337.0, 371.0] {
             let places = |style: ParagraphStyle| {
-                let layer = TextLayer { orientation, ..layer(text, width, ParagraphStyle { align, ..style }) };
+                let dynamic = (name == "Dynamic Text").then(|| DynamicText::new(DynamicLayout::Circle));
+                let layer = TextLayer { orientation, dynamic, ..layer(text, width, ParagraphStyle { align, ..style }) };
                 let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: width }, ..layer };
                 let l = TextEngine::new().layout(&layer, 72.0);
                 l.glyphs.iter().map(|g| (g.id, g.x, g.y, g.x_scale)).collect::<Vec<_>>()
@@ -221,4 +232,48 @@ fn drawing_applies_the_width_of_the_glyphs() {
     }
     let offset = |b: &[(f64, f64)]| b[tilde].0 - b[q].0;
     assert!((offset(&wide) - scale * offset(&own)).abs() < 0.1, "the accent is {} from its letter, not {scale} x {}", offset(&wide), offset(&own));
+}
+
+/// Text in a shape is not squeezed: a lower minimum moves no word.
+#[test]
+fn text_in_a_shape_keeps_its_line_breaks() {
+    let lines = |least: f32, width: f64| {
+        let path = Path { subpaths: vec![Subpath::polygon(&[(0.0, 0.0), (width, 0.0), (width, 400.0), (0.0, 400.0)])], ..Default::default() };
+        let layer = TextLayer { shape: TextShape::Area { path }, ..layer(TEXT, 0.0, style([least, 1.0, 1.0], [0.0; 3], [1.0; 3])) };
+        TextEngine::new().layout(&layer, 72.0).lines.iter().map(|l| l.range.clone()).collect::<Vec<_>>()
+    };
+    for width in (240..440).step_by(20).map(f64::from) {
+        assert_eq!(lines(0.0, width), lines(1.0, width), "at {width}");
+    }
+}
+
+/// With whole-pixel widths, letters still give their share: the word spaces stay within a pixel of their minimum.
+#[test]
+fn whole_pixels_keep_the_word_spaces_at_their_minimum() {
+    let plain = lay(SQUEEZED, 4000.0, ParagraphStyle::default());
+    let space = plain.clusters[5].advance;
+    let width = end(&plain, SQUEEZED, 0) - 0.2 * 8.0 * space - 0.045 * (SQUEEZED.len() - 1) as f32 * space;
+    let l = TextEngine::new().layout(&TextLayer { fractional_widths: false, ..layer(TEXT, width, style([0.8, 1.0, 1.0], [-0.05, 0.0, 0.0], [1.0; 3])) }, 72.0);
+    assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), SQUEEZED);
+    for c in l.clusters.iter().filter(|c| c.range.end < SQUEEZED.len() && &TEXT[c.range.clone()] == " ") {
+        assert!(c.advance > 0.75 * space - 1.0, "a word space of {} against {space}", c.advance);
+    }
+}
+
+/// A word part and its hyphen count at the minimum spacing too.
+#[test]
+fn a_squeezed_line_can_end_at_a_hyphen() {
+    if craft::proof::hyphen::hyphen_points_in("hyphenation", &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let text = "The old international communication of hyphenation in many old books";
+    let space = lay(text, 4000.0, ParagraphStyle::default()).clusters[3].advance;
+    let found = (200..400).step_by(3).map(|w| w as f32).any(|width| {
+        let l = lay(text, width, ParagraphStyle { hyphenate: true, ..style([0.2, 1.0, 1.0], [0.0; 3], [1.0; 3]) });
+        assert!((l.lines[0].x1 - width).abs() < 0.1, "at {width}: {:?}", l.lines[0]);
+        let inside = text[l.lines[0].range.end..].starts_with(char::is_alphabetic) && !text[..l.lines[0].range.end].ends_with(' ');
+        inside && l.clusters[3].advance < space - 0.5
+    });
+    assert!(found, "no squeezed line ends at a hyphen");
 }

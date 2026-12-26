@@ -609,8 +609,13 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            let text = if squeezes { self.least_width(line) / self.break_scale } else { m.advance - m.trailing_whitespace };
-            text + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            let hyphen = width.unwrap_or(0.0);
+            let (text, hyphen) = if squeezes {
+                (self.least_width(line) / self.break_scale, hyphen * (1.0 + self.least.glyph))
+            } else {
+                (m.advance - m.trailing_whitespace, hyphen)
+            };
+            text + hyphen <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
