@@ -271,7 +271,10 @@ fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn show_altered(s: &mut Session, _p: &Value) -> Result<Value> {
-    edit_video(s, "Show Altered Video", |v, _| {
+    // The history state is named after what the step does (#30676).
+    let video = s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).and_then(|l| l.video.as_ref());
+    let label = if video.is_some_and(|v| v.show_altered) { "Hide Altered Video" } else { "Show Altered Video" };
+    edit_video(s, label, |v, _| {
         v.show_altered = !v.show_altered;
         Ok(())
     })
