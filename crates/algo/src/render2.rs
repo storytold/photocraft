@@ -370,11 +370,11 @@ pub enum FlameType {
     /// One flame whose spine is the path (path start = flame base).
     #[default]
     OneFlameAlongPath,
-    /// Flames at `interval` along the path, rising from its left side.
+    /// Flames at `interval` along the path, following its bends.
     MultipleFlamesAlongPath,
-    /// Flames at `interval` along the path, pointing along the path's direction.
+    /// Flames at `interval` along the path, rising from its left side.
     MultipleFlamesPathDirections,
-    /// Like `multipleFlamesAlongPath` with strongly varying lengths.
+    /// Like `multipleFlamesPathDirections` with strongly varying lengths.
     MultipleFlamesVariousLength,
     /// A candle flame at the start of each subpath.
     CandleLight,
@@ -586,6 +586,46 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
     }
 }
 
+/// The most vertices a section that wraps round a loop may hold.
+const MAX_SECTION_VERTICES: usize = 4096;
+
+/// The section of `spine` from arc length `s` for a length `l`, keeping the vertices in between.
+/// An open path stops at its end. A `closed` loop wraps past its end back to its start
+/// (by the arc length's remainder after dividing by the loop's length) for at most 64 laps, so
+/// a section keeps its full length. Once the section holds [`MAX_SECTION_VERTICES`] vertices,
+/// the later laps add no more and it ends at the last vertex kept.
+fn path_section(spine: &Spine, s: f32, l: f32, closed: bool) -> Spine {
+    let total = spine.len();
+    let (x, y) = spine.at(s).0;
+    let end = s + l;
+    let mut pts = vec![(x, y)];
+    let mut lap = 0usize;
+    loop {
+        let base = lap as f32 * total;
+        let lap_from = if lap == 0 { s } else { 0.0 };
+        let lap_end = (end - base).min(total);
+        let first = spine.cum.partition_point(|&d| d <= lap_from);
+        let last = spine.cum.partition_point(|&d| d < lap_end);
+        // After the first lap, keep to the vertex budget and stop at the last vertex kept
+        // rather than drawing across the ones left out.
+        let room = if lap == 0 { usize::MAX } else { MAX_SECTION_VERTICES.saturating_sub(pts.len()) };
+        let inner = last.saturating_sub(first);
+        if inner + 1 > room {
+            pts.extend_from_slice(&spine.pts[first..first + room.min(inner)]);
+            break;
+        }
+        if first < last {
+            pts.extend_from_slice(&spine.pts[first..last]);
+        }
+        pts.push(spine.at(lap_end).0);
+        lap += 1;
+        if !closed || end - base <= total || lap >= 64 || pts.len() >= MAX_SECTION_VERTICES {
+            break;
+        }
+    }
+    Spine::new(pts)
+}
+
 /// Builds flame primitives. `paths` are flattened polylines in document pixels.
 pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
     let mut out = Vec::new();
@@ -626,6 +666,9 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     let (a, b) = (path[0], path[path.len() - 1]);
                     (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0
                 };
+                // A path drawn as a loop repeats its first point exactly, so wrapping needs an
+                // exact match; the 1 px tolerance above only decides how the starts are spaced.
+                let wraps = path.len() > 2 && path[0] == path[path.len() - 1];
                 let count = if spec.adjust_interval_for_loops && closed {
                     let c = (total / interval).round();
                     if c.is_finite() && c > 1.0 { (c as usize).min(2048) } else { 1 }
@@ -639,19 +682,30 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         break;
                     }
                     let s = k as f32 * step;
+                    // Without interval adjustment a loop gets a start at its end, the same
+                    // place as its first; a wrapping Along Path flame there would repeat it.
+                    if wraps && spec.flame_type == FlameType::MultipleFlamesAlongPath && k > 0 && total - s < 0.5 * step.min(1.0) {
+                        continue;
+                    }
                     let ((x, y), (dx, dy)) = spine.at(s);
-                    let dir = match spec.flame_type {
-                        FlameType::MultipleFlamesPathDirections => (dx, dy),
-                        FlameType::MultipleFlamesOneDirection => {
-                            let a = spec.angle.to_radians();
-                            (a.sin(), -a.cos())
-                        }
-                        // Left of the path direction (up for a left-to-right path).
-                        _ => (dy, -dx),
-                    };
                     let var = if spec.flame_type == FlameType::MultipleFlamesVariousLength { 0.7 } else { 0.0 };
                     let l = pick_len(&mut rng, var);
-                    let fl = Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)]);
+                    let fl = if spec.flame_type == FlameType::MultipleFlamesAlongPath && total >= 1.0 {
+                        // Keep the vertices between the base and tip so the flame follows
+                        // a bend instead of continuing along the initial tangent.
+                        // A closed loop has no visible end, so the flame carries on past the
+                        // start and keeps its full length; an open path stops at its end.
+                        path_section(&spine, s, l, wraps)
+                    } else {
+                        let dir = if spec.flame_type == FlameType::MultipleFlamesOneDirection {
+                            let a = spec.angle.to_radians();
+                            (a.sin(), -a.cos())
+                        } else {
+                            // Left of the path direction (up for a left-to-right path).
+                            (dy, -dx)
+                        };
+                        Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)])
+                    };
                     draw_flame(&mut out, &fl, width, spec, &mut rng);
                 }
             }
@@ -1568,6 +1622,65 @@ mod tests {
         assert!(c[0] > 0.99 && c[3] > 0.99);
         assert_eq!(s.pixel(22, 20)[3], 0.0, "clipped");
         assert_eq!(s.pixel(2, 2)[3], 0.0);
+    }
+
+    #[test]
+    fn a_flame_section_wraps_past_the_start_of_a_closed_loop_only() {
+        let square = Spine::new(vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)]);
+        let closed = path_section(&square, 540.0, 150.0, true);
+        assert!((closed.len() - 150.0).abs() < 0.01, "{}", closed.len());
+        let tip = closed.pts[closed.pts.len() - 1];
+        assert!((tip.0 - 190.0).abs() < 0.01 && (tip.1 - 50.0).abs() < 0.01, "{tip:?}");
+        let open = path_section(&square, 540.0, 150.0, false);
+        assert!((open.len() - 60.0).abs() < 0.01, "{}", open.len());
+        // A section longer than a lap still ends after the length asked for.
+        let long = path_section(&square, 540.0, 700.0, true);
+        assert!((long.len() - 700.0).abs() < 0.1, "{}", long.len());
+    }
+
+    #[test]
+    fn a_wrapping_flame_section_keeps_to_the_vertex_budget() {
+        let n = 3000;
+        let mut ring: Vec<(f32, f32)> = (0..n)
+            .map(|k| {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                (200.0 + 50.0 * a.cos(), 200.0 + 50.0 * a.sin())
+            })
+            .collect();
+        ring.push(ring[0]);
+        let section = path_section(&Spine::new(ring), 0.0, 700.0, true);
+        assert!(section.pts.len() <= MAX_SECTION_VERTICES, "{}", section.pts.len());
+        assert!(section.pts.len() > n, "{}", section.pts.len());
+    }
+
+    #[test]
+    fn a_loop_without_interval_adjustment_has_no_repeat_flame_at_its_end() {
+        let square = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)];
+        let spec = |interval| FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval, adjust_interval_for_loops: false, ..Default::default() };
+        // A start at 600 (the loop's end) is the first start again, so it draws nothing more.
+        assert_eq!(flame(&spec(600.0), std::slice::from_ref(&square)), flame(&spec(1000.0), std::slice::from_ref(&square)));
+        // A start before the end is kept: 650 round, a start at 600.
+        let long = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 250.0), (100.0, 250.0), (100.0, 50.0)];
+        assert_ne!(flame(&spec(600.0), std::slice::from_ref(&long)), flame(&spec(1000.0), std::slice::from_ref(&long)));
+    }
+
+    #[test]
+    fn an_open_path_with_ends_under_a_pixel_apart_does_not_wrap() {
+        // The flame based at 540 reaches 60 px on before the end of the path, then 90 px more
+        // if it wraps: along the top edge, past x = 150, where the first flame is not drawn.
+        let spec =
+            FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval: 540.0, width: 10.0, adjust_interval_for_loops: false, ..Default::default() };
+        let reach = |last: (f32, f32)| {
+            let path = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), last];
+            let first = flame(&FlameSpec { interval: 1000.0, ..spec.clone() }, std::slice::from_ref(&path));
+            let both = flame(&spec, std::slice::from_ref(&path));
+            assert!(both.len() > first.len());
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+            composite(&mut surface, &both[first.len()..], Rect::new(0, 0, 400, 300), None);
+            surface.content_bounds()
+        };
+        assert!(reach((100.0, 50.0)).x1 > 150, "closed");
+        assert!(reach((100.0, 49.6)).x1 < 150, "open");
     }
 
     #[test]
