@@ -995,7 +995,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 return;
             }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            let mut params = json!({"points": &points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
+            let on_canvas = app.session.active().is_some_and(|state| {
+                let (w, h) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
+                points.iter().any(|&[x, y]| (0.0..w).contains(&x) && (0.0..h).contains(&y))
+            });
+            let mut params = json!({"points": points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
             }
@@ -1003,7 +1007,6 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if tool == Tool::Lasso {
                 params["clipToCanvas"] = json!(true);
             }
-            let beside_canvas = tool == Tool::Lasso && !app.session.active().is_some_and(|state| touches_canvas(&points, state.doc.bounds()));
             let tool_step = match tool {
                 Tool::Patch => Some("Patch Tool"),
                 Tool::ContentAwareMove => Some("Content-Aware Move Tool"),
@@ -1015,7 +1018,8 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             let done = run(app, "select.lasso", params) && op == SelectionOperation::New;
             if done && line {
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
-            } else if done && beside_canvas {
+            } else if done && tool == Tool::Lasso && !on_canvas && app.session.active().is_some_and(|state| state.doc.selection.is_none()) {
+                // An outline drawn beside the canvas (#34074).
                 let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), LASSO_NO_PIXELS_PREF);
             }
         }
@@ -1055,12 +1059,6 @@ mod polygon_lasso_click_inside_selection_tests;
 
 /// The "Don't show again" key of the Lasso's "No pixels are selected." alert (#34074).
 pub(crate) const LASSO_NO_PIXELS_PREF: &str = "lasso.noPixelsSelected";
-
-/// Whether the bounding box of the outline `points` overlaps `canvas`.
-fn touches_canvas(points: &[[f64; 2]], canvas: photocraft_geom::Rect) -> bool {
-    let overlaps = |axis: usize, from: i32, to: i32| points.iter().any(|p| p[axis] < f64::from(to)) && points.iter().any(|p| p[axis] > f64::from(from));
-    overlaps(0, canvas.x0, canvas.x1) && overlaps(1, canvas.y0, canvas.y1)
-}
 
 #[cfg(test)]
 #[path = "lasso_past_canvas_tests.rs"]

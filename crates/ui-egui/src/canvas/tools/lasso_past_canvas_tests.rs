@@ -35,9 +35,9 @@ fn a_lasso_past_the_canvas_edge_selects_only_canvas_pixels() {
     drag(&mut app, &[[70.0, 50.0], [50.0, 40.0], [40.0, 30.0]]);
     assert_eq!(selection(&app), Some(Rect::new(30, 20, 50, 40)));
 
-    // Wholly beside the canvas: one step, no selection, and a warning.
+    // Beside the canvas, past its top right corner: one step, no selection, and a warning.
     let steps = app.session.active().unwrap().history.past_len();
-    drag(&mut app, &[[84.0, 10.0], [96.0, 10.0], [96.0, 40.0]]);
+    drag(&mut app, &[[70.0, -20.0], [100.0, -20.0], [100.0, 20.0]]);
     assert_eq!(selection(&app), None);
     let history = &app.session.active().unwrap().history;
     assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Lasso")));
