@@ -1007,37 +1007,43 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::commands::layer_param(s, p)?;
     s.edit("Desaturate", |doc, _| {
         let surface = crate::commands::paint_surface(doc, id, p)?;
-        let format = surface.format();
-        if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
-            return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, ColorMode::Rgb)
-                .map_err(EngineError::Other);
-        }
-        let default = surface.default_bytes();
-        let neutral = default[0] == default[1] && default[1] == default[2];
-        let bounds = surface.content_bounds();
-        let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
-        // A coloured default needs the gaps filled, but only inside the original bounds.
-        if !neutral {
-            crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format).map_err(EngineError::Other)?;
-            tiles = bounds.tiles().collect();
-        }
-        for coord in tiles {
-            let tile = surface.try_tile_mut(coord).map_err(|e| EngineError::Other(e.to_string()))?;
-            let rect = coord.rect();
-            let area = rect.intersect(&bounds);
-            let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
-            let offset = (area.x0 - rect.x0) as usize * format.bytes_per_pixel();
-            let length = area.width() as usize * format.bytes_per_pixel();
-            for row in tile.bytes_mut().chunks_exact_mut(stride).skip((area.y0 - rect.y0) as usize).take(area.height() as usize) {
-                for pixel in row[offset..offset + length].chunks_exact_mut(format.bytes_per_pixel()) {
-                    let gray = desaturated_byte(pixel[0], pixel[1], pixel[2]);
-                    pixel[..3].fill(gray);
-                }
-            }
-        }
-        Ok(())
+        desaturate_surface(surface, ColorMode::Rgb)
     })?;
     Ok(Value::Null)
+}
+
+/// Whole-layer Desaturate and its smart-filter rendering must agree at the byte midpoint.
+fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> Result<()> {
+    use photocraft_color::{ColorMode, SampleType};
+    let format = surface.format();
+    if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
+        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode)
+            .map_err(EngineError::Other);
+    }
+    let default = surface.default_bytes();
+    let neutral = default[0] == default[1] && default[1] == default[2];
+    let bounds = surface.content_bounds();
+    let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
+    // A coloured default needs the gaps filled, but only inside the original bounds.
+    if !neutral {
+        crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format).map_err(EngineError::Other)?;
+        tiles = bounds.tiles().collect();
+    }
+    for coord in tiles {
+        let tile = surface.try_tile_mut(coord).map_err(|e| EngineError::Other(e.to_string()))?;
+        let rect = coord.rect();
+        let area = rect.intersect(&bounds);
+        let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
+        let offset = (area.x0 - rect.x0) as usize * format.bytes_per_pixel();
+        let length = area.width() as usize * format.bytes_per_pixel();
+        for row in tile.bytes_mut().chunks_exact_mut(stride).skip((area.y0 - rect.y0) as usize).take(area.height() as usize) {
+            for pixel in row[offset..offset + length].chunks_exact_mut(format.bytes_per_pixel()) {
+                let gray = desaturated_byte(pixel[0], pixel[1], pixel[2]);
+                pixel[..3].fill(gray);
+            }
+        }
+    }
+    Ok(())
 }
 
 // Integer division rounds an odd sum down, independently of Hue/Saturation.
@@ -1208,7 +1214,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+        if desaturate_surface(&mut out, mode).is_err() {
             return Ok(None);
         }
     } else if kind == "equalize" {
