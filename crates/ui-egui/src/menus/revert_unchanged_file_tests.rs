@@ -35,6 +35,7 @@ fn revert_is_greyed_until_there_is_a_change_and_again_after_it() {
     assert!(!enabled(&app), "unchanged");
     assert_eq!(press(&mut app), (0, String::new()), "the key is quiet");
     assert!(!app.ui.status_error);
+    assert!(crate::shortcut_dispatch::disabled_reason(&app, "file.revert").contains("no changes"), "a script is told why");
 
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(enabled(&app), "changed");

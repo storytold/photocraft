@@ -828,6 +828,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
+            "file.revert" if crate::menus::revert_changes_nothing(app) => "the document has no changes since it was opened or saved".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
         },
