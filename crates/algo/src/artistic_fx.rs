@@ -959,7 +959,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
 /// Ripple Magnitude: low values only bend the picture, high values tear it apart.
 fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
-    (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
+    let amplitude = 1.9 * magnitude / (1.0 + 0.07 * magnitude) + magnitude.powi(4) / 2500.0;
+    (amplitude, magnitude.powi(3) / 400.0)
 }
 
 /// Distort filters.
@@ -1003,12 +1004,18 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
             let s = 2.0 + g("rippleSize") * 1.2;
             // Reading from below and to the right moves the content up and to the left.
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
+            let shift = |noise: f32| {
+                let v = (noise - 0.5) * 2.0;
+                // Damp the middle of the noise range: the measured peaks lie further above the
+                // mean than plain noise gives. The extremes, and so the halo, stay as they are.
+                v * (0.7 + 0.3 * v.abs()) * amplitude + drift
+            };
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * amplitude + drift;
-                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * amplitude + drift;
+                let dx = shift(vnoise(fx, fy, 111));
+                let dy = shift(vnoise(fx, fy, 112));
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
