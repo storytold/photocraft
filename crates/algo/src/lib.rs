@@ -1927,6 +1927,9 @@ const RESULT_BUDGET: usize = 256 << 20;
 mod tests;
 
 #[cfg(test)]
+mod wave_wrap_seam_tests;
+
+#[cfg(test)]
 mod wave_triangle_square_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
