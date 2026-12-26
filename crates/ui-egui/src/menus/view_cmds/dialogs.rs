@@ -2841,7 +2841,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                         let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
                         crate::notices::footage_warnings(app, v, &what);
                     }
-                    if r.is_ok() && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+                    if cmd == "layer.videoLayers.replaceFootage" && r.is_ok() && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
                         let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
                     }
                     app.sync_views();
