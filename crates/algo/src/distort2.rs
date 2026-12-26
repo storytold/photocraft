@@ -3,7 +3,7 @@
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::distort::{centre, remap};
+use crate::distort::remap;
 use crate::image::{Edge, Image};
 use crate::other::edge_of;
 use crate::{Ctx, UndefinedAreas, ZigZagStyle};
@@ -240,28 +240,42 @@ pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], unde
     })
 }
 
-/// ZigZag: radial ripples inside the bounds' inscribed circle — angular
-/// (around centre), radial (out from centre) or both (pond ripples).
+/// ZigZag: ripples inside the bounds' inscribed ellipse. The displacement
+/// is measured in pixels along the longer axis, independent of image size.
 pub(crate) fn zigzag(src: &Image, out: Rect, ctx: &Ctx, amount: f32, ridges: f32, style: ZigZagStyle) -> Vec<f32> {
-    let (cx, cy, rr) = centre(ctx.bounds);
+    let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
-    let k = ridges.clamp(0.0, 20.0).max(0.5);
-    remap(src, out, ctx, crate::image::Edge::Repeat, |x, y| {
-        let (dx, dy) = (x - cx, y - cy);
-        let r = (dx * dx + dy * dy).sqrt();
-        if r >= rr || r <= 0.0 || a == 0.0 {
-            return (x, y);
+    let k = ridges.clamp(0.0, 20.0);
+    if b.is_empty() || a == 0.0 || k == 0.0 {
+        return src.crop(out);
+    }
+    let (rx, ry) = (b.width() as f32 / 2.0, b.height() as f32 / 2.0);
+    let (cx, cy) = (b.x0 as f32 + rx, b.y0 as f32 + ry);
+    let scale = rx.max(ry);
+    remap(src, out, ctx, Edge::Repeat, |sx, sy| {
+        // The fit uses integer pixel positions. Convert back to sample centres below.
+        let (x, y) = (sx - 0.5, sy - 0.5);
+        let (p, q) = ((x - cx) / rx, (y - cy) / ry);
+        let u = p.hypot(q);
+        if u >= 1.0 || u == 0.0 {
+            return (sx, sy);
         }
-        let rn = r / rr;
-        let wave = (std::f32::consts::TAU * k * rn).sin() * (1.0 - rn);
-        let (radial, angular) = match style {
-            ZigZagStyle::OutFromCenter => (a * wave * rr / (4.0 * k), 0.0),
-            ZigZagStyle::AroundCenter => (0.0, a * wave * std::f32::consts::PI / (2.0 * k)),
-            ZigZagStyle::PondRipples => (a * wave * rr / (8.0 * k), a * wave * std::f32::consts::PI / (4.0 * k)),
+        let wave = a * (1.0 - u) * (std::f32::consts::PI * k * u).sin().powi(2);
+        let (x, y) = match style {
+            ZigZagStyle::OutFromCenter => {
+                let shift = 50.0 * wave / (scale * u);
+                (x - shift * rx * p, y - shift * ry * q)
+            }
+            ZigZagStyle::PondRipples => {
+                let shift = 200.0 * wave / scale;
+                (x + shift * rx, y + shift * ry)
+            }
+            ZigZagStyle::AroundCenter => {
+                let (sin, cos) = (-200.0 / 57.0 * wave).sin_cos();
+                (cx + rx * (p * cos - q * sin), cy + ry * (p * sin + q * cos))
+            }
         };
-        let th = dy.atan2(dx) + angular;
-        let rs = (r + radial).max(0.0);
-        (cx + rs * th.cos(), cy + rs * th.sin())
+        (x + 0.5, y + 0.5)
     })
 }
 

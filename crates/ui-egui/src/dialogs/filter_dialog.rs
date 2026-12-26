@@ -186,6 +186,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.zigZag",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
     "filter.render.flame",
