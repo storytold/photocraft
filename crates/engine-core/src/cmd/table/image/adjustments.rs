@@ -119,11 +119,14 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "light" | "brightnessContrast" | "levels" | "curves" => |s| {
+                // These kinds are refused in Bitmap, Indexed Color and Multichannel (#28272). Duotone keeps today's
+                // behaviour (not measured).
+                "light" | "brightnessContrast" | "levels" | "curves" | "clarityDehaze" | "grain" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -179,12 +182,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
-                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590), Indexed Color, Bitmap and Multichannel (#28272).
                 "channelMixer" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
                         ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -204,7 +210,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
-                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639), and Multichannel (#28272).
                 "exposure" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
@@ -212,6 +218,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -565,6 +572,11 @@ mod vibrance_layer_mode_greying_tests;
 #[cfg(test)]
 #[path = "../../invert_layer_mode_refusal_tests.rs"]
 mod invert_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../adjustment_layers_no_layer_modes_tests.rs"]
+mod adjustment_layers_no_layer_modes_tests;
+
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
 mod vibrance_smart_filter_name_tests;

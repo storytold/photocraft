@@ -240,10 +240,11 @@ fn a_maskless_brightness_contrast_layer_sets_light_and_refuses_the_stroke() {
 #[test]
 fn a_maskless_brightness_contrast_layer_keeps_the_choice_in_multichannel() {
     let mut app = app();
-    app.run("image.mode.multichannel", json!({})).unwrap();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
     app.run("layer.layerMask.delete", json!({})).unwrap();
+    // New Adjustment Layer refuses this layer in Multichannel (#28272) and the conversion flattens, so the mode is set directly.
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).mode = photocraft_color::ColorMode::Multichannel;
     crate::adjustment_brush::follow_active_layer(&mut app);
     assert_eq!(crate::adjustment_brush::kind(&app), "curves");
 }
