@@ -564,7 +564,9 @@ fn one_pixel_line_fills_one_pixel_row() {
         [((10.4, 23.2), (70.3, 23.2), photocraft_geom::Rect::new(10, 22, 70, 23)), ((33.4, 8.6), (33.4, 50.2), photocraft_geom::Rect::new(32, 9, 33, 50))]
     {
         let mut app = app();
-        app.ui.tool = Tool::Line;
+        crate::tool_memory::select(&mut app, Tool::Line);
+        // The fill's own rows: without the tool's starting stroke.
+        app.ui.tool_options.stroke_width = 0.0;
         app.ui.tool_options.line_weight = 1.0;
         let none = egui::Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: x0, y: y0, pressure: 1.0 }, none);
