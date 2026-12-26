@@ -1,45 +1,72 @@
-//! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
+//! Glyphs panel support: the characters a face maps (its `cmap`) and its other glyphs, the "Show" categories,
 //! and small glyph previews.
 
+mod features;
+
+use std::collections::{HashMap, HashSet};
+
+use icu_properties::{CodePointMapData, props::GeneralCategory};
+use parley::FontData;
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{CharStyle, FontFeature, TextRun};
 use photocraft_geom::Affine;
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionLookup, SubstitutionSubtables};
 use skrifa::{GlyphId, MetadataProvider};
 
-use crate::FontDb;
+pub use features::FaceCategories;
 
-/// The Glyphs panel's "Show" categories, in menu order.
+use crate::FontDb;
+use crate::layout::GlyphFace;
+
+/// The Glyphs panel's categories that depend on the character alone, in menu order (#30306).
 pub const CATEGORIES: &[&str] = &[
-    "Entire Font",
-    "Basic Latin",
-    "Latin 1",
-    "Latin Extended-A",
-    "Latin Extended-B",
-    "Greek",
-    "Cyrillic",
+    "Basic Latin and Latin 1",
+    "Extended Latin A",
+    "Extended Latin B",
     "Punctuation",
-    "Numbers",
+    "Open & Close Punctuation",
+    "Dashes & Quotes",
+    "Superscript & Subscript",
     "Currency",
-    "Symbols",
+    "Numbers",
     "Math Symbols",
-    "Arrows",
-    "Ornaments",
+    "Symbols",
 ];
 
-/// Whether `c` belongs to a [`CATEGORIES`] entry (unknown names match everything).
+/// The scripts the panel offers for a face that covers them, in menu order.
+pub const SCRIPTS: &[&str] = &["Greek", "Cyrillic", "Arabic", "Hebrew", "Devanagari", "Bengali", "Tamil", "Malayalam", "Telugu", "Gujarati", "Gurumukhi"];
+
+/// Whether `c` belongs to a [`CATEGORIES`] or [`SCRIPTS`] entry (nothing belongs to an unknown name).
 pub fn in_category(c: char, category: &str) -> bool {
     let u = c as u32;
     match category {
-        "Basic Latin" => (0x20..=0x7E).contains(&u),
-        "Latin 1" => (0xA0..=0xFF).contains(&u),
-        "Latin Extended-A" => (0x100..=0x17F).contains(&u),
-        "Latin Extended-B" => (0x180..=0x24F).contains(&u),
+        "Basic Latin and Latin 1" => (0x20..=0x7E).contains(&u) || (0xA0..=0xFF).contains(&u),
+        "Extended Latin A" => (0x100..=0x17F).contains(&u),
+        "Extended Latin B" => (0x180..=0x24F).contains(&u),
         "Greek" => (0x370..=0x3FF).contains(&u) || (0x1F00..=0x1FFF).contains(&u),
-        "Cyrillic" => (0x400..=0x52F).contains(&u),
+        "Cyrillic" => matches!(u, 0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F),
+        "Arabic" => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC),
+        "Hebrew" => matches!(u, 0x590..=0x5FF | 0xFB1D..=0xFB4F),
+        "Devanagari" => (0x900..=0x97F).contains(&u) || (0xA8E0..=0xA8FF).contains(&u),
+        "Bengali" => (0x980..=0x9FF).contains(&u),
+        "Gurumukhi" => (0xA00..=0xA7F).contains(&u),
+        "Gujarati" => (0xA80..=0xAFF).contains(&u),
+        "Tamil" => (0xB80..=0xBFF).contains(&u),
+        "Telugu" => (0xC00..=0xC7F).contains(&u),
+        "Malayalam" => (0xD00..=0xD7F).contains(&u),
+        "Open & Close Punctuation" => {
+            matches!(general_category(c), GeneralCategory::OpenPunctuation | GeneralCategory::ClosePunctuation) && !is_bracket_quote(c)
+        }
+        "Dashes & Quotes" => {
+            matches!(c, '"' | '\'')
+                || is_bracket_quote(c)
+                || matches!(general_category(c), GeneralCategory::DashPunctuation | GeneralCategory::InitialPunctuation | GeneralCategory::FinalPunctuation)
+        }
+        "Superscript & Subscript" => (0x2070..=0x209F).contains(&u) || matches!(u, 0xB9 | 0xB2 | 0xB3),
         "Punctuation" => {
             c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
                 || matches!(u, 0xA1 | 0xA7 | 0xAB | 0xB6 | 0xB7 | 0xBB | 0xBF)
@@ -63,10 +90,17 @@ pub fn in_category(c: char, category: &str) -> bool {
                 || (0x27C0..=0x27EF).contains(&u)
                 || (0x2980..=0x2AFF).contains(&u)
         }
-        "Arrows" => (0x2190..=0x21FF).contains(&u) || (0x27F0..=0x27FF).contains(&u) || (0x2900..=0x297F).contains(&u) || (0x2B00..=0x2BFF).contains(&u),
-        "Ornaments" => (0x2600..=0x27BF).contains(&u) || (0x1F300..=0x1FAFF).contains(&u) || (0xE000..=0xF8FF).contains(&u),
-        _ => true,
+        _ => false,
     }
+}
+
+fn general_category(c: char) -> GeneralCategory {
+    CodePointMapData::<GeneralCategory>::new().get(c)
+}
+
+/// The quotation marks Unicode counts as brackets: the low ones and the CJK double primes.
+fn is_bracket_quote(c: char) -> bool {
+    matches!(c, '\u{201A}' | '\u{201E}' | '\u{2E42}' | '\u{301D}'..='\u{301F}')
 }
 
 impl FontDb {
@@ -80,33 +114,77 @@ impl FontDb {
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
-        let Some(info) = self.family_info(family) else {
+        let Some(face) = self.nearest_face(family, weight, italic) else {
             return Vec::new();
         };
-        let fonts = info.fonts();
-        let Some(font) = fonts.iter().min_by_key(|f| {
-            let it = !matches!(f.style(), parley::fontique::FontStyle::Normal);
-            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
-        }) else {
+        let Some(font) = font_ref(&face) else {
             return Vec::new();
         };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return Vec::new();
-        };
-        let Ok(fr) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return Vec::new();
-        };
-        let mut out: Vec<char> = fr
-            .charmap()
-            .mappings()
-            .filter(|(_, g)| g.to_u32() != 0)
-            .filter_map(|(u, _)| char::from_u32(u))
-            .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
-            .collect();
+        let mut out: Vec<char> = mapped_chars(&font).map(|(c, _)| c).filter(|c| is_listed(*c)).collect();
         out.sort_unstable();
         out.dedup();
         out
     }
+
+    /// The face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable file.
+    fn nearest_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData> {
+        let info = self.family_info(family)?;
+        let font = info.fonts().iter().min_by_key(|f| {
+            let it = !matches!(f.style(), FontStyle::Normal);
+            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
+        })?;
+        Some(FontData::new(font.load(Some(&mut self.fcx.source_cache))?, font.index()))
+    }
+}
+
+fn font_ref(face: &FontData) -> Option<skrifa::FontRef<'_>> {
+    skrifa::FontRef::from_index(face.data.as_ref(), face.index).ok()
+}
+
+/// The characters `font` maps to a glyph other than glyph 0, with that glyph's id.
+fn mapped_chars<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = (char, u32)> + use<'a> {
+    font.charmap().mappings().filter(|(_, g)| g.to_u32() != 0).filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
+}
+
+/// Whether [`FontDb::charmap`] lists `c`: no controls, no whitespace but the space, no variation selectors.
+fn is_listed(c: char) -> bool {
+    c == ' ' || !(c.is_control() || c.is_whitespace() || is_variation_selector(c))
+}
+
+/// Whether `c` can stand in text for its glyph: also the spaces [`is_listed`] leaves out, but no line break.
+fn stands_in_text(c: char) -> bool {
+    !(c.is_control() || is_variation_selector(c) || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn is_variation_selector(c: char) -> bool {
+    matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
+/// glyph order and without glyph 0. Each has the first character that can stand in text for it, which is a space other
+/// than U+0020, or `None`: the glyph has no character, or only a control character, a line break or a variation
+/// selector. Empty for an unknown family.
+pub fn unlisted_glyphs(engine: &mut crate::TextEngine, style: &CharStyle) -> Vec<(u32, Option<char>)> {
+    let mut named = style.clone();
+    engine.fonts.select_named_face(&mut named);
+    let Some(face) = engine.fonts.nearest_face(&named.font_family, named.weight, named.italic) else {
+        return Vec::new();
+    };
+    let Some(font) = font_ref(&face) else {
+        return Vec::new();
+    };
+    let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
+    let mut listed = HashSet::new();
+    let mut spaces: HashMap<u32, char> = HashMap::new();
+    for (c, glyph) in mapped_chars(&font) {
+        if is_listed(c) {
+            listed.insert(glyph);
+        } else if stands_in_text(c) {
+            let first = spaces.entry(glyph).or_insert(c);
+            *first = c.min(*first);
+        }
+    }
+    (1..count).filter(|glyph| !listed.contains(glyph)).map(|glyph| (glyph, spaces.get(&glyph).copied())).collect()
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
@@ -249,21 +327,86 @@ fn substitute(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Substitute {
 /// the baseline at 80 % of the box: (width = height = `px`, alpha bytes).
 pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u32) -> (u32, Vec<u8>) {
     let px = px.clamp(4, 512);
+    draw(&char_layout(engine, style, c, px as f32), px)
+}
+
+/// The same preview of the glyph `id` of the face `style` selects, which needs no character. `None` when the face
+/// has no such glyph or cannot be read.
+pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32, px: u32) -> Option<(u32, Vec<u8>)> {
+    let px = px.clamp(4, 512);
+    let mut named = style.clone();
+    engine.fonts.select_named_face(&mut named);
+    let listed = engine.fonts.nearest_face(&named.font_family, named.weight, named.italic)?;
+    let font = font_ref(&listed)?;
+    if id >= u32::from(font.maxp().ok()?.num_glyphs()) {
+        return None;
+    }
+    // A laid-out character sets the face up (variations, synthetic bold and slant); the glyph then takes its place.
+    let charmap = font.charmap();
+    let mapped = |c: &char| charmap.map(*c).is_some_and(|g| g.to_u32() != 0);
+    // A face with no letter or digit takes a listed character it maps (not the space), so the layout stays in the
+    // listed face and keeps its coordinates and synthesis. A character that lays out no glyph (a zero-width one the
+    // shaper drops) is passed over for the next; only when none lays out does the unmapped 'A' stand in.
+    let probes = ['A', 'a', '0']
+        .into_iter()
+        .find(mapped)
+        .into_iter()
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|c| c.is_alphanumeric()).take(1))
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|&c| c != ' ' && is_listed(c)).take(8))
+        .chain(std::iter::once('A'));
+    let mut layout = None;
+    let mut tried = Vec::new();
+    for probe in probes {
+        if tried.contains(&probe) {
+            continue;
+        }
+        tried.push(probe);
+        let candidate = char_layout(engine, style, probe, px as f32);
+        if !candidate.glyphs.is_empty() {
+            layout = Some(candidate);
+            break;
+        }
+    }
+    let mut layout = layout?;
+    let mut glyph = *layout.glyphs.first()?;
+    let mut face = layout.faces.get(glyph.face as usize)?.clone();
+    let same_file = face.font.data.id() == listed.data.id() || face.font.data.as_ref() == listed.data.as_ref();
+    if !(same_file && face.font.index == listed.index) {
+        // The character came from another face, whose glyph ids mean other glyphs.
+        face = GlyphFace { font: listed.clone(), coords: Vec::new(), embolden: false, skew_deg: 0.0, ..face };
+    }
+    let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+    let advance = font.glyph_metrics(Size::new(face.size_px), LocationRef::new(&coords)).advance_width(GlyphId::new(id)).unwrap_or(0.0);
+    (glyph.face, glyph.id, glyph.x) = (0, id, 0.0);
+    let line = layout.lines.first_mut()?;
+    (line.x0, line.x1) = (0.0, advance);
+    layout.faces = vec![face];
+    layout.glyphs = vec![glyph];
+    layout.glyph_ranges.truncate(1);
+    Some(draw(&layout, px))
+}
+
+/// `c` alone in `style`, upright and undecorated, at `px` pixels per em.
+fn char_layout(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: f32) -> crate::TextLayout {
     let text = c.to_string();
     let mut st = style.clone();
-    st.size_pt = px as f32 * 0.72;
+    st.size_pt = px * 0.72;
     st.underline = false;
     st.strikethrough = false;
     st.tracking = 0.0;
     st.baseline_shift_pt = 0.0;
     let layer = TextLayer { runs: vec![TextRun { len: text.len(), style: st }], text, ..Default::default() };
-    let layout = engine.layout(&layer, 72.0);
+    engine.layout(&layer, 72.0)
+}
+
+/// `layout` in a `px`-pixel box, as [`preview`] places it.
+fn draw(layout: &crate::TextLayout, px: u32) -> (u32, Vec<u8>) {
     let w = layout.bounds().map_or(0.0, |b| b[2] - b[0]);
     let x0 = layout.bounds().map_or(0.0, |b| b[0]);
     let tx = (px as f32 - w) / 2.0 - x0;
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     let r = crate::render::rasterize_warped(
-        &layout,
+        layout,
         &Affine::translate(f64::from(tx), f64::from(px as f32 * 0.78)),
         fmt,
         photocraft_doc::text::AntiAlias::Smooth,
@@ -285,11 +428,13 @@ mod tests {
         assert!(cm.len() > 500, "{}", cm.len());
         assert!(cm.contains(&'A') && cm.contains(&'€') && cm.contains(&' '));
         assert!(!cm.contains(&'\n'));
+        assert!(!['\u{180B}', '\u{FE0F}', '\u{E0100}'].into_iter().any(|c| is_listed(c) || stands_in_text(c)), "variation selectors");
         assert!(db.charmap("No Such Family", 400, false).is_empty());
-        let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin")).collect();
-        assert_eq!(latin.len(), 95);
-        assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
-        assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+        let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin and Latin 1")).collect();
+        assert!(latin.contains(&'A') && latin.contains(&'é') && !latin.contains(&'Ā'));
+        assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('„', "Dashes & Quotes"));
+        assert!(in_category('ب', "Arabic") && in_category('ב', "Hebrew") && !in_category('ב', "Arabic"));
+        assert!(!in_category('A', "Punctuation") && !in_category('„', "Open & Close Punctuation"));
     }
 
     #[test]
@@ -314,5 +459,32 @@ mod tests {
         assert!(ink > 20 * 255, "{ink}");
         let (_, sp) = preview(&mut eng, &st, ' ', 32);
         assert!(sp.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn a_glyph_id_draws_what_its_character_draws() {
+        let mut eng = crate::TextEngine::new();
+        // The family has no italic, so the slant the layout adds must reach the glyph too (#30302).
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), weight: 700, italic: true, ..Default::default() };
+        let face = eng.fonts.nearest_face(crate::fonts::DEFAULT_FAMILY, 700, true).unwrap();
+        let font = font_ref(&face).unwrap();
+        let id = font.charmap().map('W').unwrap().to_u32();
+        // The two may be centred a hair apart; another weight, slant or glyph is far off.
+        let far = |a: &[u8], b: &[u8]| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 8);
+        let by_id = preview_glyph(&mut eng, &st, id, 32).unwrap().1;
+        assert!(!far(&by_id, &preview(&mut eng, &st, 'W', 32).1));
+        for other in [CharStyle { weight: 400, ..st.clone() }, CharStyle { italic: false, ..st.clone() }] {
+            assert!(far(&by_id, &preview(&mut eng, &other, 'W', 32).1));
+        }
+        assert_eq!(preview_glyph(&mut eng, &st, u32::MAX, 32), None);
+
+        // The listed characters' glyphs and the unlisted ones are the whole font.
+        let unlisted = unlisted_glyphs(&mut eng, &st);
+        assert!(unlisted.iter().any(|(_, c)| *c == Some('\u{2003}')));
+        let mut all: Vec<u32> = eng.fonts.charmap_for_style(&st).into_iter().filter_map(|c| font.charmap().map(c)).map(|g| g.to_u32()).collect();
+        all.extend(unlisted.iter().map(|(id, _)| *id));
+        all.sort_unstable();
+        all.dedup();
+        assert!(all.into_iter().eq(1..u32::from(font.maxp().unwrap().num_glyphs())));
     }
 }
