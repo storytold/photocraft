@@ -778,7 +778,9 @@ pub fn layout_warp(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Op
 /// the laid-out lines.
 pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
     let point = matches!(layer.shape, photocraft_doc::text::TextShape::Point);
-    point.then(|| layout.type_box()).flatten().or_else(|| layout.bounds())
+    // A font with broken metrics can turn the text box inside out, which no warp can bend.
+    let text_box = point.then(|| layout.type_box()).flatten().filter(|b| b[3] > b[1]);
+    text_box.or_else(|| layout.bounds())
 }
 
 /// Colour components in `format`'s model (without alpha).

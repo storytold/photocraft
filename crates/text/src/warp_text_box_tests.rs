@@ -4,7 +4,7 @@
 
 use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, TextRun, TextShape, TextWarp};
+use photocraft_doc::text::{CharStyle, Orientation, TextRun, TextShape, TextWarp};
 use photocraft_geom::Affine;
 
 use crate::TextEngine;
@@ -26,22 +26,26 @@ fn warped_point_text_covers_the_measured_area() {
     let mut t = sample(418.0 / natural);
     let layout = e.layout(&t, 72.0);
     let measured = [
-        ("warpArcLower", 50.0, 0.0, [100, 198, 517, 310]),
-        ("warpArcUpper", 50.0, 0.0, [100, 121, 518, 248]),
-        ("warpBulge", 50.0, 0.0, [100, 131, 518, 284]),
-        ("warpArc", 0.0, 50.0, [99, 181, 517, 258]),
+        ("warpArcLower", 50.0, true, 0.0, [100, 198, 517, 310]),
+        ("warpArcUpper", -50.0, true, 0.0, [100, 198, 518, 277]),
+        ("warpBulge", 50.0, true, 0.0, [100, 131, 518, 284]),
+        ("warpArc", 50.0, false, 0.0, [89, -41, 510, 372]),
+        ("warpArc", 0.0, true, 50.0, [99, 181, 517, 258]),
     ];
-    for (style, value, horizontal_distortion, want) in measured {
-        t.warp = Some(TextWarp { style: style.into(), value, horizontal_distortion, vertical_distortion: 0.0, horizontal: true });
+    for (style, value, horizontal, horizontal_distortion, want) in measured {
+        t.warp = Some(TextWarp { style: style.into(), value, horizontal_distortion, vertical_distortion: 0.0, horizontal });
         let warp = layout_deform(&layout, &t);
         let ink = rasterize_warped(&layout, &t.transform, PixelFormat::RGBA8, t.antialias, warp.as_ref()).surface.content_bounds();
         let got = [ink.x0, ink.y0, ink.x1, ink.y1];
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 3), "{style}: {got:?}, measured {want:?}");
     }
 
-    // One line in a paragraph's box still bends over the line: only point type was measured.
-    t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 600.0, height: 200.0 };
-    let layout = e.layout(&t, 72.0);
-    assert_eq!(layout.lines.len(), 1);
-    assert_eq!(warp_box(&layout, &t), layout.bounds());
+    // Only one horizontal line of point type was measured. Anything else still bends over its lines.
+    let paragraph = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 600.0, height: 200.0 }, ..sample(1.0) };
+    let vertical = TextLayer { orientation: Orientation::Vertical, ..sample(1.0) };
+    let two_lines = TextLayer { text: "WARP\nTEXT".into(), ..sample(1.0) };
+    for t in [paragraph, vertical, two_lines] {
+        let layout = e.layout(&t, 72.0);
+        assert_eq!(warp_box(&layout, &t), layout.bounds(), "{:?} {:?}", t.shape, t.orientation);
+    }
 }
