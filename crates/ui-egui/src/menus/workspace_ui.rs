@@ -224,17 +224,13 @@ pub(crate) fn adopt_deleted(app: &mut PhotocraftApp) {
     if app.workspaces.deleted_builtin != deleted {
         app.workspaces.deleted_builtin = deleted;
     }
-    // The stored set holds the dropped layouts too: it must not bring them back after a restore elsewhere.
-    if forget_deleted(app) {
-        store(app);
-    }
+    forget_deleted(app);
 }
 
 /// Drops the changed layout of each deleted built-in workspace and what is kept for it, so that it comes back as it
-/// was built. The current one keeps them until it is left: the [`store`] after that drops them. True when a layout
-/// was dropped.
-fn forget_deleted(app: &mut PhotocraftApp) -> bool {
-    let mut dropped = false;
+/// was built. The current one keeps them until it is left: the [`store`] after that drops them. The stored set can hold
+/// what another instance saved, so only these layouts are taken out of it.
+fn forget_deleted(app: &mut PhotocraftApp) {
     let workspaces = &app.workspaces;
     let hidden: Vec<String> = workspaces.deleted_builtin.iter().filter(|id| workspaces.is_hidden(id)).cloned().collect();
     for id in &hidden {
@@ -242,13 +238,20 @@ fn forget_deleted(app: &mut PhotocraftApp) -> bool {
         if set.edited.contains_key(id) || set.overrides.contains_key(id) {
             app.workspaces.set.edited.remove(id);
             app.workspaces.set.overrides.remove(id);
-            dropped = true;
         }
     }
     if hidden.iter().any(|id| app.session.prefs().workspace_extras.contains_key(id)) {
         app.session.prefs.edit(|p| p.workspace_extras.retain(|id, _| !hidden.contains(id)));
     }
-    dropped
+    let layouts = ["edited", "overrides"];
+    let stored = &app.session.prefs().workspace_set;
+    if hidden.iter().any(|id| layouts.iter().any(|key| stored.get(key).and_then(|kept| kept.get(id)).is_some())) {
+        app.session.prefs.edit(|p| {
+            for kept in layouts.iter().filter_map(|key| p.workspace_set.get_mut(key)?.as_object_mut()) {
+                kept.retain(|id, _| !hidden.contains(id));
+            }
+        });
+    }
 }
 
 /// Builds `app.workspaces` without its deleted list. True when saves of the earlier format moved into the set, which
@@ -558,9 +561,10 @@ fn restore_defaults(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
     if !(params.is_null() || params.as_object().is_some_and(Map::is_empty)) {
         return Err(format!("`{RESTORE_DEFAULTS}` takes no parameters"));
     }
-    if app.workspaces.deleted_builtin.is_empty() {
+    if app.session.prefs().deleted_workspaces.is_empty() {
         return Ok(json!({"restored": []}));
     }
+    app.session.prefs.edit(|p| p.deleted_workspaces.clear());
     let restored = std::mem::take(&mut app.workspaces.deleted_builtin);
     // The instance that deleted the current workspace also dropped what is kept of its options bar; keep the live one.
     let current = app.workspaces.set.current.clone();
@@ -632,11 +636,28 @@ pub(crate) fn delete_question_command(app: &PhotocraftApp, id: DialogId) -> Opti
     asked_about(app, id).map(|w| ("window.workspace.deleteWorkspace".to_owned(), json!({"name": w.name})))
 }
 
-/// Why Yes on the open question `id` cannot delete its workspace now: it became the current one since. The control
-/// channel refuses the answer with it. `None` for another dialog.
+/// Why Yes on the open question `id` cannot delete its workspace now. The control channel refuses the answer with it.
+/// `None` for another dialog.
 pub(crate) fn delete_question_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
-    let current = asked_about(app, id)?.id == app.workspaces.set.current;
-    current.then(|| tl!("The current workspace cannot be deleted.").to_owned())
+    not_deletable(app, &asked_about(app, id)?.id)
+}
+
+/// Why workspace `id`, picked in a dialog, cannot be deleted any more: it became the current one, or it is deleted.
+fn not_deletable(app: &PhotocraftApp, id: &str) -> Option<String> {
+    if app.workspaces.set.current == id {
+        Some(tl!("The current workspace cannot be deleted.").to_owned())
+    } else if app.workspaces.is_hidden(id) || app.workspaces.set.find(id).is_none() {
+        Some(tl!("This workspace was already deleted.").to_owned())
+    } else {
+        None
+    }
+}
+
+/// Deletes the workspace a dialog picked; a refusal shows in the status.
+fn delete_picked(app: &mut PhotocraftApp, id: &str) {
+    if let Err(error) = not_deletable(app, id).map_or(Ok(()), Err).and_then(|()| delete_id(app, id)) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
 }
 
 /// The `PROMPTS` row of the question: Yes deletes the workspace, No returns to Delete Workspace… with it still chosen.
@@ -645,11 +666,20 @@ pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Contex
     let Some(DeleteBuiltin { id }) = answer.take_tag::<DeleteBuiltin>() else { return false };
     if answer.choice != PromptChoice::Proceed {
         open_delete(app, Some(&id));
-    } else if !app.workspaces.is_hidden(&id)
-        && let Err(error) = delete_id(app, &id)
-    {
-        crate::dialogs::alerts::report_error(app, error);
+        return true;
     }
+    // A Yes that automation gives with a synthetic key or click is judged as the deletion; a control request is judged
+    // before it gets here. Refused, the question is asked again.
+    let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize("window.workspace.deleteWorkspace", &json!({"name": name}))
+    {
+        crate::dialogs::alerts::report_error(app, error.to_string());
+        ask_delete_builtin(app, id);
+        return true;
+    }
+    delete_picked(app, &id);
     true
 }
 
@@ -722,10 +752,10 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
-            if app.workspaces.listed_builtin().any(|w| w.id == id) {
+            if not_deletable(app, &id).is_none() && app.workspaces.listed_builtin().any(|w| w.id == id) {
                 ask_delete_builtin(app, id);
-            } else if !app.workspaces.is_hidden(&id) {
-                let _ = delete_id(app, &id);
+            } else {
+                delete_picked(app, &id);
             }
         }
     }

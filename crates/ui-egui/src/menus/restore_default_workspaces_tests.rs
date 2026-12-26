@@ -328,6 +328,42 @@ fn two_instances_that_each_delete_a_workspace_keep_both_deletions() {
 }
 
 #[test]
+fn a_merged_deletion_takes_only_that_layout_out_of_the_stored_set() {
+    let mut app = app();
+    invoke(&mut app, "window.workspace.motion", json!({})).unwrap();
+    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    invoke(&mut app, "window.workspace.essentials", json!({})).unwrap();
+    assert!(keeps_layout(&app, "motion"));
+    // What the store merged from another instance: a workspace it saved, and the deletion.
+    app.session.prefs.edit(|prefs| {
+        prefs.workspace_set["saved"] = json!(["theirs"]);
+        prefs.deleted_workspaces.insert("motion".into(), true);
+    });
+    super::adopt_deleted(&mut app);
+    assert!(!keeps_layout(&app, "motion"));
+    assert_eq!(app.session.prefs().workspace_set["saved"], json!(["theirs"]));
+}
+
+#[test]
+fn a_yes_by_synthetic_input_is_judged_as_the_deletion() {
+    let mut h = harness();
+    delete_with_dialog(&mut h, "Motion");
+    h.state_mut().services.automation_command =
+        Some(Box::new(
+            |command, _| {
+                if command == "window.workspace.deleteWorkspace" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+            },
+        ));
+    let ctx = h.ctx.clone();
+    let question = alerts::prompt_tagged::<DeleteBuiltin>(h.state()).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, question, "choice", json!("proceed")).unwrap();
+    h.state_mut().automation_input = true;
+    let _ = crate::dialogs::confirm(h.state_mut(), &ctx, question);
+    h.state_mut().automation_input = false;
+    assert!(lists(h.state(), "motion") && asked(&h), "refused, and asked again");
+}
+
+#[test]
 fn a_restore_while_the_deleted_workspace_is_in_use_keeps_its_floating_options_bar() {
     let mut app = app();
     invoke(&mut app, "window.workspace.motion", json!({})).unwrap();

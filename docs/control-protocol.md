@@ -982,7 +982,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   question; its changed layout is discarded. In the Delete Workspace… dialog (the same id without `name`),
   `ui.dialog.confirm` on a built-in workspace replies `{dialog}`, a Yes/No question to answer with
   `ui.dialog.confirm {dialog, choice: "yes"|"no"}`; `no` (or `ui.dialog.cancel`) replies with the `{dialog}` of the
-  reopened Delete Workspace… dialog. That first confirm is refused while another question is open.
+  reopened Delete Workspace… dialog. That first confirm is refused while another question is open;
+  `yes` is judged as `window.workspace.deleteWorkspace`, and refused once the workspace is the current one or deleted.
   `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and replies
   `{restored: [id, …]}`, each with its original layout; saved workspaces, the current one and changed layouts of the
   other built-in ones stay as they are. When another running instance deletes the current workspace, it stays listed
