@@ -275,7 +275,7 @@ fn strict_extended_filters_reject_bad_fields_without_editing() {
         validate_params("filter.noise.reduceNoise", &json!({"removeJpegArtifact":value})).unwrap();
     }
     for (id, key, allowed) in [
-        ("filter.blur.smartBlur", "quality", "high|medium|low"),
+        ("filter.blur.smartBlur", "quality", "low|medium|high"),
         ("filter.blur.smartBlur", "mode", "normal|edgeOnly|overlayEdge"),
         ("filter.blur.shapeBlur", "shape", "circle|ring|square|diamond|triangle|hexagon|star|heart|cross"),
     ] {
