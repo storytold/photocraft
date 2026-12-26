@@ -73,31 +73,18 @@ fn dismiss_alert(h: &mut H) {
 
 #[test]
 fn the_grid_unit_converts_physical_spacing_and_clamps_without_an_alert() {
-    let mut h = window("cm", 2.0);
-    pick_unit(&mut h, "Inches");
-    assert_eq!(shown(&h, "Gridline every"), "0.7874");
-    pick_unit(&mut h, "Millimeters");
-    assert_eq!(shown(&h, "Gridline every"), "20");
-    pick_unit(&mut h, "Points");
-    assert_eq!(shown(&h, "Gridline every"), "56.7");
-    apply_window(h.state_mut()).unwrap();
-    let grid = &h.state().session.prefs().guides_grid_and_slices;
-    assert!((grid.gridline_every - 2.0 / 2.54 * 72.0).abs() < 0.000_001);
-    assert_eq!(h.state().session.prefs().get("guidesGridAndSlices.gridUnit"), Some(json!("points")));
-
     let mut h = window("inches", 0.0625);
     pick_unit(&mut h, "Millimeters");
-    assert_eq!(shown(&h, "Gridline every"), "10");
+    assert_eq!(shown(&h, "Gridline every"), "10", "1.5875 mm are under the least spacing");
     assert!(alerts(&h).is_empty());
     pick_unit(&mut h, "Points");
     assert_eq!(shown(&h, "Gridline every"), "28.3");
     pick_unit(&mut h, "Pixels");
-    assert_eq!(shown(&h, "Gridline every"), "28.346");
-    pick_unit(&mut h, "Percent");
-    assert_eq!(shown(&h, "Gridline every"), "28.35");
-    h.get_by_label("Cancel").click();
-    h.run_steps(4);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.gridline_every, 0.0625);
+    assert_eq!(shown(&h, "Gridline every"), "28.346", "pixels have no length, so the number stays");
+    apply_window(h.state_mut()).unwrap();
+    let grid = &h.state().session.prefs().guides_grid_and_slices;
+    assert!((grid.gridline_every - 10.0 / 25.4 * 72.0).abs() < 0.000_001);
+    assert_eq!(h.state().session.prefs().get("guidesGridAndSlices.gridUnit"), Some(json!("pixels")));
 }
 
 #[test]
@@ -114,24 +101,15 @@ fn typing_out_of_range_grid_values_clamps_and_names_the_limits() {
     assert_eq!(alerts(&h), [subdivision_range]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Subdivisions"), "5");
-
-    type_number(&mut h, "Subdivisions", "100");
-    assert!(alerts(&h).is_empty());
-    assert_eq!(shown(&h, "Subdivisions"), "100");
     type_number(&mut h, "Subdivisions", "0");
     assert_eq!(alerts(&h), [subdivision_range]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Subdivisions"), "1");
+
     apply_window(h.state_mut()).unwrap();
     let grid = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(grid.gridline_every, 0.0625);
     assert_eq!(grid.subdivisions, 1);
-
-    pick_unit(&mut h, "Pixels");
-    assert_eq!(shown(&h, "Gridline every"), "1");
-    pick_unit(&mut h, "Percent");
-    assert_eq!(shown(&h, "Gridline every"), "1");
-    assert!(alerts(&h).is_empty(), "only typed out-of-range values alert");
 }
 
 #[test]

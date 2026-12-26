@@ -186,8 +186,38 @@ pub fn channel_format(doc: &Document) -> PixelFormat {
     PixelFormat::new(ColorMode::Grayscale, doc.depth, false)
 }
 
-/// Next free "`base` N" name (Alpha 1, Spot Color 2, …).
+/// The highest N of the channels named "Alpha N", 0 without one. A number too large for u64 is not counted.
+fn highest_alpha_number(doc: &Document) -> u64 {
+    let number = |name: &str| name.strip_prefix("Alpha ").filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok());
+    doc.channels.iter().filter_map(|c| number(&c.name)).max().unwrap_or(0)
+}
+
+/// The automatic name of a new channel. "Alpha N" is one above the highest number in use, gaps included (#31187); any
+/// "Spot Color N" likewise follows the highest spot number; any other `base` takes the lowest free number.
 pub fn next_alpha_name(doc: &Document, base: &str) -> String {
+    if base == "Alpha"
+        && let Some(next) = highest_alpha_number(doc).checked_add(1)
+    {
+        return format!("Alpha {next}");
+    }
+    // Spot channels count past gaps. Fall back to the first free name on overflow or a collision with an alpha.
+    if base == "Spot Color" {
+        let highest = doc
+            .channels
+            .iter()
+            .filter(|ch| ch.spot.is_some())
+            .filter_map(|ch| ch.name.strip_prefix("Spot Color "))
+            .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+            .filter_map(|n| n.parse::<u128>().ok())
+            .max()
+            .unwrap_or(0);
+        if let Some(next) = highest.checked_add(1) {
+            let name = format!("{base} {next}");
+            if !doc.channels.iter().any(|ch| ch.name == name) {
+                return name;
+            }
+        }
+    }
     // `channels.len() + 1` candidates always include a free one.
     (1..=doc.channels.len() + 1).map(|n| format!("{base} {n}")).find(|n| !doc.channels.iter().any(|c| &c.name == n)).unwrap_or_else(|| base.to_string())
 }
@@ -227,3 +257,7 @@ pub(crate) fn tone(mode: ColorMode, v: f32) -> f32 {
 pub(super) fn luminosity(rgba: [f32; 4]) -> f32 {
     0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
 }
+
+#[cfg(test)]
+#[path = "spot_names_tests.rs"]
+mod spot_names_tests;

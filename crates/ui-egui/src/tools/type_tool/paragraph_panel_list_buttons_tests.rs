@@ -248,3 +248,11 @@ fn selecting_the_whole_text_counts_the_empty_last_paragraph() {
     click(&mut h, BULLETED);
     assert_eq!(lists(h.state(), id), "bb");
 }
+
+/// #31469: the heading over the two list buttons reads "Bullets and Numbering", as in the reference application.
+#[test]
+fn the_heading_over_the_list_buttons_reads_bullets_and_numbering() {
+    let h = panel(new_app(Tool::Move));
+    assert!(h.query_by_label("Bullets and Numbering").is_some(), "the Paragraph panel has a Bullets and Numbering heading");
+    assert!(h.query_by_label("Lists").is_none(), "the old Lists heading is gone");
+}

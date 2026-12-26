@@ -91,19 +91,15 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "channel": i, "name": name, "document": di }))
 }
 
-/// The history name of `select.loadSelection` with `p`. The Layers panel names its layer by id (a thumbnail
-/// ⌘-click, Select Pixels), and those loads take Photoshop's names (#16786): `Selection Change` for a shape's
-/// path or a vector mask, `Load Selection` for another layer's transparency or a layer mask. Calls that don't
-/// name a layer by id (Select › Load Selection) keep their names.
+/// The Load Selection dialog omits the layer id and uses one name for every operation.
+/// Layers panel gestures include an id and keep their thumbnail-specific names (#16786).
 fn load_label(doc: &Document, p: &Value) -> &'static str {
     let channel = p.get("channel").and_then(|v| parse_ref(v, doc));
     let layer = p.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(super::LayerId(id)));
     match (channel, layer) {
         (Some(ChanRef::Transparency), Some(l)) if matches!(l.content, super::LayerContent::Shape(_)) => "Selection Change",
-        (Some(ChanRef::Transparency), Some(l)) if !l.is_group() => "Load Selection",
+        (Some(ChanRef::Transparency), Some(l)) if l.is_group() => "Load Transparency",
         (Some(ChanRef::VectorMask), Some(l)) if l.vector_mask.is_some() => "Selection Change",
-        (Some(ChanRef::Transparency), _) => "Load Transparency",
-        (Some(ChanRef::LayerMask), None) => "Load Layer Mask",
         _ => "Load Selection",
     }
 }
@@ -270,6 +266,11 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
                 ctx.progress(0.5, "Making selection");
                 return Ok(with_weak(sel::combine_band_scaled(old.as_ref(), &plane, band, mode)));
             }
+            // Combining an empty mask with a selection that is there is not measured: it keeps its values.
+            if (old.is_none() || mode == SelectionMode::Replace) && src.is_empty_vector_mask() {
+                let whole = vec![1.0; area.width() as usize * area.height() as usize];
+                return Ok(with_weak(sel::combine_scaled(old.as_ref(), &whole, area, mode)));
+            }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
                 None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
@@ -361,8 +362,13 @@ pub(super) fn unselected_surface(area: Rect, fmt: PixelFormat, indicates: ColorI
 }
 
 /// Every pixel of `vals` reads as `target` on the 8-bit grid.
-pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
+fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
+}
+
+/// Whether a mask of `vals` selects nothing. A 32-bit Quick Mask can hold values below zero (#28221).
+pub(super) fn selects_nothing(vals: &[f32]) -> bool {
+    vals.iter().all(|v| *v <= 0.5 / 255.0)
 }
 
 /// The selection a Quick Mask channel turns back into. All white is Select All, unless Quick
@@ -448,7 +454,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
-            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
+            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && selects_nothing(&read_plane(&q.surface, doc.bounds())))
         }) {
             Ok(no_pixels) => no_pixels,
             Err(e) => {
