@@ -1000,6 +1000,8 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     };
     crate::allocation::check_dense_with(doc.bounds(), charge, converted, "printing")?;
     let mut t = Session::new();
+    // The conversion below reads the printer profile: under the gate of the session that prints.
+    t.authorize = crate::jobs::current_authorization();
     t.add_document(doc.clone(), None);
     let mut info = json!({"colorHandling": handling});
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) {

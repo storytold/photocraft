@@ -412,6 +412,15 @@ impl Session {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
+        // An untrusted session's document keeps that session's file authority for its links.
+        match self.authorize {
+            Some(gate) => {
+                self.link_gates.insert(doc.id.0, gate);
+            }
+            None => {
+                self.link_gates.remove(&doc.id.0);
+            }
+        }
         let mut st = DocState::new(doc, path);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.

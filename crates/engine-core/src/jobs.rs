@@ -78,6 +78,12 @@ pub(crate) fn authorize_render_command(id: &str, params: &Value) -> Result<()> {
     }
 }
 
+/// The gate of the session this thread works for, for a nested session that runs commands on its
+/// behalf (`None` for trusted work).
+pub(crate) fn current_authorization() -> Option<Authorization> {
+    RENDER_AUTHORIZATION.with(std::cell::Cell::get)
+}
+
 /// Whether the work on this thread is done for an untrusted session (a gate is installed).
 pub(crate) fn authorization_installed() -> bool {
     RENDER_AUTHORIZATION.with(std::cell::Cell::get).is_some()
