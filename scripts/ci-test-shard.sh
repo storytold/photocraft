@@ -46,7 +46,7 @@ esac
 # They fail when the corpus is missing. Restore the verified GIMP fixtures from the build job,
 # then use the existing checks and fetch the remaining pinned corpora.
 if [[ "${PHOTOCRAFT_CORPUS_TESTS:-}" = 1 ]]; then
-  if [ "${1:-}" = --gpu-shard ]; then
+  if [[ "${1:-}" = --gpu-shard ]]; then
     "${xtask[0]}" corpus --ci-restore-gimp "$archive/target/gate-gimp-fixtures"
   fi
   "${xtask[0]}" corpus --all
