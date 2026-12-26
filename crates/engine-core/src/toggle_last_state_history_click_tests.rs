@@ -107,6 +107,32 @@ fn a_click_on_the_current_state_arms_nothing() {
 }
 
 #[test]
+fn a_click_after_a_fallback_toggle_stays_unarmed() {
+    let mut s = session(false);
+    let newest = at(&s);
+    toggle(&mut s);
+    assert_eq!(at(&s), newest - 1, "no click yet: the toggle undoes the step");
+    click(&mut s, 0);
+    toggle(&mut s);
+    assert_eq!(at(&s), 1, "redoes one step, not back to the state before the click");
+}
+
+#[test]
+fn toggling_back_brings_the_targeted_alpha_channel_back_with_it() {
+    use crate::channel_cmds::ChannelTarget;
+    let mut s = session(false);
+    let before = at(&s);
+    s.execute("channel.new", json!({})).unwrap();
+    let with_channel = at(&s);
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(0));
+    click(&mut s, before);
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
+    toggle(&mut s);
+    assert_eq!(at(&s), with_channel);
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(0), "the channel is targeted again, as Redo does");
+}
+
+#[test]
 fn with_legacy_undo_shortcuts_it_is_unchanged() {
     let mut s = session(true);
     click(&mut s, 2);

@@ -45,7 +45,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Return the document to History row `target` in one step (see the module docs). The caller checked the bounds.
-pub(crate) fn move_to_state(s: &mut Session, target: usize) -> Result<Value> {
+fn move_to_state(s: &mut Session, target: usize) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let past = st.history.past_len();
     // A background job is computing from the current state: it must not move under it.
