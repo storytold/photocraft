@@ -231,18 +231,26 @@ fn a_group_smart_object_and_type_layer_open_the_menu() {
         let live: Vec<_> = entries.iter().filter(|e| e["enabled"] == json!(true)).filter_map(|e| e["label"].as_str()).collect();
         let expected = ["Blending Options…", "New Guides From Shape", RASTERIZE, "Free Transform", "Isolate Layers"];
         assert_eq!(live, expected.into_iter().filter(|label| rasterizes || *label != RASTERIZE).collect::<Vec<_>>(), "{command}");
-        // The rows act on that layer: Rasterize Layer converts it, Free Transform puts its box around a group.
+        // The rows act on that layer: Rasterize Layer converts it, Free Transform moves the group.
         let app = h.state_mut();
         pick(app, if rasterizes { "layer.rasterize.layer" } else { "edit.freeTransform" });
         assert!(!app.ui.status_error, "{command}: {}", app.ui.status);
         let st = app.session.active().unwrap();
         assert_eq!(st.active_layer, layer, "{command}");
         let raster = matches!(st.doc.layer(layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Raster(_));
-        assert_eq!((raster, app.ui.transform.is_some()), (rasterizes, !rasterizes), "{command}");
+        let moved = app.ui.transform.as_ref().map(crate::transform_tool::moving_layers);
+        assert_eq!((raster, moved), (rasterizes, (!rasterizes).then(|| vec![layer.unwrap()])), "{command}");
     }
 
     let mut app = app();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     let mut h = harness(ellipse_tool(app, VectorMode::Shape));
     assert_eq!(opened_at(&mut h, [2.0, 2.0]), (Value::Null, Value::Null), "an adjustment layer");
+
+    let mut app = pixel_layer();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    work_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    let mut h = harness(app);
+    assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "a smart object with an active Work Path");
 }

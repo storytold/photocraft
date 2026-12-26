@@ -1192,12 +1192,12 @@ fn ellipse_menu_layer(layer: &photocraft_doc::Layer) -> bool {
 }
 
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
-/// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
-/// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
-/// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
-/// [`rectangle_keeps_right_click`] says so, and the Ellipse's on a pixel layer with a path active or
-/// being drawn, which #13232 left unmeasured. With no path the Ellipse's opens over an
-/// [`ellipse_menu_layer`] too. `zoom` is the clicked canvas's, in points per document pixel.
+/// measured: in Shape mode over a pixel or shape layer, for the Ellipse over an [`ellipse_menu_layer`]
+/// too, and for [`shape_menu_in_path_mode`]'s tools in Path mode over a pixel layer with the Work Path
+/// shown. Pixels mode, Path mode elsewhere and other layer kinds keep opening nothing; so does the
+/// Rectangle's right-click on a shape where [`rectangle_keeps_right_click`] says so, and the Ellipse's
+/// with a path active or being drawn, except on a shape layer, which #13232 left unmeasured. `zoom` is
+/// the clicked canvas's, in points per document pixel.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
