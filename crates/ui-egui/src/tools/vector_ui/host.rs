@@ -451,12 +451,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
                     crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
-                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
+                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
                 }
             }
         }

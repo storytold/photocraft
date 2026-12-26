@@ -32,10 +32,19 @@ use crate::state::Tool;
 /// or painting with the Eraser works with any tool's brush.
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
+    forget_replaced_reset_pattern(app);
     initialize_new_brush(app);
     if let Some((brush, outgoing)) = brush_for_tool(app, tool) {
         *app.session.tools.brush = brush;
         finish_brush_switch(app, tool, outgoing);
+    }
+}
+
+/// Once the live Brush's texture names another pattern than the one Reset Tool gave it, or none, forget that one: picking
+/// it again is then the user's own choice. Another tool's brush says nothing about it.
+pub(crate) fn forget_replaced_reset_pattern(app: &mut PhotocraftApp) {
+    if app.ui.brush_tool == Tool::Brush && app.session.tools.brush.texture.pattern_id != app.ui.brush_reset_pattern {
+        app.ui.brush_reset_pattern = None;
     }
 }
 
@@ -137,6 +146,29 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             } else {
                 current.shape_dynamics.clone()
             };
+            // So are the values four of its sections start from (#27447).
+            let mut current = current;
+            if outgoing_tool == Tool::Brush {
+                let mut start = fresh_brush(Tool::Brush, &current);
+                // Reset Tool gives the texture the first pattern of the library. Another one was picked since,
+                // or none was given: a library pattern picked on a Brush that was never reset is a change.
+                let texture = &current.texture;
+                if texture.pattern_id.is_some() && texture.pattern_id == app.ui.brush_reset_pattern {
+                    (start.texture.pattern, start.texture.pattern_id) = (texture.pattern.clone(), texture.pattern_id.clone());
+                }
+                if current.scattering == start.scattering {
+                    current.scattering = fresh.scattering.clone();
+                }
+                if current.texture == start.texture {
+                    current.texture = fresh.texture.clone();
+                }
+                if current.dual_brush == start.dual_brush {
+                    current.dual_brush = fresh.dual_brush.clone();
+                }
+                if current.color_dynamics == start.color_dynamics {
+                    current.color_dynamics = fresh.color_dynamics.clone();
+                }
+            }
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
@@ -183,6 +215,10 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
 
 /// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
 pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing: BrushSettings) {
+    // As `forget_replaced_reset_pattern`, on the brush being saved: a tool preset switches without a sync.
+    if app.ui.brush_tool == Tool::Brush && outgoing.texture.pattern_id != app.ui.brush_reset_pattern {
+        app.ui.brush_reset_pattern = None;
+    }
     save_brush(app, app.ui.brush_tool, outgoing);
     // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
     // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
@@ -392,6 +428,15 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Brush => {
             (brush.size, brush.hardness, brush.spacing) = BRUSH_TOOL_TIP;
             brush_pressure_defaults(&mut brush);
+            // What its sections that are off start from once they are turned on (#27447).
+            use photocraft_engine::paint::MaskMode;
+            brush.scattering.scatter.jitter = 0.3;
+            brush.texture.each_tip = true;
+            brush.texture.mode = MaskMode::Height;
+            brush.dual_brush.mode = MaskMode::ColorBurn;
+            brush.dual_brush.flip = true;
+            brush.dual_brush.size = 25.0;
+            brush.color_dynamics.per_tip = false;
         }
         Tool::MixerBrush => {
             (brush.size, brush.hardness, brush.spacing) = MIXER_BRUSH_TIP;
@@ -491,6 +536,19 @@ pub fn clears(app: &PhotocraftApp, tool: Tool) -> bool {
 /// Tools with the options-bar brush chip, which opens the Brush Preset picker.
 pub fn has_brush_picker(tool: Tool) -> bool {
     tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
+}
+
+/// Whether a brush preset can be made from the current tool (#28237): the painting, stamp, history, focus and toning tools
+/// and the Eraser outside its Block mode, which erases a fixed square. The other tools with a brush have no preset of
+/// their own: Quick Selection, the healing brushes, the Background Eraser and Color Replacement open the compact brush
+/// popup, the Selection Brush a Size and Hardness one, and the Remove tool none.
+pub(crate) fn has_brush_preset(app: &PhotocraftApp) -> bool {
+    match app.ui.tool {
+        Tool::Eraser => app.ui.tool_options.eraser_mode != "block",
+        Tool::QuickSelection | Tool::SelectionBrush | Tool::Healing | Tool::SpotHealing => false,
+        Tool::BackgroundEraser | Tool::ColorReplacement | Tool::Remove => false,
+        tool => has_brush_picker(tool),
+    }
 }
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
