@@ -1777,6 +1777,8 @@ mod artboards_include_name_dialog_tests;
 #[cfg(test)]
 mod doc_tab_menu_tests;
 #[cfg(test)]
+mod guides_menu_no_document_tests;
+#[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_snap_tests;

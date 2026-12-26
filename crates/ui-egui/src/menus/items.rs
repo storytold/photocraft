@@ -805,7 +805,7 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         for child in &mut view.children {
             if let Node::Submenu { label, enabled, .. } = child
-                && label == "Snap To"
+                && matches!(label.as_str(), "Snap To" | "Guides")
             {
                 *enabled = false;
             }
