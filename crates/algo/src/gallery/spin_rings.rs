@@ -45,11 +45,10 @@ impl Ellipse {
         self.radii.0.max(self.radii.1)
     }
 
-    /// The number of rings from the centre to the outline. In a narrow ellipse they crowd along the short radius, so there are
-    /// fewer, but at least one for each pixel of the long one.
+    /// The number of rings from the centre to the outline. They follow the long radius in a narrow ellipse too: rings further
+    /// apart there would smear the detail at its two ends.
     fn rings(&self) -> f32 {
-        let (long, short) = (self.long_radius(), self.radii.0.min(self.radii.1));
-        (RINGS_PER_PIXEL * long).min(2.0 * RINGS_PER_PIXEL * short).max(long)
+        RINGS_PER_PIXEL * self.long_radius()
     }
 }
 

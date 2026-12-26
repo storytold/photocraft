@@ -97,10 +97,29 @@ fn an_ellipse_gives_every_pixel_the_average_of_its_arc() {
     let mut layer = grey(bounds, 0.0);
     layer.write_region(bounds, &data);
     let pin = SpinPin { x: 0.35, y: 0.4, radius_x: 0.8, radius_y: 0.3, angle: 25.0, blur_angle: 70.0 };
-    let out = spun(&layer, bounds, bounds, pin);
-    let source = Image::read(&layer, bounds);
-    let (sin, cos) = 25.0f32.to_radians().sin_cos();
-    let (centre, radii) = ((-20.0 + 0.35 * 240.0, 10.0 + 0.4 * 180.0), (0.8 * 180.0, 0.3 * 180.0));
+    assert_average_of_arcs(&layer, bounds, pin, 2.0);
+}
+
+/// Hard stripes across a narrow ellipse: at its two ends the detail lies along the long radius.
+#[test]
+fn a_narrow_ellipse_keeps_the_detail_at_its_ends() {
+    let bounds = Rect::new(0, 0, 256, 256);
+    let mut layer = grey(bounds, 0.0);
+    for x in (8..256).step_by(16) {
+        layer.fill_rect(Rect::new(x, 0, x + 8, 256), &[1.0; 4]);
+    }
+    let pin = SpinPin { radius_x: 100.0 / 256.0, radius_y: 20.0 / 256.0, blur_angle: 60.0, ..SpinPin::default() };
+    assert_average_of_arcs(&layer, bounds, pin, 6.0);
+}
+
+/// Every pixel is within `levels` of the average over 1000 places along its arc.
+fn assert_average_of_arcs(layer: &Surface, bounds: Rect, pin: SpinPin, levels: f32) {
+    let out = spun(layer, bounds, bounds, pin.clone());
+    let source = Image::read(layer, bounds);
+    let (sin, cos) = pin.angle.to_radians().sin_cos();
+    let (width, height) = (bounds.width() as f32, bounds.height() as f32);
+    let centre = (bounds.x0 as f32 + pin.x * width, bounds.y0 as f32 + pin.y * height);
+    let radii = (pin.radius_x * width.min(height), pin.radius_y * width.min(height));
     let mut checked = 0;
     for y in (bounds.y0..bounds.y1).step_by(3) {
         for x in (bounds.x0..bounds.x1).step_by(3) {
@@ -112,17 +131,17 @@ fn an_ellipse_gives_every_pixel_the_average_of_its_arc() {
             }
             let mut sum = [0.0f32; 4];
             for i in 0..1000 {
-                let (s, c) = ((i as f32 + 0.5) * 0.07 - 35.0).to_radians().sin_cos();
+                let (s, c) = (((i as f32 + 0.5) / 1000.0 - 0.5) * pin.blur_angle).to_radians().sin_cos();
                 let (u, v) = ((u * c - v * s) * radii.0, (u * s + v * c) * radii.1);
                 add_sample_premul(&source, centre.0 + u * cos - v * sin, centre.1 + u * sin + v * cos, bounds, true, &mut sum);
             }
             let want = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[3] / 1000.0];
             let got = out.pixel(x, y);
-            assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() < 2.0 / 255.0), "({x}, {y}): {got:?}, not {want:?}");
+            assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() < levels / 255.0), "({x}, {y}): {got:?}, not {want:?}");
             checked += 1;
         }
     }
-    assert!(checked > 1000, "{checked}");
+    assert!(checked > 400, "{checked}");
 }
 
 #[test]
