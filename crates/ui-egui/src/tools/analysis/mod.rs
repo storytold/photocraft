@@ -457,3 +457,6 @@ mod record_marquee_source_tests;
 #[cfg(test)]
 #[path = "record_no_data_points_alert_tests.rs"]
 mod record_no_data_points_alert_tests;
+
+#[cfg(test)]
+mod log_header_tooltip_tests;

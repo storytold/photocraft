@@ -47,6 +47,38 @@ fn cell_text(value: Option<&Value>) -> String {
     }
 }
 
+/// The tooltip of a column header: the column's name, a dash and a sentence on what the column holds. Keys are the
+/// engine's `COLUMNS`; one it does not list (none today) has no tooltip of its own.
+pub(super) fn column_tip(key: &str) -> Option<String> {
+    Some(
+        match key {
+            "label" => tl!("Label – the name of the measurement."),
+            "dateTime" => tl!("Date and Time – when the measurement was made."),
+            "document" => tl!("Document – the document the measurement was made in."),
+            "source" => tl!("Source – what was measured: a selection, the ruler or the count."),
+            "scale" => tl!("Scale – the measurement scale of the document."),
+            "scaleUnits" => tl!("Scale Units – the unit of the measurement scale."),
+            "scaleFactor" => tl!("Scale Factor – the factor of the measurement scale."),
+            "count" => tl!("Count – how many features were found."),
+            "area" => tl!("Area – the size of the feature, in squared scale units."),
+            "perimeter" => tl!("Perimeter – the length of the feature's outline, in scale units."),
+            "circularity" => tl!("Circularity – how close the shape of the feature is to a circle."),
+            "height" => tl!("Height – the height of the feature, in scale units."),
+            "width" => tl!("Width – the width of the feature, in scale units."),
+            "grayMin" => tl!("Gray Value (Minimum) – the darkest gray value in the feature."),
+            "grayMax" => tl!("Gray Value (Maximum) – the lightest gray value in the feature."),
+            "grayMean" => tl!("Gray Value (Mean) – the average gray value of the feature."),
+            "grayMedian" => tl!("Gray Value (Median) – the middle gray value of the feature."),
+            "integratedDensity" => tl!("Integrated Density – the sum of the gray values of the feature."),
+            "histogram" => tl!("Histogram – the distribution of the gray values of the feature."),
+            "length" => tl!("Length – the length of the measured line, in scale units."),
+            "angle" => tl!("Angle – the direction of the measured line."),
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
 /// The panel body: the actions row over the table of recorded measurements.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
@@ -88,7 +120,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
 
-    let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
+    let specs: Vec<ColumnSpec> = columns
+        .iter()
+        .map(|(key, name)| {
+            let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
+            match column_tip(key) {
+                Some(tip) => spec.tip(tip),
+                None => spec,
+            }
+        })
+        .collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
     Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
         ui,
