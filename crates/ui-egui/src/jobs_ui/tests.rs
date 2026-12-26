@@ -1177,6 +1177,7 @@ fn an_untouched_background_warp_of_a_copy_keeps_the_steps_before_it() {
     }
     crate::transform_tool::commit(h.state_mut());
     assert!(crate::transform_tool::committing(h.state()).is_some(), "the commit runs as a job");
+    assert_eq!(h.state_mut().run("edit.undo", json!({})).err().as_deref(), Some("Warp is still being applied"), "Undo names the Warp while it commits");
     let t = Instant::now();
     while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
         h.step();
