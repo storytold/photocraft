@@ -550,10 +550,10 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Selection Brush, the Move and the Content-Aware Move tool leave the selection alone on an
-    // idle Esc, as the reference application does (#17609, #20341, #28387, #33338).
+    // The Brush, the Selection Brush, the Move, the Content-Aware Move and the Horizontal Type Mask tool leave the
+    // selection alone on an idle Esc, as the reference application does (#17609, #20341, #28387, #33338, #34017).
     if !esc_taken
-        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move | Tool::ContentAwareMove)
+        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move | Tool::ContentAwareMove | Tool::HorizontalTypeMask)
         && app.session.active().is_some_and(|st| st.doc.selection.is_some())
         && crate::window_keys::take_escape(ctx)
     {
