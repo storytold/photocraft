@@ -414,6 +414,8 @@ fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
     // An install that must not replace, made while the folder is read, waits for what the folder brings.
     let late = folder_load().begin(folder);
     let read_later = folder.to_string();
+    // The interface thread's preview planning neither waits nor scales by a manifest it does not have yet.
+    assert_eq!(preview_factor(&json!({"id": other, "radius": 10}), 4), 1, "full resolution while the folder may bring the plug-in");
     let loader = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(50));
         finish(&read_later, late, read(&read_later, &|| true));
@@ -421,6 +423,7 @@ fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
     let refused = s.execute("plugin.install", json!({"data": b64(&wat_plugin(other, "{}", GREY)), "replace": false}));
     assert!(refused.is_err(), "the folder's plug-in is there first");
     loader.join().unwrap();
+    assert_eq!(preview_factor(&json!({"id": "test.late.never", "radius": 10}), 4), 4, "a plug-in no load may bring keeps the proxy");
     for id in [replaced, removed, other] {
         registry::remove(id);
     }

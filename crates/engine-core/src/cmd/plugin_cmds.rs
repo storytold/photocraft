@@ -62,9 +62,14 @@ fn command_key(k: &str) -> bool {
 
 /// Proxy factor for a live preview of `plugin.run` with `p` on a document reduced `k` times: the
 /// plug-in's [`photocraft_plugins::Manifest::preview_factor`] (its `"unit": "px"` parameters set
-/// the limit, not the built-in filters' parameter names). `k` when the plug-in isn't installed; a folder still loading
-/// is not waited for here (this runs on the interface thread).
+/// the limit, not the built-in filters' parameter names). `k` when the plug-in isn't installed. A folder still loading
+/// is not waited for here (this runs on the interface thread); while it may yet bring the plug-in, its manifest is
+/// unknown, so the preview stays at full resolution (1) and the run that waits for the plug-in needs no scaling.
 pub fn preview_factor(p: &Value, k: u32) -> u32 {
+    // Asked first: a plug-in that arrives between the two questions is then found by the second.
+    if p.get("id").and_then(Value::as_str).is_some_and(plugin_pending) {
+        return 1;
+    }
     let Some(plugin) = installed_plugin(p) else { return k };
     match plugin_params(p) {
         Value::Object(params) => plugin.manifest().preview_factor(&params, k),
@@ -407,6 +412,19 @@ fn await_plugin(id: &str, ctx: &crate::jobs::JobCtx) -> Result<()> {
 #[cfg(target_arch = "wasm32")]
 fn await_plugin(_: &str, _: &crate::jobs::JobCtx) -> Result<()> {
     Ok(())
+}
+
+/// Whether plug-in `id` is not installed yet but the folder still loading may bring it: [`await_plugin`] would wait.
+/// Asks nothing and never waits.
+#[cfg(not(target_arch = "wasm32"))]
+fn plugin_pending(id: &str) -> bool {
+    let load = folder_load();
+    load.running && !load.kept.contains(id) && registry::get(id).is_none()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn plugin_pending(_: &str) -> bool {
+    false
 }
 
 impl FolderLoad {
