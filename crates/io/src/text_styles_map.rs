@@ -35,7 +35,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
         }
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
         let mut pmap: HashMap<usize, u32> = HashMap::new();
-        for ((ix, name, p, cs), set) in sh.para_sheets.iter().zip(&sh.para_attrs) {
+        for (((ix, name, p, cs), para_set), char_set) in sh.para_sheets.iter().zip(&sh.para_attrs).zip(&sh.para_char_attrs) {
             let id = if let Some(id) = para_ids.get(name).copied() {
                 id
             } else {
@@ -43,9 +43,9 @@ pub fn import(doc: &mut Document) -> Vec<String> {
                     warnings.push(format!("paragraph style {:?} was not imported: style id space exhausted", name));
                     continue;
                 };
-                let mut char_attrs = cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char)).unwrap_or_default();
+                let mut char_attrs = char_set.clone().or_else(|| cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char))).unwrap_or_default();
                 char_attrs.remove("postscript_name");
-                let para_attrs = set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
+                let para_attrs = para_set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
                 styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
                 para_ids.insert(name.clone(), id);
                 id
@@ -152,6 +152,7 @@ fn link(
         }
     }
 }
+
 /// The `TySh` data to write for a type layer, with its style sheets regenerated from
 /// `styles`; None when neither the document nor the data has styles (write as is).
 pub fn export_tysh(data: &[u8], t: &TextLayer, styles: &TextStyles, dpi: f32) -> Option<Vec<u8>> {

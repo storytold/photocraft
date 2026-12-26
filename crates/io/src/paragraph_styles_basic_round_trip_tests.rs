@@ -49,6 +49,8 @@ fn basic_paragraph_keeps_what_it_sets() {
     {
         named.paragraph.push(ParagraphStyleDef { id, name: name.into(), para_attrs: attrs(para_attrs), ..Default::default() });
     }
+    // The default size, which is not the one of Basic Paragraph here.
+    named.paragraph[1].char_attrs = attrs(json!({"size_pt": 12.0}));
     for (styles, para) in [(styles, None), (named, Some(2))] {
         let doc = document(styles, para);
         let once = reopened(&doc);
@@ -57,9 +59,8 @@ fn basic_paragraph_keeps_what_it_sets() {
             assert_eq!(back.text_styles.basic, doc.text_styles.basic);
             assert_eq!(back.text_styles.paragraph.len(), doc.text_styles.paragraph.len());
             for def in &back.text_styles.paragraph {
-                assert_eq!(back.text_styles.resolve_char(Some(def.id), None, "Inter").size_pt, 30.0, "{}", def.name);
-                // One that sets nothing goes on following Basic Paragraph; Left stays set over Center.
-                assert_eq!(Some(&def.para_attrs), doc.text_styles.para_style(def.id).map(|d| &d.para_attrs), "{}", def.name);
+                // One that sets nothing goes on following Basic Paragraph; Left and 12 pt stay set over it.
+                assert_eq!(Some(def), doc.text_styles.para_style(def.id));
             }
             assert_eq!(look(back), look(&doc));
         }
