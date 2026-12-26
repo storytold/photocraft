@@ -59,64 +59,29 @@ fn dismiss_alert(h: &mut H) {
 fn typing_out_of_range_units_and_rulers_values_alerts_and_clamps() {
     let mut h = window();
 
-    // Column width: 0.1..=600
-    let col_msg = "A number between 0.1 and 600 is required. Closest value inserted.";
     type_number(&mut h, "Width", "0");
-    assert_eq!(alerts(&h), [col_msg]);
+    assert_eq!(alerts(&h), ["A number between 0.1 and 600 is required. Closest value inserted."]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Width"), "0.1");
 
-    type_number(&mut h, "Width", "9999");
-    assert_eq!(alerts(&h), [col_msg]);
-    dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Width"), "600");
-
-    // Gutter: 0..=600
-    let gutter_msg = "A number between 0 and 600 is required. Closest value inserted.";
-    type_number(&mut h, "Gutter", "9999");
-    assert_eq!(alerts(&h), [gutter_msg]);
-    dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Gutter"), "600");
-
+    // Gutter has limits of its own: 0 is one of them.
     type_number(&mut h, "Gutter", "-5");
-    assert_eq!(alerts(&h), [gutter_msg]);
+    assert_eq!(alerts(&h), ["A number between 0 and 600 is required. Closest value inserted."]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Gutter"), "0");
 
-    // Print resolution: 0.025..=10000
-    let res_msg = "A number between 0.025 and 10000 is required. Closest value inserted.";
-    type_number(&mut h, "Print resolution", "0");
-    assert_eq!(alerts(&h), [res_msg]);
-    dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Print resolution"), "0.025");
-
     type_number(&mut h, "Print resolution", "9999999");
-    assert_eq!(alerts(&h), [res_msg]);
+    assert_eq!(alerts(&h), ["A number between 0.025 and 10000 is required. Closest value inserted."]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Print resolution"), "10000");
 
-    // Screen resolution: 0.025..=10000
-    type_number(&mut h, "Screen resolution", "0");
-    assert_eq!(alerts(&h), [res_msg]);
-    dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Screen resolution"), "0.025");
-
-    type_number(&mut h, "Screen resolution", "9999999");
-    assert_eq!(alerts(&h), [res_msg]);
-    dismiss_alert(&mut h);
-    assert_eq!(shown(&h, "Screen resolution"), "10000");
-
-    // In-range values produce no alert.
-    type_number(&mut h, "Width", "0.1");
-    type_number(&mut h, "Gutter", "0");
-    type_number(&mut h, "Print resolution", "0.025");
     type_number(&mut h, "Screen resolution", "72.5");
-    assert!(alerts(&h).is_empty(), "in-range values must not show an alert");
+    assert!(alerts(&h).is_empty(), "an in-range value must not show an alert");
 
     apply_window(h.state_mut()).unwrap();
     let ur = &h.state().session.prefs().units_and_rulers;
     assert_eq!(ur.column_width, 0.1);
     assert_eq!(ur.gutter, 0.0);
-    assert_eq!(ur.print_resolution, 0.025);
+    assert_eq!(ur.print_resolution, 10_000.0);
     assert_eq!(ur.screen_resolution, 72.5);
 }

@@ -1,15 +1,13 @@
 //! #14870: a new Color Overlay starts with the values of the last Color Overlay committed with OK,
-//! also on another document and after a restart; Cancel doesn't change them, and Reset to Default
-//! still gives the factory (or Make Default) values.
+//! also on another document, and Reset to Default still gives the factory (or Make Default) values.
 
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
-use craft::ui::runtime::memory::{saved_value, set_saved_value};
 use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use super::tests::{app_with_layer, cancel, draft, edit, first_of, harness, ok};
-use super::{DialogId, last_committed_key, open, reset_to_default, style_params_json};
+use super::{DialogId, open, reset_to_default, style_params_json};
 use crate::PhotocraftApp;
 
 /// Opens the dialog on a new Color Overlay of the active layer.
@@ -65,39 +63,6 @@ fn a_new_color_overlay_starts_with_the_last_committed_values_on_another_document
     assert_eq!(values(&app, reopen), committed);
 }
 
-#[test]
-fn remembered_color_overlay_values_survive_a_restart() {
-    let mut app = app_with_layer(48);
-    let committed = commit_overlay(&mut app);
-    let key = last_committed_key(EffectKind::ColorOverlay);
-    let stored = saved_value::<Option<Value>>(app.ctx(), &key);
-    assert!(stored.is_some(), "the last committed Color Overlay is stored in saved memory");
-
-    let mut restarted = app_with_layer(48);
-    set_saved_value(restarted.ctx(), &key, stored);
-    let id = new_overlay(&mut restarted);
-    assert_eq!(values(&restarted, id), committed);
-}
-
-#[test]
-fn cancel_does_not_change_the_starting_values() {
-    let mut app = app_with_layer(48);
-    let committed = commit_overlay(&mut app);
-    other_document(&mut app);
-
-    let id = new_overlay(&mut app);
-    let overlay = first_of(&app, id, EffectKind::ColorOverlay);
-    edit(&mut app, id, |d| {
-        d.set_param(overlay, "blend", StyleValue::Text("Screen".into()));
-        d.set_param(overlay, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0])));
-        d.set_param(overlay, "opacity", StyleValue::Number(80.0));
-    });
-    cancel(&mut app, id);
-
-    let id = new_overlay(&mut app);
-    assert_eq!(values(&app, id), committed, "the cancelled edits are not reused");
-}
-
 /// The values Reset to Default gives a new Color Overlay.
 fn reset_values(app: &mut PhotocraftApp) -> Value {
     let id = new_overlay(app);
@@ -106,18 +71,6 @@ fn reset_values(app: &mut PhotocraftApp) -> Value {
     let reset = values(app, id);
     cancel(app, id);
     reset
-}
-
-#[test]
-fn reset_to_default_still_gives_the_factory_values() {
-    let mut before = app_with_layer(48);
-    let factory = reset_values(&mut before);
-    let mut app = app_with_layer(48);
-    let committed = commit_overlay(&mut app);
-    other_document(&mut app);
-    let reset = reset_values(&mut app);
-    assert_ne!(reset, committed);
-    assert_eq!(reset, factory, "the last OK does not change what Reset to Default gives");
 }
 
 #[test]

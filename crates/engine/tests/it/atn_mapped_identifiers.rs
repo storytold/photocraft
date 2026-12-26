@@ -356,8 +356,8 @@ fn unrepresented_units_and_mode_choices_stay_verbatim() {
     let mode = || Descriptor::new("null").with("T   ", D::Class(class("Grys")));
     let canvas = || Descriptor::new("null").with("Wdth", D::UnitFloat { unit: *b"#Prc", value: 200.0 });
     for (event, d) in [
-        // Grayscale's Flatten maps since #23494; no other mode command flattens.
-        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("CMYM"))).with("Fltt", D::Boolean(true))),
+        // Flatten maps for Grayscale (#23494), CMYK and Lab (#28453); no other mode command flattens.
+        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("RGBM"))).with("Fltt", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Integer(0))),
         (*b"CnvS", canvas().with("Hght", D::UnitFloat { unit: *b"#Pxl", value: 40.0 })),
@@ -653,7 +653,8 @@ fn recorded_adjustment_opacity_keeps_gradient_settings_and_defaults() {
         let Some(D::Descriptor(using)) = written.get("Usng") else { panic!("missing adjustment metadata") };
         // The recorded 70 % saves back as 70 %, not as the 8-bit level 179/255 (70.196 %).
         assert!(matches!(using.get("Opct"), Some(D::UnitFloat { unit, value }) if unit == b"#Prc" && *value == 70.0), "{:?}", using.get("Opct"));
-        for depth in [8, 16, 32] {
+        // Gradient Map layers are refused in 32-bit RGB documents (#25658).
+        for depth in [8, 16] {
             let mut s = Session::new();
             s.execute("file.new", json!({"width":4,"height":3,"depth":depth})).unwrap();
             let base = s.active().unwrap().active_layer.unwrap();

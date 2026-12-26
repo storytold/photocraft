@@ -1651,19 +1651,13 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         load.push("mask".into());
     }
     load.push("selection".into());
-    let operation = |with_replace: bool| {
-        let mut list = vec![("new", tl!("New"))];
-        if with_replace {
-            list.push(("replace", tl!("Replace")));
-        }
-        list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
-        opts(&list)
-    };
+    let operation =
+        || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
             Param::new("name", tl!("Name"), ParamKind::text("")),
-            choice("operation", tl!("Operation"), operation(true), "new"),
+            choice("operation", tl!("Operation"), operation(), "new"),
         ],
         "select.loadSelection" => {
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
@@ -1674,7 +1668,20 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             vec![
                 choice("channel", tl!("Channel"), channels(&load), &first),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
-                choice("operation", tl!("Operation"), operation(false), "new"),
+                // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
+                Param::new(
+                    "operation",
+                    tl!("Operation"),
+                    ParamKind::radio(
+                        opts(&[
+                            ("new", tl!("New Selection")),
+                            ("add", tl!("Add to Selection")),
+                            ("subtract", tl!("Subtract from Selection")),
+                            ("intersect", tl!("Intersect with Selection")),
+                        ]),
+                        Some("new".to_owned()),
+                    ),
+                ),
             ]
         }
         "image.applyImage" => {
@@ -2784,7 +2791,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "layer.smartObjects.replaceContents" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
-            Some(app.pick_file_bytes(move |app, name, bytes| {
+            // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            Some(app.pick_file_bytes_titled(&[], start, Some(tl!("Replace File")), None, None, move |app, name, bytes| {
                 app.with_document(doc, |app| {
                     let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
@@ -2916,9 +2925,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
     // It keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = app.session.active_index() {
-        app.session.own_mask_overlay(index);
-    }
+    app.own_mask_overlay();
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let handling = &app.session.prefs().file_handling;

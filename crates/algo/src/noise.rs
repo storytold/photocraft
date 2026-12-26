@@ -44,7 +44,9 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
         // Integer storage clamps on write; float surfaces keep the value.
         if mono {
             let v = value(0);
-            for pv in px.iter_mut().take(cc) {
+            // In Lab it is the lightness that gets the noise: a and b hold the colour (#27284).
+            let noisy = if ctx.mode == photocraft_color::ColorMode::Lab { cc.min(1) } else { cc };
+            for pv in px.iter_mut().take(noisy) {
                 *pv += v;
             }
         } else {
@@ -56,8 +58,8 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
     res
 }
 
-/// Median over a disc of `radius`. With `threshold` (Dust & Scratches) the window is instead the
-/// square of `2 * radius + 1` pixels a side, and a pixel takes the median of every colour
+/// Median over a square of `2 * radius + 1` pixels a side. With `threshold` (Dust & Scratches),
+/// a pixel takes the median of every colour
 /// channel when any of them differs from its median by more than `threshold` levels, and keeps
 /// all of them otherwise. Alpha, and each channel of a Multichannel image, decides alone.
 pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32, &Ctx)>) -> Vec<f32> {
@@ -65,8 +67,7 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
     if r == 0 {
         return src.crop(out);
     }
-    let square = threshold.is_some();
-    let mut res = if r >= 2 { median_ranked(src, out, r, square) } else { median_direct(src, out, r, square) };
+    let mut res = if r >= 2 { median_ranked(src, out, r) } else { median_direct(src, out, r) };
     if let Some((t, ctx)) = threshold {
         let joint = if ctx.mode == ColorMode::Multichannel { 0 } else { src.ch - usize::from(ctx.alpha) };
         // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
@@ -93,41 +94,21 @@ fn apply_threshold(res: &mut [f32], original: &[f32], n: usize, joint: usize, t:
     }
 }
 
-/// Half-width of the median disc on each row `dy` in `-r..=r`: the largest `dx` with
-/// `dx^2 + dy^2 <= r^2 + r`.
-fn disc_rows(r: i32) -> Vec<i32> {
-    (-r..=r)
-        .map(|dy| {
-            let lim = r * r + r - dy * dy;
-            let mut hw = (lim as f64).sqrt() as i32;
-            while hw * hw > lim {
-                hw -= 1;
-            }
-            while (hw + 1) * (hw + 1) <= lim {
-                hw += 1;
-            }
-            hw
-        })
-        .collect()
-}
-
 /// [`median`] with a sliding histogram, at any depth: every sample of a channel's window is
 /// replaced by its rank among the window's distinct values (its level for 8-bit samples), so the
-/// histogram of the window (a disc, or a square) slides from pixel to pixel, removing one end and
+/// histogram of the square window slides from pixel to pixel, removing one end and
 /// adding the other end of each window row (or column) per step, and the median rank is tracked as
 /// it moves (Huang). Ranks are counted
 /// in fine bins and in blocks of bins, so the median crosses empty stretches of a large rank range
 /// a block at a time. A pixel costs O(radius) instead of a selection over O(radius^2) samples, and
 /// the value picked is the sample the selection picks (ranks follow `total_cmp`), so the output is
 /// identical.
-fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
+fn median_ranked(src: &Image, out: Rect, r: i32) -> Vec<f32> {
     let n = src.ch;
     let win = out.inflate(r);
     let (ww, wh) = (win.width() as usize, win.height() as usize);
-    // Half-width of the window on each row; both shapes are symmetric in x and y.
-    let rows = if square { vec![r; 2 * r as usize + 1] } else { disc_rows(r) };
-    let count: usize = rows.iter().map(|&hw| (2 * hw + 1) as usize).sum();
-    let mid = count / 2;
+    let side = 2 * r as usize + 1;
+    let mid = side * side / 2;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let ru = r as usize;
     let mut res = vec![0.0f32; ow * oh * n];
@@ -167,8 +148,8 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
         hist.fill(0);
         blocks.fill(0);
         // Window of output pixel (0, 0), centred on plane pixel (r, r).
-        for (j, &hw) in rows.iter().enumerate() {
-            for &q in &plane[j * ww + ru - hw as usize..=j * ww + ru + hw as usize] {
+        for j in 0..side {
+            for &q in &plane[j * ww..j * ww + side] {
                 hist[q as usize] += 1;
                 blocks[q as usize >> shift] += 1;
             }
@@ -183,20 +164,19 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
                 let ox = if oy % 2 == 0 { step } else { ow - 1 - step };
                 // Plane pixel at the window's centre, and the two ends of each row or column.
                 let (cx, cy) = (ox + ru, oy + ru);
-                let moves = rows.iter().enumerate().map(|(j, &hw)| {
-                    let hw = hw as usize;
+                let moves = (0..side).map(|j| {
                     if step == 0 {
                         // Down from (cx, cy - 1): column cx - r + j loses its top, gains a bottom.
                         let x = cx + j - ru;
-                        ((cy - 1 - hw) * ww + x, (cy + hw) * ww + x)
+                        ((cy - 1 - ru) * ww + x, (cy + ru) * ww + x)
                     } else if oy % 2 == 0 {
                         // Right from (cx - 1, cy).
                         let y = (cy + j - ru) * ww;
-                        (y + cx - 1 - hw, y + cx + hw)
+                        (y + cx - 1 - ru, y + cx + ru)
                     } else {
                         // Left from (cx + 1, cy).
                         let y = (cy + j - ru) * ww;
-                        (y + cx + 1 + hw, y + cx - hw)
+                        (y + cx + 1 + ru, y + cx - ru)
                     }
                 });
                 if oy > 0 || step > 0 {
@@ -238,9 +218,9 @@ fn median_ranked(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
 }
 
 /// [`median`] by selecting the middle of every window's samples.
-fn median_direct(src: &Image, out: Rect, r: i32, square: bool) -> Vec<f32> {
+fn median_direct(src: &Image, out: Rect, r: i32) -> Vec<f32> {
     let n = src.ch;
-    let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
+    let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).collect();
     let mut vals = Vec::with_capacity(offs.len());
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
@@ -291,10 +271,10 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
-            for (r, square) in [2, 3, 7, 16].into_iter().flat_map(|r| [(r, false), (r, true)]) {
-                let expected: Vec<_> = median_direct(&img, out, r, square).into_iter().map(f32::to_bits).collect();
-                let fast: Vec<_> = median_ranked(&img, out, r, square).into_iter().map(f32::to_bits).collect();
-                assert_eq!(fast, expected, "kind {kind} r {r} square {square}");
+            for r in [2, 3, 7, 16] {
+                let expected: Vec<_> = median_direct(&img, out, r).into_iter().map(f32::to_bits).collect();
+                let fast: Vec<_> = median_ranked(&img, out, r).into_iter().map(f32::to_bits).collect();
+                assert_eq!(fast, expected, "kind {kind} r {r}");
             }
         }
     }

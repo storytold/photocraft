@@ -367,15 +367,14 @@ impl Form {
     }
 
     /// Opens on the settings of an earlier document. A profile no longer installed gives way to the working one, and a
-    /// deleted pixel aspect ratio to square pixels, which is what their rows show for them.
+    /// deleted pixel aspect ratio to square pixels, which is what their rows show for them. A renamed ratio is found by
+    /// its factor ([`new_doc_ui::listed_pixel_aspect`]).
     fn restore(&mut self, options: DocumentOptions, setup: &Setup) {
         self.height_unit = options.unit;
         self.options = options;
         let mode = self.options.color_mode;
         self.options.profile = self.options.profile.take().filter(|profile| setup.lists_profile(mode, profile));
-        if !setup.lists_pixel_aspect(&self.options.pixel_aspect) {
-            self.options.pixel_aspect = SQUARE_PIXELS.to_owned();
-        }
+        self.options.pixel_aspect = new_doc_ui::listed_pixel_aspect(&setup.pixel_aspects, &self.options.pixel_aspect);
         self.changed();
         self.relink(setup);
     }
