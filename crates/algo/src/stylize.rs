@@ -179,12 +179,15 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, sample: SampleType, angl
     let (dx, dy) = ((c * h).round() as i32, (-s * h).round() as i32);
     let k = amount / 100.0;
     let grey = mid_grey(ctx, sample, cc);
+    // A transparent pixel holds zeros, which in a and b of Lab are a strong colour: it counts as neutral there.
+    let lab = ctx.alpha && ctx.mode == ColorMode::Lab;
+    let at = |x: i32, y: i32, ci: usize, mid: f32| if lab && ci > 0 && src.get(x, y, cc) <= 0.0 { mid } else { src.get(x, y, ci) };
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         for (ci, (v, mid)) in px.iter_mut().zip(&grey).enumerate().take(cc) {
-            *v = (mid + k * (src.get(x + dx, y + dy, ci) - src.get(x - dx, y - dy, ci))).clamp(0.0, 1.0);
+            *v = (mid + k * (at(x + dx, y + dy, ci, *mid) - at(x - dx, y - dy, ci, *mid))).clamp(0.0, 1.0);
         }
     }
     res

@@ -65,6 +65,25 @@ fn a_flat_area_is_neutral_in_every_mode() {
 }
 
 #[test]
+fn a_grey_shape_on_an_empty_lab_layer_stays_grey() {
+    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for angle in [0.0, 180.0] {
+            let format = PixelFormat::new(ColorMode::Lab, sample, true);
+            let mut s = Surface::new(format);
+            let shape = Rect::new(10, 3, 30, 9);
+            s.fill_rect(shape, &from_rgba(&format, grey(0.6)));
+            let out = apply_in(&s, &FilterParams::Emboss { angle, height: 2.0, amount: 100.0 }, AREA, AREA, None, AREA);
+            let flat = out.pixel(20, 6);
+            for x in shape.x0..shape.x1 {
+                let p = out.pixel(x, 6);
+                assert!((1..3).all(|c| (p[c] - flat[c]).abs() < 1e-3), "{sample:?}, angle {angle} at {x}: {p:?}, in the middle {flat:?}");
+            }
+            assert_ne!(out.pixel(shape.x0, 6)[0], flat[0], "the outline is still a relief");
+        }
+    }
+}
+
+#[test]
 fn a_flat_area_in_32_bits_keeps_the_grey_converted_from_rgb() {
     for mode in MODES {
         let format = PixelFormat::new(mode, SampleType::F32, true);
