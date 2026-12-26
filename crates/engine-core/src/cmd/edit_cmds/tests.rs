@@ -180,6 +180,7 @@ fn paste_centers_clipboard_bounds_near_coordinate_limits() {
 #[test]
 fn injected_clear_buffer_failure_leaves_the_document_unchanged() {
     let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
     let st = s.active().unwrap();
     let id = st.active_layer.unwrap();
     let before = st.doc.layer(id).unwrap().surface().unwrap().clone();

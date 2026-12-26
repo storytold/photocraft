@@ -121,6 +121,7 @@ mod tests {
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert!(app.ui.status_error, "the stale answer reports why nothing was deleted");
         assert_eq!(app.session.documents()[0].doc.layer_count(), 2);
+        app.run("select.all", json!({})).unwrap();
         app.run("edit.clear", json!({})).unwrap();
         assert!(app.framework.dialogs.is_empty());
     }

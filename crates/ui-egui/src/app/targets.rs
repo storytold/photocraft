@@ -72,7 +72,7 @@ impl PhotocraftApp {
     /// `params` aimed at the active layer's mask (`"target":"mask"`) when the Layers panel targets
     /// it and command `id` edits the target (adjustments, filters, fills) without naming one:
     /// ⌘I then inverts the mask, as in Photoshop (#780). A targeted alpha channel or Quick Mask
-    /// mode wins, as the engine routes those itself.
+    /// mode wins, as the engine routes those itself. Edit › Cut and Clear also get their `"wholeLayer"` here.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
         if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
             return params;
@@ -114,7 +114,7 @@ impl PhotocraftApp {
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {
-            return params;
+            return self.with_whole_layer(id, params);
         };
         match params {
             Value::Object(mut m) => {
@@ -123,6 +123,39 @@ impl PhotocraftApp {
             }
             _ => serde_json::json!({ "target": target }),
         }
+    }
+
+    /// `params` asking Edit › Cut and Clear for the whole layer while a path is selected in the Paths panel or a vector
+    /// mask is targeted: there both run without a selection, which the engine refuses otherwise (#29608). Only a call
+    /// it would refuse gets it, so a recorded Cut of a selection or a channel stays as it is.
+    fn with_whole_layer(&self, id: &str, params: Value) -> Value {
+        if !matches!(id, "edit.cut" | "edit.clear") || params.get("wholeLayer").is_some() {
+            return params;
+        }
+        // The targeted vector mask is the active layer's, so it says nothing about a layer the call names.
+        let live = self.path_selected() || self.vector_mask_targeted() && params.get("layer").is_none();
+        if !live || !photocraft_engine::cmd::needs_selection(&self.session, id, &params) {
+            return params;
+        }
+        match params {
+            Value::Object(mut m) => {
+                m.insert("wholeLayer".into(), Value::from(true));
+                Value::Object(m)
+            }
+            _ => serde_json::json!({ "wholeLayer": true }),
+        }
+    }
+
+    /// A path of the active document is selected in the Paths panel. A path that is gone (its creation undone), or a
+    /// selection made in another document and not dropped yet by `sync_views`, doesn't count.
+    pub(crate) fn path_selected(&self) -> bool {
+        let (Some(name), Some(st)) = (self.ui.selected_path.as_deref(), self.session.active()) else { return false };
+        self.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
+            && match name {
+                "work" if st.doc.work_path.is_some() => true,
+                "layer" if crate::vector_ui::has_layer_row(&st.doc, st.active_layer) => true,
+                name => st.doc.paths.iter().any(|path| path.name == name),
+            }
     }
 
     /// The Layers panel targets the active smart object's filter mask (FILE-215-3), and no alpha

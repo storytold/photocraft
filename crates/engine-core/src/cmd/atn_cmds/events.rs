@@ -1231,7 +1231,7 @@ pub(super) const EVENTS: &[Event] = &[
     },
     ev!("copy", "copyEvent", "Copy", "edit.copy", &[]),
     ev!("CpyM", "copyMerged", "Copy Merged", "edit.copyMerged", &[]),
-    ev!("cut ", "cut", "Cut", "edit.cut", &[]),
+    ev!("cut ", "cut", "Cut", "edit.cut", &[], unless | p | jbool(p, "wholeLayer") == Some(true)),
     Event { code: "past", name: "paste", label: "Paste", ids: &["edit.paste", "edit.pasteSpecial.pasteInPlace"], from: paste_from, to: paste_to },
     Event {
         code: "Prge",

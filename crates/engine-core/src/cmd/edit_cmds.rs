@@ -1733,7 +1733,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cut",
             &["Edit"],
             Some("Cmd+X"),
-            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
+            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only),"wholeLayer":bool?=false} (without a selection a layer's pixels are cut only with wholeLayer, which a selection still limits; a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
             has_pixels,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -1911,6 +1911,10 @@ mod edit_paste_history_name_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_cut_clear_enabled_tests.rs"]
+mod edit_cut_clear_enabled_tests;
 
 #[cfg(test)]
 #[path = "edit_cut_selection_tests.rs"]

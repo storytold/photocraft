@@ -157,6 +157,8 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Edit › Cut and Clear run without a selection while a path is selected in the Paths panel (#29608).
+    path_selected: bool,
     pin_warp: bool,
 }
 
@@ -320,6 +322,7 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                path_selected: app.path_selected(),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

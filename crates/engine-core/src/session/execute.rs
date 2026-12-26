@@ -403,7 +403,9 @@ impl Session {
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
-            .unwrap_or_else(|| (spec.enabled)(self))
+            .unwrap_or_else(|| (spec.enabled)(self))?;
+        // After the command's own check, so a layer without pixels keeps its reason (#29608).
+        commands::needs_selection_refusal(self, spec.id, params).map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no

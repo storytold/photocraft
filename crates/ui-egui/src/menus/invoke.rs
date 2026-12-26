@@ -176,7 +176,7 @@ fn clears_work_path(app: &PhotocraftApp) -> bool {
         && app.ui.pen.is_none()
         && crate::path_components::selected(app).is_none()
         && !(app.layer_mask_targeted() || app.vector_mask_targeted() || app.filter_mask_targeted())
-        && app.session.is_enabled("edit.clear")
+        && app.session.is_enabled_with("edit.clear", &app.with_mask_target("edit.clear", Value::Null))
 }
 
 /// The frame size the Convert to Frame dialog takes, in pixels, as in the reference (#17324).

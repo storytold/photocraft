@@ -1555,6 +1555,7 @@ fn copy_and_cut_resolve_the_same_layer_for_composite_and_colour_targets() {
         s.execute("edit.fill", json!({"color":"#00ff80"})).unwrap();
         let active_before = surface(&s);
         s.execute("tools.setColors", json!({"background":"#000000"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
         if !indices.is_empty() {
             s.execute("channel.target", json!({"colors":indices})).unwrap();
         }

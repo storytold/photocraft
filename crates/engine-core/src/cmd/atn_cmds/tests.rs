@@ -7711,3 +7711,12 @@ fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     assert_eq!(overridden["hue"], 200.0);
     assert_eq!(overridden["saturation"], 0.0);
 }
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
+}

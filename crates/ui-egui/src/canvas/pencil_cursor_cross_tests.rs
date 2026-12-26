@@ -249,11 +249,15 @@ fn a_borrowed_stylus_tip_that_erases_to_history_snaps_with_the_erasers_own_size(
             (90..=110).flat_map(|px| (140..=160).map(move |py| (px, py))).filter(|(px, py)| surface.rgba(*px, *py)[3] > 0.0).collect::<Vec<_>>()
         };
         // The pixels the Eraser's own tip paints at the click, from one dab of the Pencil with that size.
-        h.state_mut().run("edit.clear", json!({})).unwrap();
+        for command in ["select.all", "edit.clear", "select.deselect"] {
+            h.state_mut().run(command, json!({})).unwrap();
+        }
         h.state_mut().run("paint.pencil", json!({"points": [[x, y]], "size": own})).unwrap();
         let expected = mask(&h);
         assert!(!expected.is_empty(), "own {own}, borrowed {borrowed}: the reference dab painted");
-        h.state_mut().run("edit.clear", json!({})).unwrap();
+        for command in ["select.all", "edit.clear", "select.deselect"] {
+            h.state_mut().run(command, json!({})).unwrap();
+        }
         hover(&mut h, 99.0, 150.0, Modifiers::NONE);
         hover(&mut h, x, y, Modifiers::NONE);
         let at = screen(&h, x, y);
