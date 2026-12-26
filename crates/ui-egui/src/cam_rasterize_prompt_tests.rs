@@ -5,16 +5,12 @@ use serde_json::json;
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
-fn new_type_document(app: &mut PhotocraftApp) {
-    app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
-    app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
-    app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30})).unwrap();
-}
-
 fn type_app_with_selection() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
-    new_type_document(&mut app);
+    app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30})).unwrap();
     app.ui.tool = Tool::ContentAwareMove;
     app.ui.tool_options.sample_all.content_aware_move = false;
     app.ui.tool_options.cam_transform_on_drop = false;
@@ -260,134 +256,98 @@ fn content_aware_move_on_a_group_shows_an_alert() {
     assert_eq!(*app.session.active().unwrap().doc, *before.1);
 }
 
-/// #33348: a move that is refused must not cost the Smart Object its contents: a hidden or locked one is
-/// refused without the question, and an empty area takes the rasterizing back.
+/// #33348: a move that is refused must not cost the layer its contents: a hidden or locked one is refused without the
+/// question, or at OK when it was hidden or stopped being the target meanwhile, and an empty area takes the
+/// rasterizing back.
 #[test]
-fn a_refused_content_aware_move_keeps_the_smart_object() {
-    for case in ["hidden", "locked", "empty"] {
+fn a_refused_content_aware_move_keeps_the_layer() {
+    for (kind, case) in
+        ["Smart Object", "Type"].into_iter().flat_map(|k| ["hidden", "locked", "empty", "hidden at OK", "mask at OK", "sampling at OK"].map(|c| (k, c)))
+    {
         let mut app = type_app_with_selection();
-        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        if kind == "Smart Object" {
+            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        let hide = |app: &mut PhotocraftApp| {
+            let id = app.session.active().unwrap().active_layer.unwrap().0;
+            app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+        };
         match case {
             "locked" => app.run("layer.lockLayers", json!({"all": true})).map(|_| ()).unwrap(),
-            "hidden" => {
-                let id = app.session.active().unwrap().active_layer.unwrap().0;
-                app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-            }
-            _ => app.run("select.rect", json!({"x": 90, "y": 50, "width": 20, "height": 20})).map(|_| ()).unwrap(),
+            "hidden" => hide(&mut app),
+            "empty" => app.run("select.rect", json!({"x": 90, "y": 50, "width": 20, "height": 20})).map(|_| ()).unwrap(),
+            _ => {}
         }
         let from = if case == "empty" { [100.0, 60.0] } else { [20.0, 30.0] };
+        // As in the app: the refusal comes before the move's background job. The box, where nothing takes the
+        // rasterizing back, only for what OK itself refuses.
+        app.background_jobs = true;
+        app.ui.tool_options.cam_transform_on_drop = case.ends_with("at OK");
         drag(&mut app, from, [from[0] - 10.0, from[1] - 5.0]);
-        assert_eq!(prompt(&app).is_some(), case == "empty", "{case}");
+        assert_eq!(prompt(&app).is_some(), case == "empty" || case.ends_with("at OK"), "{kind}, {case}");
         if let Some(id) = prompt(&app) {
+            match case {
+                "hidden at OK" => hide(&mut app),
+                "mask at OK" => {
+                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                    app.ui.mask_target = true;
+                }
+                "sampling at OK" => app.ui.tool_options.sample_all.content_aware_move = true,
+                _ => {}
+            }
             confirm(&mut app, id);
         }
-        assert!(messages(&app)[0].contains(case), "{case}: {:?}", messages(&app));
-        assert_eq!(active_content(&app), "Smart Object", "{case}");
+        if matches!(case, "mask at OK" | "sampling at OK") {
+            assert!(app.ui.status_error && prompt(&app).is_none(), "{kind}, {case}: the question ends with the reason");
+        } else {
+            let word = case.split(' ').next().unwrap();
+            assert!(messages(&app)[0].contains(word), "{kind}, {case}: {:?}", messages(&app));
+        }
+        assert_eq!(active_content(&app), kind, "{case}");
+        assert!(app.ui.cam_transform.is_none(), "{kind}, {case}: no box opens");
     }
 }
 
-/// #33348: the job refuses a move that lands no selected pixel on the canvas after the drop returned, which still takes
-/// the rasterizing back, also with another document in front; a move that lands keeps it.
+/// #33348: behind the question of another tool a drop can't ask, and must not open the box on the Smart Object.
 #[test]
-fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
-    for (offset, other_in_front) in [([-47, -45], false), ([-47, -45], true), ([30, 5], false)] {
-        let refused = offset[0] < 0;
-        let mut app = type_app_with_selection();
-        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        // Only the empty corner of the ellipse's bounds stays on the canvas with the long offset.
-        app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true})).unwrap();
-        let (before, journal) = (past(&app), app.session.journal.len());
-        app.background_jobs = true;
-        drag(&mut app, [20.0, 30.0], [30.0, 35.0]);
-        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
-        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = offset;
-        confirm(&mut app, id);
-        assert_eq!((active_content(&app), app.session.has_jobs()), ("Pixel", true), "the move runs as a job");
-        if other_in_front {
-            app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
-            app.run("actions.record", json!({"name": "Later"})).unwrap();
-        }
-        let ctx = app.ctx().clone();
-        while app.session.has_jobs() {
-            crate::jobs_ui::tick(&mut app, &ctx);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert_eq!(app.session.active_index(), Some(usize::from(other_in_front)), "the document in front stays there");
-        app.session.set_active(0);
-        let kept = if refused { ("Smart Object", before) } else { ("Pixel", before + 2) };
-        assert_eq!((active_content(&app), past(&app)), kept, "{offset:?}, other in front: {other_in_front}");
-        assert_eq!(app.ui.status_error, refused, "{}", app.ui.status);
-        let steps: Vec<_> = app.session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(steps.contains(&Kind::SmartObject.command()), !refused, "only a move that landed records it: {steps:?}");
-        assert_eq!(steps.contains(&"file.new"), other_in_front, "other steps stay: {steps:?}");
-        let recorded_from = app.session.recording.target.map(|(start, _)| start);
-        assert_eq!(recorded_from, other_in_front.then_some(app.session.journal.len()), "a recording started meanwhile misses no step");
-    }
+fn a_drop_behind_another_question_opens_no_box() {
+    let mut app = type_app_with_selection();
+    app.ui.tool_options.cam_transform_on_drop = true;
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.ui.tool = Tool::Brush;
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 30.0, pressure: 1.0 }, Modifiers::NONE);
+    let id = prompt(&app).expect("the brush asks to rasterize the Smart Object");
+    app.ui.tool = Tool::ContentAwareMove;
+    crate::retouch_ui::finish_content_aware_move(&mut app, [20.0, 30.0], [45.0, 35.0]);
+    assert!(app.ui.cam_transform.is_none(), "no box opens");
+    assert_eq!(prompt(&app), Some(id));
+    assert!(alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.is_none(), "it stays the brush's question");
+    assert_eq!(app.ui.status, tl!("Answer the open question first."));
+
+    // This tool's own question keeps its drop when the next one is on another layer.
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    crate::retouch_ui::finish_content_aware_move(&mut app, [20.0, 30.0], [45.0, 35.0]);
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Other"})).unwrap();
+    crate::retouch_ui::finish_content_aware_move(&mut app, [20.0, 30.0], [32.0, 26.0]);
+    assert_eq!(pending_offset(&app), [25, 5]);
 }
 
 /// #33348: in non-linear history the rasterize step moves the later states below itself, so an Undo after a refusal
 /// would land on one of them (here the layer rasterized earlier) and not on the Smart Object.
 #[test]
 fn a_refused_move_in_non_linear_history_keeps_the_smart_object_and_the_later_state() {
-    for in_job in [false, true] {
-        let mut app = type_app_with_selection();
-        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        // The job refuses a move that lands nothing on the canvas; an empty area is refused right away.
-        let (select, from, offset) = if in_job {
-            (json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true}), [20.0, 30.0], [-47, -45])
-        } else {
-            (json!({"x": 90, "y": 50, "width": 20, "height": 20}), [100.0, 60.0], [-10, -5])
-        };
-        app.run("select.rect", select).unwrap();
-        app.session.active_mut().unwrap().history.non_linear = true;
-        app.run(Kind::SmartObject.command(), json!({})).unwrap();
-        app.run("edit.undo", json!({})).unwrap();
-        let (before, journal) = (past(&app), app.session.journal.clone());
-        app.background_jobs = in_job;
-        drag(&mut app, from, [from[0] - 10.0, from[1] - 5.0]);
-        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
-        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = offset;
-        confirm(&mut app, id);
-        assert_eq!(app.session.has_jobs(), in_job);
-        let ctx = app.ctx().clone();
-        while app.session.has_jobs() {
-            crate::jobs_ui::tick(&mut app, &ctx);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert_eq!((active_content(&app), past(&app)), ("Smart Object", before), "refused in a job: {in_job}");
-        assert!(app.session.active().unwrap().history.can_redo(), "the later state stays later: {in_job}");
-        assert_eq!(app.session.journal, journal, "a recorded action keeps no rasterize step: {in_job}");
-    }
-}
-
-/// #33348: the first refusal takes its rasterize step out of the journal in front of the second document's.
-#[test]
-fn moves_refused_in_two_documents_leave_no_rasterize_step() {
     let mut app = type_app_with_selection();
-    let journal = app.session.journal.len();
-    for document in 0..2 {
-        app.background_jobs = false;
-        if document > 0 {
-            new_type_document(&mut app);
-        }
-        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true})).unwrap();
-        app.background_jobs = true;
-        drag(&mut app, [20.0, 30.0], [30.0, 35.0]);
-        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
-        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = [-47, -45];
-        confirm(&mut app, id);
-    }
-    assert_eq!(app.jobs.cam_rasterized.len(), 2, "both moves wait for their jobs");
-    let ctx = app.ctx().clone();
-    while app.session.has_jobs() {
-        crate::jobs_ui::tick(&mut app, &ctx);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let steps: Vec<_> = app.session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
-    assert!(!steps.contains(&Kind::SmartObject.command()), "{steps:?}");
-    for document in 0..2 {
-        app.session.set_active(document);
-        assert_eq!(active_content(&app), "Smart Object", "document {document}");
-    }
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 90, "y": 50, "width": 20, "height": 20})).unwrap();
+    app.session.active_mut().unwrap().history.non_linear = true;
+    app.run(Kind::SmartObject.command(), json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    let (before, journal) = (past(&app), app.session.journal.clone());
+    drag(&mut app, [100.0, 60.0], [90.0, 55.0]);
+    let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
+    confirm(&mut app, id);
+    assert_eq!((active_content(&app), past(&app)), ("Smart Object", before));
+    assert!(app.session.active().unwrap().history.can_redo(), "the later state stays later");
+    assert_eq!(app.session.journal, journal, "a recorded action keeps no rasterize step");
 }

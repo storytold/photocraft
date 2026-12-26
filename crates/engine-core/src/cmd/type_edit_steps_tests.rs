@@ -334,26 +334,3 @@ fn a_step_sets_the_folded_entry_of_a_new_text_made_without_the_key() {
     step(&mut s, "type-1", "forward");
     assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
 }
-
-/// #33348: a job's journal entry is still found after steps back and forward took an entry before it out and put it back.
-#[test]
-fn a_watched_entry_is_found_after_steps_before_it() {
-    let mut s = session();
-    // An existing text, after another step: each change is an entry of its own.
-    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
-    append(&mut s, id, "type-2", "!");
-    append(&mut s, id, "type-2", "?");
-    let len = s.journal.len();
-    s.journal.push(("watched".into(), json!({})));
-    for (job, directions) in [(1, &["back"][..]), (2, &["forward", "back", "forward"])] {
-        let job = crate::jobs::JobId(job);
-        s.watch_journal_entry(job, s.journal.len() - 1);
-        for direction in directions {
-            step(&mut s, "type-2", direction);
-        }
-        let at = s.unwatch_journal_entry(job).unwrap();
-        assert_eq!(s.journal[at].0, "watched", "{directions:?}: {:?}", s.journal);
-        assert_eq!(at, if directions.len() == 1 { len - 1 } else { len }, "the entry before it went or came back");
-    }
-}

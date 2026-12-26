@@ -1157,14 +1157,14 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
 }
 
 /// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
-/// otherwise run `paint.contentAwareMove` directly (#12187). `Err` is why the engine refused the move,
-/// which the user has been told by then; `Some` is the background job that can still refuse it.
-pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) -> Result<Option<photocraft_engine::jobs::JobId>, String> {
+/// otherwise run `paint.contentAwareMove` directly (#12187). `Err` is why the engine refused the move
+/// right away, which the user has been told by then.
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) -> Result<(), String> {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
-        return Ok(None);
+        return Ok(());
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    app.run("paint.contentAwareMove", p).map(|r| crate::jobs_ui::pending_job(&r)).inspect_err(|e| content_aware_move_failed(app, e.clone()))
+    app.run("paint.contentAwareMove", p).map(|_| ()).inspect_err(|e| content_aware_move_failed(app, e.clone()))
 }
 
 /// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
