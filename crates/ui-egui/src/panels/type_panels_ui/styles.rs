@@ -14,7 +14,7 @@ use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 use crate::dialogs::delete_character_styles_prompt;
 
-/// The Type menu's commands that the Character Styles panel menu lists as well.
+/// The Type menu's commands that both styles panels' menus list as well.
 const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
 /// The engine commands among the Character Styles panel menu's rows.
 const ENGINE_ROWS: [&str; 3] = [LOAD_CHARACTER_STYLES, DEFAULT_TYPE_STYLES[0], DEFAULT_TYPE_STYLES[1]];

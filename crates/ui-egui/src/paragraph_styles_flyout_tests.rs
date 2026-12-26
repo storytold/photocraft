@@ -28,11 +28,19 @@ fn the_entries_come_in_order_and_are_greyed_without_a_document() {
 
 /// The Character Styles menu greys the same two commands while several of its styles are selected.
 #[test]
-fn the_default_type_styles_entries_run_whatever_is_selected_in_the_character_styles_panel() {
+fn with_a_document_the_entries_work_whatever_is_selected_in_the_character_styles_panel() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness(PANEL, true);
+    let style = h.state_mut().run("type.paragraphStyle.new", json!({"name": "Body", "fromSelection": false})).unwrap();
+    h.state_mut().run("type.paragraphStyle.apply", json!({"id": style["id"]})).unwrap();
     h.state_mut().ui.type_panels.style_selection[0] = Selection::new(vec![0, 1], Some(0), Some(0));
     h.run_steps(4);
+    open_menu(&mut h);
+    let own = entries(&h, ENTRIES[0])[..ENTRIES.len()].to_vec();
+    // Clear Override needs an override.
+    assert!(own.iter().all(|(label, enabled)| *enabled || label == "Clear Override"), "a named style is in use: {own:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
     pick(&mut h, SAVE);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     // Load adds the saved styles to a document that has type.
