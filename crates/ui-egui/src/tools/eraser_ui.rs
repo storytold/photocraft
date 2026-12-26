@@ -12,7 +12,9 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
+use photocraft_doc::ColorMode;
 use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR};
+use photocraft_engine::history_source::ERASER_MODE_MISMATCH;
 use serde_json::{Value, json};
 
 use super::option_cells;
@@ -23,6 +25,11 @@ const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because t
 /// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
 /// release alert (`canvas::strokes`).
 const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
+const MAGIC_ERASER_QUICK_MASK_ERROR: &str = photocraft_engine::eraser_cmds::MAGIC_ERASER_QUICK_MASK_ERROR;
+/// The same when the source has the layer or group but not its mask (#28521), or lacks the filter mask (#28514).
+const HISTORY_MISSING_MASK: &str = "Cannot erase to history because the source history state has no matching mask.";
+/// The same when the source lacks the targeted alpha channel or the Quick Mask (#28521).
+const HISTORY_MISSING_CHANNEL: &str = "Cannot erase to history because the source history state has no matching channel.";
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -48,7 +55,7 @@ pub(crate) fn background_eraser_blocked(app: &PhotocraftApp, tool: Tool) -> bool
 /// A `paint.magicEraser` error as the alert it was meant to be (#12032), so a click that reaches
 /// the command shows the same dialog the press shows rather than only the status bar.
 fn error_alert(error: &str) -> Option<&'static str> {
-    [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR].into_iter().find(|text| *text == error)
+    [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR].into_iter().find(|text| *text == error)
 }
 
 /// Opens the alert: the message and one OK button, as a refused Move press does
@@ -59,7 +66,7 @@ fn refuse(app: &mut PhotocraftApp, message: &str) {
 
 /// The alert in the UI language. Literal keys, so the translation report lists both alerts for the
 /// translators; `alert_keys_match_the_engine_texts` keeps them equal to the engine's texts.
-fn alert_text(message: &str) -> &str {
+pub(crate) fn alert_text(message: &str) -> &str {
     match message {
         MAGIC_ERASER_INDEXED_ERROR => {
             tl!("Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
@@ -67,8 +74,11 @@ fn alert_text(message: &str) -> &str {
         MAGIC_ERASER_BITMAP_ERROR => {
             tl!("Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).")
         }
+        MAGIC_ERASER_QUICK_MASK_ERROR => tl!("The Magic Eraser does not work on channels. Leave Quick Mask, then click again."),
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
         HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
+        HISTORY_MISSING_MASK => tl!("Cannot erase to history because the source history state has no matching mask."),
+        HISTORY_MISSING_CHANNEL => tl!("Cannot erase to history because the source history state has no matching channel."),
         other => tl!(other),
     }
 }
@@ -91,9 +101,9 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
     let p = json!({
         "x": x.floor(),
         "y": y.floor(),
-        "tolerance": o.tolerance.round_ties_even(),
-        "antiAlias": o.anti_alias,
-        "contiguous": o.contiguous,
+        "tolerance": o.magic_eraser_tolerance.round_ties_even(),
+        "antiAlias": o.magic_eraser_anti_alias,
+        "contiguous": o.magic_eraser_contiguous,
         "sampleAllLayers": o.sample_all.magic_eraser,
         "opacity": o.magic_eraser_opacity.round_ties_even(),
     });
@@ -186,31 +196,117 @@ pub(crate) fn planned_drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool, conn
     Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
 }
 
-/// The measured Erase to History availability on layer pixels without a selection. This does
+/// Writes the Erase to History checkbox. In Block mode a change forgets the last point, so the next ⇧-click makes a
+/// mark of its own (#28494). Brush and Pencil modes were not measured and keep the point.
+pub(crate) fn set_erase_to_history(app: &mut PhotocraftApp, on: bool) {
+    if app.ui.tool_options.erase_to_history != on {
+        app.ui.tool_options.erase_to_history = on;
+        if block_mode(app, app.ui.tool) {
+            app.last_stroke_end = None;
+        }
+    }
+}
+
+/// Follows Erase to History as the Block Eraser has it while ⌥ is held or not (`alt`): a change forgets the last
+/// point, also when it turns back before the next click (#28494). Called at each press ([`track_history_press`]) and,
+/// through [`track_history_input`], for every change of ⌥ that counts. While the option is unavailable ⌥ changes nothing, so the point stays.
+pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
+    let now = block_mode(app, app.ui.tool).then_some(app.ui.tool_options.erase_to_history != alt);
+    let before = std::mem::replace(&mut app.block_eraser_history, now);
+    if before.is_some() && now.is_some() && before != now && history_available(app) {
+        app.last_stroke_end = None;
+        app.block_eraser_history_changed = true;
+    }
+}
+
+/// [`track_history_option`] over the input of a window's pass, before its canvas runs: each change of the keyboard's ⌥
+/// in turn, as a tap that begins and ends inside one frame leaves the sampled ⌥ as it was, then ⌥ as it is now, with an
+/// ⌥ latched in the Modifier Keys panel held as at the press. A pass's input ends at its press (the framework's
+/// one-press rule), so a tap before a press counts before it and a tap after it counts in the next pass. Only the window
+/// that has the keyboard knows ⌥, so the others leave it as that one last had it.
+///
+/// Automation lets a request's modifiers go on its own after a click or key, in an injected step that moves no pointer.
+/// That is no key going up between clicks: outside a held painting stroke it does not count, and ⌥ stays as the last
+/// press had it ([`track_history_press`]).
+pub(crate) fn track_history_input(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let injected = craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+    let (changes, held, moved) = ctx.input(|i| {
+        let changes: Vec<bool> = i.events.iter().filter_map(|e| if let egui::Event::ModifiersChanged(m) = e { Some(m.alt) } else { None }).collect();
+        (changes, i.focused.then_some(i.modifiers.alt), i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))))
+    });
+    let release_counts = !injected || moved || crate::canvas::paint_tool::stroking(app).is_some();
+    for alt in changes.into_iter().chain(held) {
+        if std::mem::replace(&mut app.block_eraser_keyboard_alt, alt) != alt && (alt || release_counts) {
+            app.block_eraser_alt = alt;
+            track_history_option(app, alt || app.ui.shell.latched.alt);
+        }
+    }
+    track_history_option(app, app.block_eraser_alt || app.ui.shell.latched.alt);
+}
+
+/// [`track_history_option`] at a press with `alt`, the latched ⌥ included: ⌥ can go down in the same pass as the press,
+/// and automation's press carries an ⌥ of its own, which is kept as the one held. A latched ⌥ hides the key's, so it
+/// leaves that as it was.
+pub(crate) fn track_history_press(app: &mut PhotocraftApp, alt: bool) {
+    if !app.ui.shell.latched.alt {
+        app.block_eraser_alt = alt;
+    }
+    track_history_option(app, alt);
+    app.block_eraser_history_changed = false;
+}
+
+/// Whether Erase to History changed between the press and the release of the Block Eraser's `stroke`, also when it is
+/// back at the press's value: the stroke's end then starts no line (#28494). The stroke's own ⌥ is compared too: a
+/// release can carry modifiers that no change of ⌥ in the window's input announced.
+pub(crate) fn history_changed_since_press(app: &PhotocraftApp, stroke: &crate::canvas::paint_tool::PaintStroke) -> bool {
+    block_mode(app, app.ui.tool) && (app.block_eraser_history_changed || (stroke.modifiers.alt != stroke.live.alt && history_available(app)))
+}
+
+/// The measured Erase to History availability without a selection ([`history_unavailable`]). This does
 /// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
 pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
     history_unavailable(app).is_none()
 }
 
 /// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
-/// for a source of another canvas size (#17691), as measured.
+/// for a source of another canvas size (#17691) and for a mask or channel its source lacks (#28514, #28521), as measured.
+/// In a converted Bitmap document (#27167) the mark was not measured and stays as stored.
 pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
-    history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
+    crate::canvas::paint_target(app).as_str() == Some("pixels") && matches!(history_unavailable(app), Some(HISTORY_MISSING_LAYER | ERASER_MODE_MISMATCH))
 }
 
-/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, or it holds two or
-/// more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
-/// the command's own refusals.
+/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, the document is a
+/// Bitmap and the source is not (#27167; other modes stay available and refuse the stroke, #17685), the source holds
+/// two or more layers but not the active one (#17692), or it lacks the targeted mask (#28514, #28521), alpha channel or
+/// Quick Mask (#28521). A selection was not measured, nor were Pencil and Block mode on a layer's mask, an alpha channel
+/// or the Quick Mask: they keep the command's own refusals.
 fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
-    use photocraft_engine::history_source::{canvas_size_mismatch, eraser_source_lacks_layer};
+    use photocraft_engine::history_source::{
+        MissingMask, canvas_size_mismatch, checked_source, eraser_source_lacks_channel, eraser_source_lacks_layer, eraser_source_lacks_mask,
+    };
     let st = app.session.active()?;
-    if st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") {
+    if st.doc.selection.is_some() {
         return None;
     }
-    if canvas_size_mismatch(st) {
-        return Some(HISTORY_CANVAS_MISMATCH);
-    }
-    st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER)
+    let brush_mode = !pencil_mode(app, Tool::Eraser) && !block_mode(app, Tool::Eraser);
+    let group = || st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Group(_)));
+    let bitmap_mismatch = || {
+        st.doc.mode == ColorMode::Bitmap && matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode != ColorMode::Bitmap)
+    };
+    let target = crate::canvas::paint_target(app);
+    let filter = match target.as_str() {
+        Some("pixels") if canvas_size_mismatch(st) => return Some(HISTORY_CANVAS_MISMATCH),
+        Some("pixels") if bitmap_mismatch() => return Some(ERASER_MODE_MISMATCH),
+        Some("pixels") => return st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER),
+        Some("mask") if brush_mode || group() => false,
+        Some("filterMask") => true,
+        Some("mask") => return None,
+        _ => return (brush_mode && eraser_source_lacks_channel(st, &target)).then_some(HISTORY_MISSING_CHANNEL),
+    };
+    Some(match eraser_source_lacks_mask(st, st.active_layer?, filter)? {
+        MissingMask::Layer => HISTORY_MISSING_LAYER,
+        MissingMask::Mask => HISTORY_MISSING_MASK,
+    })
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through
@@ -234,9 +330,10 @@ pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
         && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
 }
 
-/// The Block's edge in document pixels at the current zoom (what the engine erases).
+/// The Block's edge in document pixels at the current zoom, as the cursor and the line preview outline it: what the
+/// engine erases, but never less than one pixel. Above 1600 % the engine's square can cover nothing (#28498).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
-    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()), f64::from(app.canvas_ppp()))
+    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()), f64::from(app.canvas_ppp())).max(1.0)
 }
 
 /// A Tolerance as the field stores it: a whole number in 1..=100, the default 50 for a value
@@ -269,12 +366,12 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
 fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     // Whole numbers; a value past the range keeps the closest one and says so (#12019).
     let mut alerts = Vec::new();
-    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => magic_eraser_tolerance), 0.0..=255.0)
         .whole()
         .tooltip(tl!("Erase range of similar colors"))
         .show(ui);
     alerts.extend(tolerance.out_of_range);
-    let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.magic_eraser);
+    let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => magic_eraser_anti_alias, magic_eraser_contiguous, sample_all.magic_eraser);
     check(ui, tl!("Anti-alias"), anti_alias, Some(tl!("Smoothes edge transition")));
     check(ui, tl!("Contiguous"), contiguous, Some(tl!("Erase only contiguous pixels")));
     check(ui, tl!("Sample All Layers"), sample_all, Some(tl!("Use merged data to determine areas to erase")));
@@ -291,6 +388,15 @@ fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     if opacity.out_of_range.is_some() {
         let _ = crate::dialogs::alerts::alert(app, tl!(crate::panels::options_bar::fill::PAINT_BUCKET_OPACITY_ALERT));
     }
+}
+
+/// The brush tip's whole-degree angle control in a tool's options bar.
+pub(crate) fn brush_angle_field(angle: &mut f32) -> option_cells::NumberCell<'_> {
+    option_cells::number(tl!("Angle"), Bind::bound(angle), -180.0..=180.0)
+        .whole()
+        .unit("°")
+        .icon(IconSpec::svg(IconId::new("rotate_cw")))
+        .tooltip(tl!("Set the brush angle"))
 }
 
 fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
@@ -346,16 +452,9 @@ fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     // Angle and Pressure for Size edit the tool's own brush (the shell swaps one in per tool).
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = brush.angle;
-    let angle_out = option_cells::number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
-        .whole()
-        .unit("°")
-        .icon(IconSpec::svg(IconId::new("rotate_cw")))
-        .tooltip(tl!("Set the brush angle"))
-        .show(ui);
+    let angle_out = brush_angle_field(&mut brush.angle).show(ui);
     // One scrub is one gesture, so one history step.
     let mut key = angle_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    brush.angle = angle;
     alerts.extend(angle_out.out_of_range);
 
     check(ui, tl!("Protect Foreground Color"), bind_tracked!(app.ui.tool_options => bg_protect_fg), Some(tl!("Do not erase the foreground swatch color")));
@@ -395,7 +494,7 @@ mod tests {
     #[test]
     fn alert_keys_match_the_engine_texts() {
         crate::i18n::with_language(crate::i18n::Lang::EN, || {
-            for text in [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR] {
+            for text in [MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR] {
                 assert_eq!(alert_text(text), text);
             }
         });
@@ -464,6 +563,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_history_bitmap_greyed_tests.rs"]
+mod eraser_history_bitmap_greyed_tests;
 
 #[cfg(test)]
 #[path = "eraser_block_mode_keys_tests.rs"]

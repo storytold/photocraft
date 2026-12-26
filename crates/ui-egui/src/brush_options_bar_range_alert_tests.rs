@@ -1,7 +1,6 @@
 //! The Brush's Opacity, Flow and Smoothing typed out of range (#16809): the closest value is kept and,
 //! as on the Eraser, one "Closest value inserted" alert with OK says so. Text that is no number keeps
-//! the old value without an alert, and so does an emptied Opacity; an emptied Flow or Smoothing keeps the
-//! old value with one alert.
+//! the old value without an alert, as emptied Opacity does (emptied Flow and Smoothing alert, #28397).
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -106,30 +105,12 @@ fn a_value_typed_past_the_range_keeps_the_closest_and_alerts_once() {
 
 #[test]
 fn text_that_is_no_number_keeps_the_old_value_without_an_alert() {
-    // Text that is no number is silent in every field, and so is an emptied Opacity.
-    for (field, read, typed) in [("Opacity", opacity as Read, "abc"), ("Flow", flow, "abc"), ("Smoothing", smoothing, "abc"), ("Opacity", opacity, "")] {
+    for (field, typed, read) in [("Opacity", "abc", opacity as Read), ("Opacity", "", opacity), ("Flow", "abc", flow), ("Smoothing", "abc", smoothing)] {
         let mut h = bar();
         let old = read(h.state());
         type_into(&mut h, field, typed);
         let what = format!("Brush {field} {typed:?}");
         assert_eq!(read(h.state()), old, "{what}: the old value stays");
         assert!(alerts(&h).is_empty(), "{what}: no alert, got {:?}", alerts(&h));
-    }
-}
-
-#[test]
-fn an_emptied_flow_or_smoothing_alerts_once() {
-    for (field, read) in [("Flow", flow as Read), ("Smoothing", smoothing)] {
-        let mut h = bar();
-        let old = read(h.state());
-        type_into(&mut h, field, "");
-        let what = format!("Brush {field} emptied");
-        assert_eq!(read(h.state()), old, "{what}: the old value stays");
-        let shown = alerts(&h);
-        assert_eq!(shown.len(), 1, "{what}: one alert, got {shown:?}");
-        h.get_by_label("OK").click();
-        h.run_steps(4);
-        assert!(alerts(&h).is_empty(), "{what}: OK closes the alert");
-        assert_eq!(read(h.state()), old, "{what}: the value stays after OK");
     }
 }

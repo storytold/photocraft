@@ -86,7 +86,7 @@ fn an_options_bar_dropdown_opens_in_the_same_place_in_both_states() -> Result<()
 }
 
 #[test]
-fn the_workspace_page_offers_the_checkbox_below_large_tabs_on_windows_only() -> Result<(), String> {
+fn the_workspace_page_offers_the_checkbox_last_in_options_on_windows_only() -> Result<(), String> {
     let mut h = harness(false)?;
     crate::prefs_ui::open_preferences(h.state_mut(), "workspace");
     h.run_steps(4);
@@ -95,6 +95,7 @@ fn the_workspace_page_offers_the_checkbox_below_large_tabs_on_windows_only() -> 
         boxes.find(|node| node.accesskit_node().label().is_some_and(|l| l.eq_ignore_ascii_case(label))).map(|node| node.rect().top())
     };
     let large_tabs = top("Large tabs").expect("Large Tabs");
-    assert_eq!(top(LABEL).is_some_and(|align| align > large_tabs), cfg!(target_os = "windows"));
+    let more_options = top("Enable narrow options bar").expect("the first row of More Options");
+    assert_eq!(top(LABEL).is_some_and(|align| large_tabs < align && align < more_options), cfg!(target_os = "windows"));
     Ok(())
 }
