@@ -1011,6 +1011,9 @@ pub struct FileHandling {
     /// still turned upright; a layered TIFF keeps its stored orientation, as it always did. Placed files, smart
     /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
     pub ignore_rotation_metadata: bool,
+    /// Open a JPEG with one normal, unlocked layer named after the file instead of a Background layer (#31680).
+    /// Placed files, smart object sources, Revert, Load Files into Stack, Batch and Photomerge don't read it.
+    pub open_jpeg_without_background: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
     /// The first PDF page to import (1-based; 0 imports from the first page).
@@ -1075,6 +1078,7 @@ impl Default for FileHandling {
             recover_on_launch: true,
             ignore_exif_profile_tag: false,
             ignore_rotation_metadata: false,
+            open_jpeg_without_background: false,
             pdf_dpi: 300.0,
             pdf_first_page: 0,
             pdf_last_page: 0,

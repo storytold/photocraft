@@ -265,6 +265,14 @@ pub fn open_bytes_as_with_options(
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
+    // Open As decodes under another extension; the layer is named after the file itself (#31680).
+    if as_ext.is_some()
+        && opts.jpeg_without_background
+        && let [layer] = doc.layers.as_mut_slice()
+        && layer.name == file_name(&decode_name)
+    {
+        layer.name = file_name(name);
+    }
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
@@ -634,6 +642,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // Not measured for a placed file, so it is read as before (#31680).
+        opts.jpeg_without_background = false;
         Ok(Self {
             name: name.to_string(),
             canvas,

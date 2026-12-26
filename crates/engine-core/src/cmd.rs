@@ -146,6 +146,8 @@ pub mod multichannel_cmds;
 mod new_document_history_name_tests;
 #[cfg(test)]
 mod new_document_unsaved_tests;
+#[cfg(test)]
+mod open_jpeg_normal_layer_tests;
 mod ops;
 mod params;
 pub mod pattern_cmds;

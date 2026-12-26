@@ -1177,6 +1177,7 @@ pub fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::Impor
         demosaic: prefs.raw_defaults.demosaic.method(),
         keep_raw: false,
         ignore_rotation: prefs.file_handling.ignore_rotation_metadata,
+        jpeg_without_background: prefs.file_handling.open_jpeg_without_background,
         pdf_dpi: prefs.file_handling.pdf_dpi,
         pdf_pages: match (prefs.file_handling.pdf_first_page, prefs.file_handling.pdf_last_page) {
             (0, 0) => None,

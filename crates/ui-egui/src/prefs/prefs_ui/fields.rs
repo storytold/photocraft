@@ -242,6 +242,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "recentFileCount",
     "lowercaseExtension",
     "recoverOnLaunch",
+    "openJpegWithoutBackground",
     "pdfDpi",
     "pdfFirstPage",
     "pdfLastPage",
@@ -960,6 +961,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
     row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list").custom());
+    row(rules, "openJpegWithoutBackground", &|r| r.label("Open JPEG without Background layer").group(FILE_HANDLING_OWN_GROUP));
     for key in [
         "recoverOnLaunch",
         "pdfDpi",

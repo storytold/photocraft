@@ -205,6 +205,15 @@ fn import_flat_impl_with_options(
         }
     };
     apply_flat_format(&mut r, bytes, format, img.as_ref())?;
+    // Here, after the banded and the whole-image decode, so both open the same.
+    if format == Some(Format::Jpeg)
+        && opts.jpeg_without_background
+        && let Some(layer) = r.document.background_mut()
+    {
+        layer.name = crate::opened_file_name(name).unwrap_or(name).into();
+        layer.locks.transparency = false;
+        layer.locks.position = false;
+    }
     if format == Some(Format::Png) {
         read_png_indices(&mut r, bytes, ctl)?;
     }
