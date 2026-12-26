@@ -1906,10 +1906,13 @@ fn crop_ready(s: &Session) -> Result<()> {
     if !st.doc.shown_at(&path) {
         return Err(EngineError::Other("the selected layer is hidden".into()));
     }
-    match st.doc.layer(id).map(|l| &l.content) {
-        // An artboard was not measured.
-        Some(LayerContent::Group(group)) if group.artboard.is_none() => return Err(EngineError::Other("the selected layer is a group".into())),
-        Some(LayerContent::Adjustment(_)) => return Err(EngineError::Other("the selected layer is an adjustment layer".into())),
+    let Some(layer) = st.doc.layer(id) else { return Err(EngineError::NoLayer(id)) };
+    match &layer.content {
+        // An artboard and a frame are groups too, and were not measured.
+        LayerContent::Group(g) if g.artboard.is_none() && g.frame_stroke.is_none() && layer.frame.is_none() => {
+            return Err(EngineError::Other("the selected layer is a group".into()));
+        }
+        LayerContent::Adjustment(_) => return Err(EngineError::Other("the selected layer is an adjustment layer".into())),
         _ => {}
     }
     crate::commands::check_pixels_unlocked(&st.doc, id)

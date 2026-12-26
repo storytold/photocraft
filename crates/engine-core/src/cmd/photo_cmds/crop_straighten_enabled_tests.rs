@@ -46,6 +46,7 @@ fn it_stays_available_for_the_other_documents_and_layers() {
     }
     for (mode, commands) in [
         ("rgb", vec![("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 100, 80]}))]),
+        ("rgb", vec![("layer.new.frameFromLayers", json!({}))]),
         ("rgb", vec![("type.create", json!({"x": 20, "y": 40, "text": "Hi", "size": 24}))]),
         ("rgb", vec![("layer.new.layerFromBackground", json!({})), ("layer.smartObjects.convertToSmartObject", json!({}))]),
     ] {
