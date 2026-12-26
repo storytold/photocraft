@@ -1762,6 +1762,7 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     let ds = &mut app.ui.direct_selection;
     ds.owner = owner;
     ds.segment = None;
+    ds.after_delete = false;
     if !ds.anchors.contains(&knot) {
         ds.anchors = vec![knot];
     }

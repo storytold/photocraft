@@ -49,6 +49,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // A ⌘-press on an anchor picks it also when it was selected already, which reports no selection (#33474).
+        // One that lands elsewhere (a marquee that covers no anchor, one Escape cancels) picks nothing.
+        if mods.cmd && matches!(output.hover, Some(BezierHit::Anchor { .. })) {
+            app.ui.direct_selection.after_delete = false;
+        }
     }
     let mut commit = false;
     let mut dragged = false;
@@ -227,6 +232,7 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 anchors: selection.anchors.iter().map(|k| [k.subpath, k.knot]).collect(),
                 shown: selection.shown,
                 owner: Owner::current(app),
+                after_delete: true,
                 ..Default::default()
             },
             None => segments
@@ -434,7 +440,7 @@ struct Release {
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
 /// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's
-/// "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
+/// and the Add and Delete Anchor Point tools' "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
 /// (`release`) the Convert Point tool's drags take its handle lock (#12739); every other edit is
 /// committed as it came.
 fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], tool: Tool, mods: Mods, dragged: bool, release: Release) {
@@ -466,6 +472,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
     // (craft-libs `NUDGE_FAR`). Locking that would cancel the nudge and still record a step.
     let lock = convert_tool && release.shift && dragged;
     match change {
+        // Right after a delete the arrow keys move nothing: nobody picked the anchor it selected (#33474).
+        PathEdit::MoveAnchors { .. } | PathEdit::MoveHandle { .. } if !dragged && app.ui.direct_selection.after_delete => {}
         PathEdit::MoveAnchors { anchors, by, .. } if moved(by.x, by.y) => {
             let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y]});
             if convert_tool {
@@ -474,7 +482,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 // One anchor is "Drag Anchor Point" in History, two or more the command's
                 // default "Drag Anchor Points", as in Photoshop (#13205).
                 params["stepName"] = json!("Drag Anchor Point");
-            } else if !dragged && tool == Tool::DirectSelection {
+            } else if !dragged && matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint) {
                 nudge(app, r, tool, anchors, params);
                 return;
             }
@@ -655,7 +663,7 @@ fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str
     command(app, r, id, params)
 }
 
-/// Direct Selection's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
+/// Direct Selection's and the Add and Delete Anchor Point tools' arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
 /// nudges of the same anchors is that one step, as the Move tool's nudges are (`nudge_bundle`).
 /// A pause, another anchor selection or any other edit in between starts a new step.
 fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], mut params: Value) {
@@ -679,9 +687,10 @@ fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], m
 /// checks ownership then) and is bound to the revision the command made.
 pub(crate) fn command(app: &mut PhotocraftApp, r: PathRef, id: &str, params: Value) -> Option<Value> {
     let params = with_target(app, r, params);
-    let selection = std::mem::take(&mut app.ui.direct_selection);
+    let mut selection = std::mem::take(&mut app.ui.direct_selection);
     match app.run(id, params) {
         Ok(v) => {
+            selection.after_delete = false;
             keep_after_command(app, selection);
             Some(v)
         }

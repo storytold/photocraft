@@ -127,6 +127,10 @@ pub struct DirectSelection {
     pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
+    /// A delete with the Delete Anchor Point tool selected the anchor, not the user: the arrow keys leave it until
+    /// the user picks or edits one (#33474).
+    #[serde(skip)]
+    pub(crate) after_delete: bool,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
     /// and targeting another path starts at the first Escape again.
     #[serde(skip)]
