@@ -868,7 +868,7 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         store_pars(app);
         c
     };
-    app.ui.view.pixel_aspect = custom_view_id(&c);
+    crate::view_cmds::choose_pixel_aspect(app, custom_view_id(&c));
     Ok(json!({"pixelAspectRatio": c.ratio, "name": c.name}))
 }
 

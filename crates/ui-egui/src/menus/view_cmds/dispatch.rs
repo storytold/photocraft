@@ -53,6 +53,36 @@ fn is_options_bar(id: &str) -> bool {
     matches!(id, "window.panel.options" | "window.toggle.options")
 }
 
+/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. In every view the
+/// top-left corner of the image's bounds on the screen stays where it is (#32407), also out of sight, turned or
+/// mirrored, so with Correction on another ratio and back shows the same place again. With Overscroll off the canvas
+/// still keeps the image within its scroll limits and centres one that fits.
+pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
+    let options = &mut app.ui.view;
+    let before = options.display_aspect();
+    options.pixel_aspect = choice;
+    let (after, flip) = (options.display_aspect(), options.flip_horizontal);
+    if after == before {
+        return;
+    }
+    let fronts = app.session.documents().iter().map(|st| app.ui.extra_views.front(st.doc.id));
+    let keys: Vec<_> = fronts.chain(app.ui.extra_views.iter().map(|(key, _)| *key)).collect();
+    for key in keys {
+        let Some(size) = crate::canvas::zoom_all_windows::document_size(app, key) else { continue };
+        let Some(view) = crate::canvas::document_windows::view_mut(app, key) else { continue };
+        // Only distances on the screen count here, so any canvas rectangle and display scale do.
+        let shown = |aspect| view.canvas_view(egui::Rect::ZERO, 1.0, flip, aspect);
+        let corner = |shown: &craft::behavior::CanvasView| {
+            let corners = [(0.0, 0.0), (size.width, 0.0), (0.0, size.height), (size.width, size.height)];
+            corners.into_iter().map(|corner| shown.to_screen(corner.into())).reduce(|a, b| a.min(b)).unwrap_or_default()
+        };
+        let stretched = shown(after);
+        let moved = stretched.unmap_vec(corner(&stretched) - corner(&shown(before)));
+        view.center[0] += moved.x as f32;
+        view.center[1] += moved.y as f32;
+    }
+}
+
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
@@ -834,7 +864,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         if app.ui.shell.deleted_pars.iter().any(|deleted| deleted == k) {
             return Err(format!("no pixel aspect ratio \"{k}\""));
         }
-        o.pixel_aspect = k.to_string();
+        choose_pixel_aspect(app, k.to_string());
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
