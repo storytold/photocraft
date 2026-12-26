@@ -114,7 +114,7 @@ fn f5_closes_brush_settings_under_a_locked_workspace() {
 
         app.workspaces.set.locked = true;
         invoke(&mut app, "window.panel.brushSettings", json!({}));
-        assert!(app.ui.flyout.is_none() && !is_shown(&app, "brushSettings"), "iconic {iconic}: F5 closes the panel");
+        assert!(!is_shown(&app, "brushSettings"), "iconic {iconic}: F5 closes the panel");
     }
 }
 

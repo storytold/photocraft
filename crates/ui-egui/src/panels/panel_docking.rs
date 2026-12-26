@@ -132,6 +132,8 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     if show {
+        // The later command wins over a hide that waits for the end of the running dock pass.
+        app.dock_model.hides.retain(|hidden| *hidden != owned);
         apply_during(app, vec![Action::open(owned.clone(), None)], false, Some(owned))?;
     } else {
         hide(app, owned)?;
@@ -156,8 +158,9 @@ fn hide(app: &mut PhotocraftApp, panel: String) -> Result<(), String> {
 }
 
 /// Applies `actions` to the workspace in order, all or none, under the lock: every change of the workspace from the
-/// menus, the rail, the control protocol, the dock pass and the migration goes through here. A closed Timeline stops
-/// playing, and the layout is remembered. Returns the panels the actions closed.
+/// menus, the rail, the control protocol, the dock pass and the migration goes through here, except a panel that
+/// [`show_panel`] hides under the lock ([`hide`]). A closed Timeline stops playing, and the layout is remembered.
+/// Returns the panels the actions closed.
 ///
 /// While the dock pass runs on the app's context, the workspace is on screen: actions that pass the checks go to the
 /// pass, which hands them back to [`show`] to apply here when it ends, in the same frame.
@@ -949,7 +952,7 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 ///
 /// The area shows the live workspace and writes none of it. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
-/// for while it ran (`show_panel` and the other [`apply`] callers). Each pass applies only its own input: the area
+/// for while it ran (`show_panel` and the other [`apply`] callers), then the panels hidden under the lock ([`hide`]). Each pass applies only its own input: the area
 /// reads the pass's pointer and the files dropped on it, and a second pass in the same frame gets neither again, so
 /// nothing applies twice. A divider drag or window move changes the workspace at each step and remembers the layout
 /// once, when it commits: the area's `edit` says whether its gesture is still running.

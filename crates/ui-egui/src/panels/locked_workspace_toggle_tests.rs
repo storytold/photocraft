@@ -31,7 +31,9 @@ fn a_toggle_hides_and_shows_a_panel_under_the_lock_and_a_close_is_still_refused(
         invoke(&mut app, &format!("window.panel.{panel}"), json!({})).unwrap();
         assert!(!is_shown(&app, panel), "the toggle hides {panel}");
         invoke(&mut app, &format!("window.panel.{panel}"), json!({})).unwrap();
-        assert!(app.ui.docking.layout().same_arrangement(&before), "the toggle shows {panel} at its place again");
+        let after = app.ui.docking.layout();
+        assert!(after.same_arrangement(&before), "the toggle shows {panel} at its place again");
+        assert_eq!(after.floating[0].rect, before.floating[0].rect, "{panel}: the window's place");
     }
     assert!(app.workspaces.set.locked, "the lock stays on");
 }
