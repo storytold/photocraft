@@ -292,14 +292,15 @@ impl Preview {
         self.paint(session, context, epoch)
     }
 
-    /// The document with `out` as the new layer OK inserts directly above the opened layer, flattened.
+    /// The document with `out` as the new layer OK inserts directly above the opened layer, flattened. The layer goes in
+    /// empty, as OK's does: `Place::AutoEditable` picks the artboard from the content a layer already has.
     fn in_layer_order(&self, out: &Surface) -> Surface {
         let mut doc = (*self.inputs.base).clone();
-        let mut layer = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
-        if let Some(surface) = layer.surface_mut() {
+        let layer = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
+        let id = insert_new(&mut doc, Some(self.inputs.layer), layer, Place::AutoEditable);
+        if let Some(surface) = doc.layer_mut(id).and_then(Layer::surface_mut) {
             *surface = out.clone();
         }
-        insert_new(&mut doc, Some(self.inputs.layer), layer, Place::AutoEditable);
         visible_image(&doc)
     }
 

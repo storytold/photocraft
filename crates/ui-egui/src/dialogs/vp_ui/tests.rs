@@ -353,6 +353,48 @@ fn a_paste_alone_on_a_new_layer_stays_under_the_layers_above_like_ok() {
     assert!(done.rgba(60, 100)[0] < 0.5 && done.rgba(120, 100)[0] > 0.9, "the paste shows where nothing covers it");
 }
 
+// OK inserts the new layer empty, so it stays on the opened layer's artboard even when the paste is centred over a
+// second, higher artboard, which then hides it.
+#[test]
+fn a_paste_alone_on_a_new_layer_stays_on_the_opened_layers_artboard_like_ok() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let board = |app: &mut PhotocraftApp, rect: Value| {
+        app.session.execute("layer.new.artboard", json!({"rect": rect, "exactFit": true})).unwrap();
+        app.session.active().unwrap().active_layer.unwrap()
+    };
+    let lower = board(&mut app, json!([0, 0, 110, 160]));
+    let upper = board(&mut app, json!([120, 0, 120, 160]));
+    app.session.execute("layer.select", json!({"layer": lower.0})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 160})).unwrap();
+    app.sync_views();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    assert_eq!(st.doc.bounds(), Rect::new(0, 0, 240, 160));
+    assert_eq!(st.doc.artboard_of(layer), Some(lower));
+    let order = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).unwrap();
+    assert!(order(upper) > order(lower), "the second artboard is the higher one");
+    let before = visible_image(&st.doc);
+
+    let mut h = open(app);
+    // The paste covers x 98..208, cut to 98..200 by the selection: its centre is on the second artboard.
+    set(&mut h, json!({"planes": [full_plane()], "newLayer": true, "pasteAt": [0.4, 0.25]}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (5..240).step_by(10).map(|x| (x, 100)).collect();
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect();
+    let on = |x: i32| preview[at.iter().position(|p| p.0 == x).unwrap()];
+    assert!(on(105)[0] > 230 && on(105)[1] < 30, "the paste shows on the opened layer's artboard: {:?}", on(105));
+    assert!(close(on(155), before.rgba(155, 100)), "the higher artboard hides the paste: {:?}", on(155));
+    ok(&mut h);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.artboard_of(st.active_layer.unwrap()), Some(lower), "OK's new layer is on the opened layer's artboard");
+    let done = visible_image(&st.doc);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+}
+
 #[test]
 fn stamp_preview_paints_over_the_paste_like_ok() {
     for new_layer in [false, true] {
