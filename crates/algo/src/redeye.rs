@@ -228,12 +228,13 @@ fn median_redness(px: &[[f32; 4]], mask: &[bool]) -> Option<f32> {
 /// left-out skin, it removes those whose redness is nearer the skin's than the pupil's, and goes
 /// on inward through such pixels. The reference leaves such skin about as it was.
 ///
-/// False when the region is no pupil: its median redness does not beat the skin's by
-/// [`PUPIL_OVER_SKIN`], as for that patch of lid alone on a second click.
+/// A narrowed region needs a skin-coloured surround and a median redness at least
+/// [`PUPIL_OVER_SKIN`] above it. A gradient across a large red object can meet the
+/// contrast test alone, leaving a grey disc inside the object (#33652).
 fn peel_skin(px: &[[f32; 4]], region: &mut [bool], leaked: &[bool], w: usize) -> bool {
     let (Some(skin), Some(core)) = (median_redness(px, leaked), median_redness(px, region)) else { return false };
     let n = region.len();
-    if w == 0 || core - skin < PUPIL_OVER_SKIN {
+    if w == 0 || skin >= REDNESS_BARS[0] || core - skin < PUPIL_OVER_SKIN {
         return false;
     }
     let near_skin = |i: usize| px.get(i).is_some_and(|p| (redness(*p) - skin).abs() < (redness(*p) - core).abs());
