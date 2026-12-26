@@ -3,7 +3,7 @@
 use photocraft_geom::Rect;
 use serde_json::json;
 
-/// A 40 x 40 square at 60,10 whose mask shows x < 80 only.
+/// A 40 x 40 blue square at 60,10 with a mask that is white for x < 80, in the given state.
 fn masked(enabled: bool, density: f32, feather: f32) -> crate::Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
@@ -42,7 +42,15 @@ fn applying_a_disabled_mask_cuts_like_the_enabled_one_and_undo_brings_it_back_di
             pixels
         });
         let at = format!("density {density}, feather {feather}");
-        assert!(cut.rgba(85, 20)[3] < 1.0, "{at}");
+        // Measured: the black part of the mask keeps nothing, or what Density leaves of it.
+        if feather == 0.0 {
+            assert_eq!(cut.rgba(70, 20), [0.0, 0.0, 1.0, 1.0], "{at}");
+            assert!((cut.rgba(85, 20)[3] - (1.0 - density)).abs() < 0.01, "{at}");
+            let width = if density == 1.0 { 20 } else { 40 };
+            assert_eq!(cut.covered_bounds(), Rect::from_xywh(60, 10, width, 40), "{at}");
+        } else {
+            assert!(cut.rgba(85, 20)[3] < 1.0, "{at}");
+        }
         assert_eq!(same.covered_bounds(), cut.covered_bounds(), "{at}");
         assert!(same == cut, "{at}: the disabled mask gives other pixels");
     }
