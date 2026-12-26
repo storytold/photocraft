@@ -20,7 +20,8 @@ pub struct ParkedSave {
     pub doc: DocId,
     /// Where the document goes.
     pub path: String,
-    /// Save a Copy: the document keeps its path and unsaved changes.
+    /// The document keeps its path and unsaved changes: Save a Copy, or a format that can't hold its
+    /// layers. Content Credentials aren't counted here; the write asks about them itself.
     pub copy: bool,
     /// The step the answered save is recorded as, so an action being recorded keeps it:
     /// `file.saveAs` for Save As (#2032), `file.saveACopy` for Save a Copy (#4373), and

@@ -722,10 +722,7 @@ impl ActionRunner for ShellRunner<'_> {
                     crate::tool_memory::persist_accepted_profiles(app, &ctx);
                 }
                 let journal_start = app.session.journal.len();
-                let r = match crate::jobs_ui::credentials_switch_refusal(app, id) {
-                    Some(refusal) => Err(refusal),
-                    None => app.session.execute(id, p.clone()),
-                };
+                let r = app.session.execute(id, p.clone());
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);
                 }

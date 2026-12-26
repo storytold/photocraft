@@ -144,30 +144,25 @@ fn a_replayed_save_does_not_write_over_a_flat_file_with_credentials_on() {
     assert!(error.contains("with Content Credentials on only .pcraft"), "{error}");
 }
 
-/// A save waiting on its format options has decided whether it is a copy from the setting, so the setting stays
-/// as it was until the options are answered or canceled.
+/// A save waiting on its format options is a copy or not by the setting at the write, however it was switched
+/// meanwhile (here on the session itself, as a script's step is).
 #[test]
-fn the_credentials_stay_while_a_save_waits_on_its_format_options() {
-    let mut app = app();
-    crate::tiff_options_ui::park(&mut app, "a.tif".into(), true, "file.saveAs").unwrap();
-    let error = app.run("file.setContentCredentials", json!({"enabled": false})).unwrap_err();
-    assert!(error.contains("Answer the TIFF"), "{error}");
-    assert!(app.session.active().unwrap().doc.content_credentials);
-}
-
-/// An action step plays engine commands directly, so a recorded switch is refused too while a save waits on its options.
-#[test]
-fn a_played_action_cannot_switch_the_credentials_while_a_save_waits_on_its_format_options() {
-    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
-    let mut app = app();
-    let step = ActionStep::new("file.setContentCredentials", json!({"enabled": false}));
-    app.session.actions_mut().list.push(Action::new("Off", vec![step])).unwrap();
-    crate::tiff_options_ui::park(&mut app, "a.tif".into(), true, "file.saveAs").unwrap();
-    let _ = app.run("actions.play", json!({"action": "Off"}));
-    assert!(app.session.active().unwrap().doc.content_credentials, "refused while the options wait");
-    app.parked_save = None;
-    app.run("actions.play", json!({"action": "Off"})).unwrap();
-    assert!(!app.session.active().unwrap().doc.content_credentials, "played once nothing waits");
+fn a_save_waiting_on_its_format_options_follows_a_switch_of_the_credentials() {
+    for on_at_write in [false, true] {
+        let mut app = app();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.save_as(Some("a.pcraft".into())).unwrap();
+        app.run("file.setContentCredentials", json!({"enabled": !on_at_write})).unwrap();
+        app.save_as(Some("a.tif".into())).unwrap();
+        assert!(app.save_options_open(), "TIFF Options asks");
+        app.session.execute("file.setContentCredentials", json!({"enabled": on_at_write})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        assert!(!app.save_options_open());
+        let st = app.session.active().unwrap();
+        let file = if on_at_write { "a.pcraft" } else { "a.tif" };
+        assert_eq!((st.path.as_deref(), st.is_dirty()), (Some(file), on_at_write), "credentials on at the write: {on_at_write}");
+    }
 }
 
 /// File › Save writes a flat file straight back only while it holds the document: switching the credentials on

@@ -91,6 +91,10 @@ fn only_new_and_saved_starts_a_new_document_with_credentials_on() {
     assert_eq!(new_document_flag(&mut s), json!(false), "saved");
     set(&mut s, "historyLog.contentCredentials.document", json!("all")).unwrap();
     assert_eq!(new_document_flag(&mut s), json!(true), "all");
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.newFromClipboard", json!({})).unwrap();
+    assert_eq!(s.execute("document.inspect", json!({})).unwrap()["contentCredentials"], json!(true), "from the clipboard");
     // Documents already open keep their own flag when the preference changes.
     set(&mut s, "historyLog.contentCredentials.document", json!("none")).unwrap();
     assert_eq!(s.execute("document.inspect", json!({})).unwrap()["contentCredentials"], json!(true));

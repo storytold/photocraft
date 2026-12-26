@@ -274,19 +274,7 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
     run_typed(app, id, params).map_err(|error| error.to_string())
 }
 
-/// Why command `id` is refused now when it switches Content Credentials: a save waiting on its format options has
-/// already decided whether it is a copy, which depends on the setting (#27779), so the setting stays as it was until
-/// the options are answered or canceled. Every way to run a command asks, `run_typed` and the action player's steps,
-/// which run engine commands directly.
-pub(crate) fn credentials_switch_refusal(app: &PhotocraftApp, id: &str) -> Option<photocraft_engine::EngineError> {
-    (id == "file.setContentCredentials" && app.save_options_open())
-        .then(|| photocraft_engine::EngineError::Other("Answer the TIFF, Targa, DDS, JPEG or PDF options before changing Content Credentials".into()))
-}
-
 pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> photocraft_engine::Result<Value> {
-    if let Some(refusal) = credentials_switch_refusal(app, id) {
-        return Err(refusal);
-    }
     if app.session.job_conflict_reason(id).is_some() {
         settle_healing(app);
     }

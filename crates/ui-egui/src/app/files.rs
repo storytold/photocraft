@@ -701,7 +701,9 @@ impl PhotocraftApp {
     }
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
-    /// Options answer: `Some(false)` discards the layers and saves a copy.
+    /// Options answer: `Some(false)` discards the layers and saves a copy. Content Credentials that
+    /// are on make a copy too, but [`Self::write_document`] decides that when it writes: a save
+    /// waiting on its format options keeps this answer, and the setting can change meanwhile (#27779).
     pub(crate) fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
         // A flat file that can't hold the document (its layers, or the layered file it lives in)
         // is written as a copy, as in Photoshop: the document keeps its file, so Save still
@@ -711,8 +713,10 @@ impl PhotocraftApp {
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
         // A TIFF holds the layers, except those of a Lab or Multichannel document, which it saves flat.
-        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path)
-            || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc) && photocraft_engine::file_cmds::losses_at(&st.doc, path).is_empty());
+        // It has no block for what a PSD has none for.
+        let holds_layers = |ext: &str| photocraft_engine::file_cmds::holds_layers(&st.doc, ext);
+        let holds = photocraft_engine::file_cmds::extension(path).is_some_and(|ext| holds_layers(&ext))
+            || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc) && holds_layers("psd"));
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
         let lossy_ora = photocraft_engine::file_cmds::extension(path).as_deref() == Some("ora") && !holds;
         Ok(tiff_layers == Some(false) || lossy_ora || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
