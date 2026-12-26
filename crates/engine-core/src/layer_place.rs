@@ -15,8 +15,8 @@ pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) 
     topmost_selected_sibling(&doc.layers, selected)
 }
 
-/// New Group follows the topmost selected layer only when all are non-group siblings.
-pub(crate) fn new_group_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+/// New Group and new shape layers follow the topmost selected layer only when all are non-group siblings.
+pub(crate) fn selected_siblings_top(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
     let siblings = match doc.layers.index().parent(*selected.first()?) {
         Some(parent) => doc.layer(parent)?.children()?,
         None => &doc.layers,
