@@ -5,6 +5,7 @@
 //! it at a point ([`show_at`], opened by [`open`]), and the options bar, where the closed field opens it
 //! ([`show_field`]). Every brush edit is a journaled `tools.setBrush` command, one per gesture.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use craft::behavior::EditEvents;
@@ -337,6 +338,10 @@ struct BeforePick {
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
+    /// The Pattern Stamp's own pattern, which a preset saved with Include Pattern replaces (#28230).
+    stamp_pattern: Option<String>,
+    /// The Eraser's mode, which a preset made with that tool replaces (#28241).
+    eraser_mode: String,
     /// The Tool Presets highlight, which a pick of another preset clears (#25428).
     tool_preset: Option<String>,
 }
@@ -355,6 +360,8 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
+        stamp_pattern: app.ui.tool_options.pattern_stamp_pattern.clone(),
+        eraser_mode: app.ui.tool_options.eraser_mode.clone(),
         tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
@@ -383,6 +390,7 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     let shown = app.ui.presets_ui.selected.remove("toolPresets");
     if let Err(e) = app.run("tools.setBrush", params) {
         app.ui.status = e;
+        restore_tool_choices(app, &before);
         if let Some(name) = shown {
             app.ui.presets_ui.selected.insert("toolPresets".into(), name);
         }
@@ -403,8 +411,10 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         && let Err(e) = app.run("tools.setBrush", json!({ "brush": patch, "allowZeroOpacity": true }))
     {
         app.ui.status = e;
+        restore_tool_choices(app, &before);
         return;
     }
+    restore_tool_choices(app, &before);
     // A preset saved with Include Color brings its colour as the foreground: the one the picker opened with comes back.
     if app.session.tools.foreground != before.foreground {
         let mut colors = json!({ "foreground": before.foreground });
@@ -426,6 +436,13 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     }
 }
 
+/// The tools' own choices that a pick replaces, put back whether or not the brush could be: a preset can be current
+/// with a dual tip or texture that does not load. Runs after the restoring pick, which hands over its preset's own.
+fn restore_tool_choices(app: &mut PhotocraftApp, before: &BeforePick) {
+    app.ui.tool_options.pattern_stamp_pattern.clone_from(&before.stamp_pattern);
+    crate::canvas::strokes::set_eraser_mode(app, &before.eraser_mode);
+}
+
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
 /// a picker closes it. The Background Eraser, the Color Replacement tool, Quick Selection and the Healing and Spot Healing
 /// Brushes show the compact form with their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
@@ -436,6 +453,7 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         close(app);
         return;
     }
+    let revision = app.ui.brush_picker_state.revision();
     let mut sent = Vec::new();
     let tools = &app.session.tools;
     let props = CanvasProps {
@@ -449,6 +467,9 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-canvas", props, canvas_view).show(ui);
+    if app.ui.brush_picker_state.revision() != revision {
+        remember_folders(app, ui);
+    }
     for CanvasEvent { out, keys, compact, closed } in sent {
         apply(app, ui, &keys, out);
         if let Some(rows) = compact {
@@ -532,6 +553,7 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 /// presets, the brush's tip or face, the current preset, the picker's state or the compact rows' inputs change, while its
 /// popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
+    let revision = app.ui.brush_picker_state.revision();
     let mut sent = Vec::new();
     let tools = &app.session.tools;
     let props = FieldProps {
@@ -546,6 +568,9 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
+    if app.ui.brush_picker_state.revision() != revision {
+        remember_folders(app, ui);
+    }
     for FieldEvent(out, keys, compact) in sent {
         apply(app, ui, &keys, out);
         if let Some(rows) = compact {
@@ -593,6 +618,13 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
     app.ui.brush_picker = Some(at);
 }
 
+/// Scrolls the open picker to the current preset: one the user just made in the New Brush dialog (#28239).
+pub(crate) fn reveal_current(app: &mut PhotocraftApp) {
+    if let Some(key) = current_key(&app.session.tools) {
+        app.ui.brush_picker_state.reveal(key);
+    }
+}
+
 /// Closes the canvas picker. A hold of its recent row ends, so a brush picked there takes its place in the row.
 pub(crate) fn close(app: &mut PhotocraftApp) {
     app.ui.brush_picker = None;
@@ -607,9 +639,36 @@ fn default_settings() -> BrushPickerSettings {
     BrushPickerSettings::new(BrushCardParts::ALL.set(BrushCardPart::Tip, false), 1.0)
 }
 
-/// Restores the picker's remembered view at launch. A missing or malformed key keeps PhotoCraft's default; the
-/// framework clamps the scale and turns the parts on when none is.
+/// The key of the closed folders in the picker's saved view, beside the framework's settings, which leave them out.
+const CLOSED_FOLDERS: &str = "closed_folders";
+
+/// The folders the saved view holds as closed. A view without them (saved before #27093) or with unreadable ones gives
+/// the start state's, the built-in groups.
+fn saved_folders(app: &PhotocraftApp) -> HashSet<BrushKey> {
+    let saved = app.session.prefs().brush_picker.get(CLOSED_FOLDERS).cloned();
+    saved.and_then(|folders| serde_json::from_value(folders).ok()).unwrap_or_else(|| crate::state::brush_picker_start().browser.toggled.clone())
+}
+
+/// Remembers the picker's closed folders after a pass that changed its state.
+fn remember_folders(app: &mut PhotocraftApp, ui: &egui::Ui) {
+    let saved = saved_folders(app);
+    if app.services.preset_store.is_some() {
+        // The user's presets are still loading, and the browser forgets the folders it does not list yet.
+        let source = brush_source(&app.session.tools.presets, app.ui.brush_picker_state.parts);
+        let rows = source.rows(ui.ctx(), &Env::of(ui));
+        let unlisted: Vec<BrushKey> = saved.iter().filter(|folder| !rows.iter().any(|row| row.key == **folder)).cloned().collect();
+        app.ui.brush_picker_state.browser.toggled.extend(unlisted);
+    }
+    if app.ui.brush_picker_state.browser.toggled != saved {
+        let settings = app.ui.brush_picker_state.settings();
+        save(app, &settings);
+    }
+}
+
+/// Restores the picker's remembered view and closed folders at launch. A missing or malformed key keeps PhotoCraft's
+/// default; the framework clamps the scale and turns the parts on when none is.
 pub fn restore(app: &mut PhotocraftApp) {
+    app.ui.brush_picker_state.browser.toggled = saved_folders(app);
     let mut saved = app.session.prefs().brush_picker.clone();
     if saved.is_null() {
         app.ui.brush_picker_state.restore(&default_settings());
@@ -626,9 +685,15 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.ui.brush_picker_state.restore(&settings);
 }
 
-/// Remembers the picker's view in the preferences when it differs from what is stored.
+/// Remembers the picker's view and closed folders in the preferences when they differ from what is stored.
 fn save(app: &mut PhotocraftApp, settings: &BrushPickerSettings) {
-    let Ok(now) = serde_json::to_value(settings) else { return };
+    let Ok(mut now) = serde_json::to_value(settings) else { return };
+    // In a fixed order: the set has none, and the same folders must compare equal below.
+    let mut folders: Vec<Value> = app.ui.brush_picker_state.browser.toggled.iter().filter_map(|key| serde_json::to_value(key).ok()).collect();
+    folders.sort_by_cached_key(Value::to_string);
+    if let Some(view) = now.as_object_mut() {
+        view.insert(CLOSED_FOLDERS.into(), Value::Array(folders));
+    }
     if app.session.prefs().brush_picker != now {
         app.session.prefs.edit(|p| p.brush_picker = now);
     }
@@ -742,6 +807,10 @@ mod gear_menu_tests;
 mod recent_tests;
 
 #[cfg(test)]
+#[path = "../brush_picker_folders_remembered_tests.rs"]
+mod folders_remembered_tests;
+
+#[cfg(test)]
 #[path = "../brush_picker_range_alert_tests.rs"]
 mod range_alert_tests;
 
@@ -792,6 +861,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "../brush_picker_resize_tests.rs"]
 mod resize_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_panel/picker_reveal_new_tests.rs"]
+mod reveal_new_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_brush_popup_tests.rs"]

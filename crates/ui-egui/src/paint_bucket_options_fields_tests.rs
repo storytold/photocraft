@@ -33,7 +33,7 @@ fn bar(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
-    app.ui.tool_options.tolerance = 32.0;
+    app.ui.tool_options.bucket_tolerance = 32.0;
     app.ui.tool_options.fill_opacity = 37.0;
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
@@ -88,7 +88,7 @@ fn tolerance_past_0_255_takes_the_closest_value_and_alerts() {
     for (typed, want) in [("300", 255.0), ("256", 255.0), ("-5", 0.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Tolerance", typed);
-        assert_eq!(h.state().ui.tool_options.tolerance, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_tolerance, want, "{typed}");
         assert_eq!(alerts(&h), vec![TOLERANCE_ALERT.to_string()], "{typed}: one alert");
     }
 }
@@ -98,7 +98,7 @@ fn tolerance_is_a_whole_number() {
     for (typed, want) in [("12.7", 13.0), ("12.4", 12.0), ("255", 255.0), ("0", 0.0), ("abc", 32.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Tolerance", typed);
-        assert_eq!(h.state().ui.tool_options.tolerance, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_tolerance, want, "{typed}");
         if !typed.contains('.') {
             assert!(alerts(&h).is_empty(), "{typed}: no alert, got {:?}", alerts(&h));
         }
@@ -110,7 +110,7 @@ fn a_fractional_tolerance_takes_the_closest_value_and_alerts() {
     for (typed, want) in [("12.7", 13.0), ("12.4", 12.0), ("0.4", 0.0), ("254.6", 255.0)] {
         let mut h = bar(Tool::PaintBucket);
         type_into(&mut h, "Tolerance", typed);
-        assert_eq!(h.state().ui.tool_options.tolerance, want, "{typed}");
+        assert_eq!(h.state().ui.tool_options.bucket_tolerance, want, "{typed}");
         assert_eq!(alerts(&h), vec![TOLERANCE_ALERT.to_string()], "{typed}: one alert");
     }
 }
@@ -168,7 +168,7 @@ fn the_source_dropdown_has_no_fill_label() {
     assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Source")), "the Source dropdown is shown");
 }
 
-/// The Magic Wand shares Tolerance and keeps today's behaviour: a value past 0..255 is clamped without
+/// The Magic Wand's own Tolerance keeps today's behaviour: a value past 0..255 is clamped without
 /// an alert. (The Magic Eraser's field alerts since #12019: `magic_eraser_options_fields_tests`.)
 #[test]
 fn magic_wand_tolerance_is_unchanged() {
@@ -176,7 +176,7 @@ fn magic_wand_tolerance_is_unchanged() {
         for (typed, want) in [("300", 255.0), ("-5", 0.0), ("128", 128.0)] {
             let mut h = bar(tool);
             type_into(&mut h, "Tolerance", typed);
-            assert_eq!(h.state().ui.tool_options.tolerance, want, "{tool:?} {typed}");
+            assert_eq!(h.state().ui.tool_options.magic_wand_tolerance, want, "{tool:?} {typed}");
             assert!(alerts(&h).is_empty(), "{tool:?} {typed}: no alert, got {:?}", alerts(&h));
         }
     }
