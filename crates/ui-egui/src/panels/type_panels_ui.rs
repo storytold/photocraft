@@ -47,7 +47,8 @@ pub struct TypePanelsUi {
 
 /// Edit › Check Spelling… (opens the dialog when run without an `action`), and Character/Paragraph Styles with an
 /// `options` param (opens the panel and that style's Style Options). Every other panel id is a panel id of
-/// `panel_docking::command`.
+/// `panel_docking::command`, and so is a style panel's with `show` (or `on`) false or not a boolean: it hides the panel
+/// or is refused, and `options` is not read.
 pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id == "edit.checkSpelling" && params.get("action").is_none() && params.get("ui").is_none_or(|u| u.as_bool() != Some(false)) {
         // A document without any type layer opens no dialog and shows nothing, as in the reference (#14172).
@@ -71,6 +72,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         _ => return None,
     };
     let style = params.get("options").and_then(Value::as_u64)?;
+    if !matches!(crate::panel_docking::show_param(params), Ok(None | Some(true))) {
+        return None;
+    }
     let opened = u32::try_from(style).map_err(|_| format!("no such {} style", kind.name())).and_then(|style| options_dialog::open_kind(app, kind, style));
     Some(opened.and_then(|dialog| {
         let visible = crate::panel_docking::show_panel(app, kind.panel(), Some(true))?;
