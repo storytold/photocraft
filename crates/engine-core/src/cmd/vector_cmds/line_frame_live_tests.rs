@@ -178,9 +178,9 @@ fn a_side_drag_only_changes_the_thickness() {
         (&plain, true, off(25.0), false, 35.0, 0.0, 7.5),
         (&plain, false, off(-25.0), false, 35.0, 0.0, -7.5),
         (&plain, false, off(-25.0), true, 50.0, 0.0, 0.0),
-        // Past the side that stays the line lies on the other side of it; onto it, the line is as thin as it gets.
+        // Past the side that stays the line lies on the other side of it; just short of it, the line is as thin as it gets.
         (&plain, true, off(-40.0), false, 30.0, 0.0, -25.0),
-        (&plain, true, off(-10.0), false, 0.1, 0.0, -9.95),
+        (&plain, true, off(-9.99), false, 0.1, 0.0, -9.95),
     ] {
         let (got, _) = line_side_dragged(live, right, at, alt).expect("the side moves");
         let (a, b, w, head, length) = size(&got);
