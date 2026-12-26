@@ -274,6 +274,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => Ok(()),
             })
         }
+        // Liquify on the layer's pixels (named by the call or not, a `filterMask` target included, since it edits
+        // the layer then too): the 32-bit RGB refusal is judged on the call's own target and layer, not the
+        // Channels panel's or the active layer's (#30785).
+        Target::Pixels | Target::FilterMask if id == crate::distort_cmds::LIQUIFY => Some(crate::distort_cmds::liquify_pixels_enabled(s, p)),
         // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
         // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
         // filtered on any layer, as one targeted in the panel is, and the layer's pixels it names
