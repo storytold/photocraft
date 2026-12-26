@@ -330,10 +330,14 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     }
     if let Some(request) = out.pick_color {
         let title = request.title.as_ref().map_or_else(|| crate::color_picker_ui::title_for(tl!("Color")), |t| t.as_str().to_string());
-        let rgb = request.color.map_or([1.0; 3], Srgba::to_rgb_array);
+        let rgb = if matches!(item.background, BoardBackground::Black) { [0.0; 3] } else { request.color.map_or([1.0; 3], Srgba::to_rgb_array) };
         crate::color_picker_ui::open_for_command(app, &title, rgb, "layer.artboard.set", json!({"layer": id, "background": "custom"}));
     }
 }
+
+#[cfg(test)]
+#[path = "artboard_properties_picker_start_tests.rs"]
+mod artboard_properties_picker_start_tests;
 
 #[cfg(test)]
 mod tests {
