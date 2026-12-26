@@ -415,13 +415,16 @@ fn commit(s: &mut Session, label: &str, new: TextStyles, target: &[Target], op: 
     s.edit(label, |doc, _| Ok(apply_styles(doc, &new, target, op)))
 }
 
-/// Edits the Character Styles list without a history state, as in the reference application
-/// (#27593). A command that carries a text edit's coalesce key (New) is part of that edit's state;
+/// The key of the text edit whose state is the latest one. A committed edit's key stays until the next step.
+fn text_edit_key(s: &Session) -> Option<String> {
+    s.active().and_then(|st| st.coalesce.clone()).filter(|key| key.starts_with("type-"))
+}
+
+/// Edits a style list without a history state, as in the reference application (#27593, #31560). A command that carries a text edit's coalesce key (New) is part of that edit's state;
 /// any other key, such as a script's, changes nothing.
-fn edit_character_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
-    let is_text_edit = |key: &String| key.starts_with("type-");
-    let record = s.coalesce_request.as_ref().is_some_and(is_text_edit);
-    let text_edit = s.active().and_then(|st| st.coalesce.clone()).filter(is_text_edit);
+fn edit_style_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+    let record = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
+    let text_edit = text_edit_key(s);
     let out = s.edit_with(label, record, f)?;
     // An unrecorded edit ends the coalescing. A text edit in progress goes on, so what is typed
     // next still joins its one state and Cancel takes all of it back. Its Undo Typing steps are
@@ -436,10 +439,10 @@ fn edit_character_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Docu
     Ok(out)
 }
 
-/// Replaces the document's styles with `new`, which changes only the Character Styles list and no
+/// Replaces the document's styles with `new`, which changes only a style list and no look of a
 /// style that text uses.
-fn commit_character_list(s: &mut Session, label: &str, new: TextStyles) -> Result<()> {
-    edit_character_list(s, label, |doc, _| {
+fn commit_style_list(s: &mut Session, label: &str, new: TextStyles) -> Result<()> {
+    edit_style_list(s, label, |doc, _| {
         doc.text_styles = new;
         Ok(())
     })
@@ -448,6 +451,37 @@ fn commit_character_list(s: &mut Session, label: &str, new: TextStyles) -> Resul
 /// Whether any type layer of `doc` has text in character style `id`.
 fn character_style_in_use(doc: &Document, id: u32) -> bool {
     doc.walk().into_iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if t.runs.iter().any(|r| r.style.style_sheet == Some(id))))
+}
+
+/// Whether any type layer of `doc` has a paragraph in paragraph style `id`.
+fn paragraph_style_in_use(doc: &Document, id: u32) -> bool {
+    doc.walk().into_iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if t.paragraphs.iter().any(|r| r.style.style_sheet == Some(id))))
+}
+
+/// The reference application's History name of the state that deleting a paragraph style in use adds (#31560).
+const DELETED_PARAGRAPH_STYLE_IN_USE: &str = "Apply named Paragraph Style";
+
+/// Deletes a paragraph style with `edit` as one history state. For a style `in_use` the state before it loses the
+/// style too, so one Undo doesn't bring the style back, as in the reference application (#31560).
+fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<()>) -> Result<()> {
+    if s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-")) {
+        // Part of the text edit's own state.
+        return edit_style_list(s, if in_use { DELETED_PARAGRAPH_STYLE_IN_USE } else { "Delete Style" }, edit);
+    }
+    let text_edit = text_edit_key(s);
+    if in_use {
+        edit_style_list(s, DELETED_PARAGRAPH_STYLE_IN_USE, edit)?;
+        s.edit(DELETED_PARAGRAPH_STYLE_IN_USE, |_, _| Ok(()))?;
+    } else {
+        s.edit("Delete Style", edit)?;
+    }
+    // A text edit in progress goes on in this state, so its Cancel also takes back what came before the delete.
+    if text_edit.is_some()
+        && let Some(st) = s.active_mut()
+    {
+        st.coalesce = text_edit;
+    }
+    Ok(())
 }
 
 // Shared by history-backed commands and isolated preview documents.
@@ -631,10 +665,11 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         (Vec::new(), Op::default())
     };
-    if paragraph || apply {
-        commit(s, if paragraph { "New Paragraph Style" } else { "New Character Style" }, st, &target, op)?;
+    let label = if paragraph { "New Paragraph Style" } else { "New Character Style" };
+    if apply {
+        commit(s, label, st, &target, op)?;
     } else {
-        commit_character_list(s, "New Character Style", st)?;
+        commit_style_list(s, label, st)?;
     }
     Ok(json!({ "id": id, "name": name }))
 }
@@ -677,11 +712,7 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.character.insert(pos, CharacterStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     };
-    if paragraph {
-        commit(s, "Duplicate Style", st, &[], Op::default())?;
-    } else {
-        commit_character_list(s, "Duplicate Style", st)?;
-    }
+    commit_style_list(s, "Duplicate Style", st)?;
     Ok(json!({ "id": new_id, "name": name }))
 }
 
@@ -689,6 +720,7 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.delete" } else { "type.characterStyle.delete" };
     let st = styles(s)?;
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
+    let in_use = paragraph && s.active().is_some_and(|d| paragraph_style_in_use(&d.doc, id));
     // Text keeps its look: references are dropped and the attributes become overrides.
     let mut n = 0;
     let edit = |doc: &mut Document, _: &mut Option<LayerId>| {
@@ -720,9 +752,9 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
             if hit {
                 let shown = (t.cache.clone(), t.cache_from_file);
                 refresh_at(dpi, format, t);
-                // The characters keep their attributes. Drawn again, text whose font isn't
-                // installed would change its look, with no state to undo that.
-                if !paragraph && shown.0.is_some() {
+                // The text keeps its attributes. Drawn again, text whose font isn't installed
+                // would change its look, with no state to undo that.
+                if shown.0.is_some() {
                     (t.cache, t.cache_from_file) = shown;
                 }
                 n += 1;
@@ -731,9 +763,9 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         Ok(())
     };
     if paragraph {
-        s.edit("Delete Style", edit)?;
+        delete_paragraph_style(s, in_use, edit)?;
     } else {
-        edit_character_list(s, "Delete Style", edit)?;
+        edit_style_list(s, "Delete Style", edit)?;
     }
     Ok(json!({ "deleted": id, "layers": n }))
 }
@@ -750,11 +782,7 @@ fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else if let Some(d) = st.char_style_mut(id) {
         d.name = name.clone();
     }
-    if paragraph {
-        commit(s, "Rename Style", st, &[], Op::default())?;
-    } else {
-        commit_character_list(s, "Rename Style", st)?;
-    }
+    commit_style_list(s, "Rename Style", st)?;
     Ok(json!({ "id": id, "name": name }))
 }
 
@@ -828,7 +856,7 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let layers = if in_use {
         commit(s, "Style Options", st, &[], Op::default())?
     } else {
-        commit_character_list(s, "Style Options", st)?;
+        commit_style_list(s, "Style Options", st)?;
         0
     };
     let mut v = list(s, &json!({}), paragraph)?;
@@ -1153,6 +1181,10 @@ mod character_styles_redefine_tests;
 #[cfg(test)]
 #[path = "../character_styles_list_history_tests.rs"]
 mod character_styles_list_history_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_list_history_tests.rs"]
+mod paragraph_styles_list_history_tests;
 
 #[cfg(test)]
 #[path = "../paragraph_styles_duplicate_tests.rs"]

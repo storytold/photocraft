@@ -272,13 +272,14 @@ fn undo_typing_does_not_cross_a_list_edit() {
     }
 }
 
+/// Not measured for a paragraph style no text uses, so both keep their state (#31560 is about the rest of the list).
 #[test]
-fn paragraph_style_list_edits_still_add_a_state_each() {
+fn changing_or_deleting_an_unused_paragraph_style_still_adds_a_state() {
     let (mut s, _, _) = session();
     let id = s.execute("type.paragraphStyle.new", json!({"fromSelection": false, "attrs": {"align": "center"}})).unwrap()["id"].as_u64().unwrap();
-    for (cmd, params) in list_edits(id) {
+    for (cmd, params) in [("type.paragraphStyle.set", json!({"id": id, "attrs": {"size": 33}})), ("type.paragraphStyle.delete", json!({"id": id}))] {
         let before = states(&s);
-        s.execute(&cmd.replace("character", "paragraph"), params).unwrap();
+        s.execute(cmd, params).unwrap();
         assert_eq!(states(&s), before + 1, "{cmd}");
     }
 }
