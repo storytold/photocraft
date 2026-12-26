@@ -1,6 +1,7 @@
 //! #30371: a document made from a History state (History panel › New Document, `history.newDocument`, or the
 //! panel's picker through `copy_row`) starts with one state named "Duplicate State"; its snapshot keeps the
-//! document's name. File › New keeps "New" and Image › Duplicate keeps "Duplicate Image".
+//! document's name. With History Options › Automatically Create First Snapshot off the state stays "Open".
+//! File › New keeps "New" and Image › Duplicate keeps "Duplicate Image".
 use serde_json::json;
 
 use crate::Session;
@@ -64,4 +65,15 @@ fn file_new_and_image_duplicate_keep_their_names() {
     assert_eq!(entries(&s).first().map(String::as_str), Some("New"));
     s.execute("image.duplicate", json!({})).unwrap();
     assert_eq!(entries(&s), vec!["Duplicate Image".to_string()]);
+}
+
+#[test]
+fn without_the_first_snapshot_the_copy_keeps_open() {
+    let mut s = document();
+    s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = false);
+    s.execute("history.newDocument", json!({})).unwrap();
+    assert_eq!(entries(&s), vec!["Open".to_string()]);
+    assert!(s.set_active(0));
+    super::copy_row(&mut s, 1, None).unwrap();
+    assert_eq!(entries(&s), vec!["Open".to_string()]);
 }

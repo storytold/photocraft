@@ -113,7 +113,10 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
     // The copy's first state is "Duplicate State", as in Photoshop (#30371); its snapshot keeps the name.
-    if let Some(st) = s.active_mut() {
+    // With Automatically Create First Snapshot off the state stays "Open": that case isn't measured.
+    if s.prefs().history_options.automatically_create_first_snapshot
+        && let Some(st) = s.active_mut()
+    {
         st.history.set_current_label("Duplicate State");
     }
     Ok(json!({ "document": index, "name": name }))
