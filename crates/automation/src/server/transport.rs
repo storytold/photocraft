@@ -87,12 +87,22 @@ impl PhotocraftMcp {
                 // like any other bad line instead of ending the session.
                 match serde_json::from_slice::<Value>(&line) {
                     Ok(_) => {
-                        to_service.write_all(&line).await?;
-                        to_service.write_all(b"\n").await?;
+                        // The service stops reading while it cannot deliver replies to a client that
+                        // no longer reads stdout, so these writes need the same deadline.
+                        let forwarded = timeout(idle, async {
+                            to_service.write_all(&line).await?;
+                            to_service.write_all(b"\n").await
+                        })
+                        .await;
+                        match forwarded {
+                            Ok(written) => written?,
+                            Err(_) => break,
+                        }
                     }
                     Err(e) => {
                         let reply = json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32700, "message":format!("parse error: {e}")}});
-                        if errors.send(reply.to_string()).await.is_err() {
+                        // The error channel fills when the writer is blocked on unread output.
+                        if !matches!(timeout(idle, errors.send(reply.to_string())).await, Ok(Ok(()))) {
                             break;
                         }
                     }
@@ -109,8 +119,17 @@ impl PhotocraftMcp {
                     Some(error) = error_rx.recv() => error,
                     reply = replies.next_line() => match reply? { Some(line) => line, None => break },
                 };
-                output.write_all(format!("{line}\n").as_bytes()).await?;
-                output.flush().await?;
+                // A client that stops reading stdout leaves this write blocked on a full pipe.
+                // Give up after the idle deadline so the session can end; the reply is dropped.
+                let written = timeout(idle, async {
+                    output.write_all(format!("{line}\n").as_bytes()).await?;
+                    output.flush().await
+                })
+                .await;
+                match written {
+                    Ok(result) => result?,
+                    Err(_) => break,
+                }
             }
             Ok::<_, std::io::Error>(())
         });
@@ -155,6 +174,33 @@ mod idle_tests {
         initialise(&mut client, &mut replies).await;
         let exit = timeout(Duration::from_secs(3), server).await;
         assert!(matches!(&exit, Ok(Ok(Ok(())))), "MCP server did not exit cleanly after inactivity: {exit:?}");
+    }
+
+    #[tokio::test]
+    async fn client_that_stops_reading_output_does_not_keep_the_server_alive() {
+        // The output pipe is smaller than the initialize reply and is never read, so the
+        // writer blocks; stdin stays open and the server must still exit after the deadline.
+        let (mut client, input) = tokio::io::duplex(4096);
+        let (output, _unread) = tokio::io::duplex(16);
+        let server = tokio::spawn(PhotocraftMcp::headless().serve_io_with_idle(input, output, Duration::from_millis(250)));
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }});
+        client.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+        let exit = timeout(Duration::from_secs(3), server).await;
+        assert!(matches!(&exit, Ok(Ok(Ok(())))), "MCP server hung on unread output after inactivity: {exit:?}");
+    }
+
+    #[tokio::test]
+    async fn parse_error_replies_blocked_on_unread_output_do_not_stop_the_deadline() {
+        let (mut client, input) = tokio::io::duplex(1 << 20);
+        let (output, _unread) = tokio::io::duplex(16);
+        let server = tokio::spawn(PhotocraftMcp::headless().serve_io_with_idle(input, output, Duration::from_millis(250)));
+        // More malformed lines than the 16-slot error channel holds, with nobody reading replies.
+        client.write_all(&b"not-json\n".repeat(64)).await.unwrap();
+        // The session never initialises, so only the exit itself is asserted, not its result.
+        let exit = timeout(Duration::from_secs(3), server).await;
+        assert!(matches!(&exit, Ok(Ok(_))), "MCP server hung on a full error channel: {exit:?}");
     }
 
     #[tokio::test]
