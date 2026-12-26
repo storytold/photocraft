@@ -1,6 +1,6 @@
 use photocraft_doc::Layer;
 
-use super::moves::{move_layers, with_links};
+use super::moves::{move_layers, move_locks, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
 use crate::damage::align_bounds_with;
@@ -52,11 +52,12 @@ fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> 
 
 /// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
 /// the command refuses it, while its menu state was not measured. The Background is locked in place by construction
-/// and still takes part. A locked layer together with a pixel selection was not measured either: there only
-/// `move_layers` refuses, when the layer would have to move.
+/// and still takes part. Lock Position on an artboard holds only the board, not the layers on it (#18157), as for a
+/// move. A locked layer together with a pixel selection was not measured either: there only `move_layers` refuses, when
+/// the layer would have to move.
 pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -> Option<String> {
     let held = sel.iter().filter_map(|id| doc.layer(*id)).find(|l| {
-        let locks = doc.effective_locks(l.id);
+        let locks = move_locks(doc, l.id);
         (locks.position || (lock_all && locks.all)) && !doc.is_background(l.id)
     })?;
     let pixel_selection = doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());

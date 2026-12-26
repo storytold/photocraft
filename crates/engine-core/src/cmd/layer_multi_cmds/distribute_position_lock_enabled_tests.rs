@@ -7,6 +7,7 @@ use photocraft_doc::{ColorMode, Document, Layer, LayerId, Locks, PixelFormat, Sa
 use photocraft_geom::Rect;
 use serde_json::json;
 
+use super::super::move_board_test_util::{add_rect, board, into, lock};
 use crate::Session;
 
 const ENTRIES: [&str; 8] = [
@@ -219,4 +220,71 @@ fn a_group_with_a_position_locked_child_keeps_todays_behaviour() {
     let result = f.s.execute("layer.distribute.leftEdges", json!({})).unwrap();
     assert_eq!(result["moved"], 1);
     assert_eq!(bounds(&f.s, child_id).x0, 85);
+}
+
+/// Three unlocked layers on an artboard, all selected, with `key` locked on the board.
+fn on_a_locked_board(key: &str) -> (Session, [LayerId; 3]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
+    let on = board(&mut s, [50, 50, 400, 400], "Board");
+    let ids = [(100, 110), (150, 120), (300, 130)].map(|(x, y)| {
+        let id = add_rect(&mut s, Rect::new(x, y, x + 40, y + 40));
+        into(&mut s, id, on);
+        id
+    });
+    lock(&mut s, on, key);
+    select(&mut s, &ids);
+    (s, ids)
+}
+
+/// Lock Position on an artboard holds only the board (#18157): its layers still distribute and align.
+#[test]
+fn layers_on_a_position_locked_board_still_distribute_and_align() {
+    let (mut s, ids) = on_a_locked_board("position");
+    for entry in ENTRIES.into_iter().chain(["layer.align.leftEdges", "layer.align.topEdges"]) {
+        assert!(s.is_enabled(entry), "{entry}");
+    }
+    let [first, middle, last] = ids.map(|id| bounds(&s, id));
+    s.execute("layer.distribute.leftEdges", json!({})).unwrap();
+    let after = ids.map(|id| bounds(&s, id));
+    assert_eq!((after[0], after[2]), (first, last), "the outer layers stay");
+    assert!(after[1].x0 > middle.x0);
+    assert_eq!(after[1].x0 - first.x0, last.x0 - after[1].x0, "even spacing");
+
+    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    assert!(ids.iter().all(|id| bounds(&s, *id).x0 == first.x0), "aligned");
+}
+
+#[test]
+fn lock_all_on_a_board_still_refuses_its_layers() {
+    let (mut s, _) = on_a_locked_board("all");
+    let (before, history) = (doc(&s).clone(), states(&s));
+    for entry in ENTRIES.into_iter().chain(["layer.align.leftEdges"]) {
+        assert!(s.execute(entry, json!({})).is_err(), "{entry}");
+        assert!(*doc(&s) == before, "{entry}: nothing moved");
+        assert_eq!(states(&s), history, "{entry}: no History state");
+    }
+}
+
+/// A plain group is not an artboard: its Lock Position holds what is in it.
+#[test]
+fn lock_position_on_a_plain_group_greys_and_refuses_its_layers() {
+    let mut f = fixture(Locks::default());
+    let child = paint(HELD, Rect::new(90, 200, 110, 220));
+    let child_id = child.id;
+    let mut group = Layer::group("Group", vec![child]);
+    group.locks = POSITION;
+    f.s.edit("add", |doc, _| {
+        doc.layers.push(group);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut f.s, &[f.a, f.b, child_id]);
+    let before = doc(&f.s).clone();
+    for entry in ENTRIES {
+        assert!(!f.s.is_enabled(entry), "{entry}");
+        let error = f.s.execute(entry, json!({})).expect_err(entry);
+        assert!(error.to_string().contains(HELD), "{entry}: {error}");
+        assert!(*doc(&f.s) == before, "{entry}: nothing moved");
+    }
 }
