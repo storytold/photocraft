@@ -15,11 +15,6 @@ fn launch(files: &Arc<MemoryFiles>) -> Box<PhotocraftApp> {
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(dir)).files(files.clone());
     let services = crate::Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    fill(&mut app);
-    app
-}
-
-fn fill(app: &mut PhotocraftApp) {
     for _ in 0..2 {
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
@@ -27,6 +22,7 @@ fn fill(app: &mut PhotocraftApp) {
     }
     app.run("select.all", json!({})).unwrap();
     app.run("edit.copy", json!({})).unwrap();
+    app
 }
 
 fn menu(app: &mut PhotocraftApp, id: &str) {
@@ -53,9 +49,8 @@ fn held(app: &PhotocraftApp) -> (bool, bool) {
 
 #[test]
 fn each_entry_waits_for_the_answer_and_purges_only_what_was_chosen() {
-    let mut app = launch(&Arc::new(MemoryFiles::new()));
     for (id, left) in [("edit.purge.clipboard", (false, true)), ("edit.purge.histories", (true, false)), ("edit.purge.all", (false, false))] {
-        fill(&mut app);
+        let mut app = launch(&Arc::new(MemoryFiles::new()));
         menu(&mut app, id);
         assert_eq!(held(&app), (true, true), "{id} waits for the answer");
         answer(&mut app, "cancel", true);
@@ -75,14 +70,13 @@ fn dont_show_again_covers_the_three_entries_after_a_restart_until_the_reset() {
     answer(&mut app, "proceed", true);
     drop(app);
 
-    let mut app = launch(&files);
     for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
-        fill(&mut app);
+        let mut app = launch(&files);
         menu(&mut app, id);
         assert!(!asking(&app) && held(&app) != (true, true), "{id} runs at once");
     }
+    let mut app = launch(&files);
     app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
-    fill(&mut app);
     menu(&mut app, "edit.purge.clipboard");
     assert!(asking(&app));
 }
