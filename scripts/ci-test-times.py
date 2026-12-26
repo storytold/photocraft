@@ -232,8 +232,10 @@ def fetch_run(token, repo, run):
     while True:
         data = json.loads(api_get(token, f'{base}/jobs?per_page={JOBS_PER_PAGE}&page={page}'))
         jobs += data['jobs']
-        if not data['jobs'] or len(jobs) >= data['total_count']:
+        if len(jobs) >= data['total_count']:
             break
+        if not data['jobs']:
+            sys.exit(f"cannot refresh timings: run {run} returned only {len(jobs)} of {data['total_count']} jobs")
         page += 1
     return {
         'databaseId': info['id'], 'event': info['event'], 'headBranch': info['head_branch'], 'status': info['status'],
