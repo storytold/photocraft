@@ -945,16 +945,17 @@ pub(crate) fn end_undone_mask(app: &mut PhotocraftApp, mask: Option<(String, pho
 }
 
 /// Take the mask's working layer `worker` out of every undone state, so no redo or click on a later
-/// History state brings it back (#33252): a state whose step changed only that layer (the session's
-/// own) goes, another command's step made while the mask was open (Canvas Size) stays without it.
-/// Returns whether an undone state held the layer.
+/// History state brings it back (#33252): a state whose step changed that layer and nothing
+/// [`changes_more_than`] sees (the session's own) goes, another command's step made while the mask
+/// was open (Canvas Size, Select All, a new guide) stays without it. Returns whether an undone state
+/// held the layer.
 fn strip_undone(st: &mut photocraft_engine::DocState, worker: LayerId) -> bool {
     use photocraft_engine::UndoneState;
     let current = st.doc.clone();
     st.history.rework_undone(&current, |before, state| {
         if state.layer(worker).is_none() {
             UndoneState::Keep
-        } else if !changes_more_than(before, state, worker) {
+        } else if before.layer(worker) != state.layer(worker) && !changes_more_than(before, state, worker) {
             UndoneState::Discard
         } else {
             let mut doc = state.clone();

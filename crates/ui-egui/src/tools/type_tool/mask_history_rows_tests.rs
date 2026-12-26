@@ -251,6 +251,39 @@ fn undoing_a_type_mask_keeps_the_redo_of_a_canvas_size_made_meanwhile() {
     }
 }
 
+/// #33252: another command's step that changes neither the canvas nor a layer (Select All) keeps
+/// its redo too, without the working layer, whether the mask is undone as a whole or cancelled
+/// after that step was undone.
+#[test]
+fn an_ended_type_mask_keeps_the_redo_of_a_selection_made_meanwhile() {
+    for (non_linear, cancelled) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("non-linear={non_linear}, cancelled={cancelled}");
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        app.session.active_mut().unwrap().history.non_linear = non_linear;
+        let layers = app.session.active().unwrap().doc.layers.len();
+        type_mask(&mut app, false);
+        app.run("select.all", json!({})).unwrap();
+        let selection = app.session.active().unwrap().doc.selection.clone();
+        assert!(selection.is_some() && app.ui.text_edit.is_some(), "{what}: the mask stays open over Select All");
+        if cancelled {
+            app.run("edit.undo", json!({})).unwrap();
+            cancel(&mut app);
+        } else {
+            for _ in 0..10 {
+                if app.ui.text_edit.is_some() {
+                    app.run("edit.undo", json!({})).unwrap();
+                }
+            }
+        }
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        assert_eq!(app.session.active().unwrap().history.redo_labels().count(), 1, "{what}: only Select All is left to redo");
+        app.run("edit.redo", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.selection, selection, "{what}: Redo brings the selection back");
+        assert_eq!(st.doc.layers.len(), layers, "{what}: no layer of the mask comes with it");
+    }
+}
+
 /// #33252: Image Size that changes only the resolution is another command's step too, though it
 /// leaves the layers as they were but for the working layer's type: Cancel keeps it, also with a
 /// step of the mask after it, and takes back only the mask.

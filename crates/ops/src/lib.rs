@@ -1004,8 +1004,8 @@ impl History {
 
     /// Go over the undone states, so no redo brings back what they should no longer hold: the redo
     /// states in list order and the one legacy ⌘Z took off the list. `rework` is given the document
-    /// of the state before each one (`current` for the next redo and the held state; after a
-    /// discarded state, the one before that) and the state's own, and says what becomes of it. A
+    /// of the state before each one, as it was whatever became of that state (`current` for the
+    /// next redo and the held state), and the state's own, and says what becomes of it. A
     /// discarded state goes as [`Self::remove_later`] deletes it, which ends the legacy toggle, as
     /// every change to the list does; a replaced one keeps its place, name and id. Returns whether
     /// any state was discarded or replaced.
@@ -1030,17 +1030,17 @@ impl History {
         for k in (0..self.redo.len()).rev() {
             let Some(doc) = self.redo.get(k).map(|state| state.doc.clone()) else { continue };
             match rework(&before, &doc) {
-                UndoneState::Keep => before = doc,
+                UndoneState::Keep => {}
                 UndoneState::Discard => {
                     self.remove_later(self.redo.len() - 1 - k);
                     changed = true;
                 }
-                UndoneState::Replace(doc) => {
-                    self.replace_undone_doc(Some(k), doc.clone());
-                    before = doc;
+                UndoneState::Replace(replacement) => {
+                    self.replace_undone_doc(Some(k), replacement);
                     changed = true;
                 }
             }
+            before = doc;
         }
         changed
     }

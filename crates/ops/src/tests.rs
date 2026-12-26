@@ -1532,7 +1532,7 @@ fn a_new_step_or_purge_forgets_the_cleared_states() {
 }
 
 /// #33252: `rework_undone` goes over the redo states in list order, gives each the state before it
-/// (after a discarded one, the one before that) and keeps a replaced state's place and name.
+/// (also a discarded one) and keeps a replaced state's place and name.
 #[test]
 fn rework_undone_discards_and_replaces_in_list_order() {
     let mut cur = Arc::new(base());
@@ -1555,7 +1555,7 @@ fn rework_undone_discards_and_replaces_in_list_order() {
         }
     });
     assert!(changed);
-    assert_eq!(seen, [(start.size.width, 70), (70, 80), (70, 90)], "each state is given the one it now follows");
+    assert_eq!(seen, [(start.size.width, 70), (70, 80), (80, 90)], "each state is given the one its step started from");
     assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["A", "C"]);
     cur = h.redo(cur).unwrap().0;
     cur = h.redo(cur).unwrap().0;
