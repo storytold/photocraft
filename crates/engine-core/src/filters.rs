@@ -269,7 +269,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // WebAssembly plug-in smart filters (plugin_cmds).
     if id == crate::plugin_cmds::RUN {
-        return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
+        return crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas, ctx);
     }
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an

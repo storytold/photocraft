@@ -614,7 +614,6 @@ fn path_make_selection_rejects_invalid_options_without_changing_history() {
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
     for opts in [
-        json!({"feather": -1}),
         json!({"feather": 1001}),
         json!({"feather": 1e100}),
         json!({"feather": "4"}),

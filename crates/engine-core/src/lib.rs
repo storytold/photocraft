@@ -58,6 +58,7 @@ pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
