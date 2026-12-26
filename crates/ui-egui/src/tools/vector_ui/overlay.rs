@@ -233,6 +233,13 @@ pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, Ed
     overlay_paths_with(app, doc, Mods::default())
 }
 
+/// The selection [`show_paths`] gives `BezierOverlay::new` for the canvas of `doc` with no modifier held, without a pass.
+#[cfg(test)]
+pub(crate) fn overlay_selection_shown(app: &PhotocraftApp, doc: DocId) -> PathSelection {
+    let (tool, _) = plan(app, doc, Mods::default());
+    overlay_selection(app, tool)
+}
+
 /// [`overlay_paths`] with `mods` held.
 #[cfg(test)]
 pub(crate) fn overlay_paths_with(app: &PhotocraftApp, doc: DocId, mods: Mods) -> Vec<(PathRef, EditPath, AnchorsShown)> {

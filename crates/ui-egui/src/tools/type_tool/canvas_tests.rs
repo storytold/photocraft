@@ -409,7 +409,7 @@ mod panel_defaults {
         created(&fresh).char_runs()[0].style.clone()
     }
 
-    /// #12463: settings the Character panel gives a selected type layer format it and are new
+    /// #12463, #10942: settings the Character panel gives a selected type layer format it and are new
     /// type's too. The new type is made in a fresh app that has only the tool options, so it
     /// starts from them and not from this layer.
     #[test]
