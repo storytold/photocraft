@@ -3,9 +3,8 @@
 //! the Layers panel menu enables through the main menus). With an active selection it opens the
 //! selection menu the Red Eye and Object Selection tools open, inside the selection and outside
 //! it. Over committed type the #7324 type layer menu stays, with or without a selection; while
-//! editing, the type edit menu stays. The Vertical Type and the Horizontal Type Mask tools are
-//! not measured: they keep today's no menu. The Vertical Type Mask tool's idle right-click is
-//! #12091.
+//! editing, the type edit menu stays. The Vertical Type tool is not measured: it keeps
+//! today's no menu. The Type Mask tools' idle right-clicks are #12091 and #34023.
 
 use egui_kittest::kittest::{NodeT, Queryable as _};
 use serde_json::json;
@@ -323,17 +322,13 @@ fn with_a_selection_right_click_over_glyphs_still_opens_the_type_layer_menu() {
 }
 
 #[test]
-fn unmeasured_type_tools_keep_opening_nothing() {
-    // Vertical Type and the Horizontal Type Mask tool: not measured, they open nothing today and
-    // still do, with no selection and with one. The Vertical Type Mask tool's idle right-click is
-    // #12091, pinned in `vertical_mask_idle_menu_tests`.
-    for tool in [Tool::VerticalType, Tool::HorizontalTypeMask] {
-        for with_selection in [false, true] {
-            let (mut app, _ctx) = if with_selection { selected_type_app([40, 30, 10, 10]) } else { type_app() };
-            app.ui.tool = tool;
-            right_click(&mut app, 30.0, 2.0);
-            assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?} keeps opening nothing (selection: {with_selection})");
-        }
+fn the_vertical_type_tool_keeps_opening_nothing() {
+    // Not measured: nothing opens, with no selection and with one.
+    for with_selection in [false, true] {
+        let (mut app, _ctx) = if with_selection { selected_type_app([40, 30, 10, 10]) } else { type_app() };
+        app.ui.tool = Tool::VerticalType;
+        right_click(&mut app, 30.0, 2.0);
+        assert!(app.ui.canvas_tool_menu.is_none(), "Vertical Type keeps opening nothing (selection: {with_selection})");
     }
 }
 

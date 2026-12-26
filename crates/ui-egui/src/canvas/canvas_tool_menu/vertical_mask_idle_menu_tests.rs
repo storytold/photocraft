@@ -5,7 +5,7 @@
 //! none. The same rows, the same enablement and the same commands as those tools show today: no new
 //! table and no menu-local rule, which entries are greyed was not measured. The right-click starts
 //! no mask and journals nothing; while a mask is being edited its own menu stays (#12084). The
-//! Vertical Type and Horizontal Type Mask tools were not measured and keep opening nothing.
+//! Vertical Type tool was not measured and keeps opening nothing.
 
 use egui::Modifiers;
 use photocraft_doc::LayerContent;
@@ -224,8 +224,8 @@ fn picking_a_row_runs_its_command_on_the_active_layer() {
 
 #[test]
 fn over_committed_type_the_mask_still_opens_the_layer_menu() {
-    // To the Type Mask tools existing type is just pixels, so `type_layer_at` leaves them out
-    // (#7324): over a glyph the idle right-click is the layer menu, not the type layer menu.
+    // This tool was not measured over type, so `type_layer_at` leaves it out (#7324): over
+    // a glyph the idle right-click is the layer menu, not the type layer menu.
     let (mut app, ctx) = mask_app(Tool::VerticalTypeMask);
     right_click(&mut app, GLYPH.0, GLYPH.1);
     let menu = open_menu(&app);
@@ -254,14 +254,11 @@ fn while_a_mask_is_being_edited_its_own_menu_stays() {
 
 #[test]
 fn the_other_type_tools_keep_their_routes() {
-    // The Vertical Type tool and the Horizontal Type Mask tool were not measured: still nothing,
-    // with no selection and with one.
-    for tool in [Tool::VerticalType, Tool::HorizontalTypeMask] {
-        for with_selection in [false, true] {
-            let (mut app, _ctx) = if with_selection { selected_mask_app(tool) } else { mask_app(tool) };
-            right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
-            assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?} keeps opening nothing (selection: {with_selection})");
-        }
+    // The Vertical Type tool was not measured: still nothing, with no selection and with one.
+    for with_selection in [false, true] {
+        let (mut app, _ctx) = if with_selection { selected_mask_app(Tool::VerticalType) } else { mask_app(Tool::VerticalType) };
+        right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
+        assert!(app.ui.canvas_tool_menu.is_none(), "Vertical Type keeps opening nothing (selection: {with_selection})");
     }
     // The Horizontal Type tool keeps what #12042 measured for it.
     let (mut app, _ctx) = mask_app(Tool::Type);
