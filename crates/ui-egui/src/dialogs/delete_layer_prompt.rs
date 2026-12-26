@@ -1,5 +1,6 @@
-//! Confirmation for a Layers-panel trash-button click and, with a "Don't show again" of their own, for a menu's
-//! Layer › Delete › Layer and Hidden Layers (#30494). Other deletion routes stay immediate.
+//! Confirmation for a Layers-panel trash-button click and, with a "Don't show again" of their own, for
+//! Layer › Delete › Layer and Hidden Layers and the same two entries of the Layers panel's menu (#30494). Other
+//! deletion routes stay immediate.
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::Session;
@@ -123,7 +124,7 @@ pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params:
     };
     let prompt = StandardPrompt::custom(question)
         .title(title.to_owned())
-        .icon(IconId::new("warning"))
+        .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()
