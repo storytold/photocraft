@@ -6,17 +6,21 @@
 //! (`photocraft_doc::slices::resolve`). Layer-based slices follow their layer: after every
 //! command [`refresh`] re-fits them to the layer's bounds including layer effects, plus outsets,
 //! without a history step of their own (the change is implied by the edit that moved the layer).
+//! Dropping a floating selection runs it too. `slice.list` and Save for Web run it again before they
+//! read the slices, and warn ([`STALE_SLICES_WARNING`]) when one couldn't be measured.
 //! Slices are addressed by stored id (`"slice"`) or by their displayed number (`"number"`).
 
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 use photocraft_doc::slices::{self, ResolvedSlice, Slice, SliceKind, SliceOrigin};
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -76,12 +80,90 @@ pub fn layer_bounds(l: &Layer) -> Rect {
                 }
             }),
         },
-        _ => photocraft_doc::comps::position_bounds(l),
+        _ => masked(l, photocraft_doc::comps::position_bounds(l)),
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;
     }
     own.inflate(photocraft_compose::effects::margin(l))
+}
+
+/// The layer mask [`masked`] reads to measure `l`, if it reads one.
+fn measured_mask(l: &Layer) -> Option<&LayerMask> {
+    if l.vector_mask.is_some() || l.clipped || photocraft_compose::effects::has_effects(l) {
+        return None;
+    }
+    l.mask.as_ref().filter(|m| m.enabled && m.density == 1.0 && m.feather == 0.0 && m.surface.default_pixel().first().copied() == Some(0.0))
+}
+
+/// `bounds` cut to what the layer mask reveals. Only a plain hard-edged pixel mask is measured: enabled, density 100 %,
+/// no feather, hidden by default, every painted pixel fully revealing, and something revealed. Any other mask (disabled, soft edges,
+/// density, feather, revealed by default), a layer that also has a vector mask, layer effects or clipping leave `bounds`
+/// as they are, and so does a mask tile whose scratch pixels can't be read. Tiles outside `bounds` are not read.
+fn masked(l: &Layer, bounds: Rect) -> Rect {
+    let Some(m) = measured_mask(l).filter(|_| !bounds.is_empty()) else { return bounds };
+    let gray8 = m.surface.format() == photocraft_doc::PixelFormat::GRAY8;
+    let ts = photocraft_geom::TILE_SIZE as usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    let mut take = |x: i32, y: i32| (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x.saturating_add(1)), y1.max(y.saturating_add(1)));
+    for (c, tile) in m.surface.tiles() {
+        let origin = c.rect();
+        let r = origin.intersect(&bounds);
+        // A tile outside the layer can't change the slice: don't read it back from the scratch disk.
+        if r.is_empty() {
+            continue;
+        }
+        // 8-bit masks (the usual case) are read straight from the tile's bytes. An unreadable tile has no
+        // trustworthy pixels, so the bounds stay as they are.
+        let bytes = if gray8 {
+            match tile.try_bytes() {
+                Ok(b) => Some(b),
+                Err(_) => return bounds,
+            }
+        } else {
+            None
+        };
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let v = match &bytes {
+                    Some(b) => b.get((y - origin.y0) as usize * ts + (x - origin.x0) as usize).map_or(0.0, |&v| f32::from(v) / 255.0),
+                    None => m.surface.sample_channel(x, y, 0),
+                };
+                if v >= 1.0 {
+                    take(x, y);
+                } else if v > 0.0 {
+                    return bounds;
+                }
+            }
+        }
+    }
+    let revealed = if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::EMPTY };
+    // A mask that hides everything leaves the bounds alone, so the slice doesn't collapse to nothing.
+    if revealed.is_empty() { bounds } else { revealed }
+}
+
+/// Whether a tile of `s` that `read` picks (by its rect) can't be read back from scratch. One that failed before is
+/// tried again: a measurement skips some tiles, so it wouldn't retry them itself. Free while no tile in the process has
+/// failed.
+fn failed_tile(s: &Surface, read: impl Fn(Rect) -> bool) -> bool {
+    s.tiles().any(|(c, t)| t.scratch_health().is_err() && read(c.rect()) && t.try_bytes().is_err())
+}
+
+/// Whether something [`layer_bounds`] reads to measure `l` can't be read from scratch: the pixels of the layer (of the
+/// visible layers, for a group that isn't an artboard), and a mask it measures where it overlaps them.
+fn unreadable(l: &Layer) -> bool {
+    match &l.content {
+        LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().filter(|c| c.visible).any(unreadable),
+        // No pixel bounds, so nothing is read.
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) => false,
+        _ => {
+            l.surface().is_some_and(|s| failed_tile(s, |_| true))
+                || measured_mask(l).is_some_and(|m| {
+                    let pixels = LazyCell::new(|| photocraft_doc::comps::position_bounds(l));
+                    failed_tile(&m.surface, |tile| !tile.intersect(&pixels).is_empty())
+                })
+        }
+    }
 }
 
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
@@ -91,27 +173,30 @@ fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
     Some(if b.is_empty() { b } else { Rect::new(b.x0.saturating_sub(le), b.y0.saturating_sub(t), b.x1.saturating_add(r), b.y1.saturating_add(bo)) })
 }
 
-/// Re-fits layer-based slices of the active document to their layers; drops slices whose layer
-/// was deleted (as Photoshop does). Not a history step. Runs after every command, so it reads through `active` and
-/// borrows the document to change only when a slice moves: the borrow moves its `Tracked` revision.
-pub(crate) fn refresh(s: &mut Session) {
-    let Some(st) = s.active() else { return };
-    if !st.doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer) {
-        return;
-    }
-    let doc = &st.doc;
+/// What re-fitting the layer-based slices of `doc` changes (a slice's new rect, or `None` to drop it), and whether every
+/// one could be measured.
+fn refits(doc: &Document) -> (Vec<(u32, Option<Rect>)>, bool) {
+    let mut current = true;
     let mut changes: Vec<(u32, Option<Rect>)> = Vec::new();
     for sl in doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::Layer) {
+        // Asked first: it tries failed tiles again, and a recovery moves the read error generation.
+        let lost = sl.layer.and_then(|id| doc.layer(id)).is_some_and(unreadable);
+        let generation = photocraft_raster::spill::read_error_generation();
         let r = layer_slice_rect(doc, sl);
+        // Measuring pixels or a mask the scratch disk can't give back (or failed to meanwhile) would shrink the slice to
+        // placeholder zeros: keep the slice as it is until the pixels are readable again.
+        if r.is_some() && (lost || photocraft_raster::spill::check_since(generation).is_err()) {
+            current = false;
+            continue;
+        }
         if r != Some(sl.rect) {
             changes.push((sl.id, r));
         }
     }
-    if changes.is_empty() {
-        return;
-    }
-    let Some(st) = s.active_mut() else { return };
-    let doc = Arc::make_mut(st.doc_mut());
+    (changes, current)
+}
+
+fn apply_refits(doc: &mut Document, changes: Vec<(u32, Option<Rect>)>) {
     for (id, r) in changes {
         match r {
             Some(r) => {
@@ -123,6 +208,40 @@ pub(crate) fn refresh(s: &mut Session) {
         }
     }
 }
+
+/// Re-fits layer-based slices of the active document to their layers; drops slices whose layer
+/// was deleted (as Photoshop does). A slice whose measured pixels or mask can't be read from scratch is left as it is,
+/// and so is one measured while a scratch read failed or recovered: then this returns `false`. Not a history step. Runs
+/// after every command and every drop of a floating selection, so it reads through `active` and borrows the document to
+/// change only when a slice moves: the borrow moves its `Tracked` revision.
+pub(crate) fn refresh(s: &mut Session) -> bool {
+    let Some(st) = s.active() else { return true };
+    let (changes, current) = refits(&st.doc);
+    if changes.is_empty() {
+        return current;
+    }
+    let Some(st) = s.active_mut() else { return current };
+    apply_refits(Arc::make_mut(st.doc_mut()), changes);
+    current
+}
+
+/// The document Save for Web takes its slices from: the one of `st` with its layer-based slices re-fit, and with a
+/// floating piece the one its drop will leave. `st` stays as it is, so a refused export leaves the piece floating.
+pub fn export_document(st: &DocState) -> Arc<Document> {
+    if !st.doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer) {
+        return st.doc.clone();
+    }
+    // A piece that can't be placed can't be dropped either: the drop reports why.
+    let mut doc = crate::float_cmds::displayed(st, (0, 0)).map_or_else(|| st.doc.clone(), Arc::new);
+    let (changes, _) = refits(&doc);
+    if !changes.is_empty() {
+        apply_refits(Arc::make_mut(&mut doc), changes);
+    }
+    doc
+}
+
+/// What `slice.list` and Save for Web add to their warnings when [`refresh`] left a slice as it was.
+pub(crate) const STALE_SLICES_WARNING: &str = "a layer-based slice may be out of date: a scratch disk read error kept it from being measured";
 
 // ---------- params ----------
 
@@ -691,6 +810,8 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn list(s: &mut Session) -> Result<Value> {
+    // The run after the last edit may have had to leave a layer-based slice as it was.
+    let current = refresh(s);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // One entry per slice, in reading order of its first piece: auto slices as they resolve, a
     // stored slice once with its pieces; slices wholly covered by later ones follow.
@@ -708,7 +829,10 @@ fn list(s: &mut Session) -> Result<Value> {
     for sl in d.doc.slices.list.iter().filter(|sl| !listed.contains(&sl.id) && !sl.rect.intersect(&canvas).is_empty()) {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
-    let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
+    let mut warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
+    if !current {
+        warnings.push(STALE_SLICES_WARNING.into());
+    }
     Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
 }
 
@@ -906,3 +1030,7 @@ mod combine_tests;
 #[cfg(test)]
 #[path = "slice_cmds/arrange_tests.rs"]
 mod arrange_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/layer_slice_mask_tests.rs"]
+mod layer_slice_mask_tests;

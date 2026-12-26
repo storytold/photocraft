@@ -254,15 +254,15 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     // Settings are checked first, so a refused export leaves a floating selection where it is.
     let st = WebSettings::from_params(p, cmd)?;
-    // So are the slices: committing a floating move doesn't change them.
-    let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
+    // So are the slices, as the export will see them: a floating move can change a layer-based one.
+    let checked = crate::slice_cmds::export_document(s.active().ok_or(EngineError::NoDocument)?);
+    let pick = slice_pick(p, cmd, &checked)?;
     // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
     // before the floating move is committed, so the refusal changes nothing.
     let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     // (Only the exports that lay out the slices: `dir`, or `path` with `slices`.)
     if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
+        let (xs, ys) = html_table_edges(slices::resolve(&checked).into_iter().map(|r| r.rect));
         let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
         if cells > MAX_HTML_TABLE_CELLS {
             return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
@@ -282,6 +282,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // anything; it is dropped here, for direct platform calls too.
     crate::float_cmds::before_command(s, cmd)?;
     crate::float_cmds::drop_floating(s)?;
+    // The re-fit after the last edit may have had to leave a layer-based slice as it was, so it runs again before the
+    // export reads them.
+    let slices_current = crate::slice_cmds::refresh(s);
     let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
@@ -350,6 +353,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let dir =
         dir.map(str::to_string).or_else(|| single.and_then(|f| std::path::Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))).unwrap_or_default();
+    if !slices_current {
+        warnings.push(crate::slice_cmds::STALE_SLICES_WARNING.into());
+    }
     let html = p.get("html").and_then(Value::as_bool).unwrap_or(false);
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);
