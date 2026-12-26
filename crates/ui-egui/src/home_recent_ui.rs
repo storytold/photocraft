@@ -203,11 +203,13 @@ pub(crate) struct ThumbnailCache {
     recheck: std::time::Duration,
     /// How many times the window has gained focus: every file is due a new stat after each.
     focus: u64,
+    /// The folder that keeps the pictures between starts, one file per path ([`kept_file`]); `None` keeps none.
+    kept: Option<PathBuf>,
 }
 
 impl Default for ThumbnailCache {
     fn default() -> Self {
-        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0 }
+        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0, kept: None }
     }
 }
 
@@ -215,6 +217,21 @@ impl ThumbnailCache {
     /// Invalidate the cached thumbnail for a single path (e.g. after save, open, or remove).
     pub(crate) fn invalidate(&mut self, path: &str) {
         self.stamps.entry(path.to_string()).or_default().next_generation();
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_file(kept_file(dir, path));
+        }
+    }
+
+    /// Keep the pictures in `dir` from now on. What it holds of files that are not `listed` goes: a crash, a second
+    /// app or a reset of the settings can leave some.
+    pub(crate) fn keep_in(&mut self, dir: PathBuf, listed: &[String]) {
+        let listed: std::collections::HashSet<PathBuf> = listed.iter().map(|path| kept_file(&dir, path)).collect();
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if !listed.contains(&file) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        self.kept = Some(dir);
     }
 
     /// The size of the file at `path` from its last stat, which the thumbnails' revision makes within each pass's stat
@@ -254,7 +271,108 @@ impl ThumbnailCache {
         for stamp in self.stamps.values_mut() {
             stamp.next_generation();
         }
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
+}
+
+/// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path. It is the
+/// FNV-1a hash (64 bits) of the path's UTF-8 bytes, whose output is fixed: a name made by one build is the name any
+/// later build makes, so an update (or a newer toolchain) does not drop what is kept.
+fn kept_file(dir: &Path, path: &str) -> PathBuf {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    dir.join(format!("{hash:016x}.thumb"))
+}
+
+/// Create `dir` and its missing parents. On Unix every folder made here is owner-only (`0o700`): the kept pictures
+/// are copies of private photos, and with the default mode other accounts on the machine could read them. A folder
+/// that already exists keeps its mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_owner_only(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// The picture of the recent file at `path`: the one kept in `dir` when the file's time and size are still the ones it
+/// was made from, else made by `make` and kept (not for a folder: its time does not follow its files). A kept file is those two numbers and a PNG of the premultiplied pixels.
+///
+/// Every change to the kept file (the removal of what it was before, and the rename that puts the new picture in its
+/// place) is run by `when_current`, which runs it only while the job's generation is still the path's, and holds the cache
+/// while it does: Save, Remove and Clear change the file under the same hold, so a job they have superseded cannot remove
+/// or replace the picture a newer job kept. The decode and the write of the temporary file are outside it.
+#[cfg(not(target_arch = "wasm32"))]
+fn kept_or_made(dir: &Path, path: &str, when_current: &dyn Fn(&mut dyn FnMut()), make: impl FnOnce() -> Option<ColorImage>) -> Option<ColorImage> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+    let stamp = std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| {
+        let modified = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some([(modified.as_nanos() as u64).to_le_bytes(), m.len().to_le_bytes()].concat())
+    });
+    let Some(stamp) = stamp else { return make() };
+    let file = kept_file(dir, path);
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Some(png) = bytes.strip_prefix(&stamp[..])
+        && let Ok(img) = photocraft_codecs::decode(png)
+        && (img.layout(), img.sample_type()) == (ChannelLayout::Rgba, SampleType::U8)
+    {
+        return Some(ColorImage::from_rgba_premultiplied([img.width() as usize, img.height() as usize], img.data()));
+    }
+    // Of what the file was before, nothing stays, also when it gives no picture now.
+    when_current(&mut || {
+        let _ = std::fs::remove_file(&file);
+    });
+    let made = make()?;
+    let pixels = made.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
+        .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
+    if let Ok(png) = png {
+        let bytes = [stamp, png].concat();
+        // The folder is made only when the write finds it missing, and the write never makes it itself: a folder that
+        // Clear (or another PhotoCraft) removes meanwhile is not made again with the default mode.
+        let kept = write_kept(dir, &file, &bytes, when_current).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { create_owner_only(dir).and_then(|()| write_kept(dir, &file, &bytes, when_current)) } else { Err(e) }
+        });
+        if let Err(e) = kept {
+            log::warn!("a recent file's picture was not kept: {e}");
+        }
+    }
+    Some(made)
+}
+
+/// Write `bytes` as `file` in the existing folder `dir`: into a new temporary file beside it (owner-only on Unix), then
+/// renamed over `file` by `when_current` ([`kept_or_made`]), so a reader sees the old file or the whole new one. When
+/// `when_current` does not run the rename (the job is superseded) the temporary file is removed and `file` stays as it
+/// is. A kept picture is only a cache: a file torn by a crash fails its stamp or its decode and is made again, so
+/// nothing is flushed. Fails with `NotFound` when `dir` is missing; it does not make it.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_kept(dir: &Path, file: &Path, bytes: &[u8], when_current: &dyn Fn(&mut dyn FnMut())) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut written = options.open(&tmp).and_then(|mut out| out.write_all(bytes));
+    if written.is_ok() {
+        let mut renamed = false;
+        when_current(&mut || {
+            renamed = true;
+            written = std::fs::rename(&tmp, file);
+        });
+        if !renamed {
+            // Superseded meanwhile: the newer job's picture is not to be replaced.
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
+    }
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
@@ -265,7 +383,7 @@ fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
 /// cache and this pass's stat budget.
 pub(crate) struct RecentThumbs<'a> {
     docs: &'a [craft::ui::contract::Tracked<photocraft_engine::DocState>],
-    cache: &'a Mutex<ThumbnailCache>,
+    cache: &'a Arc<Mutex<ThumbnailCache>>,
     ctx: egui::Context,
     budget: StatBudget,
 }
@@ -343,14 +461,36 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         // there gets a job too: `Blank` would drop the picture the card holds. It may have been saved since, so that job
         // (`len` is `None`) takes the size itself.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(len) = lock(self.cache).stamps.get(&*path).and_then(|s| match &s.disk {
-            Some(disk) => disk.seen.map(|(_, len)| Some(len)),
-            None => s.had_file.then_some(None),
-        }) {
-            let path = path.into_owned();
+        let found = {
+            let cache = lock(self.cache);
+            cache.stamps.get(&*path).and_then(|s| {
+                let len = match &s.disk {
+                    Some(disk) => disk.seen.map(|(_, len)| Some(len)),
+                    None => s.had_file.then_some(None),
+                }?;
+                Some((len, s.generation, cache.kept.clone()))
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((len, generation, kept)) = found {
+            let (path, cache) = (path.into_owned(), Arc::clone(self.cache));
             let job: ThumbJob = Box::new(move |_cancel| {
                 let Some(len) = len.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len())) else { return Ok(LoadedPicture::Blank) };
-                Ok(match load_thumbnail_catching_panic(|| load_thumbnail_image_bounded(&path, len)) {
+                let make = || load_thumbnail_image_bounded(&path, len);
+                // Saved, removed or cleared meanwhile (a newer generation): this job changes nothing of the kept file any
+                // more, which the newer job or the one that removed it owns. The cache is held while the change is made, as
+                // Save, Remove and Clear change the file under the same hold: no change of an older job lands after theirs.
+                let when_current = |change: &mut dyn FnMut()| {
+                    let cache = lock(&cache);
+                    if cache.stamps.get(&path).is_some_and(|s| s.generation == generation) {
+                        change();
+                    }
+                };
+                let picture = load_thumbnail_catching_panic(|| match &kept {
+                    Some(dir) => kept_or_made(dir, &path, &when_current, make),
+                    None => make(),
+                });
+                Ok(match picture {
                     Some(img) => LoadedPicture::Image(img),
                     None => LoadedPicture::Blank,
                 })
@@ -710,6 +850,8 @@ mod tests {
         app.background_jobs = true;
         let path_string = path.to_string_lossy().into_owned();
         app.push_recent(&path_string);
+        let kept = dir.path().join("kept");
+        app.keep_recent_thumbnails(kept.clone());
         let key = ThumbKey::Recent(path);
         let (mut frames, jobs) = manual_recent_thumbnails(&app);
 
@@ -717,6 +859,7 @@ mod tests {
         assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: None, .. }));
         assert_eq!(jobs.waiting(), 1, "the real source returned a background decoder, rather than decoding inline");
         assert!(jobs.run_next(), "the queued decoder actually ran to completion");
+        assert!(kept_file(&kept, &path_string).exists(), "the job kept the picture for the next start");
         assert_eq!(jobs.waiting(), 0, "no worker remains deferred");
         let state = recent_thumbnail_pass(&app, &mut frames, &key);
         assert_recent_picture(&mut frames, state, [20, 60, 100, 255]);
@@ -742,6 +885,84 @@ mod tests {
         let state = recent_thumbnail_pass(&app, &mut frames, &key);
         assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
         assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "the completed loader has no running work");
+    }
+
+    /// The kept picture is shown again as it was, not after the file changed, and it is gone once its file leaves the list.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_kept_picture_follows_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("state").join("kept");
+        let path = dir.path().join("photo.png").to_string_lossy().into_owned();
+        // Zeros after the image make both files the same size.
+        let photo = |rgba| {
+            let mut png = flat_png(rgba);
+            png.resize(400, 0);
+            std::fs::write(&path, png).unwrap();
+        };
+        photo([200, 100, 50, 128]);
+        let load = || load_thumbnail_image_bounded(&path, std::fs::metadata(&path).unwrap().len());
+        let made = kept_or_made(&kept, &path, &|change| change(), load).expect("a picture");
+        // The kept pictures are copies of private photos: on Unix the folder made for them, and the parent made with
+        // it, are for the owner only.
+        #[cfg(unix)]
+        for folder in [kept.as_path(), kept.parent().unwrap()] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
+        // Only the picture is left in the folder, and a write does not make a folder that is missing.
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
+        let gone = dir.path().join("gone");
+        assert_eq!(write_kept(&gone, &gone.join("x.thumb"), b"x", &|change| change()).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!gone.exists());
+        // The names are fixed: they do not follow the toolchain's hasher.
+        assert_eq!(kept_file(&kept, "").file_name().unwrap(), "cbf29ce484222325.thumb");
+        assert_eq!(kept_file(&kept, "a").file_name().unwrap(), "af63dc4c8601ec8c.thumb");
+        let again = kept_or_made(&kept, &path, &|change| change(), || panic!("the photo was decoded again")).expect("the kept picture");
+        assert_eq!((again.size, &again.pixels), (made.size, &made.pixels));
+
+        // The same size with another time is another file.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        photo([50, 100, 200, 255]);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        let changed = kept_or_made(&kept, &path, &|change| change(), load).expect("a picture");
+        assert_ne!(changed.pixels, made.pixels);
+
+        // A job a newer one superseded (its changes are not run) leaves the file as the newer one made it, also when its
+        // own photo is not the one the file was made from.
+        let newer = std::fs::read(kept_file(&kept, &path)).unwrap();
+        photo([10, 20, 30, 255]);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time + std::time::Duration::from_secs(5)).unwrap();
+        kept_or_made(&kept, &path, &|_| {}, load).expect("a picture");
+        assert_eq!(std::fs::read(kept_file(&kept, &path)).unwrap(), newer);
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "no temporary file stays");
+
+        // Every way off the list takes the picture along, and so does the next start for one that was left.
+        let keep = |path: &str| {
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept_file(&kept, path), "kept").unwrap();
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent(&path);
+        for listed in [path.as_str(), "left"] {
+            keep(listed);
+        }
+        app.keep_recent_thumbnails(kept.clone());
+        assert!(kept_file(&kept, &path).exists() && !kept_file(&kept, "left").exists());
+        app.remove_recent(&path);
+        assert!(!kept_file(&kept, &path).exists(), "removed");
+        for path in ["a", "b", "c"] {
+            app.push_recent(path);
+            keep(path);
+        }
+        app.session.prefs.edit(|p| p.file_handling.recent_file_count = 2);
+        app.sync_recent();
+        assert!(!kept_file(&kept, "a").exists(), "the list got shorter");
+        app.push_recent("d");
+        assert!(!kept_file(&kept, "b").exists() && kept_file(&kept, "c").exists(), "pushed out");
+        app.clear_recent();
+        assert!(!kept_file(&kept, "c").exists(), "cleared");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
