@@ -1,5 +1,6 @@
 //! HSB/HSL (`HsbP`) steps without settings leave the image unchanged (#30245). A step with only
-//! one of `Inpt` / `Otpt`, the history state and the command's own default keep today's behaviour.
+//! one of `Inpt` / `Otpt`, the history state of such a step and the command's own default keep
+//! today's behaviour. The history state of the step without settings does change (see its test).
 use super::*;
 
 fn file(descriptor: Descriptor) -> Vec<u8> {
@@ -89,7 +90,7 @@ fn a_step_with_both_keys_is_read_as_before() {
 }
 
 /// Not measured (#30245): the history state. A step with one key converts and adds one state, as
-/// today.
+/// today (with single-history-state folding on, the default).
 #[test]
 fn playing_a_step_with_one_key_adds_one_history_state() {
     let (_, _, before, after) = play_file(desc("null").with("Inpt", enm("ClrS", "RGBC")));
@@ -97,8 +98,11 @@ fn playing_a_step_with_one_key_adds_one_history_state() {
 }
 
 /// Not measured (#30245): whether the step without settings adds a history state in Photoshop.
-/// Today it adds one because it converts; as RGB to RGB the filter command changes nothing and
-/// adds none. This records that.
+/// Today it adds one because it converts. As RGB to RGB the filter command still records a state
+/// (`apply_edit` does not check whether the document changed); none is left because playback folds
+/// the action into one state and that folding keeps no state for an unchanged document. That
+/// folding is the `create_single_history_state` preference, on by default, so this test holds only
+/// with the default: with it off, the step still adds an "HSB/HSL" state. This records that.
 #[test]
 fn playing_a_step_without_settings_adds_no_history_state() {
     let (_, _, before, after) = play_file(desc("null"));
