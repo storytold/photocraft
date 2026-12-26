@@ -989,7 +989,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   is no workspace to delete); a `name` that is not a string (`null` included) is an error. The last four also run
   as `workspace.new`, `workspace.delete`, `workspace.reset` and `workspace.lock`. When those ids run they reply
   `null` and show a refusal only as the status message, so use the ids above to read the result. While a modal
-  dialog is open or a Perspective Crop is pending they do not run, and the reply is a `command_disabled` error.
+  dialog is open or a Perspective Crop has all four corners they do not run, and the reply is a
+  `command_disabled` error.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
