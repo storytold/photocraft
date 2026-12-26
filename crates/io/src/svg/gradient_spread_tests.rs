@@ -60,6 +60,10 @@ fn a_gradient_over_part_of_a_shape_keeps_its_start_and_end_and_stays_editable() 
     let wide = r##"<rect x="10" y="30" width="180" height="60" fill="url(#g)"/>"##;
     let wide_interior = Rect::new(11, 31, 189, 89);
     let line = r##"<path d="M20 60 H180" fill="none" stroke="url(#g)" stroke-width="30"/>"##;
+    // The ramp covers the square exactly, though the upright box around the turned square is wider.
+    let turned = r##"<rect x="70" y="30" width="60" height="60" fill="url(#g)" transform="rotate(45 100 60)"/>"##;
+    // The curve reaches x = 115, its handles x = 140.
+    let curve = r##"<path d="M40 20 C140 20 140 100 40 100 Z" fill="url(#g)"/>"##;
     for (attrs, shape, interior) in [
         (r#"x2="0.25""#, SQUARE, SQUARE_INTERIOR),
         (r#"x1="0.8" y1="0.7" x2="0.3" y2="0.2""#, SQUARE, SQUARE_INTERIOR),
@@ -71,6 +75,8 @@ fn a_gradient_over_part_of_a_shape_keeps_its_start_and_end_and_stays_editable() 
         (r#"gradientUnits="userSpaceOnUse" x1="60" y1="0" x2="120" y2="0""#, line, Rect::new(21, 46, 179, 74)),
         // Spreading past the ends never shows here.
         (r#"spreadMethod="reflect""#, SQUARE, SQUARE_INTERIOR),
+        (r#"spreadMethod="reflect""#, turned, Rect::new(81, 41, 119, 79)),
+        (r#"spreadMethod="reflect""#, curve, Rect::new(42, 46, 100, 74)),
     ] {
         let opened = open_like_the_drawing(&drawing(attrs, shape), interior, 0.06);
         assert!(is_shape(&opened), "{attrs}");

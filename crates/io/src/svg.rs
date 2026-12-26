@@ -1659,7 +1659,9 @@ impl Conv {
     /// Whether the shape model can show the linear gradients of `p`, whose outline on the canvas
     /// is `path` with the box `bounds`.
     fn holds_gradients(&self, p: &usvg::Path, ts: tiny_skia::Transform, path: &Path, bounds: tiny_skia::Rect) -> bool {
-        let holds = |paint: &usvg::Paint, painted: Option<tiny_skia::Rect>| {
+        // `painted` is the canvas-aligned box of what is drawn; `tight` the box of the shape itself
+        // in the path's own space, which a rotation or a curve's handles do not enlarge.
+        let holds = |paint: &usvg::Paint, painted: Option<tiny_skia::Rect>, tight: tiny_skia::Rect| {
             let usvg::Paint::LinearGradient(g) = paint else { return true };
             let Some(b) = painted else { return true };
             let c = self.canvas;
@@ -1673,9 +1675,12 @@ impl Conv {
             if area.0 >= area.2 || area.1 >= area.3 {
                 return true;
             }
-            LinearRamp::new(g, ts).is_some_and(|ramp| (g.spread_method() == usvg::SpreadMethod::Pad || ramp.spans(area)) && ramp.fits(frame(path), area))
+            LinearRamp::new(g, ts).is_some_and(|ramp| {
+                (g.spread_method() == usvg::SpreadMethod::Pad || ramp.spans(area) || ramp.spans_shape(ts, tight)) && ramp.fits(frame(path), area)
+            })
         };
-        p.fill().is_none_or(|f| holds(f.paint(), Some(bounds))) && p.stroke().is_none_or(|s| holds(s.paint(), p.stroke_bounding_box().transform(ts)))
+        p.fill().is_none_or(|f| holds(f.paint(), Some(bounds), p.bounding_box()))
+            && p.stroke().is_none_or(|s| holds(s.paint(), p.stroke_bounding_box().transform(ts), p.stroke_bounding_box()))
     }
 
     /// A paint as a layer fill. `ts` maps the paint's space onto the canvas.
@@ -1865,9 +1870,27 @@ impl LinearRamp {
     /// Whether `area` (`x0, y0, x1, y1`) lies between start and end, so that spreading past them
     /// never shows.
     fn spans(&self, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
+        self.spans_corners([(x0, y0), (x1, y0), (x0, y1), (x1, y1)])
+    }
+
+    /// Whether the box `tight` (in the space `ts` maps onto the canvas) lies between start and end
+    /// once placed on the canvas. The ramp is affine, so the corners of that placed box are its
+    /// extremes, and a rotated box is judged by its own corners, not by the upright box around it.
+    fn spans_shape(&self, ts: tiny_skia::Transform, tight: tiny_skia::Rect) -> bool {
+        let mut corners = [
+            tiny_skia::Point::from_xy(tight.left(), tight.top()),
+            tiny_skia::Point::from_xy(tight.right(), tight.top()),
+            tiny_skia::Point::from_xy(tight.left(), tight.bottom()),
+            tiny_skia::Point::from_xy(tight.right(), tight.bottom()),
+        ];
+        ts.map_points(&mut corners);
+        self.spans_corners(corners.map(|c| (f64::from(c.x), f64::from(c.y))))
+    }
+
+    fn spans_corners(&self, corners: [(f64, f64); 4]) -> bool {
         // A hundredth of a pixel for rounding: a share of the ramp would be whole pixels on a long one.
         let slack = 0.01 / self.length();
-        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().all(|&(x, y)| (-slack..=1.0 + slack).contains(&self.at(x, y)))
+        corners.iter().all(|&(x, y)| (-slack..=1.0 + slack).contains(&self.at(x, y)))
     }
 
     /// Whether the shape renderer draws this ramp where it belongs in `area`. It snaps the end
