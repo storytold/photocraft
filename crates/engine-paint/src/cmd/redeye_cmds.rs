@@ -1,7 +1,10 @@
 //! Red Eye tool: click a pupil to neutralize the flash reflection.
 //!
 //! Toolbar-only (`paint.redEye`, empty menu path). The kernel in `photocraft-algo::redeye`
-//! runs on a window around each click plus the mask-filter halo.
+//! runs on a window around each click plus the mask-filter halo. A `rect` (#12569) is a box
+//! drag: the kernel runs once per separate red region inside the rectangle, every change
+//! clipped to it, one History state; a box over more regions than [`MAX_POINTS`] is a
+//! parameter error rather than a partial fix.
 
 use photocraft_algo::redeye::{self, MAX_POINTS, MAX_WINDOW};
 use photocraft_color::ColorMode;
@@ -15,6 +18,8 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "paint.redEye";
 const MISS: &str = "no red-eye pixels near the click";
+/// Internal: a box whose first click is outside the selection ends the edit without a state.
+const OUTSIDE_SELECTION: &str = "red-eye box outside the selection";
 
 /// The reference's alert for a Red Eye click in a CMYK, Grayscale or Indexed Color document (#12575).
 pub const MODE_REFUSAL: &str = "Could not use the red eye removal tool because it only works in full color modes.";
@@ -73,6 +78,40 @@ fn clicks(p: &Value) -> Result<Vec<(i32, i32)>> {
         (None, None) if p.get("x").is_none() && p.get("y").is_none() => Err(bad("missing `x`,`y` or `points`")),
         _ => Err(bad("`x` and `y` must be finite numbers")),
     }
+}
+
+/// The box form (#12569): `rect: [x, y, w, h]` in document pixels corrects only inside the
+/// rectangle. Bad values (wrong type or length, empty or negative size, off the document, out of
+/// the pixel range) are errors, never a panic.
+fn rect_click(s: &Session, p: &Value) -> Result<Option<Rect>> {
+    let Some(v) = p.get("rect") else { return Ok(None) };
+    if p.get("points").is_some() || p.get("x").is_some() || p.get("y").is_some() {
+        return Err(bad("`rect` is its own form: give `rect` or `x`,`y` or `points`"));
+    }
+    let q = v.as_array().filter(|a| a.len() == 4).ok_or_else(|| bad(format!("`rect` must be [x, y, w, h] (got {v})")))?;
+    let mut n = [0.0f64; 4];
+    for (slot, item) in n.iter_mut().zip(q) {
+        *slot = item
+            .as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= f64::from(i32::MAX))
+            .ok_or_else(|| bad(format!("`rect` must be four finite numbers in the pixel range (got {item})")))?;
+    }
+    let (x, y, w, h) = (n[0], n[1], n[2], n[3]);
+    let (w, h) = (w.floor(), h.floor());
+    if w < 1.0 || h < 1.0 {
+        return Err(bad("`rect` needs a width and a height of at least 1 px"));
+    }
+    let (x0, y0, w32, h32) = (x.floor() as i32, y.floor() as i32, w as i32, h as i32);
+    let (x1, y1) = match (x0.checked_add(w32), y0.checked_add(h32)) {
+        (Some(x1), Some(y1)) => (x1, y1),
+        _ => return Err(bad("`rect` is too large")),
+    };
+    let rect = Rect::new(x0, y0, x1, y1);
+    let Some(d) = s.active() else { return Err(EngineError::Other("no document open".into())) };
+    if rect.intersect(&d.doc.bounds()).is_empty() {
+        return Err(bad("`rect` is outside the document"));
+    }
+    Ok(Some(rect))
 }
 
 fn read_rect(cx: i32, cy: i32, radius: f32) -> Result<Rect> {
@@ -210,6 +249,63 @@ fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i3
     Ok((area, changed))
 }
 
+/// What a box click reads and writes: the canvas it measures on, and the box its change is clipped
+/// to (the box already intersected with the canvas).
+struct BoxSpan {
+    canvas: Rect,
+    clip: Rect,
+}
+
+/// A box click (#12569). The region is measured like a single click's - the window is the search
+/// square around the seed inside the canvas, not clipped to the box - so a region the box cuts is
+/// measured whole and passes the kernel's pupil-shape check, which refuses regions that touch the
+/// measurement window's edge (#25049). The kernel searches its full reach from the seed. The box
+/// decides what changes: pixels outside it go back to the original, and only the pixels that
+/// changed inside it are counted; the damage is their bounding box.
+fn apply_box_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i32, i32), pupil: f32, darken: f32, span: BoxSpan) -> Result<(Rect, u32)> {
+    let area = read_rect(click.0, click.1, redeye::SEARCH_RADIUS)?.intersect(&span.canvas);
+    if area.is_empty() {
+        return Ok((Rect::EMPTY, 0));
+    }
+    let w = area.width() as usize;
+    let h = area.height() as usize;
+    let mut px = rgba_region(surf, area);
+    let orig = px.clone();
+    let n = redeye::apply_in_window(&mut px, (w, h), click, (area.x0, area.y0), redeye::SEARCH_RADIUS, pupil, darken);
+    if n == 0 {
+        return Ok((Rect::EMPTY, 0));
+    }
+    if let Some(sel) = sel {
+        mix_selection(&orig, &mut px, area, sel);
+    }
+    if lock {
+        restore_locked(&orig, &mut px);
+    }
+    let mut changed = 0u32;
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (Some(o), Some(p)) = (orig.get(i), px.get_mut(i)) else { continue };
+            let dx = area.x0.saturating_add(x as i32);
+            let dy = area.y0.saturating_add(y as i32);
+            if !span.clip.contains(dx, dy) {
+                *p = *o;
+                continue;
+            }
+            if rgb_changed(o, p) {
+                changed = changed.saturating_add(1);
+                (x0, y0, x1, y1) = (x0.min(dx), y0.min(dy), x1.max(dx), y1.max(dy));
+            }
+        }
+    }
+    if changed == 0 {
+        return Ok((Rect::EMPTY, 0));
+    }
+    write_rgba(surf, area, &orig, &px);
+    Ok((Rect::new(x0, y0, x1.saturating_add(1), y1.saturating_add(1)), changed))
+}
+
 /// Whether a click that changed no pixel still ran the tool, leaving one unchanged history state
 /// as in Photoshop. Photoshop refuses non-RGB/Lab images, hidden layers and a click that starts
 /// outside the selection; alpha-channel, Quick Mask and layer/filter-mask targets, off-canvas
@@ -266,7 +362,12 @@ pub(crate) fn target_refusal(s: &Session, p: &Value) -> Result<()> {
 fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
     mode_refusal(s)?;
     target_refusal(s, p)?;
-    let pts = clicks(p)?;
+    let box_ = rect_click(s, p)?;
+    let pts = match box_ {
+        // The box's clicks are found in the pixels themselves, inside the edit (below).
+        Some(_) => Vec::new(),
+        None => clicks(p)?,
+    };
     let pupil_raw = num(p, "pupilSize", 50.0)?;
     let darken = num(p, "darken", 50.0)?;
     if redeye::unclamped_window_side(pupil_raw).is_none() {
@@ -285,18 +386,73 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Ok(json!({ "damage": [0, 0, 0, 0], "pixels": 0, "outsideSelection": true }));
     }
-    let (damage, total) = s.edit("Red Eye Removal Tool", |doc, active| {
+    let edited = s.edit("Red Eye Removal Tool", |doc, active| {
         let canvas = doc.bounds();
+        // A box drag (#12569) changes nothing outside its rectangle; the kernel window is clipped to it.
+        let clip = box_.map_or(canvas, |r| r.intersect(&canvas));
         let sel = doc.selection.clone();
         let layer = id.or(*active);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+        // The box (#12569 review): the kernel runs once per separate red region inside the clip -
+        // a box over two pupils corrects both - each region clicked at its own seed and windowed,
+        // clipped to the box as a single click was. Regions inside the selection are clicked first,
+        // so the press-point rule below judges a region the box can actually reach. A box with no
+        // red keeps one click at the clip's centre, which makes a rectangle centred off the canvas
+        // behave like the same rectangle inside it.
+        let pts: Vec<(i32, i32)> = match box_ {
+            None => pts,
+            Some(_) => {
+                if clip.is_empty() {
+                    return Err(bad("`rect` is outside the document"));
+                }
+                let area = (clip.width() as u64).saturating_mul(clip.height() as u64);
+                if area > (MAX_WINDOW as u64).saturating_mul(MAX_WINDOW as u64) {
+                    return Err(bad(format!("`rect` covers more than the {MAX_WINDOW}² px the kernel reads at once")));
+                }
+                let (w, h) = (clip.width() as usize, clip.height() as usize);
+                let window = rgba_region(surf, clip);
+                // One past the cap: a box over more regions than one run clicks is refused below,
+                // not silently truncated like a longer `points` list already is.
+                // A region crossing the selection edge is clicked at a selected pixel, so the
+                // part the selection lets through is corrected (CodeRabbit on #17125).
+                let selected = |x: i32, y: i32| sel.as_ref().is_none_or(|m| m.sample_channel(clip.x0.saturating_add(x), clip.y0.saturating_add(y), 0) > 0.0);
+                let mut seeds: Vec<(i32, i32)> = redeye::region_seeds(&window, w, h, MAX_POINTS + 1, selected)
+                    .into_iter()
+                    .map(|(x, y)| (clip.x0.saturating_add(x), clip.y0.saturating_add(y)))
+                    .collect();
+                if seeds.len() > MAX_POINTS {
+                    return Err(bad(format!("`rect` covers more than {MAX_POINTS} separate red regions; correct a smaller box")));
+                }
+                if let Some(s) = sel.as_ref() {
+                    seeds.sort_by_key(|(x, y)| if s.sample_channel(*x, *y, 0) > 0.0 { 0 } else { 1 });
+                }
+                if seeds.is_empty() {
+                    let (half_w, half_h) = ((clip.width() / 2) as i32, (clip.height() / 2) as i32);
+                    seeds.push((clip.x0.saturating_add(half_w), clip.y0.saturating_add(half_h)));
+                }
+                // The box's first click is its press point for #12576/#13096: outside the selection
+                // it does nothing and says nothing, like a click there. Nothing is written yet.
+                if let (Some(m), Some(&(x, y))) = (sel.as_ref(), seeds.first())
+                    && m.sample_channel(x, y, 0) <= 0.0
+                {
+                    return Err(EngineError::Other(OUTSIDE_SELECTION.into()));
+                }
+                seeds
+            }
+        };
         let Some(&first) = pts.first() else { return Err(EngineError::Other(MISS.into())) };
         // The Background always locks transparency, so only a click on a clear pixel counts.
         let on_locked_clear = lock && surf.rgba(first.0, first.1)[3] <= 1.0e-5;
         let mut total = 0u32;
         let mut damage = Rect::EMPTY;
         for click in &pts {
-            let (area, n) = apply_click(surf, sel.as_ref(), lock, *click, pupil, darken, canvas)?;
+            // A box click measures the region on a canvas window and clips the change to the box;
+            // a click measures and changes within its clip itself.
+            let (area, n) = if box_.is_some() {
+                apply_box_click(surf, sel.as_ref(), lock, *click, pupil, darken, BoxSpan { canvas, clip })?
+            } else {
+                apply_click(surf, sel.as_ref(), lock, *click, pupil, darken, clip)?
+            };
             total = total.saturating_add(n);
             damage = if damage.is_empty() { area } else { damage.union(&area) };
         }
@@ -304,7 +460,11 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
             return if !on_locked_clear && runs_unchanged(doc, layer, p, first) { Ok((Rect::EMPTY, 0)) } else { Err(EngineError::Other(MISS.into())) };
         }
         Ok((damage, total))
-    })?;
+    });
+    let (damage, total) = match edited {
+        Err(EngineError::Other(m)) if m == OUTSIDE_SELECTION => return Ok(json!({ "damage": [0, 0, 0, 0], "pixels": 0, "outsideSelection": true })),
+        edited => edited?,
+    };
     s.hint_damage(damage);
     Ok(json!({ "damage": [damage.x0, damage.y0, damage.width(), damage.height()], "pixels": total }))
 }
@@ -316,7 +476,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Red Eye",
         menu: &[],
         shortcut: None,
-        params: r#"{"x":px, "y":px} | {"points":[[x,y],…] (at most 64)},"pupilSize":1..100=50,"darken":0..100=50,"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i} → {"damage":[x,y,w,h], "pixels":n, "outsideSelection":true?}"#,
+        params: r#"{"x":px, "y":px} | {"rect":[x,y,w,h] (at most 64 red regions)} | {"points":[[x,y],…] (at most 64)},"pupilSize":1..100=50,"darken":0..100=50,"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i} → {"damage":[x,y,w,h], "pixels":n, "outsideSelection":true?}"#,
         enabled,
         run: red_eye,
         journal: true,
@@ -453,6 +613,25 @@ mod tests {
         assert_eq!(s.active().unwrap().history.past_len(), past + 1);
         assert!(rgba(&s, 20, 20)[0] < 0.7);
         assert!(rgba(&s, 60, 20)[0] < 0.7);
+    }
+
+    /// A box covering more separate red regions than the 64 clicks one command applies (#12569
+    /// review): the `points` form refuses an over-long list, and the box must refuse too rather than
+    /// silently leave the regions past the 64th uncorrected.
+    #[test]
+    fn a_box_with_more_than_64_red_regions_is_refused() {
+        let mut s = session(120, 100, 8, "rgb");
+        // 80 separate red 3x3 blocks on a grey ground: 10 columns x 8 rows at a 12 px pitch.
+        paint_layer(&mut s, |x, y| {
+            let in_grid = x / 12 < 10 && y / 12 < 8;
+            let on_block = (x % 12 - 3).abs().max((y % 12 - 3).abs()) <= 1;
+            if in_grid && on_block { [0.95, 0.10, 0.10, 1.0] } else { [0.9, 0.9, 0.9, 1.0] }
+        });
+        let past = s.active().unwrap().history.past_len();
+        let err = s.execute("paint.redEye", json!({"rect": [0, 0, 120, 96]})).unwrap_err().to_string();
+        assert!(err.to_lowercase().contains("rect"), "{err}");
+        assert!(err.contains("64"), "{err}");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "the refusal leaves no History state");
     }
 
     #[test]
