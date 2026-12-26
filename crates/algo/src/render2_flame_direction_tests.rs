@@ -31,6 +31,8 @@ fn flames_follow_a_bend_or_point_to_the_left_of_each_segment() {
     let on_bend = Rect::new(140, 160, 160, 210);
     let away_from_bend = Rect::new(200, 230, 250, 270);
     assert!(alpha(&along, on_bend) > alpha(&along, away_from_bend));
+    // Flames based past the corner also cover the bend, so check that none cuts across it.
+    assert_eq!(alpha(&along, Rect::new(100, 190, 125, 220)), 0.0);
     assert!(alpha(&directed, Rect::new(60, 110, 125, 150)) > alpha(&along, Rect::new(60, 110, 125, 150)));
 }
 
@@ -44,7 +46,8 @@ fn one_segment_of_a_multi_flame_path_can_turn_a_corner() {
     assert!(!bounds.is_empty() && bounds.y0 < 200 && bounds.x1 < 130, "{bounds:?}");
     // The flame covers both the horizontal run and the vertical run past the corner, and
     // nothing rises straight up from the path start.
-    assert!(alpha(&surface, Rect::new(55, 240, 95, 260)) > 0.0);
-    assert!(alpha(&surface, Rect::new(90, 160, 110, 200)) > 0.0);
+    // Both samples sit clear of the glow at the base and of a straight line from base to tip.
+    assert!(alpha(&surface, Rect::new(75, 240, 95, 260)) > 0.0);
+    assert!(alpha(&surface, Rect::new(90, 200, 110, 225)) > 0.0);
     assert_eq!(alpha(&surface, Rect::new(30, 100, 65, 200)), 0.0);
 }
