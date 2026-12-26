@@ -16,13 +16,29 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
 
 /// A document with these asset layers, Image Assets on, and its first run done.
 fn session(names: &[&str]) -> (Session, tempfile::TempDir, Vec<LayerId>) {
+    let (mut s, ids) = document(names, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    assets(&mut s, dir.path());
+    (s, dir, ids)
+}
+
+/// A document with these layers, `empty` ones among them drawing nothing, and Image Assets allowed.
+fn document(names: &[&str], empty: &[&str]) -> (Session, Vec<LayerId>) {
     let mut s = crate::session();
-    run(&mut s, "file.new", json!({"width": 60, "height": 60, "background": "transparent"}));
+    let ids = new_document(&mut s, names, empty);
+    (s, ids)
+}
+
+/// Opens a document with these layers, as the active one.
+fn new_document(s: &mut Session, names: &[&str], empty: &[&str]) -> Vec<LayerId> {
+    run(s, "file.new", json!({"width": 60, "height": 60, "background": "transparent"}));
     s.edit("layers", |doc, active| {
         let format = doc.pixel_format();
         let layers = names.iter().map(|name| {
             let mut layer = Layer::raster(*name, format);
-            layer.surface_mut().unwrap().fill_rect(Rect::new(5, 10, 25, 50), &[1.0, 0.0, 0.0, 1.0]);
+            if !empty.contains(name) {
+                layer.surface_mut().unwrap().fill_rect(Rect::new(5, 10, 25, 50), &[1.0, 0.0, 0.0, 1.0]);
+            }
             layer
         });
         doc.layers = layers.collect::<Vec<_>>().into();
@@ -30,11 +46,8 @@ fn session(names: &[&str]) -> (Session, tempfile::TempDir, Vec<LayerId>) {
         Ok(())
     })
     .unwrap();
-    run(&mut s, "prefs.set", json!({"path": "plugIns.generatorEnabled", "value": true}));
-    let dir = tempfile::tempdir().unwrap();
-    let ids = s.active().unwrap().doc.layers.iter().map(|l| l.id).collect();
-    assets(&mut s, dir.path());
-    (s, dir, ids)
+    run(s, "prefs.set", json!({"path": "plugIns.generatorEnabled", "value": true}));
+    s.active().unwrap().doc.layers.iter().map(|l| l.id).collect()
 }
 
 /// Writes the assets again.
@@ -168,4 +181,45 @@ fn the_same_folder_spelled_another_way_is_the_same_folder() {
     rename(&mut s, id[0], "red2.png");
     assets(&mut s, &dir.path().join("elsewhere").join(".."));
     assert_eq!(listed(dir.path()), ["red2.png"]);
+}
+
+/// A folder that is not there (a drive that is not connected) does not show that a file is gone.
+#[test]
+fn a_missing_folder_keeps_the_record_for_a_later_run() {
+    let (mut s, dir, id) = session(&["red.png", "plain"]);
+    let away = tempfile::tempdir().unwrap();
+    std::fs::rename(dir.path(), away.path().join("assets")).unwrap();
+    run(&mut s, "layer.delete", json!({"layer": id[0].0}));
+    let reply = run(&mut s, ASSETS, json!({"on": true, "dir": dir.path().to_string_lossy()}));
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    std::fs::rename(away.path().join("assets"), dir.path()).unwrap();
+    assets(&mut s, dir.path());
+    assert!(listed(dir.path()).is_empty(), "the record was kept, so the file goes now");
+}
+
+/// Two open documents can write one folder: a file the other one wrote stays.
+#[test]
+fn a_file_another_open_document_wrote_to_the_folder_stays() {
+    let (mut s, dir, id) = session(&["red.png"]);
+    new_document(&mut s, &["red.png"], &[]);
+    assets(&mut s, dir.path());
+    assert!(s.set_active(0));
+    assets(&mut s, dir.path());
+    rename(&mut s, id[0], "red2.png");
+    assets(&mut s, dir.path());
+    assert_eq!(listed(dir.path()), ["red.png", "red2.png"]);
+}
+
+/// A composed and a decomposed accent are one name to a file system that normalizes: the other layer, which failed to
+/// write, still names the old file.
+#[test]
+fn another_spelling_of_the_name_keeps_the_file() {
+    let (mut s, ids) = document(&["e\u{301}.png", "plain"], &["plain"]);
+    let dir = tempfile::tempdir().unwrap();
+    assets(&mut s, dir.path());
+    rename(&mut s, ids[0], "other.png");
+    rename(&mut s, ids[1], "\u{e9}.png");
+    let reply = run(&mut s, ASSETS, json!({"on": true, "dir": dir.path().to_string_lossy()}));
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(listed(dir.path()).len(), 2, "{:?}", listed(dir.path()));
 }
