@@ -11,10 +11,14 @@ fn session() -> Session {
 }
 
 fn anchors(s: &mut Session, p: Value) -> Vec<[f64; 2]> {
+    knots(s, p).iter().map(|k| [k.anchor.x, k.anchor.y]).collect()
+}
+
+fn knots(s: &mut Session, p: Value) -> Vec<photocraft_doc::Knot> {
     let r = s.execute("layer.new.frame", p).unwrap();
     let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
     let f = s.active().unwrap().doc.layer(id).unwrap().frame.clone().unwrap();
-    f.outline().subpaths.iter().flat_map(|sp| sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y])).collect()
+    f.outline().subpaths.into_iter().flat_map(|sp| sp.knots).collect()
 }
 
 #[test]
@@ -27,6 +31,29 @@ fn five_sides_at_50_percent_give_the_reference_star() {
     for (g, w) in got.iter().zip(want) {
         assert!((g[0] - w[0]).abs() <= 1.0 && (g[1] - w[1]).abs() <= 1.0, "{g:?} vs {w:?} in {got:?}");
     }
+}
+
+/// #33935: only the tips stay, joined by the curves measured in the issue.
+#[test]
+fn smooth_indents_turn_the_inner_points_into_the_reference_curves() {
+    let mut s = session();
+    let star = |radius: u32| json!({"x": 100, "y": 40, "width": 100, "height": 100, "shape": "polygon", "sides": 5, "starRatio": 50, "smoothIndents": true, "radius": radius});
+    let got = knots(&mut s, star(0));
+    // Anchor, outgoing handle, incoming handle; measured with the box's left side at 450.
+    let want = [
+        [500.0, 40.0, 508.3, 64.8, 491.7, 64.8],
+        [550.0, 78.2, 530.2, 94.2, 525.0, 77.5],
+        [530.9, 140.0, 510.3, 125.1, 523.8, 114.8],
+        [469.1, 140.0, 476.2, 114.8, 489.7, 125.1],
+        [450.0, 78.2, 475.0, 77.5, 469.8, 94.2],
+    ];
+    assert_eq!(got.len(), 5, "{got:?}");
+    for (k, w) in got.iter().zip(want) {
+        let g = [k.anchor.x + 350.0, k.anchor.y, k.out_ctrl.x + 350.0, k.out_ctrl.y, k.in_ctrl.x + 350.0, k.in_ctrl.y];
+        assert!(g.iter().zip(w).all(|(g, w)| (g - w).abs() <= 0.5), "{g:?} vs {w:?}");
+    }
+    // A corner radius still rounds the tips: two knots each, and no inner point is left.
+    assert_eq!(knots(&mut s, star(5)).len(), 10);
 }
 
 #[test]

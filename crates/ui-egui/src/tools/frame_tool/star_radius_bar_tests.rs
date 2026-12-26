@@ -1,5 +1,5 @@
 //! #13875 and #13876: the Frame tool's options bar has a corner radius for Rectangle, Triangle and
-//! Polygon, and for Polygon the star ratio (whole percents 1 to 100); the next frame drawn takes them.
+//! Polygon, and for Polygon the star ratio (whole percents 1 to 100) and Smooth Star Indents; the next frame drawn takes them.
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::i18n::Lang;
@@ -109,15 +109,19 @@ fn the_star_ratio_takes_whole_percents_and_clamps_past_its_range() {
     assert_eq!(drawn_anchors(h.state_mut(), [320.0, 220.0]), plain * 2, "a star has an inner point between each pair of outer ones");
 }
 
+/// #33935: a Polygon-only checkbox, off to start and usable at 100 %; on, the next star has its tips only.
 #[test]
-fn smooth_star_indents_is_off_and_greyed_until_frames_round_their_indents() {
-    // Until then the bar leaves the checkbox out altogether instead of showing it greyed.
+fn smooth_star_indents_shows_for_polygon_and_curves_the_next_star() {
     let mut h = bar();
-    for s in ["rectangle", "ellipse", "triangle", "polygon", "custom"] {
+    for s in ["rectangle", "ellipse", "triangle", "custom", "polygon"] {
         shape(&mut h, s);
-        assert!(h.query_by_role_and_label(Role::CheckBox, "Smooth Star Indents").is_none(), "{s}: no frame outline rounds its indents, so nothing offers it");
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Smooth Star Indents").is_some(), s == "polygon", "{s}");
     }
-    // A state saved with the placeholder's field still loads.
-    let saved: FrameToolUi = serde_json::from_value(serde_json::json!({"shape": "polygon", "star_ratio": 50.0, "smooth_indents": true})).unwrap();
-    assert_eq!((saved.shape.as_str(), saved.star_ratio), ("polygon", 50.0));
+    assert!(!h.state().ui.frame_tool.smooth_indents, "off to start");
+    let plain = drawn_anchors(h.state_mut(), [20.0, 20.0]);
+    h.get_by_role_and_label(Role::CheckBox, "Smooth Star Indents").click();
+    h.run_steps(4);
+    assert!(h.state().ui.frame_tool.smooth_indents);
+    enter(&mut h, "Star Ratio", "50");
+    assert_eq!(drawn_anchors(h.state_mut(), [320.0, 220.0]), plain, "the inner points are curves, not anchors");
 }

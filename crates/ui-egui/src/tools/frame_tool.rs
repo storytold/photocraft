@@ -24,7 +24,7 @@ use craft::draw::ui::{
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::line_run;
-use craft::ui::choice::Segmented;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
@@ -88,6 +88,8 @@ pub struct FrameToolUi {
     pub radius: f32,
     /// A Polygon frame's star ratio in whole percents, 100 for a plain polygon (#13876).
     pub star_ratio: f32,
+    /// Smooth Star Indents: a star frame's inner points become curves (#33935).
+    pub smooth_indents: bool,
     /// The stroke new frames take: the options bar's, not the selected frame's (#13874).
     pub stroke: Option<photocraft_doc::ShapeStroke>,
     /// The options bar's stroke width, alignment and colour, kept while the stroke is off (No
@@ -112,6 +114,7 @@ impl Default for FrameToolUi {
             sides: 5,
             radius: 0.0,
             star_ratio: 100.0,
+            smooth_indents: false,
             stroke: None,
             stroke_style: default_stroke_style(),
             target: Target::Frame,
@@ -362,6 +365,9 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     }
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
+        if app.ui.frame_tool.smooth_indents {
+            p["smoothIndents"] = json!(true);
+        }
     }
     if shape == "custom"
         && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
@@ -1159,6 +1165,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
         }
+        // Usable at every ratio, 100 % included, as in the reference application (#33935).
+        Checkbox::new(Bind::bound(&mut app.ui.frame_tool.smooth_indents)).label(tl!("Smooth Star Indents").to_owned()).show(ui);
     }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);

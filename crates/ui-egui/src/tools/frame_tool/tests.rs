@@ -152,12 +152,13 @@ fn same_outline(a: &[Pos2], b: &[Pos2]) -> bool {
     follows(a, b) && follows(b, a)
 }
 
-fn polygon_preview_matches_frame(sides: u32, star_ratio: f32, radius: f32) {
+fn polygon_preview_matches_frame(sides: u32, star_ratio: f32, radius: f32, smooth: bool) {
     let mut app = app();
     app.ui.frame_tool.shape = "polygon".into();
     app.ui.frame_tool.sides = sides;
     app.ui.frame_tool.star_ratio = star_ratio;
     app.ui.frame_tool.radius = radius;
+    app.ui.frame_tool.smooth_indents = smooth;
     let mut h = harness(app);
     let (from, to) = (screen_at(&h, 40., 60.), screen_at(&h, 240., 180.));
     let mods = egui::Modifiers::NONE;
@@ -179,20 +180,20 @@ fn polygon_preview_matches_frame(sides: u32, star_ratio: f32, radius: f32) {
     assert!(outline[0].closed);
     let mut built: Vec<_> = outline[0].pts.iter().map(|&(x, y)| view.to_screen(KPoint::new(x, y))).collect();
     built.push(built[0]);
-    assert!(same_outline(&preview, &built), "{sides} sides, {star_ratio}% star, radius {radius}: preview differs from the built frame");
+    assert!(same_outline(&preview, &built), "{sides} sides, {star_ratio}% star, radius {radius}, smooth {smooth}: preview differs from the built frame");
 }
 
 #[test]
 fn polygon_drag_previews_the_outline_it_commits() {
     for (sides, radius) in [(3, 0.), (4, 0.), (5, 0.), (7, 8.), (100, 0.)] {
-        polygon_preview_matches_frame(sides, 100., radius);
+        polygon_preview_matches_frame(sides, 100., radius, false);
     }
 }
 
 #[test]
 fn star_drag_previews_the_outline_it_commits() {
-    for (sides, ratio, radius) in [(5, 50., 0.), (3, 25., 0.), (7, 80., 8.), (9, 1., 0.)] {
-        polygon_preview_matches_frame(sides, ratio, radius);
+    for (sides, ratio, radius, smooth) in [(5, 50., 0., false), (3, 25., 0., false), (7, 80., 8., false), (9, 1., 0., false), (5, 50., 8., true)] {
+        polygon_preview_matches_frame(sides, ratio, radius, smooth);
     }
 }
 
