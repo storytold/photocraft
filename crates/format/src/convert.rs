@@ -589,9 +589,9 @@ impl Loader<'_> {
                     fractional_widths.unwrap_or_else(|| psd_raw.as_deref().and_then(|raw| tysh_fractional_widths(raw.as_slice())) != Some(false));
                 let composer_unstored = if paragraphs.composer_unstored.contains(&true) {
                     paragraphs.composer_unstored.clone()
-                } else if paragraphs.runs.is_empty() && !text.is_empty() {
-                    // No paragraph runs stored: layout pads the text with the default style, which
-                    // an earlier build did not lay out as every-line. Marked so opening resolves it.
+                } else if paragraphs.runs.is_empty() && !text.is_empty() && psd_raw.is_some() {
+                    // No paragraph runs stored: layout gives the text the default style, whatever
+                    // composer the kept PSD data holds. Marked so opening resolves it.
                     vec![true]
                 } else {
                     Vec::new()

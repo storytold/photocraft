@@ -301,6 +301,9 @@ impl Serialize for ParagraphsM {
         }
         let mut out = Vec::with_capacity(self.runs.len());
         for (i, run) in self.runs.iter().enumerate() {
+            // `to_value` turns a value that is not finite into null, which the save-time check
+            // would let through.
+            crate::finite::check(run).map_err(serde::ser::Error::custom)?;
             let mut v = serde_json::to_value(run).map_err(serde::ser::Error::custom)?;
             if self.composer_unstored.get(i).copied().unwrap_or(false)
                 && let Some(style) = v.get_mut("style").and_then(serde_json::Value::as_object_mut)

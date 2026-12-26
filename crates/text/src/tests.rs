@@ -5299,8 +5299,8 @@ fn tysh_rebuild_writes_the_paragraph_composer_from_the_model() {
 }
 
 /// #13403: a paragraph loaded without a stored composer takes it from the kept data only when
-/// that data holds the key. Builds that filled each line wrote none (in the paragraph or the
-/// sheets), so their text stays single-line; a stored value is kept either way.
+/// that data holds the key. Builds that filled each line wrote none of their own (in the paragraph or
+/// the sheets), so their text stays single-line; a stored value is kept either way.
 #[test]
 fn an_unstored_paragraph_takes_the_kept_composer_only_when_the_kept_data_has_one() {
     use crate::engine_data::Value as E;
@@ -5322,7 +5322,7 @@ fn an_unstored_paragraph_takes_the_kept_composer_only_when_the_kept_data_has_one
         layer.paragraphs[0].style.every_line_composer
     };
     let without = with_engine_data(&source, strip);
-    assert!(!resolved(without), "kept data without the key took the every-line default");
+    assert!(!resolved(without), "kept data without the key gave the every-line composer");
     for stored in [true, false] {
         let with = with_engine_data(&source, |e| {
             strip(e);

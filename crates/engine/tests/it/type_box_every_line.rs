@@ -416,29 +416,37 @@ fn a_planned_break_at_an_en_space_keeps_the_plan() {
 }
 
 /// A paragraph loaded from a native file that stored no composer for it (saved before the setting
-/// existed) takes the one its layer's kept PSD data holds when the document is opened, not the
-/// model's default: the next edit would otherwise lay it out, and write it back, as every-line.
+/// existed) takes the one its layer's kept PSD data holds when the document is opened and when it
+/// is reverted: the next edit would otherwise lay it out, and write it back, as single-line.
 #[test]
 fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
     use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
     use photocraft_doc::{Document, Layer};
     let file = TextLayer {
         text: "Hello".into(),
-        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle { every_line_composer: false, ..Default::default() } }],
+        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle { every_line_composer: true, ..Default::default() } }],
         ..Default::default()
     };
     let kept = std::sync::Arc::new(photocraft_text::psd::build_tysh(&file, 72.0, None).unwrap());
-    let loaded =
+    // Saved while still marked, the paragraph's composer is left out, as an earlier build's file has it.
+    let marked =
         TextLayer { psd_raw: Some(kept), paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }], composer_unstored: vec![true], ..file };
     let mut doc = Document::new("composer", photocraft_doc::Size::new(10, 10), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let layer = Layer::new("Type", LayerContent::Text(loaded));
+    let layer = Layer::new("Type", LayerContent::Text(marked));
     let id = layer.id;
     doc.layers.push(layer);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("older.pcraft");
+    std::fs::write(&path, photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap();
     let mut s = Session::new();
-    s.add_document(doc, None);
-    let t = text_layer(&s, id);
-    assert!(!t.paragraphs[0].style.every_line_composer, "the kept data's single-line composer was replaced by the default");
-    assert!(t.composer_unstored.is_empty());
+    s.execute("file.open", json!({"path": path.to_str().unwrap()})).unwrap();
+    for opened in ["opened", "reverted"] {
+        let t = text_layer(&s, id);
+        assert!(t.paragraphs[0].style.every_line_composer, "{opened}: the kept data's composer was not taken");
+        assert!(t.composer_unstored.is_empty(), "{opened}");
+        s.execute("layer.setProps", json!({"layer": id.0, "opacity": 50})).unwrap();
+        s.execute("file.revert", json!({})).unwrap();
+    }
 }
 
 /// A paragraph with no stored composer on a layer that keeps no PSD data (type made in PhotoCraft
@@ -461,7 +469,7 @@ fn a_paragraph_without_a_stored_composer_and_no_kept_data_opens_as_single_line()
     let mut s = Session::new();
     s.add_document(doc, None);
     let t = text_layer(&s, id);
-    assert!(!t.paragraphs[0].style.every_line_composer, "a layer without kept data took the every-line default");
+    assert!(!t.paragraphs[0].style.every_line_composer, "a layer without kept data did not open as single-line");
     assert!(t.composer_unstored.is_empty());
 }
 
@@ -478,6 +486,6 @@ fn text_without_paragraph_runs_and_kept_data_opens_as_single_line() {
     let mut s = Session::new();
     s.add_document(doc, None);
     let t = text_layer(&s, id);
-    assert!(t.paragraph_runs().iter().all(|p| !p.style.every_line_composer), "a layer without paragraph runs took the every-line default");
+    assert!(t.paragraph_runs().iter().all(|p| !p.style.every_line_composer), "a layer without paragraph runs did not open as single-line");
     assert!(t.composer_unstored.is_empty());
 }

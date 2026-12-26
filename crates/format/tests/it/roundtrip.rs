@@ -1763,11 +1763,14 @@ fn a_paragraph_without_a_stored_composer_is_marked_on_load() {
 }
 
 /// Text saved with no paragraph runs (an earlier build) is laid out with the default paragraph
-/// style, so the loaded layer marks the implied paragraph for opening to resolve.
+/// style, so a loaded layer that keeps PSD data marks the implied paragraph for opening to resolve.
 #[test]
 fn text_without_paragraph_runs_is_marked_on_load() {
     let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
-    doc.layers.push(Layer::new("Type", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() })));
+    doc.layers.push(Layer::new(
+        "Type",
+        LayerContent::Text(TextLayer { text: "Hello".into(), psd_raw: Some(std::sync::Arc::new(vec![1, 2, 3])), ..Default::default() }),
+    ));
     let empty = Layer::new("Empty", LayerContent::Text(TextLayer::default()));
     doc.layers.push(empty);
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();

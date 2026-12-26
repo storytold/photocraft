@@ -31,6 +31,9 @@ use super::RunBrush;
 /// the planned last word on the line despite rounding in its running advance.
 const FIT_SLACK: f32 = 0.05;
 
+/// The most candidate lines one hard line may have: each takes room in the search's table.
+const PLAN_LINE_LIMIT: usize = PLAN_STEP_LIMIT / 10;
+
 /// The most candidate pairs the search weighs for one hard line; a hard line with so many words
 /// per line that it would take longer is broken greedily instead.
 const PLAN_STEP_LIMIT: usize = 10_000_000;
@@ -102,13 +105,16 @@ pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail:
     let plans: Vec<Option<Vec<PlannedLine>>> =
         hard.iter().enumerate().map(|(n, h)| plan(h, avail.into(), if n == 0 { indent.into() } else { 0.0 }, shrink)).collect();
     replay(layout, avail, &plans);
+    // In text order, so each hard line finds its own by search.
+    let line_starts: Vec<usize> = layout.lines().map(|l| l.text_range().start).collect();
     let ok = hard.iter().zip(&plans).all(|(h, plan)| {
         let Some(plan) = plan else { return true };
         let want = plan.iter().map(|l| skip_spaces(text, l.start, h.end));
         // A hard line's lines start before its end, except the empty line after a paragraph that
         // ends with a forced line break, which starts at its end.
-        let within = |s: usize| (h.starts[0]..h.end).contains(&s) || (h.starts[0] == h.end && s == h.end);
-        let got = layout.lines().map(|l| l.text_range().start).filter(|&s| within(s)).map(|s| skip_spaces(text, s, h.end));
+        let from = line_starts.partition_point(|&s| s < h.starts[0]);
+        let to = line_starts.partition_point(|&s| s < h.end || (h.starts[0] == h.end && s == h.end));
+        let got = line_starts.get(from..to).unwrap_or_default().iter().map(|&s| skip_spaces(text, s, h.end));
         want.eq(got)
     });
     if !ok {
@@ -261,7 +267,7 @@ fn plan(h: &HardLine, avail: f64, first_indent: f64, shrink_by: f64) -> Option<V
         let mut j = i + 1;
         while j <= n {
             steps += 1;
-            if steps > PLAN_STEP_LIMIT {
+            if steps > PLAN_LINE_LIMIT {
                 return None;
             }
             let shrink = (h.content_end_spaces[j - 1] - h.start_spaces[i]) * shrink_by;
