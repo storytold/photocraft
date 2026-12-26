@@ -195,6 +195,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         // Private keys belong to the dialog, not the recorded Action step.
         object.retain(|key, _| !key.starts_with("__"));
+        crate::filter_dialog::cut_median_radius(id, object);
     }
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here
@@ -218,6 +219,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
         }
+    }
+    // Confirmed unchanged, the editor answers with a fraction the step holds, as playback without it would.
+    if let Some(held) = values.as_object().and_then(|recorded| crate::filter_dialog::held_fractions(id, recorded))
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field(crate::filter_dialog::HELD_FRACTIONS, held);
     }
     // A saved center belongs to the action even when the current method hides its row.
     if id == crate::filter_dialog::rows::RADIAL_BLUR

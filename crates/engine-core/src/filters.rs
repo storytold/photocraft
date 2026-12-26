@@ -475,7 +475,7 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
 /// Makes the values whole that the reference application takes as whole numbers. Twirl's Angle (#32301), and Amount and
 /// Threshold of Unsharp Mask (#32357) are rounded, halves away from zero; here, not where a filter reads its parameters: a
 /// smart filter that was saved with a fraction keeps its look. Median's Radius (#30815) is cut off there as well.
-/// A value equal to the one in `kept` (what a smart filter holds already) stays as it is.
+/// A value equal to the one in `kept` (what a smart filter or filter layer holds already) stays as it is.
 pub(crate) fn use_whole_numbers(id: &str, params: &mut Value, kept: &Value) {
     let (keys, whole): (&[&str], fn(f64) -> f64) = match id {
         "filter.distort.twirl" => (&["angle"], f64::round),

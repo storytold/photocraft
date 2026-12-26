@@ -1478,6 +1478,18 @@ fn median_preview_retains_a_stripe_that_the_applied_median_keeps() {
     assert_eq!(median_preview_factor(&json!({}), 4), 1);
 }
 
+/// Smart filter previews take their factor from the whole stack, so Median's proxy radius has to stay next to the one
+/// OK applies at any factor: cut off after scaling, 7 px at 1/4 previewed as 4 px.
+#[test]
+fn median_proxy_radius_stays_next_to_the_applied_radius() {
+    for (radius, factor) in [(7.0, 4), (6.0, 4), (11.0, 3)] {
+        let mut params = json!({"radius": radius});
+        scale_preview_params("filter.noise.median", &mut params, factor);
+        let proxy = params["radius"].as_f64().unwrap();
+        assert!(proxy.fract() == 0.0 && (proxy * f64::from(factor) - radius).abs() <= f64::from(factor) / 2.0, "{radius} at {factor}: {proxy}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn median_proxy_preserves_radius_under_the_final_canvas_view_limit() {

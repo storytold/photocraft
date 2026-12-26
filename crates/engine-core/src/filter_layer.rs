@@ -159,15 +159,15 @@ fn filter_name(command: &str) -> String {
 }
 
 /// `raw` as parameters of filter `command`: the private keys dropped, checked as the filter
-/// command checks its own.
-fn filter_params(cmd: &str, command: &str, raw: &Value) -> Result<Value> {
+/// command checks its own. `kept` is what the layer holds already (`Null` for a new one).
+fn filter_params(cmd: &str, command: &str, raw: &Value, kept: &Value) -> Result<Value> {
     let mut params = Value::Object(crate::adjust_params::user_keys(raw));
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;
     // After the checks, as the filter command does: a value outside the range is refused, not rounded into it (#32301).
-    // A layer saved with a fraction keeps it until it is set again.
-    crate::filters::use_whole_numbers(command, &mut params, &Value::Null);
+    // A fraction the layer holds already stays when it is given back.
+    crate::filters::use_whole_numbers(command, &mut params, kept);
     Ok(params)
 }
 
@@ -185,7 +185,7 @@ fn new_filter_layer(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(o) = raw.as_object_mut() {
         o.remove("path");
     }
-    let params = filter_params(&cmd, &command, &raw)?;
+    let params = filter_params(&cmd, &command, &raw, &Value::Null)?;
     let name = filter_name(&command);
     let label = format!("New {name} Layer");
     let id = s.edit(&label, |doc, active| {
@@ -201,8 +201,8 @@ fn new_filter_layer(s: &mut Session, p: &Value) -> Result<Value> {
 /// `layer.setFilterLayer`: replace a filter layer's parameters, one history step.
 fn set_filter_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::commands::layer_param(s, p)?;
-    let command = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Filter(f)) => f.command.clone(),
+    let (command, held) = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Filter(f)) => (f.command.clone(), f.params.clone()),
         Some(_) => return Err(EngineError::Other("the layer is not a filter layer".into())),
         None => return Err(EngineError::NoLayer(id)),
     };
@@ -211,7 +211,7 @@ fn set_filter_layer(s: &mut Session, p: &Value) -> Result<Value> {
         .get("params")
         .filter(|v| v.is_object())
         .ok_or_else(|| EngineError::BadParams { cmd: SET.into(), msg: "`params` must be an object of the filter's parameters".into() })?;
-    let params = filter_params(SET, &command, given)?;
+    let params = filter_params(SET, &command, given, &held)?;
     let label = format!("Modify {} Layer", filter_name(&command));
     s.edit(&label, |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;

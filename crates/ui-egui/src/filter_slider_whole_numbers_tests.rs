@@ -6,6 +6,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::LayerContent;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -127,8 +128,96 @@ fn a_remembered_fraction_goes_out_rounded() {
 fn a_saved_median_fraction_opens_as_the_radius_it_renders_with() {
     let mut h = app();
     let command = "filter.noise.median";
-    let recorded = json!({"radius": 2.6}).as_object().cloned().unwrap();
-    let id = crate::filter_dialog::open_smart_edit(h.state_mut(), command, &recorded, Value::Null).unwrap();
+    // The renderer reads 2.99999999 as 3 in its single precision.
+    for (saved, radius) in [(2.6, 2), (2.999_999_99, 3)] {
+        let recorded = json!({"radius": saved}).as_object().cloned().unwrap();
+        let id = crate::filter_dialog::open_smart_edit(h.state_mut(), command, &recorded, Value::Null).unwrap();
+        h.run_steps(4);
+        assert_eq!(value(&h, id, command, "radius"), json!(radius), "{saved}");
+    }
+    for command in [command, "layer.newFilterLayer.noise.median"] {
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), command, &json!({"radius": 2.6})).unwrap();
+        h.run_steps(4);
+        assert_eq!(value(&h, id, command, "radius"), json!(2), "{command}: an action's step, as it plays without the dialog");
+    }
+}
+
+/// The parameters of the active layer's filter: its first smart filter, or the filter layer's own.
+fn stored(h: &App) -> Value {
+    let state = h.state().session.active().unwrap();
+    match &state.doc.layer(state.active_layer.unwrap()).unwrap().content {
+        LayerContent::Smart(smart) => smart.smart_filters[0].params.clone(),
+        LayerContent::Filter(filter) => filter.params.clone(),
+        _ => panic!("no filter"),
+    }
+}
+
+/// Saves `amount` on the active layer's filter, as a version without whole numbers did.
+fn save_amount(h: &mut App, amount: f64) {
+    h.state_mut()
+        .session
+        .edit("old", |doc, active| {
+            match &mut doc.layer_mut(active.unwrap()).unwrap().content {
+                LayerContent::Smart(smart) => smart.smart_filters[0].params["amount"] = json!(amount),
+                LayerContent::Filter(filter) => filter.params["amount"] = json!(amount),
+                _ => panic!("no filter"),
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Opens the editor of the active layer's filter.
+fn edit(h: &mut App) {
+    let state = h.state().session.active().unwrap();
+    let layer = state.active_layer.unwrap();
+    match state.doc.layer(layer).unwrap().content.clone() {
+        LayerContent::Smart(smart) => {
+            let ctx = h.ctx.clone();
+            crate::smart_ui::open_editor(h.state_mut(), &ctx, layer.0, &smart, 0);
+        }
+        _ => {
+            crate::filter_layer_dialog::open(h.state_mut(), layer).unwrap().expect("the dialog opens");
+        }
+    }
     h.run_steps(4);
-    assert_eq!(value(&h, id, command, "radius"), json!(2));
+}
+
+fn ok(h: &mut App) {
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(6);
+}
+
+#[test]
+fn confirming_an_unchanged_editor_keeps_a_saved_fraction() {
+    for smart in [true, false] {
+        let mut h = app();
+        if smart {
+            h.state_mut().run("layer.new.layer", json!({})).unwrap();
+            h.state_mut().run("edit.fill", json!({"contents": "black"})).unwrap();
+            h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            h.state_mut().run("filter.sharpen.unsharpMask", json!({"amount": 100, "radius": 2, "threshold": 4})).unwrap();
+        } else {
+            h.state_mut().run("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 100, "radius": 2, "threshold": 4})).unwrap();
+        }
+        save_amount(&mut h, 50.5);
+        edit(&mut h);
+        ok(&mut h);
+        assert_eq!(stored(&h)["amount"].as_f64(), Some(50.5), "smart filter: {smart}");
+        edit(&mut h);
+        slide(&mut h, "Amount", 0.64);
+        let moved = shown(&h, "Amount");
+        ok(&mut h);
+        assert_eq!(stored(&h)["amount"].as_f64(), Some(moved), "smart filter: {smart}: a moved slider sets its whole number");
+    }
+}
+
+#[test]
+fn an_unchanged_action_editor_answers_with_the_recorded_fraction() {
+    let mut h = app();
+    for (command, key, recorded) in [("filter.sharpen.unsharpMask", "amount", 50.5), ("filter.blur.motionBlur", "distance", 6.687)] {
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), command, &json!({ key: recorded })).unwrap();
+        h.run_steps(4);
+        assert_eq!(value(&h, id, command, key), json!(recorded), "{command}");
+    }
 }

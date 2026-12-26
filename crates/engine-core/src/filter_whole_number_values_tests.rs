@@ -69,6 +69,15 @@ fn a_filter_layer_holds_the_whole_number() {
     assert_eq!(["amount", "radius", "threshold"].map(|key| held(&s, key)), [Some(121.0), Some(1.6), Some(3.0)]);
     s.execute("layer.setFilterLayer", json!({"params": {"amount": 80.2, "radius": 1.6, "threshold": 0}})).unwrap();
     assert_eq!(held(&s, "amount"), Some(80.0));
+    // A fraction the layer holds from before stays when it is given back.
+    s.edit("old", |doc, active| {
+        let LayerContent::Filter(filter) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a filter layer") };
+        filter.params["amount"] = json!(50.5);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.setFilterLayer", json!({"params": {"amount": 50.5, "radius": 1.6, "threshold": 5}})).unwrap();
+    assert_eq!((held(&s, "amount"), held(&s, "threshold")), (Some(50.5), Some(5.0)));
     s.execute("layer.newFilterLayer.noise.median", json!({"radius": 2.6})).unwrap();
     assert_eq!(held(&s, "radius"), Some(2.0));
 }

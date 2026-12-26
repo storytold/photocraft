@@ -297,7 +297,12 @@ pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
     let k = preview_factor("filter.noise.median", params, k);
     let radius = params.get("radius").map_or(Some(1.0), Value::as_f64);
     let Some(radius) = radius.filter(|r| r.is_finite()) else { return k };
-    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).trunc().clamp(1.0, 500.0)))
+    rounded_radius_factor(median_radius(radius), k, f64::round)
+}
+
+/// The radius Median renders `radius` with: cut off (#30815), in the renderer's single precision.
+fn median_radius(radius: f64) -> f64 {
+    f64::from((radius as f32).trunc().clamp(1.0, 500.0))
 }
 
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
@@ -526,10 +531,43 @@ fn whole_numbers(command: &str) -> &'static [&'static str] {
     }
 }
 
+/// Where the editor of a saved filter or step holds the fractions it opened on in the rows of [`whole_numbers`].
+pub(crate) const HELD_FRACTIONS: &str = "__heldFractions";
+
+/// The fractions `recorded`, a saved filter's or step's values, has in the rows of [`whole_numbers`], for the field
+/// [`HELD_FRACTIONS`].
+pub(crate) fn held_fractions(command: &str, recorded: &Map<String, Value>) -> Option<FieldValue> {
+    let held: Map<String, Value> = whole_numbers(&filter_of(command))
+        .iter()
+        .filter_map(|key| {
+            recorded.get(*key).filter(|value| value.as_f64().is_some_and(|number| number.fract() != 0.0)).map(|value| ((*key).to_owned(), value.clone()))
+        })
+        .collect();
+    (!held.is_empty()).then_some(FieldValue::Json(Value::Object(held)))
+}
+
+/// A saved Median filter or step renders its radius cut off (#30815): its editor opens on that radius, not on the
+/// rounded one.
+pub(crate) fn cut_median_radius(command: &str, recorded: &mut Map<String, Value>) {
+    if filter_of(command) == "filter.noise.median"
+        && let Some(value) = recorded.get_mut("radius")
+        && let Some(radius) = value.as_f64()
+    {
+        *value = json!(median_radius(radius));
+    }
+}
+
 /// A fraction remembered from before the rows of [`whole_numbers`] took whole numbers goes out as the field shows it.
-fn round_whole_numbers(command: &str, values: &mut serde_json::Map<String, Value>) {
+/// One that a saved filter or step holds (`held`) stays as long as its field is unchanged.
+fn round_whole_numbers(command: &str, held: Option<&FieldValue>, values: &mut serde_json::Map<String, Value>) {
+    let held = match held {
+        Some(FieldValue::Json(held)) => Some(held),
+        _ => None,
+    };
     for key in whole_numbers(command) {
-        if let Some(value) = values.get_mut(*key).filter(|value| value.is_f64()) {
+        if let Some(value) = values.get_mut(*key).filter(|value| value.is_f64())
+            && held.and_then(|held| held.get(*key)) != Some(&*value)
+        {
             *value = json!(value.as_f64().unwrap_or_default().round() as i64);
         }
     }
@@ -1517,18 +1555,13 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else {
         recorded
     };
-    // Median renders a saved fraction cut off (#30815); its dialog opens on that radius, not on the rounded one.
-    let cut;
-    let recorded = match recorded.get("radius").and_then(Value::as_f64) {
-        Some(radius) if command == "filter.noise.median" => {
-            let mut map = recorded.clone();
-            map.insert("radius".into(), json!(radius.trunc()));
-            cut = map;
-            &cut
-        }
-        _ => recorded,
-    };
+    let mut cut = recorded.clone();
+    cut_median_radius(command, &mut cut);
+    let recorded = &cut;
     overlay(&params, recorded, &mut opening);
+    if let Some(held) = held_fractions(command, recorded) {
+        opening.set(HELD_FRACTIONS, held);
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {
@@ -1568,7 +1601,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             map.insert(key.to_owned(), json!(crate::color_picker_ui::hex(*rgb)));
         }
     }
-    round_whole_numbers(&filter_of(command), &mut map);
+    round_whole_numbers(&filter_of(command), fields.get(HELD_FRACTIONS), &mut map);
     if command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false) {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
@@ -2643,6 +2676,15 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
     {
         let spec = photocraft_engine::commands::find(command).map(|c| Param::parse_list(c.params)).unwrap_or_default();
         for (key, v) in o.iter_mut() {
+            // Median cuts a fraction off (#30815): cut after scaling, a radius of 7 at k = 4 previewed as 4 px. The
+            // proxy takes the whole pixel nearest the radius OK applies.
+            if command == "filter.noise.median"
+                && key == "radius"
+                && let Some(x) = v.as_f64()
+            {
+                *v = json!((median_radius(x) / f64::from(k)).round().max(1.0));
+                continue;
+            }
             if is_pixel_param_of(command, key)
                 && let Some(x) = v.as_f64()
             {
