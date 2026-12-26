@@ -18,11 +18,11 @@
 //!
 //! Widgets read [`Tokens::get`] instead of hard-coding colours, so every theme applies everywhere.
 
-use craft::theme::{ColorToken, ThemeDef, ThemeId};
+use craft::theme::{ColorToken, Rgba, ThemeDef, ThemeId};
 use craft::ui::fonts::UiFonts;
 use egui::{Color32, CornerRadius, FontData, FontFamily, FontId, Stroke, TextStyle, Visuals};
-use photocraft_engine::prefs::UiFontSize;
-use std::sync::Arc;
+use photocraft_engine::prefs::{HighlightColor, UiFontSize};
+use std::sync::{Arc, LazyLock};
 
 /// PhotoCraft's own palettes: the suite themes it draws itself, each in the mode it has one for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +228,23 @@ impl AppTheme {
     /// The suite definition of a theme PhotoCraft has no palette for.
     pub fn library(&self) -> Option<&Arc<ThemeDef>> {
         self.library.as_ref()
+    }
+
+    /// The definition the runtime draws this theme from where it is not the built-in of its id: a library theme's own,
+    /// or Pro (Medium Gray) with the blue Highlight Color. The other themes keep their own selected rows under Blue,
+    /// as the reference application's colour on them is not measured (#25950).
+    pub(crate) fn definition(&self, highlight: HighlightColor) -> Option<Arc<ThemeDef>> {
+        /// One `Arc`, so the runtime resolves its tokens once.
+        static MEDIUM_BLUE: LazyLock<Option<Arc<ThemeDef>>> = LazyLock::new(|| {
+            let (id, _) = Palette::ProMedium.theme();
+            let mut def = craft::theme::builtins().iter().find(|def| def.id.as_str() == id)?.clone();
+            def.pins.dark.colors.insert(ColorToken::StateSelected, Rgba::rgb(0x50, 0x66, 0x7c));
+            Some(Arc::new(def))
+        });
+        if self.library.is_none() && highlight == HighlightColor::Blue && Palette::of(&self.id, self.is_dark()) == Some(Palette::ProMedium) {
+            return MEDIUM_BLUE.clone();
+        }
+        self.library.clone()
     }
 
     pub fn tokens(&self) -> Tokens {

@@ -156,6 +156,24 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
 
+/// The filter whose default key, ⌥⌘V, is Paste Text Attributes while type is being edited (#28244).
+pub(crate) const TEXT_ATTRIBUTES_KEY_OWNER: &str = "filter.vanishingPoint";
+
+/// Whether ⌥⌘V is Paste Text Attributes now: type is being edited and ⌥⌘V is the filter's only key, as by
+/// default. Keys the user set for the filter, a type mask and type on a path keep the filter's command: they are not
+/// measured.
+pub(crate) fn text_attributes_key(app: &PhotocraftApp) -> bool {
+    let own_key = default_shortcut(TEXT_ATTRIBUTES_KEY_OWNER).and_then(|key| Chord::parse(&key).ok());
+    if own_key.is_none() || chord(app, TEXT_ATTRIBUTES_KEY_OWNER) != own_key || !effective_alternates(app, TEXT_ATTRIBUTES_KEY_OWNER).is_empty() {
+        return false;
+    }
+    let Some(ed) = crate::type_tool::active_edit(app).filter(|ed| !ed.mask) else { return false };
+    let layer = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(ed.layer)));
+    layer.is_some_and(
+        |layer| matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. })),
+    )
+}
+
 /// View commands that stay live while a dialog is open, so the image can be judged at any zoom and
 /// through the proof: Zoom In / Out, Fit on Screen, 100%, Proof Colors and Gamut Warning. They only
 /// change how the image is shown, never the document (#14022).
@@ -504,12 +522,12 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
     // Esc with no active operation leaves Full Screen Mode, else deselects (#2674), like ⌘D.
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
-    // #13072), inline type, the palette, the canvas menu, the brush picker, Rotate View, any dialog
+    // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
     // and any open popup (flyouts and menus included).
     let esc_taken = crate::canvas::tools::in_gesture(app)
         || crate::direct_select::editing(app)
         || app.ui.text_edit.is_some()
-        || app.ui.palette.open
+        || app.ui.palette.focused
         || app.ui.canvas_tool_menu.is_some()
         || app.ui.brush_picker.is_some()
         || app.ui.tool == Tool::RotateView
@@ -532,10 +550,10 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Selection Brush and the Move tool leave the selection alone on an idle Esc, as the
-    // reference application does (#17609, #20341, #28387).
+    // The Brush, the Selection Brush, the Move and the Content-Aware Move tool leave the selection alone on an
+    // idle Esc, as the reference application does (#17609, #20341, #28387, #33338).
     if !esc_taken
-        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move)
+        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move | Tool::ContentAwareMove)
         && app.session.active().is_some_and(|st| st.doc.selection.is_some())
         && crate::window_keys::take_escape(ctx)
     {
@@ -573,6 +591,16 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             }
             return;
         }
+    }
+    // Add Anchor Point on the active shape layer's own path (#33102): Esc deselects its anchors, then puts the path away.
+    // Only a bare Esc was measured.
+    if !esc_taken
+        && ctx.input(|i| i.modifiers.is_none())
+        && let Some(id) = crate::direct_select::escape_shape_target(app)
+        && crate::window_keys::take_escape(ctx)
+    {
+        crate::direct_select::escape_shape(app, id);
+        return;
     }
     // Path Selection (#13287): with components of the saved path targeted in the Paths panel
     // selected, a bare Esc deselects the components and keeps the path targeted and drawn, with no

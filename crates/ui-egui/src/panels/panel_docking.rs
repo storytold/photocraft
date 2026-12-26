@@ -401,6 +401,8 @@ pub(crate) struct DockModel {
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    /// The layer the flyout was last drawn in ([`Panels`]).
+    flyout_layer: Option<egui::Id>,
     toolbar_extra: u16,
     pub(super) layers_name: LayersName,
 }
@@ -425,6 +427,7 @@ impl Default for DockModel {
             drops_toolbar: Arc::default(),
             flyout_requested: false,
             flyout_focus: None,
+            flyout_layer: None,
             toolbar_extra: 0,
             layers_name: LayersName::default(),
         }
@@ -677,6 +680,10 @@ impl DockPanels<String> for Panels<'_> {
     /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         self.app.framework.windows.note(panel, ui);
+        // Here and not in the body, which may be replayed.
+        if self.app.ui.flyout.as_ref() == Some(panel) {
+            self.app.dock_model.flyout_layer = overlay::drawing_parent(ui.ctx());
+        }
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
@@ -877,7 +884,7 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
     let mut rows = Vec::new();
     for entry in registry::PANELS {
         let items = match entry.id {
-            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "properties" => super::properties::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
             "actions" => super::actions::menu::shortcut_rows(),
             _ => (entry.rows)(app),
@@ -932,6 +939,15 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
+    // A body can start or end a type edit (the canvas is one): the panel windows shown after it read the new state (#28596).
+    crate::type_tool::note_text_edit_open(app, ui.ctx());
+}
+
+/// The layer of the open flyout while it stays open whatever is clicked beside it, as a docked panel does: `None` with
+/// auto-collapse, which closes it when the focus leaves it.
+pub(crate) fn standing_flyout(app: &PhotocraftApp) -> Option<egui::Id> {
+    let stands = app.ui.flyout.is_some() && !app.session.prefs().workspace.auto_collapse_icon_panels;
+    app.dock_model.flyout_layer.filter(|_| stands)
 }
 
 /// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
@@ -972,6 +988,8 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
+    // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
+    crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
     // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
     let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
@@ -1809,6 +1827,12 @@ pub(crate) mod probe {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     pub(crate) use super::body;
+
+    /// Leaves only the documents in the dock of an app that has not drawn yet, for tests that look at no other panel:
+    /// drawing the panels is most of what an app's first pass costs.
+    pub(crate) fn only_documents(app: &mut PhotocraftApp) {
+        app.ui.docking = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![registry::CANVAS.to_owned()], 0)), Vec::new())));
+    }
 
     /// The panels of the tab group holding `panel`, in tab order.
     pub(crate) fn group_of(app: &PhotocraftApp, panel: &str) -> Vec<String> {
