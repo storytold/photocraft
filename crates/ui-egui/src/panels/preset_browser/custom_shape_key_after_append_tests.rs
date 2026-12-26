@@ -1,0 +1,289 @@
+//! #30929: appending the default shapes, or defining a custom shape of the chosen shape's name, gives that name a second
+//! shape. The Custom Shape tool keeps its shape: the options bar's Shape field still shows it and a drag still draws it.
+//! Two shapes of one name can still be chosen separately, and a Shapes panel move or delete of the chosen shape behaves
+//! as before.
+
+use egui::vec2;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use photocraft_engine::presets::shapes::{CUSTOM_GROUP, all_groups, has_custom_shapes};
+use serde_json::json;
+
+use super::{PresetEvent, PresetKey, SHAPES, apply, chosen_shape, finish_custom_shape, shape_keys, shape_picker};
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const SHAPE: &str = "Diamond";
+
+/// The options bar's Shape picker over an app with a document, the Custom Shape tool and `SHAPE` chosen by its key, as
+/// a pick in the picker sets it while it is the only shape of that name.
+fn harness() -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.ui.tool = Tool::CustomShape;
+    let (gi, ii) = places(&app)[0];
+    app.ui.presets_ui.custom_shape = key(&app, (gi, ii));
+    assert_eq!(app.ui.presets_ui.custom_shape, SHAPE, "a name only one shape has is its key");
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(600.0, 200.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| shape_picker(app, ui), app);
+    h.run_steps(4);
+    assert_eq!(field(&h), SHAPE, "the field shows the chosen shape before the append");
+    h
+}
+
+/// Where the shapes named `SHAPE` are in `all_groups`, in list order.
+fn places(app: &PhotocraftApp) -> Vec<(usize, usize)> {
+    let groups = all_groups(&app.session);
+    groups.iter().enumerate().flat_map(|(gi, g)| g.items.iter().enumerate().filter(|(_, s)| s.name == SHAPE).map(move |(ii, _)| (gi, ii))).collect()
+}
+
+/// The panel and picker key ([`shape_keys`]) of the shape at `at`.
+fn key(app: &PhotocraftApp, (gi, ii): (usize, usize)) -> String {
+    let groups = all_groups(&app.session);
+    shape_keys(&groups, has_custom_shapes(&app.session))[gi][ii].clone()
+}
+
+/// The Shape field's value: the name of the shape it shows, or its placeholder.
+fn field(h: &H) -> String {
+    h.get_by_label("Shape").value().unwrap_or_default()
+}
+
+/// Where the shape the Custom Shape tool draws is, by its path and name among the shapes named `SHAPE`.
+fn chosen_at(app: &PhotocraftApp) -> Option<(usize, usize)> {
+    let chosen = chosen_shape(app)?;
+    let groups = all_groups(&app.session);
+    let has_custom = has_custom_shapes(&app.session);
+    super::shape_at(&groups, has_custom, &app.ui.presets_ui.custom_shape).filter(|&(gi, ii)| groups[gi].items[ii].path == chosen.path)
+}
+
+fn knots(path: &photocraft_doc::Path) -> usize {
+    path.subpaths.iter().map(|sp| sp.knots.len()).sum()
+}
+
+/// Drags the Custom Shape tool and returns the knot count of the shape layer it made, with the layer's name.
+fn draw(app: &mut PhotocraftApp) -> (usize, String) {
+    finish_custom_shape(app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
+    assert!(!app.ui.status_error, "the drag draws: {}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    match &layer.content {
+        photocraft_doc::LayerContent::Shape(sh) => (knots(&sh.path), layer.name.clone()),
+        other => panic!("not a shape layer: {other:?}"),
+    }
+}
+
+#[test]
+fn appending_the_default_shapes_keeps_the_chosen_shape() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    let found = places(app);
+    assert_eq!(found.len(), 2, "the append adds a second {SHAPE}: {found:?}");
+    assert_eq!(field(&h), SHAPE, "the field still shows the chosen shape after the append");
+    assert_eq!(chosen_at(h.state()), Some(found[0]), "the tool still draws the first {SHAPE}");
+    let (n, name) = draw(h.state_mut());
+    assert_eq!((n, name.as_str()), (4, "Diamond 1"), "a drag draws the diamond");
+}
+
+#[test]
+fn defining_a_custom_shape_of_the_chosen_name_keeps_the_chosen_shape() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": SHAPE})).unwrap();
+    h.run_steps(4);
+    let found = places(h.state());
+    assert_eq!(found.len(), 2, "Define Custom Shape adds a second {SHAPE}: {found:?}");
+    assert_eq!(all_groups(&h.state().session)[found[1].0].name, CUSTOM_GROUP);
+    assert_eq!(field(&h), SHAPE, "the field still shows the chosen shape");
+    assert_eq!(chosen_at(h.state()), Some(found[0]), "the tool still draws the library {SHAPE}");
+    assert_eq!(draw(h.state_mut()).0, 4, "a drag draws the diamond, not the triangle defined with its name");
+}
+
+#[test]
+fn two_shapes_of_one_name_are_still_chosen_separately() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    let found = places(h.state());
+    for at in [found[1], found[0], found[1]] {
+        let k = key(h.state(), at);
+        assert!(k != SHAPE, "a shared name keys each shape by its group and position: {k}");
+        h.state_mut().ui.presets_ui.custom_shape = k.clone();
+        h.run_steps(4);
+        assert_eq!(h.state().ui.presets_ui.custom_shape, k, "showing the field changes no choice");
+        assert_eq!(field(&h), SHAPE);
+        assert_eq!(chosen_at(h.state()), Some(at), "the tool draws the {SHAPE} at {at:?}");
+    }
+}
+
+/// Opens the picker's popup from the options bar's field, and the folders `groups` of its grid with the AccessKit Expand
+/// request.
+fn open_picker(h: &mut H, groups: &[String]) {
+    // The popup is as tall as the window allows: a small one lists no more than the first folders.
+    h.set_size(vec2(1200.0, 900.0));
+    h.run_steps(2);
+    let at = h.get_by_label("Shape").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    for group in groups {
+        let (target_node, target_tree) = h.get_by_role_and_label(egui::accesskit::Role::Heading, group).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Expand,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run_steps(3);
+    }
+}
+
+/// Clicks the `n`th tile named `SHAPE` of the open picker, counted in the order the grid lists them.
+fn click_tile(h: &mut H, n: usize) {
+    let mut tiles: Vec<egui::Rect> = h.query_all_by_label(SHAPE).map(|node| node.rect()).collect();
+    assert_eq!(tiles.len(), 2, "the open picker lists both {SHAPE} tiles: {tiles:?}");
+    tiles.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+    let at = tiles[n].center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// A click on either tile of the two shapes of one name in the picker stores that row's own key, and the tool then
+/// draws that shape.
+#[test]
+fn clicking_either_tile_of_two_shapes_of_one_name_stores_its_own_key() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    h.run_steps(4);
+    let found = places(h.state());
+    assert_eq!(found.len(), 2, "the append adds a second {SHAPE}: {found:?}");
+    let groups = all_groups(&h.state().session);
+    let names = vec![groups[found[0].0].name.clone(), groups[found[1].0].name.clone()];
+    assert!(names[0] != names[1], "the two shapes are in groups of different names: {names:?}");
+    open_picker(&mut h, &names);
+    // Each pick differs from the shape the field shows before it, as a pick must to be taken.
+    for n in [1, 0, 1] {
+        let k = key(h.state(), found[n]);
+        assert!(k != SHAPE, "a shared name keys each shape by its group and position: {k}");
+        click_tile(&mut h, n);
+        assert_eq!(h.state().ui.presets_ui.custom_shape, k, "the click on tile {n} stores that row's key");
+        // The open popup's grid is also named "Shape": the field is the node with a value.
+        let shown = h.query_all_by_label("Shape").find_map(|node| node.value());
+        assert_eq!(shown.as_deref(), Some(SHAPE), "the field shows the clicked shape");
+        assert_eq!(chosen_at(h.state()), Some(found[n]), "the tool draws the {SHAPE} at {:?}", found[n]);
+        // The field's text is the same for both tiles: the row the picker is bound to tells them apart.
+        let groups = all_groups(&h.state().session);
+        let bound = super::picker_shape_key(&groups, has_custom_shapes(&h.state().session), &h.state().ui.presets_ui.custom_shape);
+        assert_eq!(bound, k, "the picker is bound to the row of tile {n}");
+    }
+}
+
+/// A defined custom shape the tool has chosen stays the tool's when a library shape later gets its name (here a New
+/// shape, which checks its name against the library only): the stored key names the shape by group and position.
+#[test]
+fn a_chosen_defined_shape_is_kept_when_a_library_shape_gets_its_name() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    let stored = app.ui.presets_ui.custom_shape.clone();
+    assert!(stored != "Tent", "a defined shape is keyed by its group and position: {stored}");
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)])]);
+    app.run("shape.presets.new", json!({"name": "Tent", "path": photocraft_engine::vector_cmds::path_json(&square)})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.ui.presets_ui.custom_shape, stored, "the new shape changes no choice");
+    assert_eq!(field(&h), "Tent", "the field still shows the chosen shape");
+    assert_eq!(knots(&chosen_shape(app).unwrap().path), 3, "the tool still draws the defined triangle, not the library square");
+    assert_eq!(draw(h.state_mut()).0, 3);
+}
+
+/// The Shapes panel's selected row after an append: the stored `Diamond` is a name two rows share now, so the panel
+/// frames the first Diamond's row by that row's own key.
+#[test]
+fn the_shapes_panel_selection_stays_on_a_row_after_the_append() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), SHAPE.into());
+    app.run("shape.presets.reset", json!({"append": true})).unwrap();
+    let found = places(&app);
+    assert_eq!(found.len(), 2, "the append adds a second {SHAPE}: {found:?}");
+    let groups = all_groups(&app.session);
+    let names = vec![groups[found[0].0].name.clone(), groups[found[1].0].name.clone()];
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1200.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::shapes_panel(app, ui), app);
+    h.run_steps(4);
+    for group in &names {
+        let (target_node, target_tree) = h.get_by_role_and_label(egui::accesskit::Role::Heading, group).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Expand,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run_steps(3);
+    }
+    let tiles: Vec<_> = h.query_all_by_label(SHAPE).collect();
+    assert_eq!(tiles.len(), 2, "the panel lists both {SHAPE} rows");
+    let selected = tiles.iter().filter(|node| node.accesskit_node().is_selected() == Some(true)).count();
+    assert_eq!(selected, 1, "one {SHAPE} row is framed as the selection");
+}
+
+/// A Shapes panel move of the chosen shape into the appended group keeps the tool on it, as before.
+#[test]
+fn moving_the_chosen_shape_after_the_append_keeps_it_chosen() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    let found = places(h.state());
+    let to = all_groups(&h.state().session)[found[1].0].name.clone();
+    let first = key(h.state(), found[0]);
+    let ctx = egui::Context::default();
+    apply(h.state_mut(), &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item(first), PresetKey::Group(to))]);
+    h.run_steps(4);
+    let app = h.state();
+    let groups = all_groups(&app.session);
+    let (gi, ii) = (found[1].0, groups[found[1].0].items.len() - 1);
+    assert_eq!(groups[gi].items[ii].name, SHAPE, "the move put the first {SHAPE} at the end of the appended group");
+    assert_eq!(app.ui.presets_ui.custom_shape, key(app, (gi, ii)), "the tool follows the moved shape");
+    assert_eq!(chosen_at(app), Some((gi, ii)));
+    assert_eq!(field(&h), SHAPE);
+}
+
+/// A Shapes panel delete of the chosen shape leaves the tool on its default shape, as before.
+#[test]
+fn deleting_the_chosen_shape_after_the_append_clears_the_choice() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    let found = places(h.state());
+    let first = key(h.state(), found[0]);
+    let ctx = egui::Context::default();
+    apply(h.state_mut(), &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Item(first))]);
+    h.run_steps(4);
+    assert_eq!(places(h.state()).len(), 1, "one {SHAPE} is left");
+    assert_eq!(h.state().ui.presets_ui.custom_shape, "", "the tool's choice is cleared");
+    assert_eq!(h.state().ui.presets_ui.shape(), "Heart");
+}

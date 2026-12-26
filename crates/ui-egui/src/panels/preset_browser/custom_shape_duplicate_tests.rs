@@ -170,7 +170,8 @@ fn renaming_a_duplicate_away_gives_the_selection_its_name_back() {
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::rename(PresetKey::Item(first), "Tri")]);
     assert_eq!(custom_keys(&app), ["Tri", "TriS"]);
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("TriS"), "the selection is the square's key");
-    assert_eq!(app.ui.presets_ui.custom_shape, "TriS", "the tool's shape is the square's key");
+    // The tool keeps a defined shape by its group and position also while its name is unique (#30929).
+    assert_eq!(app.ui.presets_ui.custom_shape, super::positioned_key("TriS", CUSTOM_GROUP, 1), "the tool's shape is the square");
 }
 
 /// Renaming the group of a selected shape whose name a custom shape shares keeps the selection and the tool on it under
@@ -324,7 +325,8 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
     app.ui.presets_ui.custom_shape = "B".into();
     app.ui.presets_ui.selected.insert(SHAPES.id.into(), "B".into());
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group))]);
-    assert_eq!(app.ui.presets_ui.custom_shape, "B");
+    // The tool's key for a defined shape has its group and position also while its name is unique (#30929).
+    assert_eq!(app.ui.presets_ui.custom_shape, super::positioned_key("B", CUSTOM_GROUP, 1));
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("B"), "a selection in another group stays");
 }
 

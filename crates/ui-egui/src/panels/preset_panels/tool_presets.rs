@@ -228,7 +228,7 @@ fn apply_custom_shape(app: &mut PhotocraftApp, stored: &Value) -> Result<(), Str
     });
     match found {
         Some(key) => {
-            app.ui.presets_ui.custom_shape = key;
+            app.ui.presets_ui.custom_shape = preset_browser::chosen_tool_key(&groups, shapes::has_custom_shapes(&app.session), &key);
             Ok(())
         }
         None => {
