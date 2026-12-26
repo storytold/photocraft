@@ -218,8 +218,19 @@ pub(crate) fn colour_applies(app: &PhotocraftApp) -> bool {
 /// Character and paragraph style at the selection, caret, or first run of selected layers.
 /// The paragraph at a collapsed caret is the caret's, as the options bar and Paragraph panel show it.
 pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
+    let (mut c, p) = styles_at_in(&target_doc(app)?.doc, app)?;
+    insertion_style::shown(app, &mut c);
+    Some((c, p))
+}
+
+/// The styles of the runs at the selection or caret, read from `doc`, the target's document or a preview of it. The
+/// caret's pending typing style ([`styles_at`]) is not in them.
+pub(super) fn styles_at_in(
+    doc: &photocraft_doc::Document,
+    app: &PhotocraftApp,
+) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
     let (layer, range) = target(app)?;
-    let t = text_layer(&target_doc(app)?.doc, LayerId(layer))?;
+    let t = text_layer(doc, LayerId(layer))?;
     let at = range.map_or_else(|| app.ui.text_edit.as_ref().map_or(0, |ed| byte_of(&t.text, ed.caret.saturating_sub(1))), |r| byte_of(&t.text, r[0]));
     let para_at = match (range, &app.ui.text_edit) {
         (None, Some(ed)) => byte_of(&t.text, ed.caret),
@@ -237,18 +248,17 @@ pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::Ch
     };
     let runs = t.char_runs();
     let paras = t.paragraph_runs();
-    let mut c = runs.get(pick_at(at, runs.iter().map(|r| r.len).collect())).map(|r| r.style.clone())?;
-    insertion_style::shown(app, &mut c);
+    let c = runs.get(pick_at(at, runs.iter().map(|r| r.len).collect())).map(|r| r.style.clone())?;
     let p = paras.get(pick_at(para_at, paras.iter().map(|r| r.len).collect())).map(|r| r.style.clone()).unwrap_or_default();
     Some((c, p))
 }
 
 /// Kerning shown for the target: at a collapsed caret, the pair before it (Photoshop's
-/// Character panel); else the style at the selection.
-pub(super) fn kerning_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::Kerning, f32)> {
+/// Character panel); else the style at the selection. The layer is read from `doc`, the target's document or a preview
+/// of it.
+pub(super) fn kerning_at(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<(photocraft_doc::text::Kerning, f32)> {
     let ed = app.ui.text_edit.as_ref().filter(|e| e.caret == e.anchor && e.caret > 0)?;
-    let st = app.session.active()?;
-    let t = text_layer(&st.doc, LayerId(ed.layer))?;
+    let t = text_layer(doc, LayerId(ed.layer))?;
     let at = byte_of(&t.text, ed.caret - 1);
     let mut end = 0;
     t.char_runs()
