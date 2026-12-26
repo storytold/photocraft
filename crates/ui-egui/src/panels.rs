@@ -61,6 +61,8 @@ mod layers;
 #[cfg(test)]
 mod stale_panel_keys_tests;
 pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
+#[cfg(test)]
+mod inactive_tab_menu_tests;
 pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_eye_menu_tests;
