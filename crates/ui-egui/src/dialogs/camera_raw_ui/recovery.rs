@@ -28,11 +28,15 @@
 //! user takes back stays taken back, whether or not the offered record can be updated. When the review's record can't be
 //! written, nothing is put back.
 //!
+//! What was put back is as old as the record it came from, and older than the reviews that waited meanwhile: with one
+//! waiting, it goes back to the offered record, and only what the user changed after Reopen joins last ([`put_back_first`]).
+//! A value the user only took back is no change, so one that waits for the same setting is offered.
+//!
 //! The record is a file like any other: it may be cut short or damaged. One that can't be read is renamed where it
 //! is, never removed or written over, and a notice names the file; the review that is open is then recorded as usual.
 //! Settings read from a record are held to the limits a sidecar's are ([`photocraft_io::camera_raw_xmp::conform`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -124,7 +128,16 @@ pub(crate) struct Photo {
     /// Another record has the same path and content: this one goes back only to the file `file_id` names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) only_that_file: bool,
+    /// In a review's record, for a photo Reopen gave its changes back: the values the user changed after that, by their
+    /// names in [`values`] or as [`RATING`], [`LABEL`] and [`DELETE`]. Its other changes are as they were put back. `None`
+    /// when nothing was. The file has it as [`Record::changed_since`].
+    #[serde(skip)]
+    pub(super) since: Option<BTreeSet<String>>,
 }
+
+const RATING: &str = "rating";
+const LABEL: &str = "label";
+const DELETE: &str = "delete";
 
 impl Photo {
     /// Whether both records are known to be of one photo. The content alone doesn't say so: a copy has the same.
@@ -159,6 +172,55 @@ impl Photo {
         let mut now = values(&edited.to)?;
         now.retain(|name, value| was.get(name) != Some(value));
         Some(now)
+    }
+
+    /// The values that differ from those `given` put back, those taken back among them. `None` when they can't be told.
+    fn changed_since(&self, given: &Photo) -> Option<BTreeSet<String>> {
+        let mut since = BTreeSet::new();
+        if (&self.settings, &self.opened) != (&given.settings, &given.opened) {
+            let (now, was) = (self.new_settings()?, given.new_settings()?);
+            since.extend(now.keys().chain(was.keys()).filter(|name| now.get(*name) != was.get(*name)).cloned());
+        }
+        let marks = [(RATING, self.rating != given.rating), (LABEL, self.label != given.label), (DELETE, self.delete != given.delete)];
+        since.extend(marks.into_iter().filter(|(_, changed)| *changed).map(|(name, _)| name.to_owned()));
+        Some(since)
+    }
+
+    /// This record with only the changes whose names `keep` accepts. `None` when it can't be made.
+    fn only(&self, keep: impl Fn(&str) -> bool) -> Option<Photo> {
+        let mut part = Photo { since: None, ..self.clone() };
+        if let Some(edited) = &self.settings {
+            let changed = self.new_settings()?;
+            if changed.keys().any(|name| keep(name)) {
+                let was = values(self.opened.as_ref().unwrap_or(&edited.from))?;
+                let mut to = serde_json::to_value(&edited.to).ok()?;
+                for name in changed.keys().filter(|name| !keep(name)) {
+                    *to.pointer_mut(name)? = was.get(name)?.clone();
+                }
+                part.settings = Some(Edited { from: edited.from.clone(), to: serde_json::from_value(to).ok()? });
+            } else {
+                (part.settings, part.opened) = (None, None);
+            }
+        }
+        if !keep(RATING) {
+            part.rating = self.read_rating;
+        }
+        if !keep(LABEL) {
+            part.label.clone_from(&self.read_label);
+        }
+        part.delete &= keep(DELETE);
+        Some(part)
+    }
+
+    /// Of the changes, those that are as Reopen put them back. `None` when there are none.
+    fn put_back(&self) -> Option<Photo> {
+        let since = self.since.as_ref()?;
+        self.only(|name| !since.contains(name)).filter(Photo::changes)
+    }
+
+    /// Whether it has any change.
+    fn changes(&self) -> bool {
+        self.settings.is_some() || self.marked()
     }
 
     /// Whether this record and a `later` one of the photo were made over the same settings, rating and label, so that the
@@ -256,11 +318,16 @@ struct Record {
     /// In the offered one: the records set aside that the user may not have been told of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     replaced: Vec<Replaced>,
+    /// [`Photo::since`] of the photos that have it, by their places in `photos`. It is beside them since it doesn't count
+    /// to [`MAX_PHOTOS`]: a record of that length can still be put back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changed_since: BTreeMap<usize, BTreeSet<String>>,
 }
 
 impl Record {
     fn of(photos: Vec<Photo>) -> Self {
-        Self { version: VERSION, photos, put_back: Vec::new(), replaced: Vec::new() }
+        let changed_since = photos.iter().enumerate().filter_map(|(at, photo)| Some((at, photo.since.clone()?))).collect();
+        Self { version: VERSION, photos, put_back: Vec::new(), replaced: Vec::new(), changed_since }
     }
 
     fn is_empty(&self) -> bool {
@@ -337,11 +404,24 @@ fn read(path: &Path) -> Result<Record, String> {
         return Err(format!("record version {} is not known", record.version));
     }
     within_limits(bytes.len(), &record.photos)?;
+    for (at, since) in &record.changed_since {
+        if let Some(photo) = record.photos.get_mut(*at) {
+            photo.since = Some(since.clone());
+        }
+    }
     // The settings are put back into the dialog: they pass the limits a sidecar's settings pass when it is loaded.
     for photo in &mut record.photos {
         let edited = photo.settings.iter_mut().flat_map(|edited| [&mut edited.from, &mut edited.to]);
         for settings in edited.chain(&mut photo.opened) {
             photocraft_io::camera_raw_xmp::conform(settings).map_err(|error| format!("{}: {error}", photo.name))?;
+        }
+    }
+    // One that Reopen put back and the dialog didn't show yet is there whole.
+    if !record.put_back.is_empty() {
+        for photo in record.photos.iter_mut().filter(|photo| photo.since.is_none()) {
+            if photo.digest().is_some_and(|digest| record.put_back.contains(&digest)) {
+                photo.since = Some(BTreeSet::new());
+            }
         }
     }
     Ok(record)
@@ -445,6 +525,9 @@ fn keep_replaced(dir: &Path, photos: Vec<Photo>) -> Result<Replaced, String> {
 /// record is then the second result. Two records of one path that are not known to be the same photo's are both kept, and
 /// with the same content each goes back only to the file it names. A later record that names none can still go back to
 /// what holds its content.
+///
+/// Where a later record has a value that Reopen put back ([`Photo::since`]), it may be the older one: an earlier record
+/// with another is also in the second result.
 fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Photo>) {
     let mut replaced = Vec::new();
     for new in &mut later {
@@ -455,7 +538,7 @@ fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Ph
                 continue;
             }
             // The same record again: an earlier start was cut off between writing this one and removing the review's.
-            let again = old == Photo { only_that_file: old.only_that_file, ..new.clone() };
+            let again = old == Photo { only_that_file: old.only_that_file, since: None, ..new.clone() };
             if again {
                 continue;
             }
@@ -463,7 +546,10 @@ fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Ph
                 if old.starts_as(new)
                     && let Some(both) = laid_over(&old, new)
                 {
-                    *new = both;
+                    if new.put_back().is_some_and(|given| old.clashes(&given)) {
+                        replaced.push(old);
+                    }
+                    *new = Photo { since: None, ..both };
                     continue;
                 }
                 if old.clashes(new) {
@@ -477,6 +563,8 @@ fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Ph
             kept.push(old);
         }
         offered = kept;
+        // It is on offer like any other now.
+        new.since = None;
     }
     offered.extend(later);
     (offered, replaced)
@@ -531,10 +619,38 @@ fn waiting_name(number: u32) -> String {
     format!("{WAITING}{number}.json")
 }
 
+/// Before the records that wait join the offered `photos`: what Reopen put back goes from the open review's record of the
+/// last run back to them, in place of the records it was put back from. It is as old as they are, so what waits goes over
+/// it. What the user changed after Reopen stays in the review's record, to join last. Where one record can't hold what
+/// was put back, nothing is done; [`merged`] then keeps what the review's record would replace.
+fn put_back_first(dir: &Path, photos: &mut Vec<Photo>, said: &mut Vec<(String, Vec<String>)>, replaced: &mut Vec<Replaced>) -> Result<(), String> {
+    let left = read_or_set_aside(dir, LIVE, said)?;
+    if left.put_back.is_empty() && left.photos.iter().all(|photo| photo.since.is_none()) {
+        return Ok(());
+    }
+    let named = |photo: &Photo| photo.digest().is_some_and(|digest| left.put_back.contains(&digest));
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for photo in &left.photos {
+        let given = photo.put_back();
+        after.extend(match &photo.since {
+            Some(since) if given.is_some() => photo.only(|name| since.contains(name)).filter(Photo::changes),
+            _ => Some(photo.clone()),
+        });
+        before.extend(given);
+    }
+    let others: Vec<Photo> = photos.iter().filter(|photo| !named(photo)).cloned().collect();
+    let Some(joined) = joined_record(dir, &others, before, replaced) else { return Ok(()) };
+    *photos = joined;
+    // The offered record first: cut off between the two, the next start finds what was put back in both, and does it again.
+    write(&dir.join(OFFERED), &Record { replaced: replaced.clone(), ..Record::of(photos.clone()) })?;
+    write(&dir.join(LIVE), &Record::of(after))
+}
+
 /// The offered records, once those of the reviews since have joined them, in order: the ones that wait, then the open
 /// review's of the last run, whose name is then free. From the first that is too long to join on, they wait for a later
-/// start, since each record goes over the ones before it: their names are added to `waits`. The records set aside that are
-/// to be mentioned are left in `replaced`. `Err` when a file could be neither read nor moved, or not be written.
+/// start, since each record goes over the ones before it: their names are added to `waits`. What Reopen put back is older
+/// than what waits ([`put_back_first`]). The records set aside that are to be mentioned are left in `replaced`. `Err` when
+/// a file could be neither read nor moved, or not be written.
 fn take_in(dir: &Path, said: &mut Vec<(String, Vec<String>)>, replaced: &mut Vec<Replaced>, waits: &mut Vec<String>) -> Result<Vec<Photo>, String> {
     let mut offered = read_or_set_aside(dir, OFFERED, said)?;
     *replaced = std::mem::take(&mut offered.replaced);
@@ -543,6 +659,9 @@ fn take_in(dir: &Path, said: &mut Vec<(String, Vec<String>)>, replaced: &mut Vec
     let mut photos = offered.photos;
     let waiting = waiting_records(dir)?;
     let next = waiting.last().map_or(Some(1), |last| last.checked_add(1));
+    if !waiting.is_empty() {
+        put_back_first(dir, &mut photos, said, replaced)?;
+    }
     for file in waiting.into_iter().map(waiting_name).chain([LIVE.to_owned()]) {
         let open_review = file == LIVE;
         if !open_review && !waits.is_empty() {
@@ -666,7 +785,7 @@ fn photo(
     if settings.is_none() && !delete && !marks_differ(&marks, &raw.read_marks) {
         return None;
     }
-    Some(Photo {
+    let mut photo = Photo {
         path: path.to_owned(),
         name: raw.name.clone(),
         len: file.len,
@@ -682,7 +801,10 @@ fn photo(
         label: marks.label,
         delete,
         only_that_file: false,
-    })
+        since: None,
+    };
+    photo.since = raw.put_back.as_deref().and_then(|given| photo.changed_since(given));
+    Some(photo)
 }
 
 /// The unsaved changes of the open-time dialog's photos; `None` while that dialog is not open.
@@ -827,12 +949,13 @@ fn claim(app: &mut PhotocraftApp, photos: &[Photo]) -> Result<(), String> {
     if new.is_empty() {
         return Ok(());
     }
-    let mut now = app.raw_recovery.written.clone().unwrap_or_else(|| Record::of(Vec::new()));
+    let Record { mut photos, mut put_back, .. } = app.raw_recovery.written.clone().unwrap_or_else(|| Record::of(Vec::new()));
     let named = digests(&new);
-    now.photos.retain(|photo| !new.contains(photo));
-    now.photos.extend(new.iter().cloned());
-    now.put_back.retain(|digest| !named.contains(digest));
-    now.put_back.extend(named);
+    photos.retain(|photo| !new.contains(photo));
+    photos.extend(new.iter().cloned());
+    put_back.retain(|digest| !named.contains(digest));
+    put_back.extend(named);
+    let now = Record { put_back, ..Record::of(photos) };
     write(&dir.join(LIVE), &now)?;
     app.raw_recovery.written = Some(now);
     app.raw_recovery.claimed.extend(new);
@@ -1029,6 +1152,10 @@ pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
         && let Some(whole) = &whole
     {
         given = give_back(app, index, whole);
+    }
+    // Its changes are told from what was put back.
+    if let Some(held) = app.raw_shelf.get_mut(index) {
+        held.raw.put_back = whole.map(|whole| std::sync::Arc::new(Photo { delete: whole.delete && given == Given::All, ..whole }));
     }
     // Without its delete mark such a record gives nothing back.
     let only_a_mark =

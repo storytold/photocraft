@@ -68,6 +68,9 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+    /// The unsaved changes of an earlier review that Reopen put on it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) put_back: Option<std::sync::Arc<super::recovery::Photo>>,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -128,6 +131,8 @@ pub fn queue_open_dialog(
         content,
         trash: false,
         initial_auto: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        put_back: None,
         original_from_sidecar: false,
     };
     super::filmstrip::tell_of_mark(app, document, name, path, raw.file.as_ref());
@@ -588,6 +593,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         demosaic: method,
         crop: None,
         initial_auto: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        put_back: None,
         marks: Default::default(),
         read_marks: Default::default(),
         sidecar_saved: None,

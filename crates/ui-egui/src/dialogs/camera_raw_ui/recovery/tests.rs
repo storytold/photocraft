@@ -1577,6 +1577,155 @@ fn records_too_long_for_one_file_are_offered_one_after_the_other() {
     shoot.untouched();
 }
 
+/// Exposure +0.5 on the first of three photos and two stars on the second are interrupted, then exposure +0.75 on the first
+/// and three stars on the third. The two records are too long for one file: the earlier is on offer and the later waits.
+fn waits_with_a_later_exposure(tag: &str) -> Shoot {
+    let (shoot, app, _) = Shoot::new(tag, 3);
+    drop(app);
+    for (exposure, other, rating) in [(0.5, 1, 2), (0.75, 2, 3)] {
+        let (mut app, ctx) = shoot.start();
+        super::offer(&mut app);
+        for at in [0, other] {
+            open_read(&mut app, &shoot.raws[at], &shoot.dng);
+        }
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"exposure": exposure}})).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"rating": rating}})).unwrap();
+        super::save(&mut app);
+        drop(app);
+        rewrite(&shoot, LIVE, |record| record["photos"][1]["name"] = json!("x".repeat(40 << 20)));
+    }
+    shoot
+}
+
+/// [`on_offer`] in the order of the shoot.
+fn sorted_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, u8)> {
+    let mut offered = on_offer(shoot, app);
+    offered.sort_by_key(|(at, ..)| *at);
+    offered
+}
+
+/// What Reopen put back is as old as the offered record it came from: a later value that waited meanwhile is not lost to
+/// it, whether the crash came right after or after more changes. What the user changed
+/// after Reopen is newer than both.
+#[test]
+fn what_reopen_put_back_does_not_replace_a_later_change_that_waited() {
+    let cases = [
+        ("shown", None, (0.75, 0.0, 0)),
+        ("others", Some(json!({"contrast": 10.0, "rating": 4})), (0.75, 10.0, 4)),
+        ("again", Some(json!({"exposure": 0.9})), (0.9, 0.0, 0)),
+    ];
+    for (tag, changes, told) in cases {
+        let shoot = waits_with_a_later_exposure(&format!("put-back-{tag}"));
+        let (mut app, ctx) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(sorted_offer(&shoot, &app), [(0, 0.5, 0), (1, 0.0, 2)], "{tag}");
+        assert_eq!(kept_files(&shoot), [OFFERED, "review.waiting-1.json"], "{tag}");
+        super::reopen(&mut app);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if let Some(changes) = changes {
+            ui(&mut app, &ctx, json!({"set": changes})).unwrap();
+        }
+        super::save(&mut app);
+        assert_eq!(kept_files(&shoot), [LIVE, "review.waiting-1.json"], "{tag}");
+        drop(app);
+        for start in 0..2 {
+            let (mut app, _) = shoot.start();
+            super::offer(&mut app);
+            assert_eq!(sorted_offer(&shoot, &app), [(0, told.0, told.2), (1, 0.0, 2), (2, 0.0, 3)], "{tag}, start {start}");
+            let photo = app.raw_recovery.offered.iter().find(|photo| photo.path == shoot.raws[0]).unwrap();
+            let to = &photo.settings.as_ref().unwrap().to;
+            assert_eq!((to.exposure, to.contrast, photo.rating), told, "{tag}, start {start}");
+            assert_eq!(kept_files(&shoot), [OFFERED], "{tag}, start {start}");
+        }
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        let first = app.raw_shelf.iter().position(|held| held.raw.path.as_deref() == Some(shoot.raws[0].as_str())).unwrap();
+        assert_eq!(kept(&app, first).map(|settings| settings.exposure), Some(told.0), "{tag}");
+        shoot.untouched();
+    }
+}
+
+/// While the later value still waits, each review after a Reopen is newer than it with what the user changed there, and
+/// older with what was put back.
+#[test]
+fn reviews_after_reopen_keep_their_order_while_a_later_change_still_waits() {
+    let (shoot, mut app, ctx) = Shoot::new("order", 2);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5, "contrast": 5.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rating": 2}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    // The second photo's record is the long one, and the photo is not there.
+    rewrite(&shoot, LIVE, |record| record["photos"][1]["name"] = json!("x".repeat(40 << 20)));
+    std::fs::rename(&shoot.raws[1], shoot.dir.join("away.nef")).unwrap();
+    crashed_over(&shoot, 0, json!({"exposure": 0.75}));
+    swell(&shoot, LIVE, 40);
+    for changes in [json!({"contrast": 10.0}), json!({"highlights": -20.0})] {
+        let mut app = interrupted_again(&shoot, true, changes);
+        assert_eq!(shown(&app).exposure, 0.5);
+        super::save(&mut app);
+    }
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(sorted_offer(&shoot, &app), [(0, 0.5, 0), (1, 0.0, 2)], "what was put back is on offer again");
+    assert_eq!(kept_files(&shoot), [OFFERED, "review.waiting-1.json", "review.waiting-2.json", "review.waiting-3.json"]);
+    all_readable(&shoot);
+    super::discard(&mut app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    let [photo] = app.raw_recovery.offered.as_slice() else { panic!("{:?}", on_offer(&shoot, &app)) };
+    let to = &photo.settings.as_ref().unwrap().to;
+    assert_eq!((to.exposure, to.contrast, to.highlights), (0.75, 10.0, -20.0));
+    assert_eq!(kept_files(&shoot), [OFFERED]);
+}
+
+/// A crash right after Reopen, before the dialog had the photo, and one between the two writes that part what was put back
+/// from what was changed since.
+#[test]
+fn a_start_or_a_reopen_cut_off_does_not_lose_the_later_change() {
+    let shoot = waits_with_a_later_exposure("cut-off");
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    drop(app);
+    assert_eq!(kept_files(&shoot), [OFFERED, LIVE, "review.waiting-1.json"]);
+    let whole: Vec<Photo> = shoot.record(LIVE).iter().filter_map(Photo::put_back).collect();
+    assert!(whole == shoot.record(OFFERED), "all of it was put back");
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(sorted_offer(&shoot, &app), [(0, 0.5, 0), (1, 0.0, 2)]);
+    assert_eq!(kept_files(&shoot), [OFFERED, "review.waiting-1.json"]);
+    drop(app);
+
+    drop(interrupted_again(&shoot, true, json!({"rating": 4})));
+    let given = shoot.record(LIVE).iter().filter_map(Photo::put_back).collect();
+    super::write(&shoot.folder().join(OFFERED), &super::Record::of(given)).unwrap();
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(sorted_offer(&shoot, &app), [(0, 0.75, 4), (1, 0.0, 2), (2, 0.0, 3)]);
+    assert_eq!(kept_files(&shoot), [OFFERED]);
+}
+
+/// Where what was put back can't go first, the later value it goes over is kept aside, not lost. A value the user changed
+/// after Reopen goes over it as any newer one does.
+#[test]
+fn a_later_change_is_set_aside_where_a_put_back_one_goes_over_it() {
+    let shoot = interrupted("goes-over", json!({"exposure": 0.75}));
+    let later = shoot.record(LIVE);
+    let mut review = later.clone();
+    review[0].settings.as_mut().unwrap().to = exposure(0.5);
+    review[0].since = Some(std::iter::once("rating".to_owned()).collect());
+    let (offered, replaced) = super::merged(later.clone(), review.clone());
+    assert_eq!((offered[0].settings.as_ref().unwrap().to.exposure, &offered[0].since, &replaced), (0.5, &None, &later));
+    review[0].since = Some(std::iter::once("/exposure".to_owned()).collect());
+    let (offered, replaced) = super::merged(later, review);
+    assert_eq!((offered.len(), offered[0].settings.as_ref().unwrap().to.exposure, replaced.len()), (1, 0.5, 0));
+}
+
 /// A review whose record has to wait still settles the offered records it took the place of.
 #[test]
 fn a_change_taken_back_does_not_return_when_the_reviews_record_has_to_wait() {
