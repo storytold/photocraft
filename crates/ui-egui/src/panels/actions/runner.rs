@@ -232,16 +232,19 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`
 /// does. A field the editor refuses is not one of its values and stays out, as the editor's own
 /// fields are the only ones its confirmation reads. Returns the refused fields with their values.
+/// A row can be greyed until another value is there (Extrude's Solid Front Faces needs Blocks), so
+/// the refused ones are tried again as long as that takes one more.
 fn fill_editor(app: &mut PhotocraftApp, dialog: DialogId, values: &Value) -> Vec<(String, Value)> {
     let Some(object) = values.as_object() else { return Vec::new() };
     let ctx = app.ctx().clone();
-    let mut refused = Vec::new();
-    for (key, value) in object {
-        if app.framework.dialogs.set_json_field(&ctx, dialog, key, value.clone()).is_err() {
-            refused.push((key.clone(), value.clone()));
+    let mut refused: Vec<(String, Value)> = object.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    loop {
+        let before = refused.len();
+        refused.retain(|(key, value)| app.framework.dialogs.set_json_field(&ctx, dialog, key, value.clone()).is_err());
+        if refused.is_empty() || refused.len() == before {
+            return refused;
         }
     }
-    refused
 }
 
 /// Open a recorded step's dialog and bind it to the paused playback.

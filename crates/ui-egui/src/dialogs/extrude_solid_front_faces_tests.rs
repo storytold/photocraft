@@ -75,6 +75,20 @@ fn pyramids_grey_it_and_blocks_bring_it_back_as_it_was() {
 }
 
 #[test]
+fn a_recorded_step_with_blocks_keeps_it_after_pyramids() {
+    for recorded in [false, true] {
+        let mut h = app();
+        let id = open(&mut h);
+        assert!(set(&mut h, id, "solidFrontFaces", json!(!recorded)) && set(&mut h, id, "type", json!("pyramids")));
+        press(&mut h, "OK");
+        let step = json!({"type": "blocks", "size": 20, "solidFrontFaces": recorded});
+        crate::panels::actions::open_recorded_editor(h.state_mut(), ID, &step).expect("the step's dialog opens");
+        h.run_steps(4);
+        assert_eq!(state(&h, SOLID), (true, recorded));
+    }
+}
+
+#[test]
 fn the_command_still_takes_both() {
     let mut pictures = Vec::new();
     for solid in [false, true] {
