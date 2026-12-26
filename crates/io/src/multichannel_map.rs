@@ -189,7 +189,10 @@ pub(crate) fn layerless_file(
         resources.push(ImageResource::new(ids::XMP, photocraft_codecs::export_xmp(x, ppi).as_bytes().to_vec()));
     }
     if let Some(e) = &doc.metadata.exif {
-        resources.push(ImageResource::new(ids::EXIF, photocraft_codecs::export_exif(e, ppi).into_owned()));
+        resources.push(ImageResource::new(
+            ids::EXIF,
+            craft_metadata::edit::exif_with_pixel_size(&photocraft_codecs::export_exif(e, ppi), (doc.size.width, doc.size.height)).into_owned(),
+        ));
     }
     // The timeline: the preserved resource while it still reads as the document's, else
     // regenerated (a deleted timeline is written with `hasMotion` cleared), as in the layered export.
