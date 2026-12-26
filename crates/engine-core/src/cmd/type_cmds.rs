@@ -1664,7 +1664,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Paste without Formatting",
             menu: &["Edit", "Paste Special"],
             shortcut: None,
-            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys}]? (pending caret style, restricted to inserted text)}"#,
+            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys,"pastedStyle":{"features":[{"tag":str,"value":int}…]?,"variations":[{"axis":str,"value":number}…]?}?}]? (pending caret style, restricted to inserted text; a run's "pastedStyle" lists replace the inserted characters' features and variations instead of merging single keys; an empty list clears them)}"#,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1700,14 +1700,40 @@ pub fn specs() -> Vec<CommandSpec> {
                             check_kerning(run).map_err(|msg| bad(command, msg))?;
                             check_char_metrics(run).map_err(|msg| bad(command, msg))?;
                             crate::commands::check_f32_values(command, run)?;
-                            styled_runs.push((a, b, run));
+                            // A pasted style's lists replace the target's as a whole (an empty list clears them), as
+                            // typing with that style does; a run without them merges its single keys. Checked before
+                            // anything changes.
+                            let pasted = run.get("pastedStyle");
+                            let list = |key: &str| {
+                                pasted.and_then(|style| style.get(key)).filter(|value| !value.is_null()).map(|value| {
+                                    if value.is_array() { Ok(value.clone()) } else { Err(bad(command, format!("pastedStyle.{key} must be an array"))) }
+                                }).transpose()
+                            };
+                            let features: Option<Vec<FontFeature>> = list("features")?
+                                .map(|value| serde_json::from_value(value).map_err(|error| bad(command, format!("pastedStyle.features: {error}"))))
+                                .transpose()?;
+                            let variations: Option<Vec<FontVariation>> = list("variations")?
+                                .map(|value| serde_json::from_value(value).map_err(|error| bad(command, format!("pastedStyle.variations: {error}"))))
+                                .transpose()?;
+                            if variations.as_ref().is_some_and(|axes| axes.iter().any(|axis| !axis.value.is_finite())) {
+                                return Err(bad(command, "pastedStyle.variations: variation values must be finite"));
+                            }
+                            styled_runs.push((a, b, run, features, variations));
                         }
                     }
                     let (a, b) = (byte_at(&t.text, start), byte_at(&t.text, end));
                     replace_text(t, a, b, text);
-                    for (a, b, run) in styled_runs {
+                    for (a, b, run, features, variations) in styled_runs {
                         let (a, b) = (byte_at(&t.text, a), byte_at(&t.text, b));
-                        style_range(t, a, b, &|style| { apply_char_props(style, run); });
+                        style_range(t, a, b, &|style| {
+                            apply_char_props(style, run);
+                            if let Some(features) = &features {
+                                style.features.clone_from(features);
+                            }
+                            if let Some(variations) = &variations {
+                                style.variations.clone_from(variations);
+                            }
+                        });
                     }
                     Ok(caret)
                 })?;

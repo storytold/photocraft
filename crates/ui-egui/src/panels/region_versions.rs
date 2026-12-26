@@ -531,7 +531,9 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// A type tool preset in force takes the values over from the selected type (#31404).
 fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
-    (edit, crate::type_tool::chosen_preset::in_force(app))
+    // A style waiting at the caret changes what the fields show without a document edit (#28247).
+    let waiting = app.ui.type_insertion_style.as_ref().map(serialized);
+    (edit, waiting, crate::type_tool::chosen_preset::in_force(app))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.

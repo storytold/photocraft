@@ -249,6 +249,29 @@ fn paste_without_formatting_rejects_overflowing_variations_atomically() {
 }
 
 #[test]
+fn paste_without_formatting_replaces_features_of_a_pasted_style_run_and_merges_others() {
+    let mut app = app(None);
+    let id = create(&mut app, "World");
+    app.run("type.setStyle", json!({"layer":id,"range":[0,5],"features":{"onum":1}})).unwrap();
+    assert_eq!(style_at(&app, id, 0).features.len(), 1);
+    let plain = json!({"layer":id,"start":5,"end":5,"text":"X","runs":[{"start":5,"end":6,"features":{}}]});
+    app.session.execute(PASTE_PLAIN, plain).unwrap();
+    assert_eq!(style_at(&app, id, 5).features.len(), 1, "a run without a pasted style merges its keys");
+    let pasted = json!({"layer":id,"start":6,"end":6,"text":"Y","runs":[{"start":6,"end":7,"features":{},"pastedStyle":{"features":[]}}]});
+    app.session.execute(PASTE_PLAIN, pasted).unwrap();
+    assert!(style_at(&app, id, 6).features.is_empty(), "a pasted style without features clears the inherited ones");
+    let listed = json!({"layer":id,"start":7,"end":7,"text":"Z","runs":[{"start":7,"end":8,"pastedStyle":{"features":[{"tag":"ss01","value":1}],"variations":[{"axis":"wdth","value":80.0}]}}]});
+    app.session.execute(PASTE_PLAIN, listed).unwrap();
+    let style = style_at(&app, id, 7);
+    assert_eq!(style.features.iter().map(|f| (f.tag.as_str(), f.value)).collect::<Vec<_>>(), [("ss01", 1)], "listed features are applied");
+    assert_eq!(style.variations.iter().map(|v| (v.axis.as_str(), v.value)).collect::<Vec<_>>(), [("wdth", 80.0)], "listed axes are applied");
+    let before = text(&app, id).clone();
+    let bad = json!({"layer":id,"start":8,"end":8,"text":"W","runs":[{"start":8,"end":9,"pastedStyle":{"features":"onum"}}]});
+    assert!(app.session.execute(PASTE_PLAIN, bad).is_err());
+    assert_eq!(text(&app, id), &before, "a malformed pasted style changes nothing");
+}
+
+#[test]
 fn paste_without_formatting_range_ignores_stale_pending_caret_style() {
     let mut app = app(Some("X"));
     let id = create(&mut app, "World");
