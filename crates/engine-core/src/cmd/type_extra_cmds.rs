@@ -345,8 +345,12 @@ pub(crate) fn orientation_lock_refusal(s: &Session, id: &str, p: &Value) -> Resu
     if !matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
         return Ok(());
     }
-    let ids = format_targets(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // A layer the document doesn't have is reported with the layers it does have, as a run reports it (#5058).
+    let ids = format_targets(s, p).map_err(|e| match e {
+        EngineError::NoLayer(id) => EngineError::UnknownLayer { id, known: crate::commands::layer_listing(doc) },
+        e => e,
+    })?;
     ids.iter().try_for_each(|layer| check_text_unlocked(doc, *layer))
 }
 
@@ -1367,11 +1371,15 @@ fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(),
 /// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). An orientation
 /// call that names its layers is judged on the layers it names, not on the selection, and is not greyed by
 /// a lock (#32350): the run checks the locks of the layers it names, and `orientation_lock_refusal` checks them
-/// before a floating selection drops. `None` for other commands and calls.
+/// before a floating selection drops. A named layer the document doesn't have passes, so the run (or that check) reports
+/// it with the document's layers instead of a disabled command. `None` for other commands and calls.
 pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     if matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
         let named = ["layer", "layers"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
-        return named.then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()));
+        return named.then(|| match format_targets(s, p) {
+            Err(EngineError::NoLayer(_)) => Ok(()),
+            r => r.map(|_| ()).map_err(|e| e.to_string()),
+        });
     }
     let tag = match id {
         "type.openType.kana" => KANA_FEATURE_TAG,

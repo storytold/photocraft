@@ -121,6 +121,39 @@ fn a_lock_refusal_leaves_a_floating_selection_floating() {
 }
 
 #[test]
+fn an_unknown_layer_is_reported_with_the_documents_layers() {
+    // Not a small number: ids come from one process-wide counter, so a layer made elsewhere could get it (#3343).
+    let missing = u64::MAX;
+    let calls = [json!({"layer": missing}), json!({"layers": [missing]})];
+    for floating in [false, true] {
+        for params in &calls {
+            let (mut s, _, _) = session();
+            if floating {
+                s.execute("layer.new.layer", json!({})).unwrap();
+                let raster = s.active().unwrap().active_layer.unwrap();
+                s.edit("paint", |doc, _| {
+                    doc.layer_mut(raster).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+                    Ok(())
+                })
+                .unwrap();
+                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+                s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+            }
+            let steps = s.active().unwrap().history.entries();
+            for id in BOTH {
+                let error = s.execute(id, params.clone()).unwrap_err();
+                let text = error.to_string();
+                assert!(text.contains("the document's layers are"), "{floating} {id} {params}: {text}");
+                assert!(matches!(error, crate::EngineError::UnknownLayer { .. }), "{floating} {id} {params}: {text}");
+            }
+            let st = s.active().unwrap();
+            assert_eq!(crate::float_cmds::floating(st).is_some(), floating, "{floating} {params}: the float stays as it was");
+            assert_eq!(st.history.entries(), steps, "{floating} {params}: no history step");
+        }
+    }
+}
+
+#[test]
 fn a_position_lock_and_other_type_commands_stay_available() {
     let (mut s, _, second) = session();
     lock(&mut s, second, "position");
