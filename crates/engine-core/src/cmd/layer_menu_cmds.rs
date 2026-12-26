@@ -218,22 +218,30 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque.
+/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
+/// over the whole canvas. Pixels that held nothing turn white, whatever the background colour (#30516).
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
-        let depth = doc.depth;
+        let (depth, canvas) = (doc.depth, doc.bounds());
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
         let r = surf.content_bounds();
         let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
+        let fmt = surf.format();
+        let blank = to_rgba(&fmt, &surf.default_pixel());
+        let mut px = read_rgba(surf, r);
+        surf.fill_rect(canvas, &photocraft_raster::from_rgba(&fmt, [1.0; 4]));
         if !r.is_empty() {
-            let mut px = read_rgba(surf, r);
             let alpha: Vec<f32> = px.iter().map(|q| q[3]).collect();
             mask.surface.write_region(r, &alpha);
             mask.surface.prune();
             for q in &mut px {
+                // A clear pixel that still stores a colour keeps it.
+                if q[3] == 0.0 && *q == blank {
+                    *q = [1.0; 4];
+                }
                 q[3] = 1.0;
             }
             write_rgba(surf, r, &px);
@@ -1539,6 +1547,9 @@ mod color_decontaminate_mask_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_pixels_tests.rs"]
+mod layer_mask_from_transparency_pixels_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
