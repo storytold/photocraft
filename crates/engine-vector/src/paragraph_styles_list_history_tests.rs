@@ -159,6 +159,65 @@ fn in_non_linear_history_one_undo_of_the_delete_leaves_the_style_deleted_and_kee
     assert!(entries(&s).len() > rows.len());
     assert!(s.redo());
     assert_eq!(s.active().unwrap().doc.as_ref(), deleted.as_ref());
+    // The delete's state is the only one with its name: the added state is named like the one it was made from.
+    let names = entries(&s);
+    assert_eq!(names.last().map(String::as_str), Some("Apply named Paragraph Style"));
+    assert_eq!(names.iter().filter(|name| *name == "Apply named Paragraph Style").count(), 1, "{names:?}");
+}
+
+/// The history limit counts the state the delete adds in non-linear history, and taking the delete back gives the
+/// states it dropped back.
+#[test]
+fn in_non_linear_history_the_added_state_keeps_to_the_state_limit_and_rolls_back_with_the_delete() {
+    let (mut s, layer, style) = session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 4})).unwrap();
+    assert_eq!(s.active().unwrap().history.max_states, 4);
+    for size in [30, 40, 50] {
+        s.execute("type.setStyle", json!({"layer": layer, "size": size})).unwrap();
+    }
+    assert!(s.undo());
+    let (rows, doc) = (entries(&s), s.active().unwrap().doc.clone());
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    assert!(entries(&s).len() <= 4, "{:?}", entries(&s));
+    assert!(s.rollback());
+    assert_eq!(entries(&s), rows);
+    assert_eq!(s.active().unwrap().doc.as_ref(), doc.as_ref());
+}
+
+#[test]
+fn a_delete_a_script_joins_to_its_state_leaves_the_state_before_it_alone() {
+    for non_linear in [false, true] {
+        let (mut s, layer, style) = session();
+        let other_layer = s.execute("type.create", json!({"x": 10, "y": 90, "text": "Other", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+        let other = s.execute("type.paragraphStyle.new", json!({"name": "Other", "attrs": {"align": "right"}, "fromSelection": false})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("type.paragraphStyle.apply", json!({"id": other, "layer": other_layer})).unwrap();
+        s.execute("history.options", json!({"allowNonLinearHistory": non_linear})).unwrap();
+        s.execute("type.setStyle", json!({"layer": layer, "size": 50})).unwrap();
+        assert!(s.undo());
+        s.execute("type.paragraphStyle.delete", json!({"id": style, "coalesce": "script-1"})).unwrap();
+        s.execute("type.paragraphStyle.delete", json!({"id": other, "coalesce": "script-1"})).unwrap();
+        assert!(!listed(&s, style) && !listed(&s, other));
+        assert!(s.undo());
+        assert!(listed(&s, other), "non-linear {non_linear}: the joined delete leaves the state before it with its style");
+    }
+}
+
+/// Every state keeps the symmetry in force when it was made, the one the delete adds and the current one too.
+#[test]
+fn in_non_linear_history_the_delete_and_the_state_added_before_it_keep_their_symmetry() {
+    let (mut s, _, style) = session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "history": true})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal", "center": [50, 40], "history": true})).unwrap();
+    assert!(s.undo());
+    let vertical = s.active().unwrap().symmetry.clone();
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    assert!(s.undo() && s.undo());
+    assert!(s.redo() && s.redo());
+    assert_eq!(s.active().unwrap().symmetry, vertical);
 }
 
 #[test]
@@ -185,6 +244,25 @@ fn taking_back_the_delete_gives_every_state_that_shared_the_document_its_own_bac
     assert!(listed(&s, style));
     assert!(s.undo());
     assert!(listed(&s, style), "the state the rollback left behind still has the style");
+}
+
+/// Styles loaded between the delete and its rollback stay in every state, the ones the rollback restores too.
+#[test]
+fn a_style_load_between_a_delete_and_its_rollback_stays_in_the_states_it_gives_back() {
+    let (mut s, _, style) = session();
+    s.execute("type.characterStyle.new", json!({"name": "Seed", "attrs": {"size": 20}, "fromSelection": false})).unwrap();
+    s.edit_color_samplers("Add Color Sampler", vec![[1.0, 1.0]]).unwrap();
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    let mut loaded = s.active().unwrap().doc.text_styles.character[0].clone();
+    loaded.name = "Loaded".into();
+    crate::type_extra_cmds::add_styles_outside_history(&mut s, "Load", &photocraft_doc::TextStyles { character: vec![loaded], ..Default::default() }).unwrap();
+    let has_loaded = |s: &Session| s.active().unwrap().doc.text_styles.character.iter().any(|c| c.name == "Loaded");
+    assert!(has_loaded(&s));
+    assert!(s.rollback());
+    assert!(listed(&s, style) && has_loaded(&s));
+    assert!(s.undo());
+    assert!(listed(&s, style), "the state before the delete has its style");
+    assert!(has_loaded(&s), "the load is no step, so no Undo takes it back");
 }
 
 #[test]

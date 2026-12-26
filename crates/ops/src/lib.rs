@@ -389,9 +389,27 @@ impl History {
         // A non-linear step was made from an older state but appears after the skipped
         // states. Its edge first reverses their sampler edits, then applies this step's own.
         self.current_color_samplers = combine_sampler_changes(skipped_samplers.map(ColorSamplerChange::reversed), color_samplers.clone());
-        let max_past = self.max_states.saturating_sub(1);
         let mut evicted = Vec::new();
         let mut merged_visibility_before: Vec<(u64, Vec<LayerId>)> = Vec::new();
+        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        self.last_record = Some(LastRecord {
+            before,
+            color_samplers,
+            moved,
+            evicted,
+            merged_visibility_before,
+            visibility_capture_before: self.visibility_capture.clone(),
+            kept_source_before,
+            undo_or_redo_before,
+            stand_in: false,
+            replaced: Vec::new(),
+        });
+    }
+
+    /// Drops the oldest states until the undo list and the current state are within [`History::max_states`], keeping
+    /// what [`History::rollback`] needs to put them back in `evicted` and `merged_visibility_before`.
+    fn evict_over_limit(&mut self, evicted: &mut Vec<EvictedState>, merged_visibility_before: &mut Vec<(u64, Vec<LayerId>)>) {
+        let max_past = self.max_states.saturating_sub(1);
         while self.undo.len() > max_past {
             // The History Brush's source doesn't fall off (as in Photoshop): the next oldest does.
             let pinned = self.undo.front().is_some_and(|s| Some(s.id) == self.brush_source);
@@ -422,18 +440,6 @@ impl History {
             }
             evicted.push(EvictedState::new(at, state, following));
         }
-        self.last_record = Some(LastRecord {
-            before,
-            color_samplers,
-            moved,
-            evicted,
-            merged_visibility_before,
-            visibility_capture_before: self.visibility_capture.clone(),
-            kept_source_before,
-            undo_or_redo_before,
-            stand_in: false,
-            replaced: Vec::new(),
-        });
     }
 
     /// Forget the later (redo) states a new step discards, except the one that is the History
@@ -1110,8 +1116,12 @@ impl History {
         {
             kept.color_samplers = combine_sampler_changes(color_samplers, kept.color_samplers.take());
         }
-        // Put each back where it was taken off, the last one taken off first.
-        for EvictedState { index, state, following_samplers } in evicted.into_iter().rev() {
+        // Put each back where it was taken off, the last one taken off first. One dropped after its document was
+        // rewritten gets its own back first.
+        for EvictedState { index, mut state, following_samplers } in evicted.into_iter().rev() {
+            if let Some((_, original)) = replaced.iter().find(|(id, _)| *id == state.id) {
+                state.doc = original.clone();
+            }
             if let Some((change, following)) = following_samplers.zip(self.undo.get_mut(index)) {
                 following.color_samplers = change;
             }
@@ -1305,7 +1315,7 @@ impl History {
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
         let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
-        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
+        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]).chain(r.replaced.iter().map(|(_, doc)| doc)));
         listed.chain(cleared).map(|s| &s.doc).chain(last)
     }
 
@@ -1315,7 +1325,10 @@ impl History {
     pub fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
         let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
-        let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
+        let last = self.last_record.iter_mut().flat_map(|r| {
+            let (before, replaced) = (&mut r.before, r.replaced.iter_mut().map(|(_, doc)| doc));
+            r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([before]).chain(replaced)
+        });
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
             if let Some(new) = replacement(doc) {
                 *doc = new;
@@ -1346,25 +1359,32 @@ impl History {
 
     /// After a non-linear [`History::record`] that moved later states after the state it replaced, adds a state for
     /// `current`, the document that record made, just before the current one. Undo of the step then lands on a
-    /// document that reads as the current one, and the moved states stay as they were, earlier in the list. Returns
-    /// whether it added the state: `false` (changing nothing) in linear history, when the record moved no state, when
-    /// something else changed the list since the record, and when it already did. A [`History::rollback`] of the
-    /// record takes the added state off again. The state limit and the byte budget apply at the next
-    /// [`History::trim`].
+    /// document that reads as the current one, and the moved states stay as they were, earlier in the list. The state
+    /// is named like the state the record replaced, as that one is in linear history, so the list never shows the
+    /// current state's name twice in a row. It counts against [`History::max_states`] like any state: the oldest
+    /// states go for it, and a rollback puts them back. Returns whether it added the state: `false` (changing
+    /// nothing) in linear history, when the record moved no state, when something else changed the list since the
+    /// record, and when it already did. A [`History::rollback`] of the record takes the added state off again. Its
+    /// id is a new one: the current state keeps its own.
     pub fn stand_in_for_current(&mut self, current: Arc<Document>) -> bool {
-        match &mut self.last_record {
-            Some(held) if held.moved > 0 && !held.stand_in => held.stand_in = true,
+        let (moved, mut evicted, mut merged_visibility_before) = match &mut self.last_record {
+            Some(held) if held.moved > 0 && !held.stand_in => {
+                held.stand_in = true;
+                (held.moved, std::mem::take(&mut held.evicted), std::mem::take(&mut held.merged_visibility_before))
+            }
             _ => return false,
-        }
+        };
         self.changed();
         if let Some(tiles) = &mut self.tiles {
             tiles.add(&current);
         }
-        // The state keeps what the step left on the current one, which now stands for no step of its own.
-        let id = std::mem::replace(&mut self.current_id, self.next_id);
+        let label =
+            self.undo.len().checked_sub(moved + 1).and_then(|i| self.undo.get(i)).map_or_else(|| self.current_label.clone(), |state| state.label.clone());
+        let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
+        // The state keeps what the step left on the current one, which now stands for no step of its own.
         self.undo.push_back(HistoryState {
-            label: self.current_label.clone(),
+            label,
             doc: current,
             layers: self.current_layers.clone(),
             visibility: std::mem::take(&mut self.current_visibility),
@@ -1372,6 +1392,11 @@ impl History {
             stroke_end: self.current_stroke_end,
             id,
         });
+        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        if let Some(held) = &mut self.last_record {
+            held.evicted = evicted;
+            held.merged_visibility_before = merged_visibility_before;
+        }
         true
     }
 

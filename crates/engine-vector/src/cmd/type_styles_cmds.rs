@@ -467,7 +467,9 @@ const DELETED_PARAGRAPH_STYLE_IN_USE: &str = "Apply named Paragraph Style";
 /// carries. For a style `in_use` the state before it loses the style too, so one Undo doesn't bring the style back, as
 /// in the reference application (#31560). A state with other content keeps the style, and the text that uses it. In
 /// non-linear history the states a step is made after are listed between it and the state it was made from; the
-/// delete then adds a copy of its document there, so its one Undo lands on the deleted style too and those states stay.
+/// delete then adds a copy of its document there, named like the state before it, so its one Undo lands on the deleted
+/// style too and those states stay. Only a delete that made its own state does any of this: one a script joined to
+/// the state before it (`coalesce`) leaves every state as it is.
 fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<()>) -> Result<()> {
     let in_text_edit = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
@@ -475,14 +477,12 @@ fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut 
     if in_use
         && !in_text_edit
         && let Some(st) = s.active_mut()
+        && st.history.recorded_before().is_some_and(|recorded| std::sync::Arc::ptr_eq(&recorded, &before))
     {
         let after = st.doc.clone();
         // Taking the step back (a compound command's rollback) still gives `before` back, with its style.
         st.history.replace_state_documents(|doc| std::sync::Arc::ptr_eq(doc, &before).then(|| after.clone()));
-        // Only a delete that made its own state: one a script joined to the state before it left that record alone.
-        if st.history.recorded_before().is_some_and(|recorded| std::sync::Arc::ptr_eq(&recorded, &before)) && st.history.stand_in_for_current(after) {
-            st.trim_history();
-        }
+        st.add_stand_in_state();
     }
     Ok(())
 }
