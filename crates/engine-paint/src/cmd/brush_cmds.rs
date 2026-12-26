@@ -190,11 +190,13 @@ fn fit_keeping_dual(b: &mut BrushSettings, keep_dual: bool, before: Sizes) {
     b.fit_to_tip();
     if keep_dual {
         b.dual_brush.size = dual;
-    } else if b.dual_brush.enabled && b.size != before.main && b.size.is_finite() && b.size > 0.0 && before.main.is_finite() && before.main > 0.0 {
-        let scaled = before.dual * (b.size / before.main);
-        // NaN fails the comparison; infinity is capped.
+    } else if b.dual_brush.enabled && b.size.is_finite() && b.size > 0.0 && before.main.is_finite() && before.main > 0.0 {
+        // A main size that ends where it began (a request capped back to it) leaves the Dual Brush as it was, whatever
+        // an earlier resize left of it.
+        let scaled = if b.size == before.main { before.dual } else { (before.dual * (b.size / before.main)).min(MAX_BRUSH_SIZE) };
+        // NaN fails the comparison.
         if scaled > 0.0 {
-            b.dual_brush.size = scaled.min(MAX_BRUSH_SIZE);
+            b.dual_brush.size = scaled;
         }
     }
 }
@@ -276,15 +278,26 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
         b = find_preset(s, name, cmd)?.picked_over(&s.tools.brush);
     }
-    if let Some(patch) = p.get("brush").filter(|v| v.is_object()) {
-        b = merge_brush(&b, patch, cmd)?;
+    // The `brush` patch and the legacy `size` fit once, after both: the Dual Brush is scaled once from these sizes to the
+    // main size the stroke ends with, and a Dual Brush size the patch sets stays whatever the legacy `size` is.
+    let before = Sizes::of(&b);
+    let mut kept_dual = None;
+    let patch = p.get("brush").filter(|v| v.is_object());
+    if let Some(patch) = patch {
+        b = merge_patch(&b, patch, cmd)?;
+        kept_dual = sets_dual_size(patch).then_some(b.dual_brush.size);
     }
     // A library preset's tips stay on disk until a stroke uses them (#1843).
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
-    if let Some(v) = num(p, "size") {
-        let before = Sizes::of(&b);
-        b.resize_with_dual_brush(v.max(0.5));
-        fit_keeping_dual(&mut b, false, before);
+    let size = num(p, "size");
+    if patch.is_some() || size.is_some() {
+        if let Some(v) = size {
+            b.resize_with_dual_brush(v.max(0.5));
+        }
+        fit_keeping_dual(&mut b, kept_dual.is_some(), before);
+        if let Some(dual) = kept_dual {
+            b.dual_brush.size = dual;
+        }
     }
     if let Some(v) = num(p, "hardness") {
         b.hardness = v.clamp(0.0, 1.0);

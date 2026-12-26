@@ -2357,6 +2357,42 @@ fn a_capped_size_scales_the_implicit_dual_brush_once() {
     assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (1000.0, 5000.0));
 }
 
+/// A request the airbrush tip caps back to the size the brush already has leaves the Dual Brush as it was (by
+/// `tools.setBrush`, the `]` key and a stroke), and a stroke's `brush` patch and legacy `size` scale it once together,
+/// keeping a Dual Brush size the patch sets.
+#[test]
+fn a_size_capped_back_to_the_current_one_keeps_the_dual_brush() {
+    let airbrush = json!({"airbrush": {}});
+    let at_cap = || {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"size": 300, "tip": airbrush, "dualBrush": {"enabled": true, "size": 3000}})).unwrap();
+        assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 3000.0));
+        s
+    };
+    for size in [1000, 5000] {
+        let mut s = at_cap();
+        s.execute("tools.setBrush", json!({"size": size})).unwrap();
+        assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 3000.0), "size {size}");
+    }
+    let mut s = at_cap();
+    s.execute("tools.increaseBrushSize", json!({})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 3000.0), "the ] key");
+    let s = at_cap();
+    for p in [json!({"size": 1000}), json!({"brush": {"size": 1000}}), json!({"brush": {"size": 1000}, "size": 5000})] {
+        let b = resolve_brush(&s, &p, "paint.stroke").unwrap();
+        assert_eq!((b.size, b.dual_brush.size), (300.0, 3000.0), "{p}");
+    }
+    // Both patches of a stroke: one scaling from the starting sizes, and an explicit Dual Brush size stays.
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 100, "dualBrush": {"enabled": true, "size": 2000}})).unwrap();
+    let both = json!({"brush": {"size": 1000, "tip": airbrush}, "size": 100});
+    let b = resolve_brush(&s, &both, "paint.stroke").unwrap();
+    assert_eq!((b.size, b.dual_brush.size), (100.0, 2000.0));
+    let explicit = json!({"brush": {"size": 1000, "tip": airbrush, "dualBrush": {"size": 900}}, "size": 100});
+    let b = resolve_brush(&s, &explicit, "paint.stroke").unwrap();
+    assert_eq!((b.size, b.dual_brush.size), (100.0, 900.0));
+}
+
 /// A hardness a nested `brush` patch asks for below an Airbrush tip's 1 % comes back when a top-level `tip` makes the
 /// final tip a round one, as in a flat patch; one the top-level patch sets itself wins.
 #[test]
