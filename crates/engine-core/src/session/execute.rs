@@ -374,6 +374,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_filter_edit_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))

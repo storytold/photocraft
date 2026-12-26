@@ -429,6 +429,22 @@ fn has_editable_smart_filters(s: &Session) -> std::result::Result<(), String> {
     has_smart_filters(s)?;
     none_locked(s, s.active().and_then(|d| d.active_layer).as_slice())
 }
+/// Edit Smart Filter naming its layer is judged on that smart object, not on the active layer, as the run does
+/// (it makes the named layer active first): its filters and its Lock All decide. `None` for other commands and
+/// calls that name no layer (the active layer's check stands).
+pub(crate) fn explicit_filter_edit_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartFilter.setParams" {
+        return None;
+    }
+    let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    let d = s.active()?;
+    Some(match d.doc.layer(layer).map(|l| &l.content) {
+        None => Err(format!("no layer with id {}", layer.0)),
+        Some(LayerContent::Smart(sm)) if sm.smart_filters.is_empty() => Err("the smart object has no smart filters".into()),
+        Some(LayerContent::Smart(_)) => none_locked(s, &[layer]),
+        Some(other) => Err(format!("the named layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    })
+}
 /// Delete Filter Mask with `ifPresent` needs only a smart object.
 pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())

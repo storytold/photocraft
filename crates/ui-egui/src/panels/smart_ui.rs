@@ -136,13 +136,22 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Why a smart filter on `layer` can't be edited: the layer or a group around it has Lock All, which refuses
+/// `layer.smartFilter.setParams` (#31333). Every opener of a filter's editor asks it first.
+pub(crate) fn locked_refusal(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<String> {
+    app.session
+        .active()
+        .is_some_and(|st| st.doc.effective_locks(layer).all)
+        .then(|| tl!("The smart filter can't be edited because the layer or its group is locked.").into())
+}
+
 /// Re-opens a smart filter's dialog with its recorded parameters; OK runs
 /// `layer.smartFilter.setParams` instead of adding another filter (see [`confirm_command`]).
 pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm: &SmartObject, index: usize) {
     let Some(f) = sm.smart_filters.get(index) else { return };
     // The edit would be refused on OK: say so before the user sets anything (#31333).
-    if app.session.active().is_some_and(|st| st.doc.effective_locks(photocraft_doc::LayerId(layer)).all) {
-        crate::notices::error(app, tl!("The smart filter can't be edited because the layer or its group is locked.").into());
+    if let Some(why) = locked_refusal(app, photocraft_doc::LayerId(layer)) {
+        crate::notices::error(app, why);
         return;
     }
     // Camera Raw has its own full-window dialog rather than a generic parameter form.
