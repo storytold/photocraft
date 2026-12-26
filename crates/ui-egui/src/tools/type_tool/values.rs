@@ -244,15 +244,43 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 }
 
 /// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
-/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+/// the same styles ([`RomanAlignment`]).
 /// The menu shows no font, and its states are read every frame from the first one on, so without a target the font is
 /// not looked up: that alone would build the text engine.
-pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
-    let (chars, _, roman) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, RomanAlignment) {
+    let (chars, turned) = menu_styles(app);
     let missing = fonts_missing(app, &chars);
     let mut values = shown_character_values(app, &chars, missing);
     show_layer_toggles(app, &chars, &mut values);
-    (values, roman)
+    (values, RomanAlignment::of(&chars, turned))
+}
+
+/// Standard Vertical Roman Alignment, as the Character panel's menu and Type › Language Options both show it: `upright`
+/// is its check, `vertical` that vertical type (or, with no type layer, the next type) can take it. Among selected
+/// layers only the vertical ones count; with horizontal type alone its own first characters do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RomanAlignment {
+    pub(super) vertical: bool,
+    pub(super) upright: bool,
+}
+
+impl RomanAlignment {
+    fn of(chars: &[CharStyle], turned: Option<bool>) -> RomanAlignment {
+        let upright = !turned.unwrap_or_else(|| chars.first().is_some_and(|c| c.rotate_roman));
+        RomanAlignment { vertical: turned.is_some(), upright }
+    }
+}
+
+/// The character styles a menu's marks describe, and whether the vertical type among them is turned. No font is looked up.
+fn menu_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Option<bool>) {
+    let (chars, _, turned) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
+    (chars, turned)
+}
+
+/// The digit style and roman alignment Type › Language Options shows: the digits of the first characters described.
+pub(super) fn language_marks(app: &PhotocraftApp) -> (Digits, RomanAlignment) {
+    let (chars, turned) = menu_styles(app);
+    (chars.first().map_or(Digits::AsTyped, |c| c.digits), RomanAlignment::of(&chars, turned))
 }
 
 /// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or

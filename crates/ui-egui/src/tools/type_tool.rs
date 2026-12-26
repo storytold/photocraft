@@ -25,6 +25,7 @@ mod fonts;
 mod glyph_alternates;
 mod host;
 pub(crate) mod insertion_style;
+pub(crate) mod language_options;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;

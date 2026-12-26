@@ -403,23 +403,23 @@ fn fractional_widths_shows_the_selected_layers_setting() {
     assert_eq!(state(&empty, label), state(&empty, label).enabled(false).checked(true), "new type has the setting on");
 }
 
-/// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
-/// stands upright; checking it turns the roman text of both selected layers along the column in one history state,
-/// and unchecking it sets them upright again.
+/// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and checked while the roman text
+/// stands upright (#26783); unchecking it turns the roman text of both selected layers along the column in one history state,
+/// and checking it sets them upright again.
 #[test]
 fn standard_vertical_roman_alignment_turns_the_roman_text_of_vertical_layers() {
     let (mut app, ids) = app();
     let label = C::StandardVerticalRomanAlignment;
     fire(&mut app, C::ChangeTextOrientation);
-    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked over upright vertical type");
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(true), "live and checked over upright vertical type");
     let steps = app.session.active().unwrap().history.past_len();
     fire(&mut app, label);
     assert!(ids.iter().all(|&id| style(&app, id).rotate_roman), "both selected layers turn their roman text");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one history state");
-    assert!(checked(&app, label), "checked while the roman text is turned");
+    assert!(!checked(&app, label), "unchecked while the roman text is turned");
     fire(&mut app, label);
     assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman), "upright again");
-    assert!(!checked(&app, label), "unchecked again");
+    assert!(checked(&app, label), "checked again");
 }
 
 /// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.
@@ -447,11 +447,11 @@ fn standard_vertical_roman_alignment_acts_on_the_vertical_layers_of_a_mixed_sele
         app.run("layer.select", json!({"layer": first.0, "mode": "replace"})).unwrap();
         app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
         assert_eq!(app.session.active().unwrap().active_layer, Some(active));
-        assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked, vertical active: {vertical_active}");
+        assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(true), "live and checked, vertical active: {vertical_active}");
         fire(&mut app, label);
         assert!(style(&app, vertical).rotate_roman, "the vertical layer turns, vertical active: {vertical_active}");
         assert!(!style(&app, horizontal).rotate_roman, "the horizontal layer is left alone, vertical active: {vertical_active}");
-        assert!(checked(&app, label), "the horizontal layer's runs don't count, vertical active: {vertical_active}");
+        assert!(!checked(&app, label), "the horizontal layer's runs don't count, vertical active: {vertical_active}");
         fire(&mut app, label);
         assert!(!style(&app, vertical).rotate_roman, "upright again, vertical active: {vertical_active}");
     }
@@ -463,9 +463,9 @@ fn without_a_type_layer_standard_vertical_roman_alignment_sets_the_next_types_st
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     let label = C::StandardVerticalRomanAlignment;
-    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "new type stands upright");
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(true), "new type stands upright");
     fire(&mut app, label);
-    assert!(checked(&app, label), "the row follows the default it set");
+    assert!(!checked(&app, label), "the row follows the default it set");
     let mut params = super::super::defaults::default_style_params(&app, &app.ui.tool_options);
     assert_eq!(params["rotateRoman"], json!(true), "the next type turns its roman text: {params}");
     params["text"] = json!("ab");
