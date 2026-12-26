@@ -216,11 +216,14 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
 
 /// Whether `command` with `params` previews at full resolution: [`FULL_RESOLUTION_PREVIEW`], every
 /// Filter Gallery filter (its strokes, grain and textures are sized in pixels; the settings are
-/// abstract levels, not lengths) and the dithered colour-mode conversions (Indexed Color, Bitmap).
+/// abstract levels, not lengths), the dithered colour-mode conversions (Indexed Color, Bitmap) and Wave
+/// with several generators: their shifts add up and change by several pixels from one pixel to the
+/// next, which a reduced proxy cannot show (#32440).
 fn full_resolution_preview(command: &str, params: &Value) -> bool {
     let choice = |key: &str| params.get(key).and_then(Value::as_str);
     FULL_RESOLUTION_PREVIEW.contains(&command)
         || (command == "filter.distort.displace" && params["__mockupSurface"] == true)
+        || (command == "filter.distort.wave" && params.get("generators").and_then(Value::as_f64) != Some(1.0))
         || command.starts_with("filter.gallery.")
         || (command == "image.mode.indexedColor" && choice("dither") != Some("none"))
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))

@@ -5,7 +5,7 @@ fn two_in_phase_square_generators_double_the_displacement() {
     let bounds = Rect::new(0, 0, 64, 64);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: false };
     let mut src = Image::new(bounds, 3);
-    for (i, px) in src.data.chunks_exact_mut(3).enumerate() {
+    for (i, px) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         px[0] = (i % 64) as f32 / 63.0;
         px[1] = (i / 64) as f32 / 63.0;
     }
