@@ -290,7 +290,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params, color_balance_choice) = {
+    let (displace, edited_params, color_balance_choice, label) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
@@ -307,13 +307,20 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
+        let name = if f.params["__mockupSurface"] == true {
+            "Mockup Settings".to_string()
+        } else if f.command == "image.adjustments.vibrance" {
+            "Color and vibrance".to_string()
+        } else {
+            crate::filter_layer::filter_name(&f.command)
+        };
         // Changing a Color Balance filter's checkbox sets the session choice, as a layer's Properties do; an edit that sends
         // the checkbox as it already is (the dialog sends it with every tone) leaves the choice alone.
         let stored = f.params.get("preserveLuminosity").and_then(Value::as_bool).unwrap_or(true);
         let choice = (f.command == "image.adjustments.colorBalance")
             .then(|| new.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| *choice != stored))
             .flatten();
-        (f.command == DISPLACE, edited_params, choice)
+        (f.command == DISPLACE, edited_params, choice, format!("Edit Filter Effect ( {name} )"))
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -333,7 +340,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     edit_filters_then(
         s,
         p,
-        "Edit Smart Filter",
+        &label,
         |sm| {
             let i = filter_index(CMD, p, sm)?;
             let f = &mut sm.smart_filters[i];
@@ -421,7 +428,7 @@ pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
         let i = filter_index("layer.smartFilter.delete", p, sm)?;
         sm.smart_filters.remove(i);
         if sm.smart_filters.is_empty() {
-            sm.filter_mask = None;
+            sm.drop_filter_mask();
         }
         Ok(Some(i))
     })
@@ -497,12 +504,12 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(i) => {
                         src.smart_filters.remove(i);
                         if src.smart_filters.is_empty() {
-                            src.filter_mask = None;
+                            src.drop_filter_mask();
                         }
                     }
                     None => {
                         src.smart_filters.clear();
-                        src.filter_mask = None;
+                        src.drop_filter_mask();
                     }
                 }
             }

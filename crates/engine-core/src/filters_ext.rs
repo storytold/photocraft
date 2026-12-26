@@ -748,6 +748,18 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     Ok(())
 }
 
+/// Why running Displace with the map [`resolve`] read must stop before it edits anything: a map file
+/// has to be 8 bits per channel (#29512). Only a new run asks this: an open document as the map, and
+/// a smart filter already in a document (its edit and its re-render), take any depth.
+pub(crate) fn displace_map_refusal(fp: &FilterParams, p: &Value) -> Result<()> {
+    match (fp, map_path(p)) {
+        (FilterParams::Displace { map: Some(_), map_8bit: false, .. }, Some(path)) => {
+            Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Displace's params as a request for its map: a map named in them (`mapPath` or `mapDocument`)
 /// wins over the one already embedded, which is read only when none is named. Otherwise a dialog
 /// or agent passing the filter's stored params back with a new map got the old map again.
@@ -763,6 +775,16 @@ pub(crate) fn map_path(p: &Value) -> Option<&str> {
 /// name no document.
 pub(crate) fn map_document(p: &Value) -> Option<&Value> {
     p.get("mapDocument").filter(|d| !d.is_null() && d.as_i64().is_none_or(|i| i >= 0))
+}
+
+/// Whether Displace's `p` names the active document as its own map.
+pub(crate) fn maps_by_active_document(s: &Session, p: &Value) -> bool {
+    let map = match map_document(p).filter(|_| map_path(p).is_none()) {
+        Some(Value::String(name)) => s.documents().iter().position(|d| d.doc.name == *name || d.path.as_deref() == Some(name.as_str())),
+        Some(index) => index.as_u64().map(|k| k as usize),
+        None => None,
+    };
+    map.is_some() && map == s.active_index()
 }
 
 /// Largest displacement-map file read (the same cap as imported presets).

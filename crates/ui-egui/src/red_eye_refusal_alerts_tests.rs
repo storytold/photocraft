@@ -70,7 +70,9 @@ fn lock_transparent_pixels_and_lock_position_still_work() {
 
 #[test]
 fn the_other_retouch_tools_keep_the_status_bar() {
-    let mut app = app(Tool::Pencil);
+    // The Blur tool's alert is for a layer's pixels only (#12653).
+    let mut app = app(Tool::Blur);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);

@@ -104,6 +104,10 @@ fn carry_warning(app: &mut PhotocraftApp, v: &mut Value, warning: Option<String>
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
     actions_cmds::check_playback_params(params)?;
+    // Waiting Remove strokes hold playback, as they hold the menu and shortcut routes to it (#33029).
+    if crate::retouch_ui::wait::blocks(app, "actions.play") {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -601,6 +605,12 @@ impl ActionRunner for ShellRunner<'_> {
             self.ending = Some(entry);
             return outcome;
         }
+        // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
+        // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
+        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        if crate::retouch_ui::wait::blocks(self.app, held) {
+            return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
             Err(error) => return StepOutcome::Failed(error),
@@ -743,6 +753,9 @@ impl ActionRunner for ShellRunner<'_> {
                 r
             }
         };
+        // A pick in this step (`tools.setBrush`, a script, a Save Document script event) applies to the tool active
+        // now, not to a later step's. Whichever branch ran the step, none leaves it pending.
+        self.app.apply_picked_preset_captures();
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
@@ -1465,10 +1478,10 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         return Err(e.to_string());
     }
     // The dialog's command may run as a background job; the next step needs its result.
-    if let Some(doc) = app.session.active().map(|d| d.doc.id)
-        && let Some(job) = app.session.job_on(doc)
-        && let Err(e) = app.session.wait_job(job.id)
-    {
+    let waited = app.session.active().map(|d| d.doc.id).and_then(|doc| app.session.job_on(doc)).map(|job| app.session.wait_job(job.id));
+    // The job's finishing step may have picked a preset (a Print Document script event).
+    app.apply_picked_preset_captures();
+    if let Some(Err(e)) = waited {
         actions_cmds::finish_pending_history(&mut app.session);
         restore_recording(app, owner.as_ref());
         let template = "Action playback failed: {error}";
