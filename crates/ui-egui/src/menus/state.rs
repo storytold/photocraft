@@ -23,6 +23,9 @@ mod type_load_default_styles_tests;
 #[path = "type_menu_editing_greyed_tests.rs"]
 mod type_menu_editing_greyed_tests;
 #[cfg(test)]
+#[path = "type_opentype_pixel_selection_tests.rs"]
+mod type_opentype_pixel_selection_tests;
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
@@ -244,11 +247,12 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 /// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
 /// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
-    !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
+    !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
 }
 
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
-/// panel row, #4821), so the box does not hold it.
+/// panel row, #4821), so the box does not hold it; and for the Character panel's OpenType buttons, which format the
+/// selected type layers also while a pixel layer selected beside them greys the menu's rows (#32344).
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;

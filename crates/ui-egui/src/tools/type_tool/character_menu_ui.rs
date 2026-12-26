@@ -102,7 +102,8 @@ const OPENTYPE: [C; 8] = [
 
 /// The Japanese rows after [`OPENTYPE`], in Type › OpenType's order (#18312), with the command each mirrors. They
 /// read their check and availability from that menu: Proportional Metrics greyed and checked, Kana and Roman Italics
-/// only for Japanese text in a font that has the feature.
+/// only for Japanese text in a font that has the feature. A pixel layer selected beside the type layers greys only the
+/// Type menu's rows (#32344).
 const JAPANESE: [(C, &str); 3] = [
     (C::ProportionalMetrics, photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND),
     (C::Kana, "type.openType.kana"),
@@ -213,7 +214,7 @@ impl Shown {
         }
         for (i, (_, id)) in JAPANESE.iter().enumerate() {
             bits |= u32::from(crate::view_cmds::checked(app, id).unwrap_or(false)) << (JAPANESE_AT as usize + i);
-            bits |= u32::from(crate::menus::is_enabled(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
+            bits |= u32::from(crate::menus::is_enabled_after_transform(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
         }
         // On in any of several layers, as Faux Bold and Underline show them; new type has it on.
         let targets = super::defaults::formatting_targets(app);
