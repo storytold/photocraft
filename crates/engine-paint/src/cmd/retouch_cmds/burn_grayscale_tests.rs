@@ -99,9 +99,9 @@ fn unmeasured_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<
     GREYS.iter().map(|&g| tone([f32::from(g) / 255.0; 3])[0] * 255.0).collect()
 }
 
-/// The cases neither tool was measured in keep the luma curve: 32-bit Grayscale, a mask in a 16- or
-/// 32-bit document, the other ranges and Protect Tones off, and in 8-bit Grayscale the other
-/// exposures.
+/// The cases the reference wasn't measured in keep the luma curve: 32-bit Grayscale, a mask in a 16- or
+/// 32-bit document, Protect Tones off and, for Burn, the other ranges and, in 8-bit Grayscale, the
+/// other exposures (Dodge's ranges and exposures there were measured, #33510).
 pub(super) fn keeps_luma_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| unmeasured_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
@@ -112,13 +112,15 @@ pub(super) fn keeps_luma_curve_where_not_measured(cmd: &str, burn: bool) {
         }
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
-    let cases = [
-        (json!({"range": "shadows"}), unmeasured_curve(0.5, ToneRange::Shadows, burn, true)),
-        (json!({"range": "highlights"}), unmeasured_curve(0.5, ToneRange::Highlights, burn, true)),
-        (json!({"exposure": 100}), mid(1.0, true)),
-        (json!({"exposure": 49}), mid(0.49, true)),
-        (json!({"protectTones": false}), mid(0.5, false)),
-    ];
+    let mut cases = vec![(json!({"protectTones": false}), mid(0.5, false))];
+    if burn {
+        cases.extend([
+            (json!({"range": "shadows"}), unmeasured_curve(0.5, ToneRange::Shadows, burn, true)),
+            (json!({"range": "highlights"}), unmeasured_curve(0.5, ToneRange::Highlights, burn, true)),
+            (json!({"exposure": 100}), mid(1.0, true)),
+            (json!({"exposure": 49}), mid(0.49, true)),
+        ]);
+    }
     for (extra, want) in cases {
         // A rounding step: the 8-bit document stores whole levels.
         let want: Vec<f32> = want.iter().map(|v| v.round()).collect();
