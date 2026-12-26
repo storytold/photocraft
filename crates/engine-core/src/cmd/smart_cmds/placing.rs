@@ -351,8 +351,8 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
 
 /// Convert to Smart Object's build (#18463): the layer's own opacity and blend mode move into the
 /// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
-/// composite, so the document looks the same before and after (except for an adjustment layer, see
-/// [`converted_layers`]).
+/// composite, so the document looks the same before and after (except for an adjustment layer or a
+/// group that holds one, see [`converted_layers`]).
 fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
     single_layer_to_smart(doc, l, true, |inner| converted_layers(doc, &l.name, vec![inner]))
 }
@@ -535,6 +535,18 @@ pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     })
 }
 
+/// Whether the layers `ids` are all clipped to the same layer: siblings with only clipped layers between them.
+fn clipped_to_one_base(siblings: &[Layer], ids: &[LayerId]) -> bool {
+    let picked = |l: &Layer| ids.contains(&l.id);
+    match (siblings.iter().position(picked), siblings.iter().rposition(picked)) {
+        (Some(first), Some(last)) => {
+            let run = &siblings[first..=last];
+            run.iter().all(|l| l.clipped) && run.iter().filter(|l| picked(l)).count() == ids.len()
+        }
+        _ => siblings.iter().filter_map(Layer::children).any(|c| clipped_to_one_base(c, ids)),
+    }
+}
+
 pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p)?;
     super::lock_all(s, &ids)?;
@@ -555,9 +567,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
         } else {
             let mut children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
-            // Layers that are all clipped leave their base outside: the smart object is clipped to it in their
+            // Layers clipped to one base leave it outside: the smart object is clipped to it in their
             // place, as measured, so a clipped layer above them keeps its base (#30215).
-            let clipped = children.iter().all(|c| c.clipped);
+            let clipped = clipped_to_one_base(&doc.layers, &ids);
             if clipped {
                 children.iter_mut().for_each(|c| c.clipped = false);
             }

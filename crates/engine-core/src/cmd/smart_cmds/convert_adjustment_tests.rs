@@ -70,25 +70,53 @@ fn an_adjustment_layer_converts_with_its_settings_inside() {
     }
 }
 
-/// Several clipped layers convert to one clipped smart object: a clipped layer above them keeps its base.
-#[test]
-fn clipped_adjustments_convert_to_one_clipped_smart_object() {
-    let mut s = picture();
-    let below = flat(&s);
-    let ids = ["invert", "threshold"].map(|kind| {
-        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-        active(&s)
-    });
-    s.edit("clip", |doc, _| {
-        ids.iter().for_each(|id| doc.layer_mut(*id).unwrap().clipped = true);
+/// Adds a pixel layer filling `rect`.
+fn add_pixels(s: &mut Session, rect: Rect, color: [f32; 4], clipped: bool) -> LayerId {
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        l.clipped = clipped;
+        l.surface_mut().unwrap().fill_rect(rect, &color);
         Ok(())
     })
     .unwrap();
-    crate::layer_multi_cmds::set_selection(&mut s, ids.to_vec(), Some(ids[1]), None).unwrap();
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let smart = s.active().unwrap().doc.layer(active(&s)).unwrap();
-    assert!(smart.clipped);
-    let inner = contents(&s, smart);
-    assert_eq!(inner.layers.iter().map(|l| (l.id, l.clipped)).collect::<Vec<_>>(), ids.map(|id| (id, false)));
-    assert_eq!(flat(&s), below);
+    active(s)
+}
+
+fn convert_selected(s: &mut Session, ids: [LayerId; 2]) -> crate::Result<serde_json::Value> {
+    crate::layer_multi_cmds::set_selection(s, ids.to_vec(), Some(ids[1]), None).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({}))
+}
+
+/// Layers clipped to one base convert to a smart object clipped to it, so neither they nor a clipped layer above
+/// spill past the base. Layers clipped to different bases have no such base: their smart object stays unclipped.
+#[test]
+fn layers_clipped_to_one_base_convert_to_a_clipped_smart_object() {
+    let mut s = picture();
+    let a = add_pixels(&mut s, Rect::new(0, 0, 20, 20), [0.0, 1.0, 0.0, 1.0], true);
+    let b = add_pixels(&mut s, Rect::new(30, 20, 60, 40), [0.0, 0.0, 1.0, 1.0], true);
+    add_pixels(&mut s, Rect::new(0, 15, 64, 18), [1.0, 1.0, 0.0, 1.0], true);
+    let before = flat(&s);
+    convert_selected(&mut s, [a, b]).unwrap();
+    assert!(s.active().unwrap().doc.layer(active(&s)).unwrap().clipped);
+    assert_eq!(flat(&s), before);
+
+    assert!(s.undo());
+    add_pixels(&mut s, Rect::new(44, 0, 60, 10), [1.0, 0.0, 1.0, 1.0], false);
+    let other = add_pixels(&mut s, Rect::new(40, 0, 64, 5), [0.0, 1.0, 1.0, 1.0], true);
+    convert_selected(&mut s, [a, other]).unwrap();
+    assert!(!s.active().unwrap().doc.layer(active(&s)).unwrap().clipped);
+}
+
+/// The compositor refuses a region this large with an empty buffer. That is not an empty selection: an empty smart
+/// object must not replace the pixels.
+#[test]
+fn an_adjustment_with_pixels_too_far_away_to_render_is_refused() {
+    let mut s = picture();
+    let far = add_pixels(&mut s, Rect::new(1_000_000, 1_000_000, 1_000_002, 1_000_002), [1.0; 4], false);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let ids = [far, active(&s)];
+    let before = s.active().unwrap().doc.layers.clone();
+    assert!(convert_selected(&mut s, ids).is_err());
+    assert!(s.active().unwrap().doc.layers == before);
 }
