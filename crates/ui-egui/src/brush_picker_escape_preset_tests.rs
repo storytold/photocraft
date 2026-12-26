@@ -147,6 +147,51 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     assert_eq!(h.state().session.tools.foreground, blue, "without bringing its colour over the foreground");
 }
 
+/// #28241: a pick of a preset made with the Eraser changes its mode, and Escape puts the mode back with the brush.
+#[test]
+fn escape_after_a_pick_puts_the_eraser_mode_back() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::Eraser;
+        app.run("brush.presets.save", json!({"name": "Hard Round", "eraserMode": "pencil"})).unwrap();
+        app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+        app.ui.tool_options.eraser_mode = "brush".into();
+    });
+    scroll_to(&mut h, "Hard Round, 13 px");
+    h.get_by_label("Hard Round, 13 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "pencil", "the click picks the preset and its mode");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "brush");
+}
+
+/// A preset can be current with only its main tip loadable, so putting it back fails: the Eraser's mode still returns.
+#[test]
+fn escape_puts_the_eraser_mode_back_when_the_former_preset_cannot_load() {
+    use photocraft_engine::paint::{GrayTile, StoredTile, TipShape};
+
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::Eraser;
+        app.run("brush.presets.save", json!({"name": "Hard Round", "eraserMode": "pencil"})).unwrap();
+        add_presets(app, "Lost", &[false]);
+        let lost = std::sync::Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.name == "Lost").unwrap();
+        lost.brush.dual_brush.tip =
+            TipShape::Stored(StoredTile { key: "gone".into(), width: 1, height: 1, preview: GrayTile::from_fn(1, 1, |_, _| 1.0).into(), full: None });
+        app.run("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+        app.ui.tool_options.eraser_mode = "brush".into();
+    });
+    scroll_to(&mut h, "Hard Round, 13 px");
+    h.get_by_label("Hard Round, 13 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "pencil", "the click picks the preset and its mode");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.status.contains("gone"), "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "brush");
+}
+
 /// #28230: putting a preset saved with Include Pattern back does not bring its pattern over the one chosen since.
 #[test]
 fn escape_after_a_pick_keeps_the_pattern_an_include_pattern_preset_left() {
