@@ -108,6 +108,22 @@ fn saved_par_name(id: &str) -> Option<&str> {
     id.strip_prefix(SAVED_PAR)
 }
 
+/// The listed factory entry that has the submenu's check: the one chosen, else the one for the factor in use.
+pub(crate) fn factory_par_in_use(app: &PhotocraftApp) -> Option<&'static str> {
+    let active = &app.ui.view.pixel_aspect;
+    let mut listed = crate::view_cmds::FACTORY_PIXEL_ASPECTS.to_vec();
+    listed.retain(|(id, _)| !app.ui.shell.deleted_pars.iter().any(|d| d == id));
+    let chosen = listed.iter().find(|(id, _)| id == active).map(|&(id, _)| id);
+    chosen.or_else(|| par_for_factor(&listed, crate::view_cmds::pixel_aspect_ratio(active)))
+}
+
+/// The first of `listed`, as (id, factor), whose label shows exactly `factor`, else the first that has it. So 0.91 is
+/// D1/DV NTSC (0.91), also when that entry's own factor has more decimals.
+pub(crate) fn par_for_factor<'a>(listed: &[(&'a str, f32)], factor: f32) -> Option<&'a str> {
+    let shown = listed.iter().find(|&&(_, own)| short_factor(own).parse() == Ok(factor));
+    shown.or_else(|| listed.iter().find(|&&(_, own)| own == factor)).map(|&(id, _)| id)
+}
+
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
@@ -874,22 +890,6 @@ fn custom_view_id(c: &CustomPar) -> String {
 fn short_factor(factor: f32) -> String {
     let text = format!("{factor:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// The listed factory entry that has the submenu's check: the one chosen, else the one for the factor in use.
-pub(crate) fn factory_par_in_use(app: &PhotocraftApp) -> Option<&'static str> {
-    let active = &app.ui.view.pixel_aspect;
-    let mut listed = crate::view_cmds::FACTORY_PIXEL_ASPECTS.to_vec();
-    listed.retain(|(id, _)| !app.ui.shell.deleted_pars.iter().any(|d| d == id));
-    let chosen = listed.iter().find(|(id, _)| id == active).map(|&(id, _)| id);
-    chosen.or_else(|| par_for_factor(&listed, crate::view_cmds::pixel_aspect_ratio(active)))
-}
-
-/// The first of `listed`, as (id, factor), whose label shows exactly `factor`, else the first that has it. So 0.91 is
-/// D1/DV NTSC (0.91), also when that entry's own factor has more decimals.
-pub(crate) fn par_for_factor<'a>(listed: &[(&'a str, f32)], factor: f32) -> Option<&'a str> {
-    let shown = listed.iter().find(|&&(_, own)| short_factor(own).parse() == Ok(factor));
-    shown.or_else(|| listed.iter().find(|&&(_, own)| own == factor)).map(|&(id, _)| id)
 }
 
 /// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label
