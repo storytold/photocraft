@@ -19,13 +19,14 @@ use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Color, DocId, TextStyles};
-use photocraft_engine::type_styles_cmds::edited_styles;
+use photocraft_engine::type_styles_cmds::{edited_styles, paragraph_style_is_locked};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker::{self, Kind};
 use super::style_options::{Edit, edit_of, option_values};
 use crate::PhotocraftApp;
+use crate::dialogs::paragraph_style_locked_prompt;
 use crate::type_tool::FontSourceState;
 
 /// The key of a character style's dialog, which `ui.inspect` lists it by.
@@ -137,6 +138,8 @@ pub(crate) struct TextStyleOptionsDialog {
     page: Page,
     /// Whether the document's window shows the pending style. On at every opening.
     preview: bool,
+    /// The user agreed to unlock the locked layers that use the style (#29180): OK does it, Cancel leaves them locked.
+    unlock: bool,
     unit: DocUnit,
     /// The font picker's settings of this pass, from [`check`] until [`take`].
     fonts: Option<FontSourceState>,
@@ -219,6 +222,9 @@ impl TextStyleOptionsDialog {
         let mut params = json!({ "id": self.pending.id, "attrs": attrs, "clear": clear });
         if self.pending.name != self.opening.name {
             params["name"] = json!(self.pending.name);
+        }
+        if self.unlock {
+            params["unlock"] = json!(true);
         }
         params
     }
@@ -444,8 +450,18 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
 }
 
 /// Opens the options of the style `id` of the active document on the first page. With that style's dialog open already,
-/// answers with it. A text edit in progress is committed before a paragraph style's opens.
+/// answers with it. A paragraph style that text on a locked layer uses asks first, and this answers with the question. A
+/// text edit in progress is committed before a paragraph style's opens.
 pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<DialogId, String> {
+    open_with(app, kind, id, false)
+}
+
+/// Opens the options of the paragraph style `id` after a Yes to unlocking the layers that use it.
+pub(crate) fn open_unlocking(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
+    open_with(app, Kind::Paragraph, id, true)
+}
+
+fn open_with(app: &mut PhotocraftApp, kind: Kind, id: u32, unlock: bool) -> Result<DialogId, String> {
     let document = app.session.active().ok_or("no active document")?.doc.id;
     if !holds(app, kind, document, id) {
         return Err(if kind.paragraph() { "no such paragraph style" } else { "no such character style" }.into());
@@ -455,6 +471,9 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
     }
     if app.dialog_open() {
         return Err(format!("close the current dialog before opening the options of a {} style", kind.name()));
+    }
+    if kind.paragraph() && !unlock && app.session.active().is_some_and(|st| paragraph_style_is_locked(&st.doc, id)) {
+        return paragraph_style_locked_prompt::ask(app, id);
     }
     if kind.paragraph() && app.ui.text_edit.is_some() {
         crate::type_tool::commit(app);
@@ -472,6 +491,7 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
         opening,
         page: Page::default(),
         preview: true,
+        unlock,
         unit: crate::type_tool::doc_unit(app),
         fonts: None,
         pick_color: false,

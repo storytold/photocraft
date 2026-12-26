@@ -52,7 +52,7 @@ fn opened() -> (Window, u64, u32) {
 }
 
 /// One control request and its reply.
-fn call(h: &mut Window, method: &str, params: Value) -> Value {
+pub(crate) fn call(h: &mut Window, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _answer) = ControlRequest::new(method, params);
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };

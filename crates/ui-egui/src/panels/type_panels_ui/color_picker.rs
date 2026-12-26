@@ -86,7 +86,8 @@ fn valid(app: &PhotocraftApp, t: &Target) -> bool {
         && options_of(app, t.document, t.kind, t.id).is_some_and(|open| open.color().is_ok())
 }
 
-/// Opens the picker of a style's colour over the style's options dialog, which opens first when it is not open yet.
+/// Opens the picker of a style's colour over the style's options dialog, which opens first when it is not open yet. When
+/// the options ask before they open (#29180), this answers with that question and opens no picker.
 /// Validate before changing the dialog stack. Also used by automation.
 pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no active document")?;
@@ -106,7 +107,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
     if domain == PickerDomain::Float32 {
         color.a = original.alpha;
     }
-    let parent = Some(options_dialog::open_kind(app, kind, id)?);
+    let opened = options_dialog::open_kind(app, kind, id)?;
+    if options_of(app, document, kind, id).is_none() {
+        return Ok(opened);
+    }
+    let parent = Some(opened);
     // Opening the options may have committed a text edit, which is a revision of its own.
     let revision = app.session.active().ok_or("no active document")?.revision;
     // The instance keeps two style pickers apart: the host replaces a dialog only by one of the same instance. No

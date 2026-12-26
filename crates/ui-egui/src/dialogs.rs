@@ -686,6 +686,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
     delete_character_styles_prompt::answer,
+    paragraph_style_locked_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -1261,6 +1262,7 @@ pub mod new_layer_ui;
 mod number_field_letter_filter_tests;
 pub mod open_prompt;
 pub mod palette;
+pub(crate) mod paragraph_style_locked_prompt;
 pub mod paragraph_text_size;
 #[cfg(test)]
 mod paths_export_default_tests;

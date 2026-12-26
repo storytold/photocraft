@@ -17,7 +17,9 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{
+    apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, check_text_unlocked, refresh_at, type_size_in_range,
+};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -212,12 +214,18 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses unusable `attrs` of the style commands that take them, and a paragraph style of locked
+/// text, before a floating selection drops: the same refusal the command gives when it runs, so a
+/// refused call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+    }
+    if id == "type.paragraphStyle.set"
+        && let Some(st) = s.active()
+    {
+        let (new, style) = prepare_options(st.doc.text_styles.clone(), p, true)?;
+        layers_to_unlock(&st.doc, &new, style, p)?;
     }
     Ok(())
 }
@@ -825,12 +833,61 @@ fn active_layer_uses(s: &Session, id: u32) -> bool {
     text.is_some_and(|t| t.char_runs().iter().any(|run| run.style.style_sheet == Some(id)))
 }
 
+/// The type layers under Lock All (their own or an enclosing group's) that take attributes from the
+/// paragraph style `id`. All text takes them from Basic Paragraph (0), which every style builds on.
+fn locked_layers_of(doc: &Document, id: u32) -> Vec<LayerId> {
+    let uses = |t: &TextLayer| id == 0 || t.paragraph_runs().iter().any(|r| r.style.style_sheet == Some(id));
+    let layers = doc.walk().into_iter().filter(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if uses(t)));
+    layers.map(|(_, _, l)| l.id).filter(|layer| doc.effective_locks(*layer).all).collect()
+}
+
+/// Whether an edit of the paragraph style `id` would reach text on a locked layer, so that Style
+/// Options has to ask before it opens (#29180).
+pub fn paragraph_style_is_locked(doc: &Document, id: u32) -> bool {
+    !locked_layers_of(doc, id).is_empty()
+}
+
+/// The locked layers that changing the paragraph style `id` to what `new` has restyles; none when its
+/// attributes stay. Refused unless `unlock` is set.
+fn layers_to_unlock(doc: &Document, new: &TextStyles, id: u32, p: &Value) -> Result<Vec<LayerId>> {
+    let attrs = |styles: &TextStyles| styles.para_style(id).map(|d| (d.char_attrs.clone(), d.para_attrs.clone()));
+    if attrs(new) == attrs(&doc.text_styles) {
+        return Ok(Vec::new());
+    }
+    let locked = locked_layers_of(doc, id);
+    if !p.get("unlock").and_then(Value::as_bool).unwrap_or(false)
+        && let Some(layer) = locked.first()
+    {
+        check_text_unlocked(doc, *layer)?;
+    }
+    Ok(locked)
+}
+
+/// Takes Lock All off the layer `id` and the groups around it. Its other locks stay.
+fn unlock_all(doc: &mut Document, id: LayerId) {
+    let path = doc.path_of(id).unwrap_or_default();
+    let locked: Vec<LayerId> = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).filter(|l| l.locks.all).map(|l| l.id).collect();
+    for id in locked {
+        if let Some(layer) = doc.layer_mut(id) {
+            layer.locks.all = false;
+        }
+    }
+}
+
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let state = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
     let before = state(s);
     let (st, id) = prepare_options(styles(s)?, p, paragraph)?;
-    let in_use = paragraph || s.active().is_some_and(|d| character_style_in_use(&d.doc, id));
-    let layers = if in_use {
+    let in_use = s.active().is_some_and(|d| character_style_in_use(&d.doc, id));
+    let layers = if paragraph {
+        let locked = layers_to_unlock(&s.active().ok_or(EngineError::NoDocument)?.doc, &st, id, p)?;
+        s.edit("Style Options", |doc, _| {
+            for layer in locked {
+                unlock_all(doc, layer);
+            }
+            Ok(apply_styles(doc, &st, &[], Op::default()))
+        })?
+    } else if in_use {
         commit(s, "Style Options", st, &[], Op::default())?
     } else {
         commit_character_list(s, "Style Options", st)?;
@@ -1065,7 +1122,7 @@ macro_rules! attrs_doc {
 }
 
 macro_rules! style_specs {
-    ($paragraph:expr, $prefix:literal, $noun:literal) => {
+    ($paragraph:expr, $prefix:literal, $noun:literal, $set_extra:literal) => {
         vec![
             CommandSpec {
                 id: concat!($prefix, ".new"),
@@ -1085,7 +1142,7 @@ macro_rules! style_specs {
                 label: concat!($noun, " Style Options"),
                 menu: &[],
                 shortcut: None,
-                params: concat!(r#"{"id":u32 (paragraph: 0 = Basic Paragraph),"name":str?,"#, attrs_doc!(), r#","replace":bool=false (drop attributes not given),"clear":[field]?} (text using the style updates, overrides kept)"#),
+                params: concat!(r#"{"id":u32 (paragraph: 0 = Basic Paragraph),"name":str?,"#, attrs_doc!(), r#","replace":bool=false (drop attributes not given),"clear":[field]?"#, $set_extra, r#"} (text using the style updates, overrides kept)"#),
                 enabled: has_doc,
                 journal: true,
                 run: |s, p| set_options(s, p, $paragraph),
@@ -1126,7 +1183,7 @@ macro_rules! style_specs {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    let mut v = style_specs!(false, "type.characterStyle", "Character");
+    let mut v = style_specs!(false, "type.characterStyle", "Character", "");
     v.push(CommandSpec {
         id: LOAD_CHARACTER_STYLES,
         label: "Load Character Styles",
@@ -1137,7 +1194,12 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
         run: load_character_styles,
     });
-    v.extend(style_specs!(true, "type.paragraphStyle", "Paragraph"));
+    v.extend(style_specs!(
+        true,
+        "type.paragraphStyle",
+        "Paragraph",
+        r#","unlock":bool=false (changed attributes are refused while a type layer that uses the style has Lock All, its own or its group's; true takes that lock off, in the same history step)"#
+    ));
     v
 }
 
@@ -1166,3 +1228,7 @@ mod paragraph_styles_duplicate_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_style_locked_layer_tests.rs"]
+mod paragraph_style_locked_layer_tests;
