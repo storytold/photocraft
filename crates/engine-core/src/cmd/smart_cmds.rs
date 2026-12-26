@@ -332,6 +332,13 @@ fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
     unmixed(s).and_then(|_| has_smart(s))?;
     targets_unlocked(s, contents::replace_targets)
 }
+fn one_relinkable_smart(s: &Session) -> std::result::Result<(), String> {
+    replaceable_smart(s)?;
+    if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
+        return Err("select one smart object to relink to a file".into());
+    }
+    Ok(())
+}
 fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     any_selected_smart(s)?;
     targets_unlocked(s, |s, p| unpack::convert_targets(s, &selected_target(s, p, is_smart)))
@@ -521,11 +528,12 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{
+    affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, redraw_moved, set_placement, shift_smart, transform_placement,
+};
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;
-pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -536,6 +544,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
+pub(crate) use rendering::{refresh_modified, require_refresh};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -633,7 +642,7 @@ pub fn specs() -> Vec<CommandSpec> {
             one_exportable_smart,
             export_contents
         ),
-        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
+        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
             set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
@@ -710,7 +719,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, true, |meta, src| {
+                // The reference names the History state "Convert Smart Object to Linked" (#26923).
+                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -745,7 +755,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
-                    sm.filter_mask = None;
+                    sm.drop_filter_mask();
                     Ok(())
                 })
             }
@@ -776,7 +786,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
-                sm.filter_mask = None;
+                sm.drop_filter_mask();
                 Ok(())
             })
         }),
@@ -813,17 +823,23 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_generative_shift_tests;
+#[cfg(test)]
 mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
+mod edit_history_name_tests;
+#[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod levels_auto_flag_render_tests;
 #[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]
@@ -838,3 +854,6 @@ mod reset_transform_enabled_tests;
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
+
+#[cfg(test)]
+mod convert_to_linked_history_tests;
