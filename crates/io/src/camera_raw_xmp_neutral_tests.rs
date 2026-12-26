@@ -35,6 +35,9 @@ fn values_that_would_change_the_picture_are_still_named() {
         (r#"crs:Glow="30" crs:GlowRange="50" crs:GlowSpread="80""#, &["Glow", "GlowRange", "GlowSpread"][..]),
         (r#"crs:GlowRange="80" crs:Glow="unreadable""#, &["Glow", "GlowRange"]),
         (r#"crs:Glow="0" crs:GlowUnknown="1""#, &["GlowUnknown"]),
+        // A value that isn't a number is damage the file has, whatever is off.
+        (r#"crs:Glow="0" crs:GlowRange="wide""#, &["GlowRange"]),
+        (r#"crs:ColorNoiseReduction="0" crs:ColorNoiseReductionSmoothness="soft""#, &["ColorNoiseReductionSmoothness"]),
         (r#"crs:ColorNoiseReductionSmoothness="80" crs:ColorNoiseReduction="25""#, &["ColorNoiseReductionSmoothness"]),
         (r#"crs:ColorNoiseReductionSmoothness="0" crs:ColorNoiseReduction="25""#, &["ColorNoiseReductionSmoothness"]),
     ] {
