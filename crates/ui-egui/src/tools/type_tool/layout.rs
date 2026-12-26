@@ -612,10 +612,11 @@ pub(super) fn drawn_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<(kurbo
     let (l, _, _) = layout(app, id)?;
     let t = text_layer(&app.session.active()?.doc, id)?;
     if Warp::on_path(&t.shape).is_none()
-        && let Some(warp) = photocraft_text::render::layout_warp(&l, t.warp.as_ref())
-        && let Some(b) = l.bounds()
+        && let Some(warp) = photocraft_text::render::layout_warp(&l, t)
+        && let (Some(b), Some(w)) = (l.bounds(), photocraft_text::render::warp_box(&l, t))
     {
-        let [x0, y0, x1, y1] = b.map(f64::from);
+        // The bent box, and lines that reach outside it (a paragraph's).
+        let [x0, y0, x1, y1] = [b[0].min(w[0]), b[1].min(w[1]), b[2].max(w[2]), b[3].max(w[3])].map(f64::from);
         // Sampled inside as well as along the edges: a bulging style bends the middle out.
         const STEPS: u32 = 32;
         for i in 0..=STEPS {

@@ -765,12 +765,30 @@ fn glyph_center(layout: &TextLayout, g: &PlacedGlyph, font: &skrifa::FontRef, si
 /// The deformation of a type layer: the path it runs along, or its Warp Text settings (None
 /// when neither applies).
 pub fn layout_deform(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
-    Warp::on_path_for_layout(&layer.shape, layout).or_else(|| layout_warp(layout, layer.warp.as_ref()))
+    Warp::on_path_for_layout(&layer.shape, layout).or_else(|| layout_warp(layout, layer))
 }
 
-/// The warp to apply to `layout` (None when `warp` is absent, `warpNone` or flat).
-pub fn layout_warp(layout: &TextLayout, warp: Option<&photocraft_doc::text::TextWarp>) -> Option<Warp> {
-    Warp::new(warp?, layout.bounds()?)
+/// The Warp Text of `layer` to apply to its `layout` (None when it has none, `warpNone` or a flat one).
+pub fn layout_warp(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
+    Warp::new(layer.warp.as_ref()?, warp_box(layout, layer)?)
+}
+
+/// The box Warp Text bends `layer` over (x0, y0, x1, y1), text space: its [`warped_paragraph_box`], and for any other
+/// text the laid-out lines.
+pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
+    warped_paragraph_box(layout, layer).or_else(|| layout.bounds())
+}
+
+/// The paragraph box (x0, y0, x1, y1), text space, of paragraph text that Warp Text bends as a whole, however little of
+/// it the letters fill, as measured in the reference application (#32424). `None` for text that overflows its box
+/// (blank ends don't count: dropping them hides nothing), vertical type and Dynamic Text, which were not measured, and
+/// for any other shape.
+pub fn warped_paragraph_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
+    let photocraft_doc::text::TextShape::Box { x, y, width, height } = layer.shape else { return None };
+    let b = [x, y, x + width, y + height];
+    let visible = layer.text.trim_end_matches(|c: char| c.is_whitespace() || c == crate::layout::FORCED_LINE_BREAK);
+    let measured = !layout.vertical && layer.dynamic.is_none() && !layout.overflows(visible);
+    (measured && width > 0.0 && height > 0.0 && b.iter().all(|v| v.is_finite())).then_some(b)
 }
 
 /// Colour components in `format`'s model (without alpha).

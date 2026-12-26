@@ -1550,18 +1550,25 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
-    // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
-    // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
-    // shape the commit gives. The box `begin` framed stays the session's outside Warp.
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
+    // The committed Warp Text bends a paragraph's text box, or the laid-out lines' bounds where it takes
+    // those (the text crate's `warp_box`): the mesh and its texels cover the same bounds, so the preview
+    // keeps the shape the commit gives (but for a rotated or skewed paragraph, previewed over its upright
+    // bounds). The box `begin` framed stays the session's outside Warp.
+    let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
+    let paragraph = text.dynamic.is_none() && matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) && {
+        let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(text, doc.resolution_dpi);
+        photocraft_text::render::warped_paragraph_box(&layout, text).is_some()
+    };
+    let b = if paragraph { photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) } else { ink };
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
-    // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
-    let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
+    // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]). A paragraph's box is its frame, but its
+    // texels here are without its Warp Text and end at the box.
+    let reframed = paragraph || photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
     // Warp mode shows no composite to clip the texels with an unlinked mask or a group's: they carry it.
     let masked = plain.layer(id).is_some_and(crate::transform_fx::has_placed_mask) || crate::transform_fx::in_masked_group(&plain, id);
     if (current.is_some() || reframed || masked || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
@@ -1594,8 +1601,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
-    // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
-    // and gives the box back on leaving it, as for a smart object's stored warp.
+    // A paragraph, and other type whose box is not the warp's bounds: the session takes those as its frame
+    // while in Warp and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);
     report_warp(app, if reframed { warp.stored() } else { warp }, None);
     Ok(())
