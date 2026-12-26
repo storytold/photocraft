@@ -2361,6 +2361,8 @@ fn type_with(app: &mut PhotocraftApp, tool: crate::state::Tool, text: &str) {
 fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     use crate::state::Tool;
     let mut app = new_app();
+    // The method a Type Mask starts with; a new text layer takes the tool's own, Sharp (#28616).
+    app.ui.tool_options.type_aa = "smooth".into();
     type_with(&mut app, Tool::Type, "I");
     let glyphs = app.session.active().unwrap().doc.layers.last().unwrap().surface().unwrap().content_bounds();
 
