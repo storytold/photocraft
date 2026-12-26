@@ -401,7 +401,7 @@ fn remember_character_settings(app: &mut PhotocraftApp, props: &serde_json::Valu
 /// next layer instead. `coalesce` is the gesture's history key (`history_keys::coalesce`); a
 /// running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
-    apply_to_layers(app, props, coalesce, |_| true);
+    let _ = apply_to_layers(app, props, coalesce, |_| true);
 }
 
 /// Apply `props` to the current type target (`formatting_params`) and keep their character
@@ -411,18 +411,23 @@ pub(crate) fn apply_to_target(app: &mut PhotocraftApp, props: serde_json::Value)
 }
 
 /// [`apply`], with a layer selection narrowed to the type layers `takes` accepts. A text edit keeps its own scope.
-pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>, takes: impl Fn(&TextLayer) -> bool) {
+pub(super) fn apply_to_layers(
+    app: &mut PhotocraftApp,
+    props: serde_json::Value,
+    coalesce: Option<String>,
+    takes: impl Fn(&TextLayer) -> bool,
+) -> Result<(), String> {
     // A font chosen at a bare caret is for the letters typed next there, and for new type.
     if insertion_style::set_font(app, &props) {
         remember_character_settings(app, &props);
-        return;
+        return Ok(());
     }
     if formatting_params(app).is_none() {
         app.ui.type_insertion_style = None;
         apply_defaults(app, &props);
-        return;
+        return Ok(());
     }
-    let _ = apply_to_layers_result(app, props, coalesce, takes);
+    apply_to_layers_result(app, props, coalesce, takes)
 }
 
 fn apply_to_layers_result(
