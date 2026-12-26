@@ -36,7 +36,7 @@ pub(super) fn hex(c: [f32; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-pub(super) fn stroke_param(app: &PhotocraftApp) -> Value {
+pub(crate) fn stroke_param(app: &PhotocraftApp) -> Value {
     let o = &app.ui.tool_options;
     if o.stroke_width <= 0.0 {
         return Value::Null;
