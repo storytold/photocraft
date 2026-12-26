@@ -273,6 +273,11 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let line = live_line(app);
     let (Some((layers, bounds)), Some(salt)) = (selection(app, line.is_some()), salt(app)) else { return };
     let anchors = boxed_anchors(app, &layers);
+    // An added level or upright line without weight has no box to scale: it shows and takes its two ends, as a live one.
+    let line = line.or_else(|| {
+        let [x0, y0, x1, y1] = bounds;
+        (x0 == x1 || y0 == y1).then(|| LineLook::new(Point::new(x0, y0), Point::new(x1, y1)))
+    });
     let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
     let given = BoxState::from_rect(start);
     // The corner of one shape layer follows the pointer and ⇧ keeps the proportions (`ScaleRule::Free`, #33299). The
