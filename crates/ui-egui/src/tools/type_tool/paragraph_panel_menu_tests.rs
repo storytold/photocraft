@@ -44,7 +44,8 @@ fn shown(h: &AppHarness) -> Vec<String> {
 }
 
 /// The menu lists the measured entries, groups and marks and ends with the two closing rows; East Asian Features,
-/// chosen with the keyboard, takes the check from Default Features in this menu and in Type › Language Options.
+/// chosen with the keyboard, takes the check from Default Features. Each feature row runs its own entry of Type ›
+/// Language Options.
 #[test]
 fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -91,8 +92,15 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
     assert_eq!(focused(&h).as_deref(), Some("East Asian Features"), "the arrow keys reach the row");
     h.key_press(Key::Enter);
     h.run_steps(4);
-    assert_eq!(crate::view_cmds::checked(h.state(), "type.languageOptions.eastAsianFeatures"), Some(true));
     open_menu(&mut h);
     (want[9], want[10]) = ("Default Features", "✓East Asian Features");
     assert_eq!(shown(&h), want);
+
+    let ctx = h.ctx.clone();
+    for (row, id) in super::FEATURES {
+        assert!(registry::run_fired(h.state_mut(), &ctx, &row.into()), "{row:?} is the Paragraph menu's");
+        let on = super::FEATURES.map(|(_, other)| crate::view_cmds::checked(h.state(), other) == Some(true));
+        assert_eq!(on, super::FEATURES.map(|(_, other)| other == id), "{row:?} alone is checked");
+    }
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.resetParagraph", json!({})).is_err(), "a greyed row does not report success");
 }
