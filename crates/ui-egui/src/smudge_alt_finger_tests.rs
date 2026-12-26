@@ -24,7 +24,7 @@ fn app(finger_painting: bool) -> Box<PhotocraftApp> {
     app.run("tools.setColors", json!({"foreground": "#00a000"})).unwrap();
     app.session.tools.brush.size = 20.0;
     app.session.tools.brush.hardness = 1.0;
-    app.ui.tool_options.strength = 100.0;
+    app.ui.tool_options.smudge_strength = 100.0;
     app.ui.tool_options.finger_painting = finger_painting;
     app.ui.tool = Tool::Smudge;
     app.sync_views();
