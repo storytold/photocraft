@@ -2,11 +2,10 @@
 
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
-use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
-use super::tests::{app_with_layer, cancel, draft, edit, first_of, harness, ok};
-use super::{DialogId, open, style_params_json};
+use super::tests::{app_with_layer, cancel, draft, edit, first_of, ok};
+use super::{DialogId, open, reset_to_default, style_params_json};
 use crate::PhotocraftApp;
 
 fn stroke_values(app: &PhotocraftApp, id: DialogId) -> Value {
@@ -50,11 +49,10 @@ fn a_new_stroke_recalls_confirmed_values_until_the_app_restarts() {
     for key in ["size", "position", "color"] {
         assert_eq!(stroke_values(&app, id)[key], confirmed[key], "Cancel leaves {key} unchanged");
     }
-    let mut h = harness(app);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    reset_to_default(&mut app, id, stroke);
     for key in ["size", "position", "color"] {
-        assert_eq!(stroke_values(h.state(), id)[key], factory[key], "Reset restores {key}");
+        assert_eq!(stroke_values(&app, id)[key], factory[key], "Reset restores {key}");
     }
 
     let mut restarted = app_with_layer(48);
@@ -81,10 +79,9 @@ fn a_saved_partial_stroke_default_replaces_remembered_fields_on_reset() {
 
     let id = open_stroke(&mut app);
     assert_ne!(stroke_values(&app, id)["position"], factory["position"], "the page starts from the last confirmation");
-    let mut h = harness(app);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
-    let after = stroke_values(h.state(), id);
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    reset_to_default(&mut app, id, stroke);
+    let after = stroke_values(&app, id);
     assert_eq!(after["size"], json!(7.0));
     for key in ["position", "color"] {
         assert_eq!(after[key], factory[key], "a partial saved default restores the factory {key}");

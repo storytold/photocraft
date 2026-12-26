@@ -1,8 +1,5 @@
-//! The hole's two-pixel growth and the Subtract footprints (#12543): the Subtract difference is
-//! taken out of the hole AFTER the Add area has grown, so the growth cannot restore pixels inside
-//! a Subtract footprint, and the Subtract footprints themselves do not grow. A pixel inside the
-//! subtracted footprint within GROW pixels of the Add edge stays out of the hole, and the
-//! unchanged pixels under it stay as they were.
+//! How far the hole reaches: no further than the brush (#9987), and never into a Subtract
+//! footprint (#12543), so the pixels under it stay as they were.
 
 use super::*;
 
@@ -35,7 +32,7 @@ fn in_hole(m: &[bool], win: Rect, x: i32, y: i32) -> bool {
 }
 
 #[test]
-fn the_hole_growth_never_reaches_into_a_subtracted_footprint() {
+fn the_hole_never_reaches_into_a_subtracted_footprint() {
     let s = session();
     let plan = plan_of(&s);
     let m = hole(&plan, None).unwrap();
@@ -45,16 +42,33 @@ fn the_hole_growth_never_reaches_into_a_subtracted_footprint() {
     assert!(!in_hole(&m, win, 350, 280), "the middle of the subtracted footprint is not in the hole");
     assert!(in_hole(&m, win, 300, 280), "the Add area between the square's edge and the subtracted footprint is in the hole");
 
-    // The fringe: pixels inside the subtracted footprint within GROW pixels of the surviving Add
-    // hole around it. Taking the Subtract difference after the growth keeps them out; growing
-    // first and cutting after restores them into the hole, and the apply would change them.
+    // The fringe: pixels inside the subtracted footprint next to the surviving Add hole around it.
+    // A hole that grew after the cut would take them back in, and the apply would change them.
     for at in [(329, 280), (350, 264), (350, 296)] {
         assert!(!in_hole(&m, win, at.0, at.1), "({},{}) is inside the subtracted footprint next to the Add edge and stays out of the hole", at.0, at.1);
     }
+}
 
-    // The Add area's own growth is untouched: the hole still reaches GROW pixels beyond the
-    // Add strokes' footprint where no Subtract stroke cuts it.
-    assert!(in_hole(&m, win, 274, 280), "the hole still grows {} px past the Add strokes", GROW);
+/// #9987: a removal changes what the brush covers, its soft rim included, and nothing further out;
+/// what lies under the brush is gone.
+#[test]
+fn a_removal_stays_within_the_brush() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 120})).unwrap();
+    // A black disc as wide as the brush: any of it left would show.
+    s.execute("paint.pencil", json!({"points": [[60, 60]], "size": 40, "color": "#000000"})).unwrap();
+    s.execute("paint.remove", json!({"points": [[60, 60]], "size": 40, "hardness": 100, "newLayer": true})).unwrap();
+    let st = s.active().unwrap();
+    let fill = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap().surface().unwrap();
+    for (y, x) in (0..120).flat_map(|y| (0..120).map(move |x| (y, x))) {
+        let from_centre = (f64::from(x) + 0.5 - 60.0).hypot(f64::from(y) + 0.5 - 60.0);
+        let c = fill.rgba(x, y);
+        if from_centre <= 20.0 {
+            assert!(c[3] > 0.99 && c[0] > 0.95, "({x}, {y}) is under the brush and still shows the disc: {c:?}");
+        } else if from_centre > 22.5 {
+            assert_eq!(c[3], 0.0, "({x}, {y}) is {from_centre:.1} px from the centre of a 40 px brush and changed");
+        }
+    }
 }
 
 /// A Subtract stroke far from every Add stroke cuts nothing, so it neither widens the window nor makes a small removal

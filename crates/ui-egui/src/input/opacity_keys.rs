@@ -1,12 +1,15 @@
 //! Number keys set opacity (#352): 1 = 10% … 9 = 90%, 0 = 100%; two digits
-//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush and the Pencil, #11812). With the Brush, Pencil or
-//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil has no Flow, so its ⇧
-//! digits set Opacity too, #11967); with the Gradient or Paint Bucket their
+//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush, the Pencil and the Art
+//! History Brush, #11812, #31978). With the Brush, Pencil or
+//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil and the Art
+//! History Brush have no Flow, so their ⇧ digits set Opacity too, #11967, #31978); with the Gradient or Paint Bucket their
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
-//! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
+//! Replacement its Tolerance (#11927); with Blur its Strength (⇧ too), the one strength they set (#33384);
+//! with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
 //! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
-//! brush's Opacity (⇧: Flow; #31673). Tools whose number is a strength or exposure are left alone.
+//! brush's Opacity (⇧: Flow; #31673); with Burn its Exposure (#33261). Other tools whose
+//! number is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
@@ -37,10 +40,14 @@ enum Target {
     BgTolerance,
     /// Color Replacement's Tolerance option.
     CrTolerance,
+    /// Blur's Strength option (⇧ digits too).
+    Strength,
     /// Mixer Brush Wet and Flow, selected by Shift.
     MixerBrush,
     /// The Magic Eraser's Opacity option.
     MagicEraserOpacity,
+    /// Burn's Exposure option.
+    Exposure,
     /// The selected layers' opacity (⇧: fill).
     Layer,
     None,
@@ -53,8 +60,12 @@ fn target(tool: Tool) -> Target {
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
+        Tool::Blur => Target::Strength,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
+        Tool::Burn => Target::Exposure,
+        // No Flow, like the Pencil (#31978).
+        Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
         t if t.is_brushlike() => Target::None,
         _ => Target::Layer,
@@ -106,13 +117,13 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
     let shift = shift && tool != Tool::PaintBucket;
     match (target(app.ui.tool), shift) {
-        // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
+        // The Pencil and the Art History Brush have no Flow: their ⇧ digits set Opacity like the plain ones (#11967, #31978).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
             // The painting tools' Opacity fields (and `tools.setBrush`) start at 1%, so `00` sets the
-            // 1% they actually paint with rather than a 0% they can't do. The Brush's and the
-            // Pencil's `00` is 100%, as in Photoshop (#11812); only `00` gives 0 here.
+            // 1% they actually paint with rather than a 0% they can't do. The Brush's, the Pencil's
+            // and the Art History Brush's `00` is 100%, as measured (#11812, #31978); only `00` gives 0 here.
             let v = match tool {
-                Tool::Brush | Tool::Pencil if v <= 0.0 => 1.0,
+                Tool::Brush | Tool::Pencil | Tool::ArtHistoryBrush if v <= 0.0 => 1.0,
                 _ => v.max(0.01),
             };
             let _ = app.run("tools.setBrush", json!({ "brush": { "opacity": v } }));
@@ -133,6 +144,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
         // The field starts at 1%; an unmeasured 00 keeps its existing value.
         (Target::CrTolerance, false) if percent >= 1.0 => app.ui.tool_options.cr_tolerance = percent,
+        // Blur has one number, so ⇧ digits set it too, and `00` is 100% (#33384).
+        (Target::Strength, _) => app.ui.tool_options.strength = if percent <= 0.0 { 100.0 } else { percent },
         // Mixer Brush keeps its own Wet/Flow fields and never uses the Airbrush role swap.
         (Target::MixerBrush, false) => {
             let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "wet": v } } }));
@@ -141,6 +154,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
             let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "flow": v } } }));
         }
         (Target::MagicEraserOpacity, _) if percent >= 1.0 => app.ui.tool_options.magic_eraser_opacity = percent,
+        // The field starts at 1%; ⇧ digits and 00 were not measured and change nothing.
+        (Target::Exposure, false) if percent >= 1.0 => app.ui.tool_options.exposure = percent,
         (Target::Layer, _) => {
             let Some(st) = app.session.active() else { return };
             // The locked Background has no opacity or fill. Batch the other layers into one undo step.
@@ -159,6 +174,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "art_history_digit_keys_tests.rs"]
+mod art_history_digit_keys_tests;
 
 #[cfg(test)]
 #[path = "opacity_keys_bucket_double_zero_tests.rs"]
@@ -195,20 +214,21 @@ mod tests {
     }
 
     /// Everything a number key can change: brush opacity, brush flow, layer opacity, layer fill, the Gradient and Paint
-    /// Bucket opacity and the Background Eraser tolerance, each as a fraction.
-    fn snap(app: &PhotocraftApp) -> [f32; 6] {
+    /// Bucket opacity, the Background Eraser tolerance and Burn's exposure, each as a fraction.
+    fn snap(app: &PhotocraftApp) -> [f32; 7] {
         let st = app.session.active().unwrap();
         let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
         let b = &app.session.tools.brush;
-        [b.opacity, b.flow, l.opacity, l.fill_opacity, app.ui.tool_options.fill_opacity / 100.0, app.ui.tool_options.bg_tolerance / 100.0]
+        let o = &app.ui.tool_options;
+        [b.opacity, b.flow, l.opacity, l.fill_opacity, o.fill_opacity / 100.0, o.bg_tolerance / 100.0, o.exposure / 100.0]
     }
 
-    fn assert_snap(got: [f32; 6], base: [f32; 6], changes: &[(usize, f32)], what: &str) {
+    fn assert_snap(got: [f32; 7], base: [f32; 7], changes: &[(usize, f32)], what: &str) {
         let mut want = base;
         for (at, v) in changes {
             want[*at] = *v;
         }
-        for i in 0..6 {
+        for i in 0..7 {
             assert!((got[i] - want[i]).abs() < 1e-6, "{what}: field {i} is {} not {}", got[i], want[i]);
         }
     }
@@ -219,6 +239,7 @@ mod tests {
     const FILL: usize = 3;
     const TOOL_OPACITY: usize = 4;
     const TOLERANCE: usize = 5;
+    const EXPOSURE: usize = 6;
 
     #[test]
     fn digit_keys_set_each_tools_value() {
@@ -241,6 +262,8 @@ mod tests {
             ("move shift sets the layer fill", Tool::Move, false, D::SecondThree, &[(FILL, 0.3)]),
             ("background eraser sets the tolerance", Tool::BackgroundEraser, false, D::OpacityFive, &[(TOLERANCE, 0.5)]),
             ("background eraser shift changes nothing", Tool::BackgroundEraser, false, D::SecondFive, &[]),
+            // #33261
+            ("burn sets the exposure", Tool::Burn, false, D::OpacityThree, &[(EXPOSURE, 0.3)]),
             ("dodge's number is its exposure", Tool::Dodge, false, D::OpacityNine, &[]),
         ];
         for (name, tool, build_up, command, changes) in rows {
@@ -288,6 +311,7 @@ mod tests {
             ("clone stamp 00 floors at 1%", Tool::CloneStamp, D::OpacityZero, OPACITY, 0.01),
             // The first 0 sets 100%; the pair's 0% keeps it.
             ("background eraser 00 keeps the tolerance", Tool::BackgroundEraser, D::OpacityZero, TOLERANCE, 1.0),
+            ("burn 00 keeps the exposure", Tool::Burn, D::OpacityZero, EXPOSURE, 1.0),
         ];
         for (name, tool, command, field, want) in rows {
             let mut a = app(*tool);
@@ -297,6 +321,29 @@ mod tests {
             fire(&mut a, *command, 0.1);
             let got = snap(&a)[*field];
             assert!((got - want).abs() < 1e-6, "{name}: {got} not {want}");
+        }
+    }
+
+    /// #33384: Blur's keys set its Strength, with ⇧ too, and nothing else.
+    #[test]
+    fn blur_digit_keys_set_the_strength() {
+        let rows: &[(&[D], f32)] = &[
+            (&[D::OpacityThree], 30.0),
+            (&[D::OpacityFour, D::OpacityFive], 45.0),
+            (&[D::OpacityZero], 100.0),
+            (&[D::OpacityZero, D::OpacitySeven], 7.0),
+            (&[D::OpacityZero, D::OpacityZero], 100.0),
+            (&[D::SecondThree], 30.0),
+        ];
+        let mut a = app(Tool::Blur);
+        let base = snap(&a);
+        for (row, (keys, want)) in rows.iter().enumerate() {
+            a.ui.tool_options.strength = 50.0;
+            for (i, key) in keys.iter().enumerate() {
+                assert!(fire(&mut a, *key, row as f64 * 10.0 + i as f64 * 0.1), "{keys:?}: taken");
+            }
+            assert!((a.ui.tool_options.strength - want).abs() < 1e-3, "{keys:?}: {} not {want}", a.ui.tool_options.strength);
+            assert_snap(snap(&a), base, &[], "blur");
         }
     }
 

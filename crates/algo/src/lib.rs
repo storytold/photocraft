@@ -50,6 +50,8 @@ pub mod faces;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -63,6 +65,8 @@ mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
+#[cfg(test)]
+mod median_square_window_tests;
 mod noise;
 pub mod nonlocal;
 mod oil;
@@ -737,8 +741,9 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
-    /// area is still clipped to the selection; Average also weights its mean by that coverage.
+    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), or limits its working
+    /// area to the canvas (Average). The output area is still clipped to the selection; Average
+    /// also weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
@@ -755,6 +760,7 @@ impl FilterParams {
                 | FilterParams::ChannelNoise(_)
                 | FilterParams::Convolution(_)
                 | FilterParams::Average
+                | FilterParams::Offset { .. }
         )
     }
 
@@ -1999,6 +2005,8 @@ mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
 #[cfg(test)]
+mod deinterlace_interpolation_tests;
+#[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
 mod dust_and_scratches_threshold_tests;
@@ -2006,6 +2014,8 @@ mod dust_and_scratches_threshold_tests;
 mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
+#[cfg(test)]
+mod extrude_level_height_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
@@ -2017,11 +2027,14 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_photocopy_tests;
+#[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod oil_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
-
 #[cfg(test)]
-mod deinterlace_interpolation_tests;
+mod pinch_profile_tests;

@@ -23,6 +23,7 @@ fn reference(
     let res = state.reservoir.map(native);
     let mut amount = if res.is_some() { state.amount.clamp(0.0, 1.0) } else { 0.0 };
     let mut pickup: Option<Vec<f32>> = state.pickup.map(native);
+    let mut next = None;
     let (wet, mix, flow, load) = (m.wet.clamp(0.0, 1.0), m.mix.clamp(0.0, 1.0), m.flow.clamp(0.0, 1.0), m.load.clamp(0.0, 1.0));
     let mut acc = vec![0.0f32; n];
     let mut paint = vec![0.0f32; n];
@@ -57,20 +58,30 @@ fn reference(
     if asum > 1e-6 && wet > 0.0 {
         let ca = asum / wsum.max(1e-6);
         let canvas: Vec<f32> = (0..n).map(|c| if c < nc { acc[c] / asum } else { 1.0 }).collect();
-        pickup = Some(match pickup.take() {
-            None => canvas,
-            Some(p) => p.iter().zip(&canvas).map(|(p, c)| p + (c - p) * (pickup_step(wet, mix) * ca)).collect(),
-        });
+        // The dab paints with what was picked up before it, the first dab of a stroke with its own (#33481).
+        let carried = pickup.clone().unwrap_or_else(|| canvas.clone());
+        let moved: Vec<f32> = carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * (pickup_step(wet, mix) * ca)).collect();
+        let first = state.last_dab.is_none_or(|(index, ..)| fp.index <= index);
+        pickup = Some(if first { moved.clone() } else { carried });
+        next = Some(moved);
     }
     // The load's strength and its weight in the colour: the same while nothing is picked up (#11944), the colour
     // weight of the wet-mix model once something is (#11942).
     let (load_strength, wr) = match (&res, &pickup) {
         (None, _) => (0.0, 0.0),
         (Some(_), None) => (amount, amount),
-        (Some(_), Some(_)) => (amount * (1.0 - mix * wet), load_weight(amount, wet, mix)),
+        (Some(_), Some(_)) => (amount * (1.0 - mix * wet), amount * load_share(wet, mix)),
     };
-    let wp = if pickup.is_some() { mix * wet } else { 0.0 };
-    let (strength, total) = (load_strength + wp, wr + wp);
+    let (canvas_strength, wp) = if pickup.is_some() { (mix * wet, 1.0 - load_share(wet, mix)) } else { (0.0, 0.0) };
+    let (strength, total) = (load_strength + canvas_strength, wr + wp);
+    // The canvas paint that stays under its own pixel at a low Wet (#33481).
+    let keep = |color: &mut [f32], under: &[f32], weight: f32| {
+        if let Some(carried) = &pickup {
+            for c in 0..nc {
+                color[c] += (under[c] - carried[c]) * ((1.0 - drag_share(wet, mix)) * a.map_or(1.0, |ai| under[ai]) * wp / weight);
+            }
+        }
+    };
     if total > 1e-6 && strength > 1e-6 {
         for c in 0..n {
             let rv = res.as_ref().map_or(0.0, |v| v[c]);
@@ -82,12 +93,17 @@ fn reference(
             for x in r.x0..r.x1 {
                 let k = fp.at(x, y) * dep;
                 if k > 0.0 {
+                    let under = match sample {
+                        Some(s) if s.format() == fmt => s.pixel(x, y),
+                        Some(s) => from_rgba(&fmt, s.rgba(x, y)),
+                        None => work.px(x, y).to_vec(),
+                    };
                     if let Some(load) = &state.spatial {
                         let loaded = load_at(load, &fp.dab, x as f32 + 0.5, y as f32 + 0.5);
                         let local = from_rgba(&fmt, loaded);
                         let local_wr = wr * loaded[3];
                         let local_total = local_wr + wp;
-                        let local_strength = load_strength * loaded[3] + wp;
+                        let local_strength = load_strength * loaded[3] + canvas_strength;
                         if local_total > 1e-6 && local_strength > 1e-6 {
                             let mut mixed = paint.clone();
                             for (c, value) in mixed.iter_mut().enumerate() {
@@ -100,10 +116,13 @@ fn reference(
                             {
                                 *alpha = 1.0;
                             }
+                            keep(&mut mixed, &under, local_total);
                             over_native(&fmt, work.px_mut(x, y), &mixed, fp.at(x, y) * local_strength.min(1.0) * flow, lock_transparency);
                         }
                     } else {
-                        over_native(&fmt, work.px_mut(x, y), &paint, k, lock_transparency);
+                        let mut mixed = paint.clone();
+                        keep(&mut mixed, &under, total);
+                        over_native(&fmt, work.px_mut(x, y), &mixed, k, lock_transparency);
                     }
                 }
             }
@@ -121,7 +140,7 @@ fn reference(
     state.travelled = after;
     state.last_dab = Some((fp.index, x, y));
     state.amount = amount;
-    state.pickup = pickup.map(|p| to_rgba(&fmt, &p));
+    state.pickup = next.or(pickup).map(|p| to_rgba(&fmt, &p));
 }
 
 /// The incremental kernel matches the frozen reference across color models, bit depths and spatial loads.
@@ -204,7 +223,7 @@ fn dry_and_wet_transitions_match_frozen_kernel() {
                                 }
                                 let mut expected_state = state.clone();
                                 for (i, (base_wet, dab_wet, mix)) in
-                                    [(0.7, 1.0, 0.0), (0.0, 1.0, 0.7), (0.7, 0.0, 0.7), (0.7, 1.0, 0.7)].into_iter().enumerate()
+                                    [(0.7, 1.0, 0.0), (0.0, 1.0, 0.7), (0.7, 0.0, 0.7), (0.7, 1.0, 0.7), (0.1, 1.0, 1.0)].into_iter().enumerate()
                                 {
                                     let mut dab = Dab::round(Point::new(20.0 + i as f64, 20.0), 8.0, 1.0);
                                     dab.wet = dab_wet;

@@ -313,7 +313,7 @@ fn auto_name_follows_the_text() {
     assert_eq!(layer_name_of(&s, id), "Lorem Ipsum");
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 11, "text": "H"}, "coalesce": "k"})).unwrap();
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 1, "end": 1, "text": "eading\nsecond line"}, "coalesce": "k"})).unwrap();
-    assert_eq!(layer_name_of(&s, id), "Headingsecond line", "every line, run together (#12047)");
+    assert_eq!(layer_name_of(&s, id), "Heading second line", "every line, a space at the break (#32910)");
     // Emptied, the name is the default one and keeps following.
     s.execute("type.edit", json!({"layer": id, "text": ""})).unwrap();
     assert_eq!(layer_name_of(&s, id), "Type Layer");
@@ -506,43 +506,45 @@ fn a_type_size_down_to_001_pt_is_accepted_and_below_it_refused() {
 fn auto_name_skips_leading_blank_lines() {
     let mut s = session();
     let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "\n  \nHello\nworld"})).unwrap()["layer"].as_u64().unwrap();
-    assert_eq!(layer_name_of(&s, id), "Helloworld", "the blank lines add nothing, the rest is run together");
+    assert_eq!(layer_name_of(&s, id), "Hello world", "the blank lines add nothing");
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 0, "text": "\n"}})).unwrap();
     s.execute("type.edit", json!({"layer": id, "text": "\n\nGoodbye"})).unwrap();
     assert_eq!(layer_name_of(&s, id), "Goodbye");
 }
 
-/// #12047: the name comes from every line of the text, run together without a separator, and is
+/// #12047: the name comes from every line of the text, with a space where a line breaks (#32910), and is
 /// cut at 63 characters, counted as characters so a multi-byte line is not cut in half.
 #[test]
 fn a_layer_name_takes_every_line_and_cuts_at_63_characters() {
-    assert_eq!(layer_name("Hello\nB CA"), "HelloB CA");
-    assert_eq!(layer_name("  Hello  \n\n B CA  "), "HelloB CA", "spaces are trimmed, a blank line adds nothing");
+    assert_eq!(layer_name("Hello\nB CA"), "Hello B CA");
+    assert_eq!(layer_name("  Hello  \n\n B CA  "), "Hello B CA", "spaces are trimmed, a blank line adds nothing");
     assert_eq!(layer_name("\n\n"), "Type Layer");
     // 80 characters of two-byte text: the cut is after the 63rd character, not the 63rd byte.
     let text = format!("{}\n{}", "é".repeat(40), "ü".repeat(40));
     let name = layer_name(&text);
     assert_eq!(name.chars().count(), 63, "63 characters, not 63 bytes ({} bytes)", name.len());
-    assert_eq!(name, format!("{}{}", "é".repeat(40), "ü".repeat(23)));
+    assert_eq!(name, format!("{} {}", "é".repeat(40), "ü".repeat(22)));
     assert_eq!(layer_name("a".repeat(200).as_str()), "a".repeat(63));
 }
 
-/// #12047: a layer named by the previous rule (first non-empty line, cut at 40 characters) came
-/// from its text too, so it keeps following the text after the rule changed.
+/// #12047, #32910: a layer named by an earlier rule (first non-empty line, cut at 40 characters, or all
+/// lines without a separator) came from its text too, so it keeps following the text after the rule changed.
 #[test]
 fn a_name_the_previous_rule_gave_still_follows_the_text() {
     let mut s = session();
     let multi = s.execute("type.create", json!({"x": 0, "y": 0, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
     let long_text = "x".repeat(50);
     let long = s.execute("type.create", json!({"x": 0, "y": 40, "text": long_text})).unwrap()["layer"].as_u64().unwrap();
+    let joined = s.execute("type.create", json!({"x": 0, "y": 60, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
     // As a document saved before the rule changed has them.
+    s.execute("layer.renameLayer", json!({"layer": joined, "name": "Helloworld"})).unwrap();
     s.execute("layer.renameLayer", json!({"layer": multi, "name": "Hello"})).unwrap();
     s.execute("layer.renameLayer", json!({"layer": long, "name": "x".repeat(40)})).unwrap();
     // A reopened document has no record of typed names: only the names decide.
     if let Some(d) = s.active_mut() {
         d.typed_names.clear();
     }
-    for id in [multi, long] {
+    for id in [multi, long, joined] {
         let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
         assert!(is_auto_named(l, None), "layer {id}: {} was its text's name", l.name);
     }
@@ -550,20 +552,22 @@ fn a_name_the_previous_rule_gave_still_follows_the_text() {
     assert_eq!(layer_name_of(&s, multi), "Bye");
     s.execute("type.edit", json!({"layer": long, "text": "Short"})).unwrap();
     assert_eq!(layer_name_of(&s, long), "Short");
-    // A name that is neither rule's is still the user's.
+    s.execute("type.edit", json!({"layer": joined, "text": "One\ntwo"})).unwrap();
+    assert_eq!(layer_name_of(&s, joined), "One two");
+    // A name that is no rule's is still the user's.
     let mine = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.renameLayer", json!({"layer": mine, "name": "Hell"})).unwrap();
     assert!(!is_auto_named(s.active().unwrap().doc.layer(LayerId(mine)).unwrap(), None));
 }
 
-/// #12047: a saved Duplicate Layer copy of a layer the previous rule named ("Hello copy",
-/// "Hello copy 2" for the text "Hello\nworld") came from its text too, so it follows the text
+/// #12047: a saved Duplicate Layer copy of a layer an earlier rule named ("Hello copy",
+/// "Helloworld copy 2" for the text "Hello\nworld") came from its text too, so it follows the text
 /// like the layer itself; a copy name the user typed stays theirs.
 #[test]
 fn a_saved_copy_of_a_previous_rule_name_still_follows_the_text() {
     let mut s = session();
     let mut copies = Vec::new();
-    for (y, name) in [(0, "Hello copy"), (40, "Hello copy 2")] {
+    for (y, name) in [(0, "Hello copy"), (40, "Helloworld copy 2")] {
         let id = s.execute("type.create", json!({"x": 0, "y": y, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
         // As a document saved before the rule changed has them.
         s.execute("layer.renameLayer", json!({"layer": id, "name": name})).unwrap();
@@ -594,14 +598,14 @@ fn the_new_auto_names_and_their_copies_are_recognised() {
     let auto_named = |s: &Session, id: u64, typed: Option<&str>| is_auto_named(s.active().unwrap().doc.layer(LayerId(id)).unwrap(), typed);
     let mut s = session();
     let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Hello\nB CA"})).unwrap()["layer"].as_u64().unwrap();
-    assert_eq!(layer_name_of(&s, id), "HelloB CA");
+    assert_eq!(layer_name_of(&s, id), "Hello B CA");
     assert!(auto_named(&s, id, None), "the name came from all its lines");
     s.execute("layer.select", json!({"layer": id})).unwrap();
     s.execute("layer.duplicate", json!({})).unwrap();
     let copy = s.active().unwrap().active_layer.unwrap().0;
-    assert_eq!(layer_name_of(&s, copy), "HelloB CA copy");
+    assert_eq!(layer_name_of(&s, copy), "Hello B CA copy");
     assert!(auto_named(&s, copy, None), "so is its Duplicate Layer copy");
-    assert!(auto_named(&s, copy, Some("HelloB CA")), "and the copy of a layer the user named");
+    assert!(auto_named(&s, copy, Some("Hello B CA")), "and the copy of a layer the user named");
     s.execute("type.edit", json!({"layer": copy, "text": "Goodbye"})).unwrap();
     assert_eq!(layer_name_of(&s, copy), "Goodbye", "the copy follows its new text");
     s.execute("layer.select", json!({"layer": id})).unwrap();
@@ -621,7 +625,7 @@ fn the_new_auto_names_and_their_copies_are_recognised() {
     s.execute("type.edit", json!({"layer": tool, "replace": {"start": 0, "end": 11, "text": "Hi\nthere"}, "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Layer 3", "it keeps \"Layer N\" while the text is edited");
     s.execute("type.edit", json!({"layer": tool, "name": layer_name("Hi\nthere"), "coalesce": "k"})).unwrap();
-    assert_eq!(layer_name_of(&s, tool), "Hithere", "the commit names it after all its lines");
+    assert_eq!(layer_name_of(&s, tool), "Hi there", "the commit names it after all its lines");
     assert!(auto_named(&s, tool, typed_name(&s, LayerId(tool)).as_deref()), "and from then on it follows its text");
     s.execute("type.edit", json!({"layer": tool, "text": "Later", "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Later");
