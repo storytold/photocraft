@@ -1,7 +1,7 @@
 //! #17390: Preferences › Notifications › Enable quiet mode (off by default) unchecks and greys Rich Tooltips, which sits
 //! indented under it, and gives it back its own value when it goes off, in one window session and across sessions.
-//! Tooltips is not under it. What's new and Feature Onboarding are stored with their defaults; nothing shows their
-//! content yet, so the page has no row for them.
+//! Tooltips is not under it. Nothing shows the content of What's new and Feature Onboarding yet, so the page has no
+//! row for them.
 
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
@@ -58,7 +58,7 @@ fn quiet_mode_unchecks_and_greys_rich_tooltips_and_gives_it_back() {
 }
 
 /// OK with quiet mode on keeps it on: the card is off, Rich Tooltips keeps its saved value, and the next session's
-/// window shows quiet mode checked and Rich Tooltips greyed.
+/// window shows quiet mode checked and Rich Tooltips greyed. Turning quiet mode off there brings the card back.
 #[test]
 fn quiet_mode_survives_ok_and_a_new_session() {
     let (app, files) = app_with_json(&json!({}));
@@ -72,7 +72,11 @@ fn quiet_mode_survives_ok_and_a_new_session() {
     assert!(!notifications.rich_tooltips_on(), "the toolbar card is off");
     drop(h);
 
-    let h = prefs_harness(&files, "notifications");
+    let mut h = prefs_harness(&files, "notifications");
     assert_eq!(check_box(&h, "Enable quiet mode"), (true, true), "quiet mode is still checked in the next session");
     assert_eq!(check_box(&h, "Rich Tooltips"), (false, false));
+    click(&mut h, "Enable quiet mode");
+    assert_eq!(check_box(&h, "Rich Tooltips"), (true, true), "the saved value comes back");
+    press(&mut h, "OK");
+    assert!(h.state().session.prefs().notifications.rich_tooltips_on(), "the toolbar card is on again");
 }

@@ -46,6 +46,7 @@ fn warning_open(h: &H) -> bool {
 #[test]
 fn ticking_warns_over_the_window_until_dont_show_again_and_a_reset_brings_it_back() -> Result<(), String> {
     let mut h = harness(&Arc::new(MemoryFiles::new()));
+    assert!(!row_ticked(&h));
     h.state_mut().run("prefs.set", json!({"path": "fileHandling.doNotAppendCopy", "value": true}))?;
     h.run_steps(4);
     assert!(row_ticked(&h), "the window follows the saved value");
@@ -65,6 +66,12 @@ fn ticking_warns_over_the_window_until_dont_show_again_and_a_reset_brings_it_bac
     click_row(&mut h);
     click_row(&mut h);
     assert!(warning_open(&h), "without Don't show again, the next tick warns again");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(!warning_open(&h));
+    click_row(&mut h);
+    click_row(&mut h);
+    assert!(warning_open(&h), "nor does OK without it keep the warning away");
     h.get_by_role_and_label(Role::CheckBox, SKIP).click();
     h.run_steps(4);
     h.key_press(Key::Enter);

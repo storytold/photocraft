@@ -1,5 +1,6 @@
 //! #25065: Preferences › Interface › Options has a Show Menu Colors checkbox, on by default, bound to
-//! `interface.showMenuColors`. Unchecking it and pressing OK draws the menus plain while Edit › Menus keeps the colours.
+//! `interface.showMenuColors`. Unchecking it and pressing OK draws the menus plain while Edit › Menus keeps the colours
+//! and its Menus tab says where the switch is.
 
 use craft::ui::menu::PanelRow;
 use egui::accesskit::{Role, Toggled};
@@ -15,6 +16,7 @@ use crate::panels::{panel_docking, registry};
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const SHOW_MENU_COLORS: &str = "Show Menu Colors";
+const HINT: &str = "To turn off menu colors, go to the Interface Preference panel and uncheck Show Menu Colors.";
 
 /// Whether the Options box of the open page shows the checkbox ticked.
 fn ticked(h: &H) -> bool {
@@ -71,4 +73,9 @@ fn unchecking_it_and_ok_draws_plain_menus() {
     assert!(!app.session.prefs().interface.show_menu_colors, "OK saves the switch off");
     assert!(!tinted(app), "the flyout row is drawn plain");
     assert_eq!(app.session.prefs().menus.colors.get(&item).map(String::as_str), Some("red"), "the colour stays assigned");
+
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 1);
+    h.run_steps(4);
+    let mut labels = h.query_all_by_role(Role::Label).filter_map(|node| node.accesskit_node().label());
+    assert!(labels.any(|label| label.contains(HINT)), "the Menus tab names the Interface switch");
 }

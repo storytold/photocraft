@@ -121,9 +121,9 @@ fn the_mode_previews_and_apply_and_ok_keep_what_shows() {
     assert_eq!(h.state().session.prefs().interface.light_theme, "craft.adwaita");
 }
 
-/// #11120: the preview covers only what was picked in the window. A choice made outside it while it previews shows at
-/// once and starts from the saved theme: the unsaved mode and theme must not reach the settings through it, so Cancel
-/// still finds the saved mode.
+/// #11120: the preview covers only what was picked in the window. With nothing picked, a choice made outside it shows at
+/// once. One made during a preview starts from the saved theme and shows after Cancel: the unsaved mode and theme must
+/// not reach the settings through it.
 #[test]
 fn a_choice_from_elsewhere_shows_at_once_and_starts_from_the_saved_theme() {
     let mut h = window();
@@ -251,6 +251,7 @@ fn a_pick_that_no_longer_applies_does_not_stay_while_a_saved_theme_loads() {
     assert!(set_draft(h.state_mut(), "interface.lightTheme", PrefValue::Text(sample.as_str().into())));
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
     assert_ne!(h.state().ui.theme, light_gray, "the superseded pick stays on screen");
+    assert_eq!(h.state().ui.theme.id(), &sample, "the pick that replaced it shows");
 }
 
 /// Once it is the saved look, a pick is what a loading theme keeps on screen, like any other saved theme.
@@ -320,7 +321,7 @@ fn a_pick_that_became_the_saved_look_stays_while_the_next_theme_loads() {
 }
 
 /// A theme picked in the window shows at once, before the suite loads it and while it does, over a saved look and over
-/// another pick, and stays while it loads after OK.
+/// another pick, goes with Cancel, and stays while it loads after OK.
 #[test]
 fn a_picked_theme_shows_before_and_while_the_suite_loads_it() {
     let mut h = window();
@@ -329,6 +330,12 @@ fn a_picked_theme_shows_before_and_while_the_suite_loads_it() {
     assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(sample.as_str().into())));
     h.run_steps(2);
     assert_eq!(h.state().ui.theme.id(), &sample, "the draft shows before OK");
+    crate::dialogs::testing::cancel(h.state_mut(), preferences()).unwrap();
+    h.run_steps(2);
+    assert_shows(&h, &AppTheme::pro_medium());
+    open_preferences(h.state_mut(), "interface");
+    assert!(set_draft(h.state_mut(), "interface.darkTheme", PrefValue::Text(sample.as_str().into())));
+    h.run_steps(2);
     crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
     for _ in 0..4 {
         h.step();

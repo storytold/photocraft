@@ -183,6 +183,9 @@ fn the_page_shows_its_rows_in_order() {
     assert_eq!(labels(Role::CheckBox), ["Tooltips", "Enable quiet mode", "Rich Tooltips"], "the info lines carry no check box");
     assert_eq!(labels(Role::TextInput), ["Search settings"], "the info lines are no entry boxes");
     assert_eq!(labels(Role::Image), ["System alerts (always active)"], "the row shows the info glyph once");
+    let rows: Vec<String> = visible_rows(h.state(), "notifications").into_iter().map(|(label, _)| label).collect();
+    let listed = ["Set your notification preferences.", "System alerts (always active)", "Tooltips", "Enable quiet mode", "Rich Tooltips"];
+    assert_eq!(rows, listed, "the page lists no other row");
 }
 
 /// The intro line follows the interface language like every other word on the page: under a
