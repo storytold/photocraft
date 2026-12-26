@@ -1053,7 +1053,12 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 surf.write_region(buf.rect, &data);
             }
             surf.prune();
-            let mut nl = Layer::new(format!("{}'s {}", l.name, e.label()), LayerContent::Raster(surf));
+            // An outside stroke is "Outer Stroke" (#30530); inside and centre strokes stay "Stroke".
+            let label = match &e {
+                Effect::Stroke(st) if st.position == photocraft_doc::StrokePosition::Outside => "Outer Stroke",
+                _ => e.label(),
+            };
+            let mut nl = Layer::new(format!("{}'s {label}", l.name), LayerContent::Raster(surf));
             nl.blend = blend;
             nl.opacity = opacity;
             if is_below(&e) {
@@ -1540,6 +1545,9 @@ mod color_decontaminate_mask_tests;
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
 
+#[cfg(test)]
+#[path = "create_layer_stroke_name_tests.rs"]
+mod create_layer_stroke_name_tests;
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
 mod export_clipping_tests;
