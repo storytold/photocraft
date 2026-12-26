@@ -287,6 +287,10 @@ pub fn scale_from_resource(data: &[u8]) -> Option<MeasurementScale> {
     let d = VersionedDescriptor::parse_prefix(data).ok()?.0.descriptor;
     let pixel_length = find(&d, &["pixelLength", "PxlL"]).and_then(num)?;
     let logical_length = find(&d, &["logicalLength", "LglL"]).and_then(num)?;
+    // Use the same bounds as Set Measurement Scale. An invalid resource stays opaque.
+    if ![pixel_length, logical_length].into_iter().all(|v| v.is_finite() && v > 0.0) {
+        return None;
+    }
     let units = match find(&d, &["logicalUnits", "LglU"]) {
         Some(Value::Text(t)) => t.to_string_lossy(),
         _ => "pixels".into(),
@@ -652,6 +656,27 @@ mod tests {
 #[cfg(test)]
 mod tiff_scale_tests {
     use super::*;
+
+    #[test]
+    fn invalid_scale_lengths_stay_opaque_until_the_scale_is_edited() {
+        let valid = MeasurementScale { pixel_length: 2.5, logical_length: 0.5, units: "mm".into() };
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for (pixel_length, logical_length) in [(invalid, 1.0), (1.0, invalid)] {
+                let data = write_scale_resource(&MeasurementScale { pixel_length, logical_length, units: "mm".into() });
+                let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+                import_scale_resource(&mut doc, Some(ImageResource::new(MEASUREMENT_SCALE, data.clone())));
+                assert!(doc.measurement.scale.is_default());
+                assert!(keep_raw_scale(&doc));
+                let mut bytes = None;
+                write_tiff_scale(&doc, &mut bytes).unwrap();
+                assert_eq!(tiff_scale_resource(bytes.as_deref()).unwrap().data, data);
+
+                doc.measurement.scale = valid.clone();
+                assert!(!keep_raw_scale(&doc));
+                assert_eq!(scale_from_resource(&fresh_scale_resource(&doc).unwrap()), Some(valid.clone()));
+            }
+        }
+    }
 
     #[test]
     fn merging_tiff_scale_preserves_existing_resources_and_removes_a_stale_scale() {
