@@ -92,6 +92,9 @@ struct Facts {
     dpi_text: String,
     has_background: bool,
     has_artboards: bool,
+    /// The modes that can be picked: all of them, except that an 8-bit RGB document greys Bitmap and Duotone when
+    /// their Image › Mode commands are disabled. The current mode is always among them.
+    modes_on: Vec<ColorMode>,
 }
 
 /// The Canvas section's body: size in the ruler unit, orientation, resolution, mode, depth and fill.
@@ -152,7 +155,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // A fact, not a control: one muted line.
     let resolution = crate::i18n::fmt(tl!("Resolution: {dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
     Text::new(resolution).shade(Shade::Muted).show(ui);
-    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, crate::i18n::t(label))).collect();
+    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, crate::i18n::t(label)).enabled(f.modes_on.contains(m))).collect();
     // "Mode" shows in the label column; the name says which mode, so it doesn't repeat the options bar's blend Mode.
     let picked = Field::new(tl!("Color Mode"))
         .side(SideLabel::new().kind(LabelKind::Short(tl!("Mode").into())))
@@ -195,6 +198,14 @@ fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'
 /// orientation, resolution, mode, depth, fill), then Rulers & Grids and Guides. Edits run as engine commands.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else { return };
+    let current = st.doc.mode;
+    // Measured only for an 8-bit RGB document (#30116): Bitmap and Duotone follow their commands there. Every other
+    // document, and every other mode, keeps all entries pickable.
+    let measured = current == ColorMode::Rgb && st.doc.depth == SampleType::U8;
+    let asks_command = |m: &ColorMode| measured && matches!(m, ColorMode::Bitmap | ColorMode::Duotone);
+    let modes_on: Vec<ColorMode> =
+        MODES.iter().filter(|(m, _, id)| *m == current || !asks_command(m) || crate::menus::is_enabled(app, id)).map(|(m, _, _)| *m).collect();
+    let Some(st) = app.session.active() else { return };
     let facts = Facts {
         width: st.doc.size.width,
         height: st.doc.size.height,
@@ -204,6 +215,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         dpi_text: st.doc.resolution_dpi.to_string(),
         has_background: st.doc.layers.first().is_some_and(|l| is_background(&st.doc, l)),
         has_artboards: st.doc.has_artboards(),
+        modes_on,
     };
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
@@ -240,6 +252,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_mode_menu_tests.rs"]
+mod document_mode_menu_tests;
 
 #[cfg(test)]
 #[path = "document_position_fields_tests.rs"]
