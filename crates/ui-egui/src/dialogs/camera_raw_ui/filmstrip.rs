@@ -1296,19 +1296,6 @@ pub(super) fn another_file_there(_: &RawOpen) -> bool {
     false
 }
 
-/// [`another_file_there`] by the file's identity alone, for right before a write that it was just asked for: a file put
-/// there since is told without reading it.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn another_identity_there(raw: &RawOpen) -> bool {
-    let Some((path, opened)) = raw.path.as_deref().map(std::path::Path::new).zip(raw.file.as_ref()) else { return raw.path.is_some() };
-    !photocraft_io::FileIdentity::of_path(path).is_ok_and(|now| now == *opened || opened.only_change_time_differs(&now))
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn another_identity_there(_: &RawOpen) -> bool {
-    false
-}
-
 /// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
 /// compared as the filmstrip shows them, so one it has no swatch for does not count as a change.
 fn marks_changed(raw: &RawOpen) -> bool {
