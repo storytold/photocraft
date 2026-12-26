@@ -787,25 +787,41 @@ fn txt2_hyphenation(p: &ParagraphStyle) -> [(&'static str, E); 7] {
     ]
 }
 
-/// The `Txt2` block `previous` without the hyphenation settings (`/9` to `/15`) of its paragraph
-/// runs, for a save whose [`build_txt2_at`] was refused. The block is kept for what else it holds,
-/// but it can no longer say the paragraphs' settings: it holds the last save's, and a reopen
-/// that trusts a block whose text matches would put them over the newer ones in EngineData, on
-/// every layer. Without the keys EngineData's values stand (capitalized words, which only `Txt2`
-/// holds, fall back to off). A block that doesn't parse, or has none of the keys, comes back as it
-/// is, byte for byte.
-pub fn without_txt2_hyphenation(previous: &[u8]) -> Vec<u8> {
+/// The `Txt2` block `previous` for a save whose [`build_txt2_at`] was refused: the block is kept
+/// for what else it holds, but its paragraph runs lose the hyphenation settings it can no longer
+/// vouch for (`/9` to `/14`): it holds the last save's, and a reopen that trusts a block whose
+/// text matches would put them over the newer ones in EngineData, on every layer. Without the
+/// keys EngineData's values stand. Capitalized words (`/15`) are in no other place, so a run of
+/// an object whose text is `objects`' layer's keeps it, set to what the layer says when all the
+/// layer's paragraphs under the run agree (written only where the run has properties, and
+/// when it is off or already there). Where they differ, or the layer's text changed, the run
+/// can't say it and loses it (a reopen then has it on). A block that doesn't parse, or has none
+/// of the keys, comes back as it is, byte for byte.
+pub fn without_txt2_hyphenation(previous: &[u8], objects: &[(i32, &TextLayer)]) -> Vec<u8> {
     let Some(mut outer) = parse_txt2(previous) else { return previous.to_vec() };
     let keys = txt2_hyphenation(&ParagraphStyle::default()).map(|(key, _)| key);
     let mut changed = false;
-    if let Some(E::Array(objects)) = outer.get_mut("1").and_then(|v| v.get_mut("1")) {
-        for object in objects {
+    if let Some(E::Array(slots)) = outer.get_mut("1").and_then(|v| v.get_mut("1")) {
+        for (at, object) in slots.iter_mut().enumerate() {
+            let layer = objects.iter().find(|(i, _)| usize::try_from(*i).is_ok_and(|i| i == at)).map(|(_, l)| *l);
+            // The object's runs are the layer's only when the block's text is its text.
+            let layer = layer.filter(|l| object.path(&["0", "0"]).and_then(E::as_str) == Some(format!("{}\r", l.text.replace('\n', "\r")).as_str()));
+            let ends = layer.map(capitalized_ends).unwrap_or_default();
             let Some(E::Array(runs)) = object.get_mut("0").and_then(|m| m.get_mut("5")).and_then(|r| r.get_mut("0")) else { continue };
+            let mut start = 0i64;
             for run in runs {
+                let end = start.saturating_add(run.get("1").and_then(E::as_i64).unwrap_or(0).max(0));
+                let capitalized = capitalized_over(&ends, start, end);
+                start = end;
                 if let Some(E::Dict(props)) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")) {
-                    let before = props.len();
+                    let before = props.clone();
                     props.retain(|(key, _)| !keys.contains(&key.as_str()));
-                    changed |= props.len() != before;
+                    if let Some(value) = capitalized
+                        && (!value || before.iter().any(|(key, _)| key == "15"))
+                    {
+                        props.push(("15".into(), E::Bool(value)));
+                    }
+                    changed |= *props != before;
                 }
             }
         }
@@ -816,13 +832,46 @@ pub fn without_txt2_hyphenation(previous: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Each paragraph run of `layer` with its end in UTF-16 units of the engine text (its last `\r`
+/// belongs to the last run) and whether it hyphenates capitalized words.
+fn capitalized_ends(layer: &TextLayer) -> Vec<(i64, bool)> {
+    let (mut byte, mut at) = (0usize, 0i64);
+    layer
+        .paragraph_runs()
+        .iter()
+        .map(|r| {
+            let end = byte.saturating_add(r.len).min(layer.text.len());
+            at += layer.text.get(byte..end).map_or(0, utf16_len);
+            byte = end;
+            (at, r.style.hyphenate_capitalized)
+        })
+        .collect()
+}
+
+/// The capitalized-words setting every paragraph of `ends` overlapping `start..end` shares; `None`
+/// when they differ or there are none.
+fn capitalized_over(ends: &[(i64, bool)], start: i64, end: i64) -> Option<bool> {
+    let mut found = None;
+    for (i, (to, value)) in ends.iter().enumerate() {
+        let from = if i == 0 { 0 } else { ends[i - 1].0 };
+        let to = if i + 1 == ends.len() { i64::MAX } else { *to };
+        if to > start && from < end {
+            if found.is_some_and(|f| f != *value) {
+                return None;
+            }
+            found = Some(*value);
+        }
+    }
+    found
+}
+
 /// Sets the paragraph runs of the `Txt2` text model `model` (`/5 /0`, see
 /// `import::apply_txt2_hyphenation`) to `layer`'s hyphenation settings. The reference reads them
 /// from here when a file has the block. A run that already says them is left as it is; a key its
 /// properties lack is no evidence of an edit, but for capitalized words, which are nowhere else in
 /// the file. A run its paragraphs differ inside is split there, unless its copies would be too
-/// large: it is compacted first, and the export is refused ([`Txt2Error::HyphenationRunTooLarge`])
-/// when it still would.
+/// large: its data is kept whole, never compacted away, and the export is refused
+/// ([`Txt2Error::HyphenationRunTooLarge`]) instead.
 fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Error> {
     // Each paragraph run's end in UTF-16 units of the engine text (its last `\r` belongs to the last run).
     let mut ends: Vec<(i64, [(&'static str, E); 7])> = Vec::new();
@@ -862,14 +911,12 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Erro
                 break;
             }
         }
-        // A run too large to copy once per piece is compacted, as a style run template is; one
-        // that still doesn't fit can't say its paragraphs' settings, and one setting for all of
-        // them would replace the others' on reopen.
-        let run = if pieces.len() > 1 && !copies_fit_plus(&run, pieces.len(), 16, 64) {
-            compact(&run, &["0", "0", "5"]).filter(|c| copies_fit_plus(c, pieces.len(), 16, 64)).ok_or(Txt2Error::HyphenationRunTooLarge)?
-        } else {
-            run
-        };
+        // A run too large to copy once per piece can't say its paragraphs' settings, and one
+        // setting for all of them would replace the others' on reopen. Compacting it would drop
+        // the sheet's name and properties from every piece, so the export is refused instead.
+        if pieces.len() > 1 && !copies_fit_plus(&run, pieces.len(), 16, 64) {
+            return Err(Txt2Error::HyphenationRunTooLarge);
+        }
         let mut from = start;
         for (to, want) in pieces {
             let mut piece = run.clone();
@@ -979,7 +1026,7 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
     // A refused rebuild keeps the file's block, without the hyphenation settings it can no longer vouch for.
-    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(without_txt2_hyphenation).unwrap_or_default())
+    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(|p| without_txt2_hyphenation(p, objects)).unwrap_or_default())
 }
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
@@ -1807,45 +1854,65 @@ mod copy_budget_tests {
         layer
     }
 
-    /// A preserved run too large to copy for each paragraph is compacted, so each paragraph still
-    /// gets its own settings; one that stays too large refuses the export, rather than giving the
-    /// whole run the first paragraph's settings.
+    /// A preserved run too large to copy for each paragraph refuses the export, whether its bulk
+    /// is the sheet's name or its properties: it is never compacted, which would drop the name or
+    /// the values from every piece, nor given the first paragraph's settings for all.
     #[test]
     fn an_oversized_paragraph_run_keeps_each_paragraphs_settings_or_refuses() {
         let layer = two_paragraphs();
         let mut model = model_with_one_run(|_, name| *name = "x".repeat(40 << 20));
-        set_txt2_hyphenation(&mut model, &layer).unwrap();
-        let runs = model.path(&["5", "0"]).and_then(E::as_array).unwrap();
-        let limit = |r: &E| r.path(&["0", "0", "5", "13"]).and_then(E::as_i64);
-        assert_eq!(runs.iter().map(|r| r.get("1").and_then(E::as_i64)).collect::<Vec<_>>(), [Some(4), Some(4)]);
-        assert_eq!(runs.iter().map(limit).collect::<Vec<_>>(), [Some(0), Some(3)]);
-
+        assert_eq!(set_txt2_hyphenation(&mut model, &layer), Err(super::Txt2Error::HyphenationRunTooLarge));
         let mut model = model_with_one_run(|props, _| props.extend((0..9000).map(|i| (format!("k{i}"), E::String("x".repeat(4000))))));
         assert_eq!(set_txt2_hyphenation(&mut model, &layer), Err(super::Txt2Error::HyphenationRunTooLarge));
+        // One that fits keeps its sheet name in each piece.
+        let mut model = model_with_one_run(|_, name| *name = "Sheet".into());
+        set_txt2_hyphenation(&mut model, &layer).unwrap();
+        let runs = model.path(&["5", "0"]).and_then(E::as_array).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().all(|r| r.path(&["0", "0", "0"]).and_then(E::as_str) == Some("Sheet")));
+        let limit = |r: &E| r.path(&["0", "0", "5", "13"]).and_then(E::as_i64);
+        assert_eq!(runs.iter().map(limit).collect::<Vec<_>>(), [Some(0), Some(3)]);
     }
 
-    /// The block kept for a refused rebuild says no paragraph hyphenation settings, so a reopen
-    /// takes EngineData's; the rest of the block (other paragraph keys, other objects) stays.
+    /// The block kept for a refused rebuild says no paragraph hyphenation settings but the
+    /// capitalized-words one its layers still agree on, so a reopen takes EngineData's for the
+    /// rest; the rest of the block (other paragraph keys, other objects) stays.
     #[test]
     fn a_kept_block_drops_only_its_hyphenation_settings() {
-        let layer = two_paragraphs();
+        let mut layer = two_paragraphs();
+        for p in &mut layer.paragraphs {
+            p.style.hyphenate_capitalized = false;
+        }
         let block = super::build_txt2(&[(0, &layer)], None);
-        let paragraph_keys = |block: &[u8]| {
+        let paragraph_props = |block: &[u8]| {
             let parsed = super::parse_txt2(block).unwrap();
             let runs = parsed.path(&["1", "1"]).and_then(E::as_array).and_then(|o| o[0].path(&["0", "5", "0"])).and_then(E::as_array).unwrap().to_vec();
             runs.iter()
                 .map(|r| match r.path(&["0", "0", "5"]) {
-                    Some(E::Dict(props)) => props.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+                    Some(E::Dict(props)) => props.clone(),
                     _ => Vec::new(),
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(paragraph_keys(&block).iter().all(|keys| keys.iter().any(|k| k == "13")));
-        let kept = super::without_txt2_hyphenation(&block);
-        assert!(paragraph_keys(&kept).iter().all(|keys| !keys.iter().any(|k| ["9", "10", "11", "12", "13", "14", "15"].contains(&k.as_str()))));
+        let has = |props: &[(String, E)], key: &str| props.iter().any(|(k, _)| k == key);
+        assert!(paragraph_props(&block).iter().all(|props| has(props, "13") && has(props, "15")));
+        let kept = super::without_txt2_hyphenation(&block, &[(0, &layer)]);
+        for props in paragraph_props(&kept) {
+            assert!(!["9", "10", "11", "12", "13", "14"].iter().any(|k| has(&props, k)));
+            assert_eq!(props.iter().find(|(k, _)| k == "15").and_then(|(_, v)| v.as_bool()), Some(false), "capitalized words stay off");
+        }
         assert!(super::parse_txt2(&kept).is_some());
         // A block with none of them, or one that is no block, is returned as it is.
-        assert_eq!(super::without_txt2_hyphenation(&kept), kept);
-        assert_eq!(super::without_txt2_hyphenation(b"not a block"), b"not a block");
+        assert_eq!(super::without_txt2_hyphenation(&kept, &[(0, &layer)]), kept);
+        assert_eq!(super::without_txt2_hyphenation(b"not a block", &[]), b"not a block");
+        // Each run says what its own paragraph does; a layer the block's text isn't of leaves it nothing to say.
+        let mut mixed = layer.clone();
+        mixed.paragraphs[1].style.hyphenate_capitalized = true;
+        let capitalized =
+            |b: &[u8]| paragraph_props(b).iter().map(|props| props.iter().find(|(k, _)| k == "15").and_then(|(_, v)| v.as_bool())).collect::<Vec<_>>();
+        assert_eq!(capitalized(&super::without_txt2_hyphenation(&block, &[(0, &mixed)])), [Some(false), Some(true)]);
+        let mut other = layer.clone();
+        other.text.push('!');
+        assert_eq!(capitalized(&super::without_txt2_hyphenation(&block, &[(0, &other)])), [None, None]);
     }
 }
