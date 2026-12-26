@@ -53,23 +53,31 @@ fn converting_48_point_arial_uses_its_line_height() {
 }
 
 /// #31461: right-to-left Left text is set from the left as point text and from the right in a box:
-/// the widest line stays where it is through both conversions.
+/// the widest line stays where it is through both conversions, whatever paragraph it is in.
 #[test]
 fn right_to_left_text_keeps_its_widest_line_in_place() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
-    let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "A long first line\nshort", "font": "Inter", "size": 24})).unwrap();
-    let id = LayerId(result["layer"].as_u64().unwrap());
-    s.execute("type.setStyle", json!({"layer": id.0, "direction": "rtl", "startIndent": 10})).unwrap();
-    let widest = |s: &Session| {
+    // The x of the widest line in the document.
+    let widest = |s: &Session, id: LayerId| {
         let (text, _) = text_and_ink(s, id);
-        let line = &super::layout_at(72.0, text).lines[0];
+        let l = super::layout_at(72.0, text);
+        let line = l.lines.iter().max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0))).unwrap();
         text.transform.m[4] + f64::from(line.x0)
     };
-    let before = widest(&s);
-    for command in ["type.convertToParagraphText", "type.convertToPointText"] {
-        s.execute(command, json!({"layer": id.0})).unwrap();
-        assert!((widest(&s) - before).abs() < 0.05, "{command}: {} from {before}", widest(&s));
+    for first in ["rtl", "ltr"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+        let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "short\nA long second line", "font": "Inter", "size": 24})).unwrap();
+        let id = LayerId(result["layer"].as_u64().unwrap());
+        s.execute("type.setStyle", json!({"layer": id.0, "range": [0, 5], "direction": first})).unwrap();
+        s.execute("type.setStyle", json!({"layer": id.0, "range": [6, 24], "direction": "rtl", "startIndent": 30})).unwrap();
+        let before = widest(&s, id);
+        s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+        assert!((widest(&s, id) - before).abs() < 0.05, "{first}: to a box, {} from {before}", widest(&s, id));
+        // A wider box has free room left of the line.
+        s.execute("type.edit", json!({"layer": id.0, "box": [0, 0, 500, 200]})).unwrap();
+        let before = widest(&s, id);
+        s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
+        assert!((widest(&s, id) - before).abs() < 0.05, "{first}: to point text, {} from {before}", widest(&s, id));
     }
 }
 
