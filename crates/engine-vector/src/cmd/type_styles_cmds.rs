@@ -1002,7 +1002,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let base_para = st.resolve_para(Some(id));
         let p_over = ts::diff_attrs(&para, &base_para);
         let d = st.para_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
-        d.char_attrs.extend(c_over);
+        ts::merge_char_attrs(&mut d.char_attrs, c_over);
         d.para_attrs.extend(p_over);
     } else {
         // Against the style in use: `id` can name another one, which the text may differ from without any override.

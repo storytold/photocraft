@@ -212,7 +212,8 @@ pub(crate) fn squeeze_punctuation(
     for i in 1..clusters.len() {
         let (Some(prev), Some(cur)) = (clusters.get(i - 1), clusters.get(i)) else { continue };
         let in_cell = |c: &ClusterInfo| super::cell_at(cells, c.range.start).is_some();
-        let (Some(a), Some(b)) = (last(prev), first(cur)) else { continue };
+        // Text that can't be read cuts nothing, but moves back with the rest.
+        let (a, b) = (last(prev).unwrap_or(' '), first(cur).unwrap_or(' '));
         let cut = if prev.rtl || cur.rtl || in_cell(prev) || in_cell(cur) {
             0.0
         } else if is_closing(a) && (is_opening(b) || is_closing(b)) {

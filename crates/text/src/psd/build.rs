@@ -277,7 +277,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
         style.set("11", E::Int(txt2_mode(s)));
-        if layer.orientation == Orientation::Vertical || !txt2_direction_agrees(s, style, false) {
+        // Horizontal type draws none: it needs the value only where the base run has one, or for tate-chu-yoko.
+        if layer.orientation == Orientation::Vertical || s.tate_chu_yoko || style.get(TXT2_DIRECTION).is_some() {
             style.set(TXT2_DIRECTION, E::Int(direction_code(s)));
         }
         run.set("1", E::Int(n));
@@ -315,19 +316,14 @@ impl std::error::Error for Txt2Error {}
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    let vertical = layer.orientation == Orientation::Vertical;
-    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_direction_agrees(s, style, vertical) && txt2_style_agrees(s, style, fonts, k))
+    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_direction_agrees(s, style) && txt2_style_agrees(s, style, fonts, k))
 }
 
 /// Whether the direction (key 35) of a `Txt2` style dictionary says as `s` does whether the text is
-/// set in tate-chu-yoko. The other two values aren't compared: EngineData leaves them to a default
-/// that can differ from the one here. A missing key says it isn't set, in `vertical` type; in
-/// horizontal type, which draws none, it says nothing.
-fn txt2_direction_agrees(s: &CharStyle, style: &E, vertical: bool) -> bool {
-    match style.get(TXT2_DIRECTION).and_then(E::as_i64) {
-        Some(v) => (v == 3) == s.tate_chu_yoko,
-        None => !(vertical && s.tate_chu_yoko),
-    }
+/// set in tate-chu-yoko. Unlike the other keys, a missing one says that it isn't. The other two
+/// values aren't compared: EngineData leaves them to a default that can differ from the one here.
+fn txt2_direction_agrees(s: &CharStyle, style: &E) -> bool {
+    (style.get(TXT2_DIRECTION).and_then(E::as_i64) == Some(3)) == s.tate_chu_yoko
 }
 
 /// [`txt2_style_matches`] for the older Photoshop's object at `/DocumentObjects /TextObjects`

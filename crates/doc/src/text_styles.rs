@@ -141,12 +141,17 @@ fn apply_or_keep<T: Serialize + serde::de::DeserializeOwned>(op: &str, id: Optio
 /// other (see [`apply_char`]).
 pub fn merge_char_attrs(attrs: &mut StyleAttrs, new: StyleAttrs) {
     let on = |key: &str| new.get(key) == Some(&Value::Bool(true));
-    if on("tate_chu_yoko") {
-        attrs.remove("rotate_roman");
+    let ended = if on("tate_chu_yoko") {
+        Some("rotate_roman")
     } else if on("rotate_roman") {
-        attrs.remove("tate_chu_yoko");
-    }
+        Some("tate_chu_yoko")
+    } else {
+        None
+    };
     attrs.extend(new);
+    if let Some(key) = ended {
+        attrs.remove(key);
+    }
 }
 
 /// [`apply_or_keep`] for characters. One PSD value holds tate-chu-yoko and turned roman text, so the
@@ -259,13 +264,7 @@ impl TextStyles {
     /// The local overrides of a run (attributes that differ from its styles).
     pub fn char_overrides(&self, run: &CharStyle, para: Option<u32>, default_family: &str) -> StyleAttrs {
         let base = self.resolve_char(para, run.style_sheet, default_family);
-        let mut own = diff_attrs(run, &base);
-        // The two vertical settings are one choice: an override of one holds the other too.
-        if own.contains_key("rotate_roman") != own.contains_key("tate_chu_yoko") {
-            own.insert("rotate_roman".into(), run.rotate_roman.into());
-            own.insert("tate_chu_yoko".into(), run.tate_chu_yoko.into());
-        }
-        own
+        diff_attrs(run, &base)
     }
 
     /// The local overrides of a paragraph.
@@ -337,10 +336,6 @@ mod tests {
             (r.rotate_roman, r.tate_chu_yoko)
         };
         assert_eq!((set(1), set(2)), ((true, false), (false, true)));
-        // Set upright by hand, the text stays upright without the style that had tate-chu-yoko on.
-        let upright = CharStyle { tate_chu_yoko: false, ..s.resolve_char(Some(2), Some(2), "F") };
-        let bare = s.restyle_char(&s, &upright, Some(2), Some(2), None, "F");
-        assert!(!bare.rotate_roman && !bare.tate_chu_yoko);
         // Turned on in a style that holds the other, it replaces it.
         let mut a = attrs(json!({"tate_chu_yoko": true}));
         merge_char_attrs(&mut a, attrs(json!({"rotate_roman": true})));
