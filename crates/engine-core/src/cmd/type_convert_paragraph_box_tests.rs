@@ -79,6 +79,17 @@ fn right_to_left_text_keeps_its_widest_line_in_place() {
         s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
         assert!((widest(&s, id) - before).abs() < 0.05, "{first}: to point text, {} from {before}", widest(&s, id));
     }
+    // A paragraph that wraps before the widest line gets returns of its own.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+    let text = "Hamburgefon Hamburgefon\nWWWWWWWWW";
+    let result = s.execute("type.create", json!({"box": [20, 20, 260, 200], "text": text, "font": "Inter", "size": 24})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"layer": id.0, "range": [24, 33], "direction": "rtl", "startIndent": 20})).unwrap();
+    assert_eq!(super::layout_at(72.0, text_and_ink(&s, id).0).lines.len(), 3, "the first paragraph wraps");
+    let before = widest(&s, id);
+    s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
+    assert!((widest(&s, id) - before).abs() < 0.05, "wrapped: {} from {before}", widest(&s, id));
 }
 
 #[test]
