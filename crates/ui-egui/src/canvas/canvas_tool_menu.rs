@@ -2305,9 +2305,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
                 // #19578: Paste Text Attributes is enabled when the clipboard holds text, also with
                 // only a caret; greyed with an empty clipboard.
-                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => {
-                    app.ui.text_edit.is_some() && app.ui.styled_text_clipboard.as_ref().is_some_and(|c| !c.text.is_empty())
-                }
+                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => crate::type_tool::insertion_style::paste_attributes_enabled(app),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
                 // #19579: live for selected characters within one line; greyed at a caret or over several lines.
@@ -2956,15 +2954,11 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // the edit stays live and coalesces into the edit session's history state.
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            if let Some([start, end]) = crate::type_tool::selected_range(app) {
-                p["range"] = json!([start, end]);
-                if let Some((_, style)) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.runs.first()) {
-                    p["style"] = pasted_char_style_json(style);
-                }
-            } else {
-                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
-                p["range"] = json!([caret, caret]);
-            }
+            // A bare caret or text without attributes (#28245) changes nothing, the edit's history name included.
+            let Some([start, end]) = crate::type_tool::selected_range(app) else { return Ok(()) };
+            let Some(style) = crate::type_tool::insertion_style::copied_attributes(app)? else { return Ok(()) };
+            p["range"] = json!([start, end]);
+            p["style"] = pasted_char_style_json(&style);
             app.run(PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
