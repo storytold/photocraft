@@ -15,15 +15,18 @@ fn quick_mask_shortcut_waits_for_free_transform_to_finish() {
     app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 50})).unwrap();
     testing::shown(&mut app);
 
-    testing::key(&mut app, Key::T, Modifiers::COMMAND);
-    let transform = app.ui.transform.as_ref().expect("Free Transform opens from its shortcut").id;
+    for (starts_in_quick_mask, finish) in [(false, Key::Enter), (true, Key::Escape)] {
+        assert_eq!(quick_mask(&app), starts_in_quick_mask);
+        testing::key(&mut app, Key::T, Modifiers::COMMAND);
+        let transform = app.ui.transform.as_ref().expect("Free Transform opens from its shortcut").id;
 
-    testing::key(&mut app, Key::Q, Modifiers::NONE);
-    assert!(!quick_mask(&app), "Q keeps Quick Mask off while Free Transform is live");
-    assert_eq!(app.ui.transform.as_ref().map(|t| t.id), Some(transform), "the same Free Transform stays live");
+        testing::key(&mut app, Key::Q, Modifiers::NONE);
+        assert_eq!(quick_mask(&app), starts_in_quick_mask, "Q keeps Quick Mask unchanged while Free Transform is live");
+        assert_eq!(app.ui.transform.as_ref().map(|t| t.id), Some(transform), "the same Free Transform stays live");
 
-    testing::key(&mut app, Key::Enter, Modifiers::NONE);
-    assert!(app.ui.transform.is_none(), "Enter closes Free Transform");
-    testing::key(&mut app, Key::Q, Modifiers::NONE);
-    assert!(quick_mask(&app), "Q toggles again when the transform is closed");
+        testing::key(&mut app, finish, Modifiers::NONE);
+        assert!(app.ui.transform.is_none(), "Enter and Escape close Free Transform");
+        testing::key(&mut app, Key::Q, Modifiers::NONE);
+        assert_eq!(quick_mask(&app), !starts_in_quick_mask, "Q toggles again when the transform is closed");
+    }
 }
