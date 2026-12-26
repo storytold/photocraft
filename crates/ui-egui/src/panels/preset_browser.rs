@@ -2174,7 +2174,17 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
             run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
-        PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
+        PresetEvent::Footer(PresetFooterEvent::New) => {
+            let mut params = (panel.new_params)();
+            // A new pattern goes right after the selected one, in its folder (#31578).
+            if panel.id == PATTERNS.id
+                && let Some(key) = selected
+                && let Some(map) = params.as_object_mut()
+            {
+                map.insert("after".into(), json!(key));
+            }
+            Some(Act::Run(format!("{}.new", panel.prefix), params))
+        }
         PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
@@ -3167,6 +3177,10 @@ mod tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
+
+#[cfg(test)]
+#[path = "preset_browser/pattern_new_after_selection_tests.rs"]
+mod pattern_new_after_selection_tests;
 
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
