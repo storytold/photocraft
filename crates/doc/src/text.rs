@@ -229,6 +229,10 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Breaks the paragraph's lines together (the reference application's every-line composer);
+    /// false breaks one line at a time, filling each as far as it goes (its single-line composer,
+    /// its default for new text).
+    pub every_line_composer: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -249,6 +253,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            every_line_composer: false,
             style_sheet: None,
             list: None,
         }
