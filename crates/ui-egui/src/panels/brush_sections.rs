@@ -314,7 +314,9 @@ fn tip_entries(presets: &[BrushPreset]) -> Vec<TipKey> {
 
 /// The name of a sampled Dual Brush tip. The settings keep none, so it goes by a preset's tip with the same bitmap.
 fn sampled_name<'a>(presets: &'a [BrushPreset], shape: &TipShape) -> Option<&'a String> {
-    presets.iter().filter(|p| p.brush.tip_name.is_some()).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
+    // A preset can keep a sampled tip with a blank name; it names nothing, so a later preset's name is looked for.
+    let named = |p: &&BrushPreset| p.brush.tip_name.as_deref().is_some_and(|name| !name.trim().is_empty());
+    presets.iter().filter(named).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
 }
 
 /// A Dual Brush tip's name as the grid shows it.
@@ -673,6 +675,8 @@ impl Pane<'_> {
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
             }
             let (shape, size, hardness, angle, roundness, spacing) = tip;
+            // A Dual Brush tip can be smaller than the least size the brush accepts.
+            let size = size.max(photocraft_engine::brush_defs::MIN_BRUSH_SIZE);
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) =
                 (shape.clone().into(), tip_name, size, hardness, angle, roundness, spacing);
             return;
