@@ -10,8 +10,8 @@ use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 
-/// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 27] = [
+/// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
+const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",
@@ -39,6 +39,9 @@ const PANEL_IDS: [&str; 27] = [
     "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
+    "type.panels.glyphs",
+    "type.panels.characterStyles",
+    "type.panels.paragraphStyles",
 ];
 
 /// The Window item and its shell command for the contextual task bar, which is a flag of the canvas tools, not a
