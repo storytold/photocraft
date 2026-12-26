@@ -151,7 +151,8 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     }
     // The new document gets the picked ratio, Square Pixels included, whatever View › Pixel Aspect Ratio held before
     // (#14034). The ratio is app-wide, so this sets the view's.
-    app.ui.view.pixel_aspect = listed_pixel_aspect(app, &options.pixel_aspect);
+    let ratio = listed_pixel_aspect(app, &options.pixel_aspect);
+    crate::view_cmds::choose_pixel_aspect(app, ratio);
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));

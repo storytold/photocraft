@@ -206,14 +206,14 @@ fn set_zoom(app: &mut PhotocraftApp, key: ViewKey, zoom: f32, animated: bool) {
 }
 
 /// The size of the document `key` shows.
-fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
+pub(crate) fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
     let state = app.session.documents().get(super::tabs::document_index(app, key.doc)?)?;
     Some(Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)))
 }
 
 /// The canvas the view `key` has, or gets once its tab is chosen: the canvas of the view its tab group shows. With its
 /// device pixels per point, as a document window can be on a display with another scale.
-pub(crate) fn canvas_rect(app: &PhotocraftApp, key: ViewKey) -> (Rect, f32) {
+fn canvas_rect(app: &PhotocraftApp, key: ViewKey) -> (Rect, f32) {
     let windows = &app.ui.document_windows;
     let group = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).find(|group| group.documents.contains(&key));
     [Some(key), group.and_then(|group| group.shown), super::tabs::main_canvas_key(app)]

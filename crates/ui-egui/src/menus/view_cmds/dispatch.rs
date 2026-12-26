@@ -53,27 +53,32 @@ fn is_options_bar(id: &str) -> bool {
     matches!(id, "window.panel.options" | "window.toggle.options")
 }
 
-/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. An image widens to the
-/// right, its left edge kept where it is on screen (#32407). A turned or mirrored view, an image wider than its canvas
-/// and the return to square pixels keep the view's centre instead.
+/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. In every view the image's
+/// top-left corner on the screen stays where it is (#32407), also out of sight, turned or mirrored, so another ratio
+/// and back shows the same place again. With Overscroll off the canvas centres an image that fits it again.
 pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
-    let before = app.ui.view.display_aspect();
-    app.ui.view.pixel_aspect = choice;
-    let after = app.ui.view.display_aspect();
-    if after == before || after == 1.0 || app.ui.view.flip_horizontal {
+    let options = &mut app.ui.view;
+    let before = options.display_aspect();
+    options.pixel_aspect = choice;
+    let (after, flip) = (options.display_aspect(), options.flip_horizontal);
+    if after == before {
         return;
     }
     let fronts = app.session.documents().iter().map(|st| app.ui.extra_views.front(st.doc.id));
     let keys: Vec<_> = fronts.chain(app.ui.extra_views.iter().map(|(key, _)| *key)).collect();
     for key in keys {
-        let (rect, ppp) = crate::canvas::zoom_all_windows::canvas_rect(app, key);
+        let Some(size) = crate::canvas::zoom_all_windows::document_size(app, key) else { continue };
         let Some(view) = crate::canvas::document_windows::view_mut(app, key) else { continue };
-        let width = view.doc_size[0] as f32 * view.zoom / ppp * after;
-        // A view with commands waiting is placed by them.
-        if view.rotation == 0.0 && view.pending.is_empty() && width <= rect.width() {
-            // The left edge shows `center × aspect × zoom` left of the canvas's middle.
-            view.center[0] *= before / after;
-        }
+        // Only distances on the screen count here, so any canvas rectangle and display scale do.
+        let shown = |aspect| view.canvas_view(egui::Rect::ZERO, 1.0, flip, aspect);
+        let corner = |shown: &craft::behavior::CanvasView| {
+            let corners = [(0.0, 0.0), (size.width, 0.0), (0.0, size.height), (size.width, size.height)];
+            corners.into_iter().map(|corner| shown.to_screen(corner.into())).reduce(|a, b| a.min(b)).unwrap_or_default()
+        };
+        let stretched = shown(after);
+        let moved = stretched.unmap_vec(corner(&stretched) - corner(&shown(before)));
+        view.center[0] += moved.x as f32;
+        view.center[1] += moved.y as f32;
     }
 }
 

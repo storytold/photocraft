@@ -71,30 +71,46 @@ fn a_click_paints_the_pixel_drawn_under_the_pointer() {
     assert_eq!(alpha(&h, sx, sy), 0.0);
 }
 
-/// #32407: the image widens to the right of its left edge. A canvas wider than the window and the return to square
-/// pixels keep the view's centre.
+/// #32407: every view keeps the image's top-left corner on the screen, and Square brings the first view back.
 #[test]
-fn a_ratio_keeps_the_left_edge_of_a_fitting_canvas() {
-    let mut h = harness();
-    let shown = |h: &Harness<'static, Box<PhotocraftApp>>| {
+fn a_ratio_keeps_the_top_left_corner_on_the_screen() {
+    let corner = |h: &Harness<'static, Box<PhotocraftApp>>| {
         let view = active_view(h.state()).expect("the canvas showed a view");
-        (view.to_screen(craft::behavior::kurbo::Point::ZERO), view.to_screen(craft::behavior::kurbo::Point::new(200.0, 100.0)), view.center, view.zoom)
+        let corners = [(0.0, 0.0), (200.0, 0.0), (0.0, 100.0), (200.0, 100.0)].map(|corner| view.to_screen(corner.into()));
+        corners.into_iter().reduce(|a, b| a.min(b)).unwrap()
     };
-    let custom = "view.pixelAspectRatio.custom";
-    for (id, params) in [("view.pixelAspectRatio.anamorphic2To1", json!({})), (custom, json!({"name": "Double", "ratio": 2.0}))] {
-        let (corner, end, _, zoom) = shown(&h);
-        menu(&mut h, id, params);
-        let (stretched_corner, stretched_end, center, stretched_zoom) = shown(&h);
-        assert!((stretched_corner - corner).length() < 0.1, "{id}: the corner moved from {corner:?} to {stretched_corner:?}");
-        assert!((stretched_end - end - vec2(end.x - corner.x, 0.0)).length() < 0.1, "{id}: twice as wide, as high as before");
-        assert_eq!(stretched_zoom, zoom, "{id}");
-        menu(&mut h, "view.pixelAspectRatio.square", json!({}));
-        assert!((shown(&h).2 - center).length() < 0.5, "{id}: back to square pixels about the view's centre");
+    // The view's zoom, turn and mirroring; at 10 the image is wider than the canvas.
+    for (zoom, rotation, flip) in [(1.0, 0.0, false), (10.0, 0.0, false), (1.0, 0.0, true), (1.0, 90.0, false)] {
+        let mut h = harness();
+        let app = h.state_mut();
+        (app.ui.views[0].zoom, app.ui.views[0].rotation, app.ui.view.flip_horizontal) = (zoom, rotation, flip);
+        h.run_steps(3);
+        let (first, center) = (corner(&h), active_view(h.state()).unwrap().center);
+        for (id, params) in [
+            ("view.pixelAspectRatio.anamorphic2To1", json!({})),
+            ("view.pixelAspectRatio.custom", json!({"name": "Half", "ratio": 0.5})),
+            ("view.pixelAspectRatio.square", json!({})),
+        ] {
+            menu(&mut h, id, params);
+            let moved = (corner(&h) - first).length();
+            assert!(moved < 1.0, "zoom {zoom}, turn {rotation}, mirrored {flip}: {id} moved the corner by {moved}");
+        }
+        assert!((active_view(h.state()).unwrap().center - center).length() < 1.0, "Square shows the first place again");
     }
+}
 
-    h.state_mut().ui.views[0].zoom = 10.0;
-    h.run_steps(3);
-    let center = shown(&h).2;
-    menu(&mut h, "view.pixelAspectRatio.anamorphic2To1", json!({}));
-    assert!((shown(&h).2 - center).length() < 0.5, "a canvas wider than the window keeps its centre");
+/// The ratio is app-wide, so a document's other view keeps its corner too (#32407).
+#[test]
+fn a_ratio_keeps_the_corner_in_a_documents_other_view() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let front = crate::canvas::document_windows::active_key(app).unwrap();
+    let other = crate::state::ViewKey { view: front.view + 1, ..front };
+    let view = app.ui.views[0].clone();
+    let left = view.center[0];
+    app.ui.extra_views.insert(other, view);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.anamorphic2To1", json!({})).unwrap();
+    let after = h.state().ui.extra_views.get(other).unwrap().center[0];
+    assert!((after * 2.0 - left).abs() < 0.5, "the left edge is as far from the middle as before: {left}, then {after} at twice the width");
 }
