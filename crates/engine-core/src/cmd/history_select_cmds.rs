@@ -113,10 +113,6 @@ mod tests {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
     use serde_json::json;
 
-    fn pixel(s: &crate::Session) -> [f32; 4] {
-        s.active().unwrap().doc.layers[0].surface().unwrap().rgba(0, 0)
-    }
-
     /// With Create a Single History State, an action that first jumps back in the History list
     /// and then edits is one state from where the play started (as it is when the jump is made
     /// with Undo): undoing it returns to the document before the play, not to the state the
@@ -126,19 +122,19 @@ mod tests {
         let mut s = crate::session();
         s.execute("file.new", json!({ "width": 4, "height": 4 })).unwrap();
         s.execute("actions.setHistory", json!({ "singleState": true })).unwrap();
-        s.execute("edit.fill", json!({ "color": "#ff0000" })).unwrap();
-        s.execute("edit.fill", json!({ "color": "#00ff00" })).unwrap();
+        crate::tests::fill_active(&mut s, None, "#ff0000");
+        crate::tests::fill_active(&mut s, None, "#00ff00");
         let before = s.active().unwrap().doc.clone();
-        // Jump back to the red state (row 1), then fill blue.
-        let steps = vec![ActionStep::new("history.selectState", json!({ "state": 1 })), ActionStep::new("edit.fill", json!({ "color": "#0000ff" }))];
-        s.actions_mut().list.push(Action::new("Jump and fill", steps)).unwrap();
-        let played = s.execute("actions.play", json!({ "action": "Jump and fill" })).unwrap();
+        // Jump back to the red state (row 1), then edit by adding a layer.
+        let steps = vec![ActionStep::new("history.selectState", json!({ "state": 1 })), ActionStep::new("layer.new.layer", json!({ "name": "Blue" }))];
+        s.actions_mut().list.push(Action::new("Jump and edit", steps)).unwrap();
+        let played = s.execute("actions.play", json!({ "action": "Jump and edit" })).unwrap();
         assert!(played.get("failed").is_none(), "{played}");
-        assert_eq!(pixel(&s), [0.0, 0.0, 1.0, 1.0], "the play filled blue");
+        assert!(s.active().unwrap().doc.layers.iter().any(|l| l.name == "Blue"), "the play added the Blue layer");
         assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Jump and fill"));
         assert!(s.undo());
         assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref(), "one Undo returns to before the play (green), not the jumped-to red state");
         assert!(s.redo());
-        assert_eq!(pixel(&s), [0.0, 0.0, 1.0, 1.0], "Redo replays the whole action");
+        assert!(s.active().unwrap().doc.layers.iter().any(|l| l.name == "Blue"), "Redo replays the whole action");
     }
 }
