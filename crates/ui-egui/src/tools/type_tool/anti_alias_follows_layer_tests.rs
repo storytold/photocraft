@@ -114,6 +114,26 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     }
 }
 
+/// New text that leaves no layer makes the layer before it active again, which keeps a chosen preset (#31404): that
+/// return must not give the tool the layer's method.
+#[test]
+fn cancelled_text_under_a_chosen_preset_keeps_the_tools_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    run(&mut app, "file.new", json!({"width": 800, "height": 600}));
+    run(&mut app, "type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 100}));
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_aa = "none".into();
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    frame(&mut app);
+
+    assert_eq!(new_text(&mut app, 280.0), AntiAlias::None);
+    frame(&mut app);
+    cancel(&mut app);
+    frame(&mut app);
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    assert!(crate::type_tool::chosen_preset::in_force(&app));
+}
+
 /// Clearing new text and choosing the layer that was active before by its Layers row: the row click is a choice of the
 /// user's, so that layer's method is the tool's, although the layer was active again already.
 #[test]
@@ -205,9 +225,9 @@ fn new_text_undone_by_key_keeps_the_tools_method_and_a_later_choice_is_followed(
 }
 
 /// New text that becomes a glyph selection leaves no layer (Indexed Color): the text layer below the working layer is
-/// active again, which is no choice of the user's, so the tool keeps its method.
+/// active again, which is no choice of the user's, so the tool stays at the None that commit sets (#28617).
 #[test]
-fn new_text_projected_into_a_selection_keeps_the_tools_method() {
+fn new_text_projected_into_a_selection_does_not_follow_the_layer_below() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width": 400, "height": 240, "background": "white"})).unwrap();
@@ -236,5 +256,5 @@ fn new_text_projected_into_a_selection_keeps_the_tools_method() {
     assert!(app.ui.text_edit.is_none());
     assert!(app.session.active().unwrap().doc.layer(LayerId(working)).is_none(), "the commit removed the working layer");
     assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)), "the layer below is active again");
-    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    assert_eq!(app.ui.tool_options.type_aa, "none");
 }
