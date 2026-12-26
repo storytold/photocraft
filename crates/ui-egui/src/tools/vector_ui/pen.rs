@@ -1089,25 +1089,31 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
         _ => None,
     };
     app.session.set_active_layer(owner.layer);
-    let inks = app.session.tools.cmyk_roles[0];
-    let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
-    let background = std::mem::replace(&mut app.session.tools.background, owner.background);
-    set_role_inks(app, owner.inks);
-    let channel = app.session.active().map(|st| st.channel_view.target);
+    let channel = app.session.active().map(|st| (st.channel_view.target, st.channel_view.all_inks));
     if let Some(st) = app.session.active_mut() {
+        st.channel_view.all_inks = false;
         st.channel_view.target = if matches!(owner.target, super::PenTarget::VectorMask(_)) {
             photocraft_engine::channel_cmds::ChannelTarget::VectorMask
         } else {
             photocraft_engine::channel_cmds::ChannelTarget::Composite
         };
     }
+    // A targeted channel shows its own pair (#28469): switch to the owner's target's first, so the colours
+    // are borrowed from and given back to the same pair.
+    app.session.sync_tools_quick_mask();
+    let inks = app.session.tools.cmyk_roles[0];
+    let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
+    let background = std::mem::replace(&mut app.session.tools.background, owner.background);
+    set_role_inks(app, owner.inks);
     let result = f(app);
-    if let (Some(st), Some(channel)) = (app.session.active_mut(), channel) {
-        st.channel_view.target = channel;
-    }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
     app.session.tools.cmyk_roles[0] = inks;
+    if let (Some(st), Some((target, all_inks))) = (app.session.active_mut(), channel) {
+        st.channel_view.target = target;
+        st.channel_view.all_inks = all_inks;
+    }
+    app.session.sync_tools_quick_mask();
     *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result

@@ -94,14 +94,20 @@ impl Session {
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
-    /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, a refusal
+    /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
+    /// filters would change, the precondition (on a named layer for commands that take one), a job
+    /// running on the document, a hidden target of the painting tools and Move, a refusal
     /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
     /// pick in CMYK or Lab), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
+        // Before the checks of the layer's kind: showing the layer comes first (#27088).
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
+            return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -112,6 +118,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
             && let Some(why) = crate::file_cmds::revert_refusal(self)
@@ -132,7 +140,7 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // Crystallize and Reduce Noise on an empty layer likewise (#27719, #31760).
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
@@ -158,6 +166,10 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
+        if id == "image.autoTone" {
+            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
@@ -193,8 +205,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): its own precondition, or a background job
-    /// running on the active document.
+    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
+    /// precondition, or a background job running on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
@@ -210,7 +222,10 @@ impl Session {
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
-        self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err().or_else(|| self.job_conflict(id, spec.journal))
+        hidden_target::menu_refusal(self, id, params)
+            .map(String::from)
+            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
+            .or_else(|| self.job_conflict(id, spec.journal))
     }
 
     /// Why a background job on the active document stops `id` now, if one does. The Frame tool's
@@ -228,6 +243,11 @@ impl Session {
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
+        }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;

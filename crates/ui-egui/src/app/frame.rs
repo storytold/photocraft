@@ -112,6 +112,7 @@ impl PhotocraftApp {
         }
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
+        type_tool::follow_anti_alias(self);
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
@@ -174,6 +175,8 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
+        type_tool::note_text_edit_open(self, &ctx);
         crate::canvas::paint_tool::note_press(&ctx);
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
