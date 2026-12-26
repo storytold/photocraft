@@ -18,7 +18,7 @@
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
 //! user guide's page about painting on a Smart Object (#12584). A painting tool's question about a type
-//! layer or a Smart Object has the same Learn More between OK and Cancel (#28508).
+//! layer, a Smart Object (#28508) or a shape layer (#27752) has the same Learn More between OK and Cancel.
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
@@ -81,13 +81,14 @@ impl Kind {
         }
     }
 
-    /// The user guide's page that Learn More opens from a painting tool's question about this kind (#28508). `None`: the
-    /// question has no Learn More.
+    /// The user guide's page that Learn More opens from a painting tool's question about this kind (#28508, #27752).
+    /// `None`: the question has no Learn More.
     fn help(self) -> Option<&'static str> {
         match self {
             Kind::Type => Some(crate::links::TYPE_LAYER_HELP),
             Kind::SmartObject => Some(crate::links::SMART_OBJECT_HELP),
-            Kind::Shape | Kind::Fill | Kind::Generative => None,
+            Kind::Shape => Some(crate::links::SHAPE_LAYER_HELP),
+            Kind::Fill | Kind::Generative => None,
         }
     }
 
@@ -95,7 +96,8 @@ impl Kind {
     pub fn message(self) -> &'static str {
         match self {
             Kind::Type => "This type layer must be rasterized before proceeding. Its text will no longer be editable. Rasterize the type?",
-            Kind::Shape => "This shape layer must be rasterized before proceeding. It will no longer be editable as a shape. Rasterize the shape?",
+            // As measured in the reference application (#27752): nothing about losing the shape.
+            Kind::Shape => "This shape layer must be rasterized before proceeding. Rasterize the shape?",
             // As measured in the reference application (#11899): lower-case "smart object".
             Kind::SmartObject => {
                 "This smart object must be rasterized before proceeding. Edit Contents will no longer be available. Rasterize the smart object?"
@@ -346,8 +348,8 @@ fn open_cam(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: photocraft_doc
 }
 
 /// Opens the prompt for `layer`; OK rasterizes it, and the id of the prompt already open comes back
-/// when there is one. A type layer's and a Smart Object's prompt has Learn More between OK and Cancel
-/// (#28508). `tool` and `at` (x, y, pressure) name the press that opened it; the press is
+/// when there is one. A type layer's, a Smart Object's and a shape layer's prompt has Learn More between
+/// OK and Cancel (#28508, #27752). `tool` and `at` (x, y, pressure) name the press that opened it; the press is
 /// never replayed, so they change nothing.
 pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId, _tool: Tool, _at: [f64; 3]) -> DialogId {
     let mut prompt =
