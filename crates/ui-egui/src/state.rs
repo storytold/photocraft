@@ -585,6 +585,9 @@ pub struct UiState {
     /// Direct Selection tool: selected anchors and the drag in progress (#790).
     #[serde(default)]
     pub direct_selection: crate::direct_select::DirectSelection,
+    /// The component a shape tool's drag added last to a shape layer: the scale box goes round it (#34018).
+    #[serde(skip)]
+    pub(crate) added_component: Option<crate::shape_controls::AddedComponent>,
     #[serde(skip)]
     pub type_path_geometry_cache: crate::type_path_placement::GeometryCache,
     /// Selected row in the Paths panel ("work" or a saved path name).
@@ -904,6 +907,7 @@ impl Default for UiState {
             arrow_default: None,
             path_align_to: 0,
             direct_selection: Default::default(),
+            added_component: None,
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,

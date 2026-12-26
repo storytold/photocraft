@@ -6,6 +6,8 @@ use craft::keymap::Mods;
 
 use super::options::draws_path;
 use super::{Color32, PhotocraftApp, Tool, Value, json, paint_param};
+use crate::direct_select::PathRef;
+use crate::shape_controls::AddedComponent;
 use crate::state::ToolOptions;
 
 pub fn is_shape_tool(t: Tool) -> bool {
@@ -380,12 +382,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
+    let mut before = 0;
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
     // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
     // Shape tools' rows in the same epic are open, and Path and Pixels mode keep the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
+        before = subpath_count(app, id);
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
         // `shape.create` gives every subpath of an arrow the operation, and the rasterizer applies
@@ -423,9 +427,16 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
-    if let Err(e) = app.run("shape.create", p) {
-        report(app, e);
+    let target = p.get("addTo").and_then(Value::as_u64);
+    match app.run("shape.create", p) {
+        Ok(_) => app.ui.added_component = target.and_then(|layer| AddedComponent::last_in(app, layer, before)),
+        Err(e) => report(app, e),
     }
+}
+
+/// How many subpaths the shape layer `id` has.
+fn subpath_count(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> usize {
+    crate::direct_select::path_of(app, &PathRef::Layer(id.0)).map_or(0, |path| path.subpaths.len())
 }
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,

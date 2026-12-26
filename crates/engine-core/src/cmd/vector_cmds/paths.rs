@@ -6,6 +6,7 @@ use super::{
 };
 use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
+use crate::transform_cmds::TRANSFORM_PATH;
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -456,6 +457,13 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
+    // The shape tools' box round one component of a shape names that component's anchors (#34018).
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) if anchors.is_some() => "Transform Points",
+        None | Some(Value::Null) => TRANSFORM_PATH,
+        Some(v) if v.as_str() == Some(TRANSFORM_PATH) => TRANSFORM_PATH,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Transform Path\"")),
+    };
     if let Some(anchors) = &anchors {
         acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
     }
@@ -532,7 +540,6 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
