@@ -7,7 +7,7 @@
 
 pub use craft::theme::variant::Tone;
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
-use craft::ui::runtime::toast::ToastId;
+use craft::ui::runtime::toast::{self, ToastId};
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -60,7 +60,25 @@ pub fn post(app: &mut PhotocraftApp, title: impl Into<String>, lines: Vec<String
 pub(crate) struct Live {
     posted: Vec<(u64, String, ToastId)>,
     removals: Vec<ToastId>,
+    /// The cards still appearing.
+    new: Vec<NewCard>,
 }
+
+/// A card that is still appearing: its countdown has not started ([`hold_new_cards`]).
+#[derive(Clone, Debug)]
+struct NewCard {
+    toast: ToastId,
+    /// What it says, for the announcement of its first show.
+    text: String,
+    /// Seconds it has been up, each frame counted for at most [`LONGEST_STEP`].
+    up: f64,
+}
+
+/// How long a new card is up before its countdown starts, in seconds: long enough to fade in.
+const APPEARING: f64 = 0.3;
+
+/// The most that one frame counts towards [`APPEARING`]: a longer one ran a command, or came after an idle time.
+const LONGEST_STEP: f64 = 0.1;
 
 /// Drop notice `id`, whether it still waits in the outbox or is already a toast.
 pub fn remove(app: &mut PhotocraftApp, id: u64) {
@@ -204,6 +222,22 @@ pub fn io_result_warnings(app: &mut PhotocraftApp, result: &serde_json::Value, w
     io_warnings(app, what, &warnings);
 }
 
+/// Hold each new card's countdown until the card has been up for [`APPEARING`]. The queue counts the time since the
+/// previous frame against a card, so the command that posted it, or the next one, would use up its delay before the
+/// user sees it (#12589). A held card gets its whole delay back once the window shows it unheld.
+fn hold_new_cards(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let new = &mut app.notices_live.new;
+    let step = craft::ui::runtime::frame::pass_elapsed(ctx).min(LONGEST_STEP);
+    for card in new.iter_mut() {
+        toast::shown(ctx, card.toast, &card.text, true);
+        card.up += step;
+    }
+    new.retain(|card| card.up < APPEARING);
+    if !new.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
 /// Hand the outbox to the window's toast queue and collect how the queued notices ended. Auto-hide
 /// (Interface › Notification) is the queue's timeout; the queue holds a card while the pointer rests
 /// on it. A second pass in the same frame finds the outbox empty and the ends already reported, so
@@ -222,8 +256,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let center = NoticeCenter::new().timeout(seconds);
     let silenced: Vec<String> = app.session.prefs().dialogs.iter().filter(|(_, value)| value.as_bool() == Some(true)).map(|(key, _)| key.clone()).collect();
     for notice in std::mem::take(&mut app.ui.notices) {
-        let mut posted =
-            PostedNotice::new(notice.text(&notice.title)).lines(notice.lines.iter().map(|line| notice.text(line)).collect::<Vec<_>>()).tone(notice.tone);
+        let title = notice.text(&notice.title);
+        let lines: Vec<_> = notice.lines.iter().map(|line| notice.text(line)).collect();
+        let text = std::iter::once(&title).chain(&lines).cloned().collect::<Vec<_>>().join(", ");
+        let mut posted = PostedNotice::new(title).lines(lines).tone(notice.tone);
         if let Some(key) = &notice.dismiss_pref {
             posted = posted.dismiss_key(key.clone());
         }
@@ -232,8 +268,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if let Some(toast) = center.post(&ctx, &posted, &silenced) {
             app.notices_live.posted.push((notice.id, notice.title, toast));
+            app.notices_live.new.push(NewCard { toast, text, up: 0.0 });
         }
     }
+    hold_new_cards(app, &ctx);
     for toast in std::mem::take(&mut app.notices_live.removals) {
         center.remove(&ctx, toast);
     }
