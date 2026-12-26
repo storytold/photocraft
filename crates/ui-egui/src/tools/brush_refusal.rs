@@ -421,6 +421,8 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
         Tool::Eraser => tl!("eraser"),
         Tool::BackgroundEraser => tl!("background eraser"),
         Tool::CloneStamp => tl!("clone stamp tool"),
+        // #33978.
+        Tool::Healing => tl!("healing brush"),
         _ => return None,
     };
     let target = crate::canvas::paint_target(app);
