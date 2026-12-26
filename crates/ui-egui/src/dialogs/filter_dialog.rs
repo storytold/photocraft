@@ -137,6 +137,9 @@ fn range_unit(command: &str, p: Param) -> Param {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
+    } else if command == warp_text_styles::COMMAND {
+        // Bend and both distortions: whole percents that show their plus sign and read it back. A typed "." is dropped (#32428).
+        p.decimals(0).unit(UnitKind::Percent).explicit_plus().refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
