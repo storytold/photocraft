@@ -43,8 +43,14 @@ impl B {
     /// `src` spread or choked by `spread` of `size`, then blurred by the rest.
     fn spread_blur(&mut self, src: In, (size, spread): (f32, f32), inner: bool, dx: f32, dy: f32) -> In {
         let (r, bw) = fx::spread_split(size, spread);
+        let m = self.spread_mask(src, r, inner, dx, dy);
+        self.blur(m, bw)
+    }
+
+    /// Spread or choke `src` by a whole-pixel radius before any blur.
+    fn spread_mask(&mut self, src: In, r: f32, inner: bool, dx: f32, dy: f32) -> In {
         if r <= 0.0 {
-            return self.blur(src, bw);
+            return src;
         }
         // The shifted map's distance field is the field shifted by the same whole pixels.
         let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::StrokeOutside }, r);
@@ -53,8 +59,7 @@ impl B {
         } else {
             self.push(stage(Kernel::MShift, Some(f), None, [dx, dy, if inner { -0.5 } else { 1e10 }, 0.0], dx.abs().max(dy.abs()) as i32))
         };
-        let m = self.dilate(src, d, r);
-        self.blur(m, bw)
+        self.dilate(src, d, r)
     }
 
     /// Outer or Inner Glow stages, Precise or Softer. Returns the number of maps written.
@@ -108,12 +113,12 @@ impl B {
                 // compositors (`anti_aliased_outer_glow_gated_neighbours_match_the_cpu`).
                 let aa = fx::aa_shift(!inner && g.anti_alias, &g.contour, g.size, g.spread);
                 let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { self.shift(In::Shape, aa, aa, 0.0, false) };
-                // #14950: a Size 1 outer glow with Spread 0. `blur_kernel(1.0)` is the identity, so
-                // the glow would stay the hard layer alpha and reach no pixel outside the edge,
-                // exactly as on the CPU. Both compositors expand it by the ¼–½–¼ taps instead
-                // (`photocraft_compose::effects::size_one_kernel`, the kernel `glow_map` applies).
-                if !inner && g.size == 1.0 && g.spread == 0.0 {
-                    self.conv(src, fx::size_one_kernel())
+                // #14950, #26289: apply the same Size 1 taps as the CPU after spread when the
+                // rounded split leaves one pixel of falloff.
+                if !inner && fx::outer_glow_size_one_remainder(g.size, g.spread) {
+                    let (r, _) = fx::spread_split(g.size, g.spread);
+                    let m = self.spread_mask(src, r, false, 0.0, 0.0);
+                    self.conv(m, fx::size_one_kernel())
                 } else {
                     self.spread_blur(src, (g.size, g.spread), inner, 0.0, 0.0)
                 }

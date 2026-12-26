@@ -9,12 +9,14 @@ use photocraft_engine::channel_cmds::{self, ChannelTarget};
 use serde_json::{Value, json};
 
 // PLAN: assumed paths of the framework items (imaging channels, keymap, ui contract and runtime).
+use craft::behavior::geometry::SelectionOperation;
 use craft::imaging::ui::channels::{self as channels, ChannelKind, ChannelRow, ChannelsCommands, ChannelsEvent, ChannelsFooterButton, ChannelsPanel};
 use craft::keymap::Mods;
 use craft::ui::contract::{CommandSet, SweepStep};
 use craft::ui::menu::PanelRow;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Env;
 
 use crate::PhotocraftApp;
 use crate::app::thumbs::ChannelThumbs;
@@ -64,6 +66,8 @@ struct RowPresentationContext<'a> {
     quick: bool,
     mask_targeted: bool,
     masked: Option<&'a photocraft_doc::Layer>,
+    /// The alpha channel targeted together with the colour channels (#28560).
+    joint_alpha: Option<usize>,
 }
 
 struct RowPresentation {
@@ -101,10 +105,12 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             let channel = &context.doc.channels[i];
             // The engine's real target: one row, or every ink while a Multichannel document has all
             // its inks targeted, as the colour rows are while the composite is (#19850).
-            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
+            let targeted = context.view.target == ChannelTarget::Alpha(i)
+                || context.joint_alpha == Some(i)
+                || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
-        Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
+        Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.quick_mask_targeted(context.doc)),
         Row::LayerMask => (context.masked.map_or_else(String::new, mask_row_name), mask_visible, context.mask_targeted),
     };
     RowPresentation { name, visible, selected }
@@ -154,8 +160,20 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let colors = doc.pixel_format().mode.color_channels();
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
-    let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
-    let context = RowPresentationContext { doc, view, mode, colors, gray_view: gray_view(st), quick, mask_targeted, masked };
+    // The Quick Mask row can be listed and inactive: the composite then means the layers (#28363).
+    let quick_active = view.quick_mask_takes_composite(doc);
+    let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick_active);
+    let context = RowPresentationContext {
+        doc,
+        view,
+        mode,
+        colors,
+        gray_view: gray_view(st),
+        quick: quick_active,
+        mask_targeted,
+        masked,
+        joint_alpha: channel_cmds::joint_alpha(st),
+    };
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
@@ -263,6 +281,59 @@ fn rename_request() -> egui::Id {
     egui::Id::unique("photocraft.channels.rename")
 }
 
+/// What the last pass that showed the rows had.
+#[derive(Clone)]
+struct Shown {
+    document: photocraft_doc::DocId,
+    /// The active row.
+    active: Option<Row>,
+    /// The names of the alpha and spot channels, in order.
+    channels: Vec<String>,
+}
+
+impl Shown {
+    /// The name of the active alpha or spot channel.
+    fn active_name(&self) -> Option<&String> {
+        match self.active {
+            Some(Row::Alpha(i)) => self.channels.get(i),
+            _ => None,
+        }
+    }
+}
+
+/// The row to scroll into view in this pass: the active one, when another channel became active since the panel last
+/// showed this document (a new channel, a channel key, a command). A switch of document leaves the list where it is,
+/// and so does an active channel that stays the same, so the user can scroll away from it.
+fn reveal(ctx: &egui::Context, st: &photocraft_engine::DocState, rows: &[ChannelRow<Row>]) -> Option<Row> {
+    let now = Shown {
+        document: st.doc.id,
+        active: channels::targeted_row(rows).map(|row| row.key),
+        channels: st.doc.channels.iter().map(|channel| channel.name.clone()).collect(),
+    };
+    let slot = egui::Id::unique("photocraft.channels.shown");
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<Shown>(slot);
+        d.insert_temp(slot, now.clone());
+        before
+    });
+    let Some(before) = before else { return now.active };
+    if before.document != now.document || before.active == now.active {
+        return None;
+    }
+    let count = |shown: &Shown, name: &String| shown.channels.iter().filter(|other| *other == name).count();
+    // Deleting the active channel falls back to the composite: the list does not jump to it. The channel that went must
+    // be the active one (its name occurs less often now), not another one deleted before the composite was targeted.
+    let deleted = st.channel_view.target == ChannelTarget::Composite && before.active_name().is_some_and(|name| count(&now, name) < count(&before, name));
+    // Rows are named by their index, so a move or a deleted channel above gives the same active channel another row.
+    // Channels have no id, and two can share a name: the name tells the channel only while it is the only one of that
+    // name and no channel was added or renamed.
+    let only = |shown: &Shown, name: &String| count(shown, name) == 1;
+    let renumbered = now.channels != before.channels
+        && now.channels.iter().all(|name| before.channels.contains(name))
+        && now.active_name().is_some_and(|name| before.active_name() == Some(name) && only(&before, name) && only(&now, name));
+    if deleted || renumbered { None } else { now.active }
+}
+
 /// The Channels panel body.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -288,6 +359,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(key) = rename {
             panel = panel.start_rename(key);
         }
+        // The dock also runs the body to measure it: only the pass that shows the rows can scroll them.
+        if super::region_versions::real_pass(ui)
+            && let Some(key) = reveal(&ctx, st, &rows)
+        {
+            panel = panel.reveal(key);
+        }
         panel.show(ui).events
     };
     for event in events {
@@ -308,11 +385,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: Channel
             apply_visibility(app, edit.key, edit.on);
         }
         ChannelsEvent::LoadSelection { key, operation, .. } => {
-            let params = match key {
-                Row::LayerMask => json!({ "channel": "mask", "layer": masked_layer(app), "operation": operation.name() }),
-                _ => json!({ "channel": key.reference(), "operation": operation.name() }),
-            };
-            let _ = app.run("select.loadSelection", params);
+            load_selection(app, key, operation);
         }
         ChannelsEvent::Rename { key: Row::Alpha(index), text, .. } => {
             let _ = app.run("channel.rename", json!({ "channel": index, "name": text }));
@@ -334,7 +407,17 @@ fn apply_visibility(app: &mut PhotocraftApp, key: Row, on: bool) {
     let _ = app.run(&cmd, params);
 }
 
-/// A footer click. `rows` is the targeted row's key (empty without rows); Alt on New asks for the channel's options first.
+/// Loads `key`'s channel as a selection, combined with the current one by `operation`.
+fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperation) {
+    let params = match key {
+        Row::LayerMask => json!({ "channel": "mask", "layer": masked_layer(app), "operation": operation.name() }),
+        _ => json!({ "channel": key.reference(), "operation": operation.name() }),
+    };
+    run_load(app, params);
+}
+
+/// A footer click. `rows` is the targeted row's key (empty without rows). Alt on New and on Save Selection asks for
+/// the channel's options first; Shift and Alt on Load Selection add, subtract and intersect, as on a row's thumbnail.
 fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFooterButton, rows: &[Row], mods: Mods) {
     match button {
         ChannelsFooterButton::New if mods.alt => {
@@ -344,10 +427,19 @@ fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFo
         ChannelsFooterButton::New => {
             let _ = app.run("channel.new", json!({}));
         }
+        ChannelsFooterButton::SaveSelection if mods.alt => {
+            let asked = crate::channel_options_ui::open_save_selection(app);
+            report(app, asked)
+        }
         ChannelsFooterButton::SaveSelection => {
             let _ = app.run("select.saveSelection", json!({}));
         }
-        ChannelsFooterButton::Delete | ChannelsFooterButton::LoadSelection => apply_footer_drop(app, button, rows),
+        ChannelsFooterButton::LoadSelection => {
+            if let Some(&key) = rows.first() {
+                load_selection(app, key, SelectionOperation::from_mods(mods));
+            }
+        }
+        ChannelsFooterButton::Delete => apply_footer_drop(app, button, rows),
         _ => {}
     }
 }
@@ -368,15 +460,26 @@ fn report<T>(app: &mut PhotocraftApp, result: Result<T, String>) {
 
 /// A click on a row targets its channel; the mask row targets the layer mask, the composite and colour rows the pixels.
 fn target(app: &mut PhotocraftApp, key: Row, extend: bool) {
-    let Some(mode) = app.session.active().map(|st| st.doc.pixel_format().mode) else { return };
-    if key == Row::LayerMask {
+    let Some((mode, quick_inactive)) = app.session.active().map(|st| (st.doc.pixel_format().mode, st.channel_view.quick_mask_inactive)) else { return };
+    if key == Row::QuickMask && quick_inactive {
+        // The composite reference would keep the colour channels active.
+        let _ = app.run("channel.target", json!({ "channel": key.reference() }));
+    } else if key == Row::LayerMask {
         let _ = app.run("channel.target", json!({ "channel": "mask" }));
         app.ui.mask_target = true;
     } else {
         if matches!(key, Row::Composite | Row::Color(_)) {
             app.ui.mask_target = false;
         }
-        let _ = app.run("channel.target", json!({ "channel": key.target_reference(mode), "extend": extend && matches!(key, Row::Color(_)) }));
+        // Where the engine cannot combine the row with the targeted ones, the last click wins.
+        let clicked = match key {
+            Row::Composite => Some(ChannelTarget::Composite),
+            Row::Color(k) => Some(ChannelTarget::Color(k)),
+            Row::Alpha(i) => Some(ChannelTarget::Alpha(i)),
+            Row::QuickMask | Row::LayerMask => None,
+        };
+        let extend = extend && clicked.zip(app.session.active()).is_some_and(|(t, st)| channel_cmds::can_extend_target(st, t));
+        let _ = app.run("channel.target", json!({ "channel": key.target_reference(mode), "extend": extend }));
     }
     app.sync_mask_targets();
 }
@@ -405,7 +508,7 @@ fn reorder(app: &mut PhotocraftApp, edit: craft::behavior::value::EditEvent<craf
 /// What dropping `row` (named `name`) on a footer button does, as in Photoshop; `None` where
 /// Photoshop does nothing either (colour channels can't be deleted here). `mask_layer` is the
 /// layer whose mask the temporary mask row shows.
-fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooterButton) -> Option<(String, Value)> {
+fn drop_action(row: Row, mask_layer: Option<u64>, on: ChannelsFooterButton) -> Option<(String, Value)> {
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
@@ -415,8 +518,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
         // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
         (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
-        // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
-        (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
+        // The engine names a mask's copy after its layer and numbers it ("Layer 1 Mask copy", then "… copy 2", #29522).
+        (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask" }))),
         (ChannelsFooterButton::New, _) => Some(("channel.duplicate".into(), json!({ "channel": row.reference() }))),
         (ChannelsFooterButton::LoadSelection, Row::LayerMask) => Some(("select.loadSelection".into(), json!({ "channel": "mask", "layer": mask_layer? }))),
         (ChannelsFooterButton::LoadSelection, _) => Some(("select.loadSelection".into(), json!({ "channel": row.reference() }))),
@@ -424,10 +527,22 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     }
 }
 
+/// Loads a channel as a selection and warns when no pixel ends up more than half selected, as the channel keys do
+/// (#29168). A background load warns when it lands, if its document is still the one shown (`jobs_ui`).
+fn run_load(app: &mut PhotocraftApp, params: Value) {
+    let Ok(reply) = app.run("select.loadSelection", params) else { return };
+    match crate::jobs_ui::pending_job(&reply) {
+        Some(job) => app.jobs.panel_channel_loads.push(job),
+        None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
+    }
+}
+
 /// Runs what `button` does to `key`: a footer click on the targeted row, or the row dropped on it.
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
-    let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
-    if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
+    if let Some((cmd, params)) = drop_action(key, masked_layer(app), button) {
+        if button == ChannelsFooterButton::LoadSelection {
+            return run_load(app, params);
+        }
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
         let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
@@ -521,6 +636,19 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
+/// [`panel_rows`] as the open menu shows them: with the Quick Mask row targeted, Channel Options… reads Quick Mask
+/// Options…, the dialog it opens there (#28366). The panel publishes its own command states, so the row carries the label.
+pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = panel_rows(app);
+    let quick_mask = channels::targeted_row(&self::rows(app)).is_some_and(|row| matches!(row.kind, ChannelKind::QuickMask(_)));
+    let options = CommandRef::from(ChannelsCommands::ChannelOptions);
+    if quick_mask && let Some(row) = rows.iter_mut().find(|row| matches!(row, PanelRow::Command(command) if *command == options)) {
+        let label = Env::of_root(app.ctx()).words::<channels::ChannelsWords>().quick_mask_options.clone();
+        *row = PanelRow::Labelled(label, options);
+    }
+    rows
+}
+
 /// The state of each command of the set: the framework's rule over the rows, with engine
 /// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
@@ -588,6 +716,10 @@ mod channels_legacy_keys_tests;
 mod channels_indexed_rows_tests;
 
 #[cfg(test)]
+#[path = "channels_reveal_tests.rs"]
+mod channels_reveal_tests;
+
+#[cfg(test)]
 #[path = "channels_multichannel_rows_tests.rs"]
 mod channels_multichannel_rows_tests;
 
@@ -596,12 +728,32 @@ mod channels_multichannel_rows_tests;
 mod channels_multichannel_thumbnail_tests;
 
 #[cfg(test)]
+#[path = "channels_footer_modifiers_tests.rs"]
+mod channels_footer_modifiers_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
 mod channels_quick_mask_footer_tests;
 
 #[cfg(test)]
+#[path = "channels_quick_mask_options_label_tests.rs"]
+mod channels_quick_mask_options_label_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_delete_key_tests.rs"]
+mod channels_quick_mask_delete_key_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_menu_delete_tests.rs"]
+mod channels_quick_mask_menu_delete_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_weak_selection_tests.rs"]
+mod channels_weak_selection_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_shortcuts_tests.rs"]
@@ -610,3 +762,7 @@ mod channels_multichannel_shortcuts_tests;
 #[cfg(test)]
 #[path = "channels_mask_row_shortcut_tests.rs"]
 mod channels_mask_row_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_color_and_alpha_target_tests.rs"]
+mod channels_color_and_alpha_target_tests;

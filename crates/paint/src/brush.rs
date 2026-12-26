@@ -150,8 +150,8 @@ pub struct ShapeDynamics {
     /// Size jitter / control; `minimum` is Photoshop's Minimum Diameter.
     pub size: Dynamic,
     /// Tilt Scale, 0..2 (0–200 %): with the size control on Pen Tilt, how much a tilted pen
-    /// squashes the tip's height (before the tip angle is applied). At full tilt the height is
-    /// scaled by `1 − tiltScale / 2`, so 0 leaves the tip alone and 200 % flattens it.
+    /// stretches the tip's height (before the tip angle is applied): the height is scaled by
+    /// `1 + tiltScale × tilt / 90°`, the width is unchanged, and 0 leaves the tip alone.
     pub tilt_scale: f32,
     /// Angle jitter (fraction of ±180°) / control.
     pub angle: Dynamic,
@@ -577,6 +577,35 @@ impl Default for Smoothing {
     }
 }
 
+/// A conversion into the colour a stroke's target takes, such as the grey the Pencil writes onto a mask.
+/// It is set once when a stroke's brush is prepared.
+#[derive(Clone)]
+pub struct TargetColor(std::sync::Arc<dyn Fn([f32; 4]) -> [f32; 4] + Send + Sync>);
+
+impl TargetColor {
+    /// `convert` takes and returns straight RGBA and must give the same result every time.
+    pub fn new(convert: impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(convert))
+    }
+
+    pub fn apply(&self, c: [f32; 4]) -> [f32; 4] {
+        (self.0)(c)
+    }
+}
+
+impl std::fmt::Debug for TargetColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TargetColor")
+    }
+}
+
+/// Equal only to its own clones: two conversions can't be compared.
+impl PartialEq for TargetColor {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A complete brush: tip shape, dynamics, and stroke-level options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -619,8 +648,24 @@ pub struct BrushSettings {
     /// Only valid while `color` is that sRGB colour; ignored with Color Dynamics.
     #[serde(skip)]
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
+    /// The L (0..100), a and b (-128..127) `color` was picked as, with its sRGB colour, for a Lab target: like
+    /// `color_cmyk`, painted as they are, since sRGB clips them (#28551). Set for the Pencil only.
+    #[serde(skip)]
+    pub color_lab: Option<([f32; 3], [f32; 3])>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
+    /// Transient: converts each Color Dynamics colour after `color` and `background` are mixed and
+    /// jittered as picked. Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub target_color: Option<TargetColor>,
+    /// Transient: the stored value a colour takes, as equal R, G and B, for a stroke on one component of a Lab
+    /// or CMYK layer: no RGB colour gives those levels (#28557). See [`Self::stored_level`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub component_level: Option<TargetColor>,
     /// Erase instead of paint.
     pub erase: bool,
     /// Paint beneath existing pixels; opaque pixels and transparency-locked layers are unchanged.
@@ -650,11 +695,27 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Transient: this brush is the Eraser's Block, set only where that brush is built. Only the Block may keep a
+    /// square smaller than a pixel; any other tip, a square one too, is raised to the minimums (#28498).
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub block: bool,
     /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
     /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil and
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// This opacity × selection works as a 50 % switch: below 0.5 a pixel is left alone, from 0.5
+    /// up it paints by its coverage alone, as at full opacity without a selection. `opacity` itself
+    /// is then 1, so the dabs take their full-opacity shape. Set for the Brush tips
+    /// `threshold_opacity` leaves out and for the Eraser in Indexed Color documents (#27097).
+    #[serde(skip)]
+    pub threshold_selection: Option<f32>,
+    /// Pixels the stroke covers fully in Normal mode take [`photocraft_color::lab8`]'s stored levels in an 8-bit Lab
+    /// target (#28550). Set for the Pencil; the other tools were not measured.
+    #[serde(skip)]
+    pub lab8_levels: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -698,7 +759,10 @@ impl Default for BrushSettings {
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
+            color_lab: None,
             background: [1.0, 1.0, 1.0, 1.0],
+            target_color: None,
+            component_level: None,
             erase: false,
             behind: false,
             mode: BlendMode::Normal,
@@ -710,7 +774,10 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            block: false,
             threshold_opacity: false,
+            threshold_selection: None,
+            lab8_levels: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -733,6 +800,25 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
+    pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
+        self.target_color.as_ref().map_or(c, |t| t.apply(c))
+    }
+
+    /// The value (0..1) every colour component stores for `c` instead of its own, with `component_level` set and
+    /// a mode that mixes stored values (Normal, Dissolve, Behind). The other modes blend through RGB and take `c`.
+    pub fn stored_level(&self, c: [f32; 4]) -> Option<f32> {
+        let level = self.component_level.as_ref().filter(|_| matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve))?;
+        Some(level.apply(c)[0])
+    }
+
+    /// The Lab samples (0..1) a Lab target takes for the straight RGB colour `rgb`, when that is the colour
+    /// `color_lab` was picked as.
+    pub fn picked_lab_samples(&self, rgb: [f32; 3]) -> Option<[f32; 3]> {
+        let (_, [l, a, b]) = self.color_lab.filter(|(picked, _)| *picked == rgb)?;
+        Some([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0])
+    }
+
     /// The brush tip's own name, apart from any preset name (#20184).
     ///
     /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
@@ -777,6 +863,13 @@ impl BrushSettings {
         self.size = new_size;
     }
 
+    /// Whether this is the Eraser's Block (marked by `block`, not guessed from its shape) above 1600 % zoom: a square
+    /// smaller than a document pixel, which keeps its size where every other tip, a square one too, is at least a
+    /// pixel wide (#28498).
+    pub(crate) fn block_below_a_pixel(&self) -> bool {
+        self.block && self.aliased && self.square && self.size < 1.0
+    }
+
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for
     /// rasterization.
     ///
@@ -790,7 +883,7 @@ impl BrushSettings {
         // NaN scatters nothing (as before: it never passed the `> 0` check); infinity is the maximum.
         let safe_scatter = |amount: f32| if amount.is_nan() { 0.0 } else { amount.clamp(0.0, MAX_SCATTER) };
         let mut brush = self.clone();
-        brush.size = safe_size(brush.size);
+        brush.size = if self.block_below_a_pixel() { self.size.max(crate::render::MIN_BLOCK_EDGE) } else { safe_size(brush.size) };
         brush.dual_brush.size = safe_size(brush.dual_brush.size);
         brush.scattering.scatter.jitter = safe_scatter(brush.scattering.scatter.jitter);
         brush.dual_brush.scatter = safe_scatter(brush.dual_brush.scatter);
@@ -807,8 +900,9 @@ impl BrushSettings {
     }
 
     /// This brush (a preset) picked while `current` is the tool's brush: Smoothing is a tool
-    /// option, so it stays the tool's (Photoshop), a protected texture stays too, and so does every
-    /// section `current` has locked (the locks themselves are tool state and carry over).
+    /// option, so it stays the tool's ([`BrushPreset::picked_over`] restores a captured amount). A
+    /// protected texture stays too, and so does every section `current` has locked (the locks
+    /// themselves are tool state and carry over).
     pub fn picked_over(self, current: &BrushSettings) -> Self {
         let mut b = self.with_protected_texture(current);
         b.smoothing = current.smoothing.clone();
@@ -918,16 +1012,20 @@ pub struct BrushPreset {
 pub struct PresetCaptures {
     /// Capture Brush Size in Preset. Off: picking the preset keeps the tool's size.
     pub size: bool,
-    /// Include Tool Settings: the options bar's mode, opacity, flow and pressure buttons. Off:
-    /// picking the preset keeps the tool's.
+    /// Include Tool Settings: the options bar's mode, opacity, flow, Smoothing amount and pressure
+    /// buttons. Off: picking the preset keeps the tool's.
     pub tool_settings: bool,
     /// Include Color: picking the preset sets the foreground colour to the brush's `color`.
     pub color: bool,
+    /// Include Pattern: the id of the library pattern the Pattern Stamp had when the preset was made. Picking the
+    /// preset with that tool makes it the tool's pattern again (#28230); `None` keeps the tool's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
 }
 
 impl Default for PresetCaptures {
     fn default() -> Self {
-        Self { size: true, tool_settings: true, color: false }
+        Self { size: true, tool_settings: true, color: false, pattern: None }
     }
 }
 
@@ -950,6 +1048,9 @@ impl BrushPreset {
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
             b.keep_tool_settings(current);
+        } else if !current.locks.smoothing {
+            // Only the amount comes back; the other Smoothing options stay the tool's (#28235).
+            b.smoothing.amount = self.brush.smoothing.amount;
         }
         b
     }
@@ -970,3 +1071,7 @@ impl BrushSettings {
 #[cfg(test)]
 #[path = "brush_preset_keeps_tool_options_tests.rs"]
 mod brush_preset_keeps_tool_options_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_smoothing_tests.rs"]
+mod brush_preset_smoothing_tests;

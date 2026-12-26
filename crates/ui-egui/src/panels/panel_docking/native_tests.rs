@@ -263,8 +263,9 @@ fn screen_mode_shortcuts_survive_focus_in_a_floating_panel() {
 /// automation, and Full Screen Mode from the menu still asks first.
 #[test]
 fn screen_mode_rows_work_with_the_keyboard_in_a_floating_panel() {
-    use craft::ui::runtime::commands::{FireSource, fire};
-    use craft::ui::shell::{ScreenMode, ScreenModeCommands};
+    use craft::ui::shell::ScreenMode;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
 
     let mut desktop = Desktop::new(app_with_document());
     let viewport = desktop.float_and_focus("color");
@@ -276,8 +277,12 @@ fn screen_mode_rows_work_with_the_keyboard_in_a_floating_panel() {
         assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "{id}");
     }
 
-    assert!(fire(&ctx, ScreenModeCommands::FullScreen, FireSource::Menu));
-    desktop.steps(2);
+    for row in ["View", "Screen Mode"] {
+        desktop.h.get_by_role_and_label(Role::MenuItem, row).click();
+        desktop.steps(4);
+    }
+    desktop.h.get_by_label("Full Screen Mode").click();
+    desktop.steps(4);
     assert!(desktop.h.state().dialog_open(), "the menu's Full Screen Mode asks");
     assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard, "and waits for the answer");
 }

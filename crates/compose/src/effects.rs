@@ -47,8 +47,8 @@ pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::stroke_shape_bounds;
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
 pub use composite::{
-    build_maps, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, outline_share, premerges_layer, shadow_see_through,
-    stroke_under_interior, stroke_widths,
+    build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, outline_share, premerges_layer,
+    shadow_see_through, stroke_under_interior, stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -59,8 +59,8 @@ use distance::{
 use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
-    inner_glow_pixel_area, measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift,
-    satin_lut, spread_split,
+    inner_glow_pixel_area, measured_glow_jitter, outer_glow_size_one_remainder, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut,
+    sample_gradient, satin_aa_shift, satin_lut, spread_split,
 };
 pub use paint::{PRECISE_INNER_GLOW_ALPHA_OFFSET, PRECISE_INNER_GLOW_PATCH_LIMIT, PRECISE_INNER_GLOW_PATCH_SLACK, precise_inner_glow_uses_alpha};
 #[cfg(test)]

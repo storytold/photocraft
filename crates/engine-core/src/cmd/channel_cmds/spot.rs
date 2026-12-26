@@ -143,6 +143,7 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(dup) = srcs.iter().find(|i| !seen.insert(**i)) {
         return Err(bad(cmd, format!("document {dup} is listed more than once")));
     }
+    super::limit::admit_merge(srcs.len())?;
     let Some(first) = srcs.first().and_then(|&i| s.documents().get(i)).map(|d| d.doc.clone()) else {
         return Err(bad(cmd, "bad document index"));
     };

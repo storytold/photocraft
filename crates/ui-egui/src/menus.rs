@@ -40,9 +40,9 @@ pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
-pub(crate) use state::is_enabled_after_transform;
 #[cfg(test)]
 use state::translated_menu_label;
+pub(crate) use state::{can_run, is_enabled_after_transform};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -170,7 +170,8 @@ pub(crate) use state::{clipboard_kinds, clipboard_text_may_be_newer, forget_clip
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
-/// held Hand while type is edited, and the document canvas's Zoom Out at its minimum.
+/// held Hand while type is edited, the document canvas's Zoom Out at its minimum, and New Style of the styles panels
+/// without a document to add it to.
 fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     let screen_modes = crate::shortcut_dispatch::RUNTIME_COMMANDS
         .iter()
@@ -180,7 +181,8 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     // Full-window workspaces have their own canvas and zoom range.
     let zoom_out =
         (zoom_out_at_minimum(app) && crate::distort_ui::modal_workspace(app).is_none()).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
-    screen_modes.chain(colors).chain(zoom_out).collect()
+    let new_style = app.session.active().is_none().then(|| CommandRef::from(craft::text::ui::style_panel::TextStyleCommand::New));
+    screen_modes.chain(colors).chain(zoom_out).chain(new_style).collect()
 }
 
 /// Top-level menus in Photoshop order.
@@ -248,6 +250,9 @@ mod type_work_path_ends_edit_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod workspace_menu_entries_tests;
+
+#[cfg(test)]
 mod combine_shapes_menu_entries_tests;
 
 #[cfg(test)]
@@ -266,7 +271,15 @@ mod zoom_out_at_minimum_tests;
 mod proof_keys_in_dialog_tests;
 
 #[cfg(test)]
+mod transform_presets_background_alert_tests;
+#[cfg(test)]
 mod wia_no_device_tests;
+
+#[cfg(test)]
+mod workspace_saved_order_tests;
+
+#[cfg(test)]
+mod workspace_alternate_shortcuts_tests;
 
 #[cfg(test)]
 mod open_recent_tests {
@@ -300,7 +313,7 @@ mod open_recent_tests {
         let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
         assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
         assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
-        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        // The rows the live menus are made from keep the slots.
         assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
@@ -496,3 +509,6 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod file_menu_close_save_block_tests;

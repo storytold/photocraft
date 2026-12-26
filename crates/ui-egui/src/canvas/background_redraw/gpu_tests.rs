@@ -322,6 +322,81 @@ fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
     assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
 }
 
+/// The cache is sized when the CPU compositor draws, not in frames the GPU draws: the first CPU redraw must
+/// already keep to Memory Usage.
+#[test]
+fn the_first_cpu_redraw_caches_nothing_when_memory_usage_leaves_nothing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    assert_eq!(g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes(), 0, "composites cached over Memory Usage");
+}
+
+/// Composites cached while the GPU compositor was still building go once it draws the document; held, they
+/// would have every later frame count the document's memory to size them.
+#[test]
+fn the_gpu_drawing_a_document_again_frees_its_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    g.harness.step();
+    settle(&mut g);
+    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
+}
+
+/// The GPU takes a document over while a CPU redraw of it still runs: tiles the cancelled worker
+/// composites afterwards are not kept.
+#[test]
+fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    let doc = g.harness.state().session.active().expect("document").doc.clone();
+    let held = start_held_redraw(&mut g, doc.id);
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    drop(held);
+    // What a worker past its last stop check does with the block it is on.
+    let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cancelled redraw filled the cache again");
+}
+
+/// One cache serves every open document: the GPU drawing one leaves the composites of another,
+/// which only the CPU can draw, for its next edit.
+#[test]
+fn the_gpu_drawing_one_document_keeps_the_cached_composites_of_another() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    let prefix = g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix();
+    assert_eq!(prefix.owner(), Some(doc), "the CPU redraw filled the cache");
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(prefix.owner(), Some(doc), "another document's composites were dropped");
+    // Less than the hidden document's memory_bytes: nothing is left for its composites.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    g.harness.run_steps(2);
+    assert_eq!(prefix.bytes(), 0, "a hidden document's composites stayed over Memory Usage");
+}
+
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers
 /// composite with it: a state drawn before it changed is composited again, not uploaded from
 /// blocks drawn with the old gamma. Only the session's setting changes here, not the process-wide
@@ -929,4 +1004,154 @@ fn pending_blocks_keep_the_reduced_picture(continued: bool) {
     drop(tx);
     settle(&mut g);
     assert_matches_synchronous(&mut g, doc);
+}
+
+/// The primary button at the document point `at`, down or up, in a frame of its own.
+fn move_button(g: &mut Gpu, at: [f64; 2], pressed: bool) {
+    let pos = crate::canvas::testing::to_screen(g.harness.state(), at);
+    g.harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    g.harness.step();
+}
+
+/// Press the Move tool on the active layer and drag it by each of `offsets`, a frame apiece. The canvas has shown the document.
+fn drag_layer(g: &mut Gpu, offsets: &[f64]) {
+    let app = g.harness.state_mut();
+    (app.ui.tool, app.ui.tool_options.move_auto_select, app.ui.extras.snap) = (crate::state::Tool::Move, false, false);
+    app.ui.view.show.smart_guides = false;
+    drag_layer_on(g, &[0.0]);
+    move_button(g, [512.0, 384.0], true);
+    drag_layer_on(g, offsets);
+}
+
+/// Go on with that drag.
+fn drag_layer_on(g: &mut Gpu, offsets: &[f64]) {
+    for d in offsets {
+        let pos = crate::canvas::testing::to_screen(g.harness.state(), [512.0 + d, 384.0]);
+        g.harness.event(egui::Event::PointerMoved(pos));
+        g.harness.step();
+    }
+}
+
+/// Stand in for the worker of `doc`'s redraw: the returned channel hands its pieces over. Also the worker's generation.
+fn take_over_worker(g: &mut Gpu, doc: DocId) -> (SyncSender<Piece>, u64) {
+    let r = g.harness.state_mut().redraws.get_mut(&doc).expect("the redraw runs");
+    r.stop.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::sync_channel(BATCH);
+    r.rx = rx;
+    (tx, r.worker_generation)
+}
+
+#[test]
+fn a_move_drag_faster_than_its_redraw_shows_a_step_and_then_the_newest_one() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let layer = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
+    settle(&mut g);
+    let shown = |g: &Gpu| {
+        let app = g.harness.state();
+        let revision = app.session.active().expect("document").revision;
+        crate::move_ui::shown_layer_offset(app, doc, revision, layer)
+    };
+    drag_layer(&mut g, &[40.0]);
+    let (tx, generation) = take_over_worker(&mut g, doc);
+    drag_layer_on(&mut g, &[80.0, 120.0]);
+    assert_eq!(shown(&g), Some((40, 0)), "the canvas stays at the step being drawn");
+    assert_eq!(g.harness.state().redraws[&doc].worker_generation, generation, "a step replaced the redraw before it showed anything");
+    let r = &g.harness.state().redraws[&doc];
+    let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+    let texels = crate::gpu_canvas::display_texels(r.format, None, &photocraft_compose::render(&preview_document(&r.doc, 1 << level), rect));
+    tx.send(Piece::Preview { level, rect, texels }).expect("the redraw takes the picture");
+    // The pointer rests: the frame the picture lands in goes on with the newest step.
+    g.harness.step();
+    assert_eq!(shown(&g), Some((120, 0)));
+    // That step leaves a strip of the view unchanged, and still gets its reduced picture.
+    land_reduced_picture(&mut g, doc);
+    move_button(&mut g, [632.0, 384.0], false);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_small_layer_follows_the_pointer_while_the_document_is_redrawn() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let app = g.harness.state_mut();
+    app.run("layer.new.layer", json!({})).expect("layer");
+    app.run("select.rect", json!({"x": 480, "y": 350, "width": 64, "height": 64})).expect("select");
+    app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
+    app.run("select.deselect", json!({})).expect("deselect");
+    let layer = app.session.active().and_then(|st| st.active_layer).expect("layer");
+    settle(&mut g);
+    // The whole document is redrawn when the drag begins, not taken from the composite just kept.
+    let ctx = g.harness.ctx.clone();
+    let app = g.harness.state_mut();
+    let d = app.session.active().expect("document").doc.clone();
+    let (display, _) = crate::canvas::canvas_display(app, &d, None);
+    let gpu = app.gpu.clone().expect("the app's GPU canvas");
+    app.kept.trim(0);
+    start(app, &ctx, &gpu, d.clone(), display, d.bounds(), 1.0, d.bounds(), None, 0.0);
+    let _pieces = take_over_worker(&mut g, doc);
+    drag_layer(&mut g, &[40.0]);
+    let _pieces = take_over_worker(&mut g, doc);
+    drag_layer_on(&mut g, &[80.0]);
+    let app = g.harness.state();
+    let revision = app.session.active().expect("document").revision;
+    assert_eq!(crate::move_ui::shown_layer_offset(app, doc, revision, layer), Some((80, 0)));
+}
+
+/// A layer over the defer threshold but under half of the view, dragged while blocks of the whole
+/// view are left from an earlier redraw. Zoomed out, its step still gets a reduced picture; at
+/// 100 %, it waits only for the blocks of its own change.
+#[test]
+fn a_move_step_does_not_wait_for_blocks_left_from_an_earlier_redraw() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    for zoom in [0.2, 1.0] {
+        let Some(mut g) = small_gpu_app() else { return };
+        let doc = zoomed_out_document(&mut g, zoom);
+        let app = g.harness.state_mut();
+        app.run("layer.new.layer", json!({})).expect("layer");
+        app.run("select.rect", json!({"x": 352, "y": 224, "width": 320, "height": 320})).expect("select");
+        app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
+        app.run("select.deselect", json!({})).expect("deselect");
+        let layer = app.session.active().and_then(|st| st.active_layer).expect("layer");
+        settle(&mut g);
+        let ctx = g.harness.ctx.clone();
+        let app = g.harness.state_mut();
+        let d = app.session.active().expect("document").doc.clone();
+        let (display, _) = crate::canvas::canvas_display(app, &d, None);
+        let gpu = app.gpu.clone().expect("the app's GPU canvas");
+        app.kept.trim(0);
+        start(app, &ctx, &gpu, d.clone(), display, d.bounds(), zoom, d.bounds(), None, 0.0);
+        let (tx, _) = take_over_worker(&mut g, doc);
+        if zoom <= 0.5 {
+            // The earlier redraw's picture is in; its blocks are still to come.
+            let r = &g.harness.state().redraws[&doc];
+            let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+            let texels = crate::gpu_canvas::display_texels(r.format, None, &photocraft_compose::render(&preview_document(&r.doc, 1 << level), rect));
+            tx.send(Piece::Preview { level, rect, texels }).expect("the redraw takes the picture");
+            g.harness.step();
+        }
+        drag_layer(&mut g, &[40.0]);
+        let (tx, _) = take_over_worker(&mut g, doc);
+        let r = &g.harness.state().redraws[&doc];
+        let change = Rect::new(352, 224, 712, 544);
+        if zoom <= 0.5 {
+            assert!(r.preview.is_some(), "the step has a reduced picture to wait for");
+        } else {
+            let own: Vec<(usize, Rect)> = r.blocks.iter().copied().enumerate().filter(|(_, b)| !b.intersect(&change).is_empty()).collect();
+            assert!(r.left > own.len(), "blocks outside the step's change are left");
+            let (format, state) = (r.format, r.doc.clone());
+            for (block, b) in own {
+                let texels = crate::gpu_canvas::display_texels(format, None, &photocraft_compose::render(&state, b));
+                tx.send(Piece::Block { block, texels }).expect("the redraw takes blocks");
+                g.harness.step();
+            }
+            drag_layer_on(&mut g, &[80.0]);
+            let app = g.harness.state();
+            let revision = app.session.active().expect("document").revision;
+            assert_eq!(crate::move_ui::shown_layer_offset(app, doc, revision, layer), Some((80, 0)));
+        }
+    }
 }

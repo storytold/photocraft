@@ -191,3 +191,18 @@ fn a_hold_with_a_huge_tip_stays_within_the_coverage_limit() {
     held_press(&mut h, 100.0, 4000.0);
     painted(&h, before, "a huge tip held");
 }
+
+#[test]
+fn the_stroke_carries_the_spacing_of_the_brush_it_was_drawn_with() {
+    // #31192: a recorded step does not take the Spacing the brush has at replay.
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::ArtHistoryBrush;
+    // The tool owns the session brush before it is set, as the options bar and Brush Settings show it.
+    crate::paint_mouse::sync_tool_brush(h.state_mut());
+    assert_eq!(h.state().ui.brush_tool, Tool::ArtHistoryBrush);
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "spacing": 3.0}})).unwrap();
+    h.run_steps(1);
+    tap(&mut h, 100.0, &[]);
+    let (_, p) = h.state().session.journal.iter().rev().find(|(id, _)| id == "paint.artHistoryBrush").cloned().unwrap();
+    assert_eq!(p["spacing"].as_f64().map(f64::round), Some(300.0), "{p}");
+}

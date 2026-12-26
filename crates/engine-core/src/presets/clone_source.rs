@@ -91,9 +91,11 @@ impl CloneSource {
     }
     /// The other document a stroke in document `painting` samples: `None` when the source was
     /// set in `painting` itself (or before slots remembered their document).
-    pub fn source_doc(&self, painting: Option<DocId>) -> Option<SourceDoc> {
+    /// `serial` gives the admission serial of an open document ([`Session::document_serial`]); a
+    /// document it does not know gets 0, which no open document has.
+    pub fn source_doc(&self, painting: Option<DocId>, serial: impl Fn(DocId) -> Option<u64>) -> Option<SourceDoc> {
         let id = self.document.filter(|d| Some(*d) != painting)?;
-        Some(SourceDoc { id, layer: self.layer.map(LayerId) })
+        Some(SourceDoc { id, serial: serial(id).unwrap_or(0), layer: self.layer.map(LayerId) })
     }
     /// The source document's ID while it is still open: `None` once it was closed, even when a
     /// document with the same ID was opened since.
@@ -140,11 +142,11 @@ impl CloneSources {
     pub fn active(&self) -> &CloneSource {
         &self.slots[self.active.min(SLOTS - 1)]
     }
-    /// Document `id` is closing: the slots set in it keep their point, but no longer read it or
-    /// a document opened later with the same ID ([`Session::close`]).
+    /// Document `id` is closing: the slots set in it are new, unused ones again (#27622), so a
+    /// document opened later with the same ID can't be their source either ([`Session::close`]).
     pub fn forget_doc(&mut self, id: DocId) {
         for slot in self.slots.iter_mut().filter(|s| s.document == Some(id)) {
-            slot.document_closed = true;
+            *slot = CloneSource::default();
         }
     }
     pub fn active_mut(&mut self) -> &mut CloneSource {
@@ -156,6 +158,9 @@ impl CloneSources {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceDoc {
     pub id: DocId,
+    /// The admission of `id` the mapping was made for ([`Session::document_serial`]): a document
+    /// that got the same ID after that one closed is not the source.
+    pub serial: u64,
     pub layer: Option<LayerId>,
 }
 
@@ -278,7 +283,7 @@ pub fn resolve(s: &Session, p: &Value, first: (f64, f64), cmd: &str) -> Result<(
     if slot.document_closed {
         return Err(bad(cmd, SOURCE_CLOSED));
     }
-    let document = slot.source_doc(s.active().map(|d| d.doc.id));
+    let document = slot.source_doc(s.active().map(|d| d.doc.id), |id| s.document_serial(id));
     Ok((Mapping { source: src, anchor, m, document }, aligned.then_some([anchor.0, anchor.1])))
 }
 
@@ -484,7 +489,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         slot.scale = slot.scale.map(|v| v.clamp(1.0, 1000.0));
     }
     if let Some(r) = num("rotation") {
-        slot.rotation = (r + 180.0).rem_euclid(360.0) - 180.0;
+        // It stops at a full turn, and keeps angles finer than the panel's one decimal (#27603).
+        slot.rotation = r.clamp(-360.0, 360.0);
     }
     if let Some(b) = p.get("flipH").and_then(Value::as_bool) {
         slot.flip_h = b;
@@ -568,7 +574,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":-360..360 deg? (a value outside goes to the nearest end),"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,

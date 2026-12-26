@@ -19,6 +19,7 @@ use photocraft_text::render::PathEl;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
+use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
     style_range, typed_name, with_text_targets,
@@ -1172,8 +1173,26 @@ fn apply_numerals(st: &mut photocraft_doc::text::CharStyle, style: NumeralsStyle
     }
 }
 
+/// Changes the OpenType features of the targets as one history step with the reference application's name (#27153): Set
+/// Character Style, or Edit Type Layer inside a text edit. The type editor sends its layer with its typing session's
+/// key, `type-` and a number.
+fn with_opentype_targets(s: &mut Session, p: &Value, f: impl FnMut(&mut TextLayer, (usize, usize)) -> Result<()>) -> Result<()> {
+    const EDIT: &str = "Edit Type Layer";
+    let key = p.get("coalesce").and_then(Value::as_str).filter(|key| p.get("layer").is_some() && key.starts_with("type-"));
+    with_text_targets(s, p, if key.is_some() { EDIT } else { "Set Character Style" }, f)?;
+    // A size or colour chosen before it in the same edit opened the edit's state under `type.setStyle`'s name.
+    if let Some(st) = s.active_mut()
+        && key.is_some()
+        && st.coalesce.as_deref() == key
+        && matches!(st.history.current_label(), "Set Character Style" | "Set Paragraph Style" | "Set Type Style")
+    {
+        st.history.set_current_label(EDIT);
+    }
+    Ok(())
+}
+
 fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Value> {
-    with_text_targets(s, p, "Change OpenType Numerals", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| apply_numerals(st, style));
         Ok(())
     })?;
@@ -1215,7 +1234,7 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| {
             if on {
                 apply_japanese_form(st, form);
@@ -1233,7 +1252,7 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
@@ -1378,7 +1397,7 @@ pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Opt
 fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
     let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
             if language_is_japanese(style.language.as_deref()) {
                 set_feature(style, tag, on);
@@ -1776,12 +1795,20 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Type › Save Default Type Styles (#27923): the document's named character and paragraph styles become the set
 /// Load adds, replacing the earlier one. The active layer and its own formatting play no part, and a document
-/// without named styles leaves an empty set.
+/// without named styles leaves an empty set. The set goes to the preset store at once (#28284); a session without
+/// one keeps it in memory and replies `written: false`. A failed write leaves the earlier set.
 fn save_defaults(s: &mut Session) -> Result<Value> {
     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
     let saved = TextStyles { character: styles.character.clone(), paragraph: styles.paragraph.clone(), ..Default::default() };
-    let out = json!({"saved": true, "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
-    s.default_type_styles = saved;
+    let store = s.preset_store();
+    let out = json!({"saved": true, "written": store.is_some(), "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
+    s.default_type_styles = match store {
+        Some(store) => {
+            store.write_type_styles(&saved).map_err(|e| EngineError::Other(format!("couldn't save the default type styles: {e}")))?;
+            None
+        }
+        None => Some(saved),
+    };
     Ok(out)
 }
 
@@ -1792,7 +1819,12 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 /// style of that name: it keeps its own, which its text may use.
 fn load_defaults(s: &mut Session) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let saved = &s.default_type_styles;
+    // The file as it is now, not as this session last saw it (#28284).
+    let saved = match (&s.default_type_styles, s.preset_store()) {
+        (Some(unwritten), _) => unwritten.clone(),
+        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}")))?,
+        (None, None) => TextStyles::default(),
+    };
     let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
         let mut out = json!({
             "loaded": added != (0, 0),
@@ -1828,6 +1860,13 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
         ..Default::default()
     };
+    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    Ok(out)
+}
+
+/// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
+/// without a history state: what loading styles does (`label` names the change).
+pub fn add_styles_outside_history(s: &mut Session, label: &str, accepted: &TextStyles) -> Result<()> {
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, run) = (st.doc.id, st.coalesce.clone());
@@ -1840,11 +1879,11 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
         if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
             let mut new = Document::clone(doc);
-            add_new_styles(&mut new.text_styles, &accepted)?;
+            add_new_styles(&mut new.text_styles, accepted)?;
             with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
         }
     }
-    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &accepted))?;
+    s.edit_with(label, false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
         with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
@@ -1852,7 +1891,7 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     }
     crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
-    Ok(out)
+    Ok(())
 }
 
 /// Adds the styles of `from` whose names `to` lacks, under fresh ids.
@@ -2110,7 +2149,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.saveDefaultTypeStyles",
             "Save Default Type Styles",
             &["Type"],
-            "{} (every named character and paragraph style of the document; replaces the set saved before)",
+            "{} (every named character and paragraph style of the document; replaces the set saved before; `written` is false when the session has no settings store and only keeps the set in memory)",
             has_doc,
             |s, _| save_defaults(s)
         ),
@@ -2218,6 +2257,10 @@ mod default_styles_enabled_tests;
 #[cfg(test)]
 #[path = "type_default_styles_named_tests.rs"]
 mod default_styles_named_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_persist_tests.rs"]
+mod default_styles_persist_tests;
 
 #[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]

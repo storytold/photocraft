@@ -32,6 +32,7 @@ pub mod masks;
 pub mod multichannel;
 pub mod native;
 pub mod native_lab;
+mod par;
 pub mod pattern;
 #[cfg(test)]
 mod pattern_rotation_origin_tests;
@@ -87,10 +88,12 @@ pub use extents::{
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
 pub use fx_cache::{
-    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, purge_effect_cache, set_effect_cache_budget,
+    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, group_gradient_stroke_frame, purge_effect_cache,
+    set_effect_cache_budget,
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
+pub use par::{multithreaded, set_multithreaded};
 pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
     PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, render_sampled_by, thumbnail, thumbnail_buffer,
@@ -105,7 +108,7 @@ pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
     flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
-    retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
+    render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -179,13 +182,8 @@ impl Buffer {
         let out = img.pixels.as_chunks_mut::<4>().0;
         // In parallel off wasm: a 24 MP composite took 120 ms on one core (the CPU canvas,
         // previews, thumbnails and 8-bit exports all come through here).
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            out.par_chunks_mut(16 * 1024).zip(self.px.par_chunks(16 * 1024)).for_each(|(o, p)| quantize(o, p));
-        }
-        #[cfg(target_arch = "wasm32")]
-        quantize(out, &self.px);
+        const CHUNK: usize = 16 * 1024;
+        par::for_each_chunk(out, CHUNK, |i, o| quantize(o, self.px.get(i * CHUNK..).unwrap_or_default()));
         img
     }
     /// Flatten over an opaque background colour.
@@ -316,3 +314,7 @@ mod exposure_dark_toe_tests;
 
 #[cfg(test)]
 mod color_lookup_layer_cmyk_lab_tests;
+
+// About threads, which the web build does not have.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod multithreaded_pref_tests;

@@ -5,8 +5,8 @@
 //! the two modes that show them and today's values for every other Blending.
 //!
 //! The dialog is opened as its menu item opens it, on a solid red document, and read through its
-//! own drawn rows. The Source and Layer dropdowns (#14520) are not here: this file only pins that
-//! their places in the order are held.
+//! own drawn rows. The Source and Layer dropdowns (#14520) have their own tests in
+//! `calculations_source_document_tests`.
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use egui::accesskit::Role;

@@ -31,7 +31,7 @@ def children(lines, indent):
         if not stripped or stripped.startswith('#'):
             continue
         if depth == indent:
-            match = re.fullmatch(r'([\w-]+):(?:\s+(.*))?', stripped)
+            match = re.fullmatch(r'([\w-]+):(?:\s+(\S.*)|\s*)', stripped)
             if match is None:
                 raise ValueError(f'ci.yml: expected a key at {indent} spaces: {line!r}')
             key = match[1]

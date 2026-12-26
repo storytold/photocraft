@@ -196,11 +196,13 @@ pub(super) fn show_raw(app: &mut PhotocraftApp, ctx: &egui::Context, to: usize) 
     // On success this shows the raw in the workspace. On failure the workspace stays on the raw being left, and
     // the other keeps its place in the filmstrip.
     let active = app.session.active_index();
+    let used = app.session.use_order();
     let shown = open_held(app, ctx, to);
     if shown.is_err()
         && let Some(i) = active
     {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     shown
 }
@@ -332,6 +334,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
             source_key: crate::camera_raw_gpu::source_key(),
             inputs: photocraft_algo::camera_raw::DevelopInputs { seed: 0, pixel_scale: (*w as f32 / full_w as f32).min(1.0), encoding_gamma },
             retoned: std::sync::Arc::default(),
+            toned: std::sync::Arc::default(),
         },
         params: settings.clone(),
     };

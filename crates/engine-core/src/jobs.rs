@@ -1062,6 +1062,8 @@ pub fn edit_job_then<R: Send + 'static>(
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    // Meant for this edit: held until it lands, or another document's next edit would use it up.
+    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
     run(
         s,
         label,
@@ -1074,6 +1076,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
+            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1232,6 +1235,14 @@ impl Session {
     /// first failure.
     pub fn set_batch_failure_questions(&mut self, on: bool) {
         self.jobs.batch_failure_questions = on;
+    }
+
+    /// Runs `f` with its job-capable steps inline: a command made of several edits needs each one done before the next.
+    pub(crate) fn with_inline_jobs<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let spawn = std::mem::replace(&mut self.jobs.spawn, false);
+        let r = f(self);
+        self.jobs.spawn = spawn;
+        r
     }
 
     /// Defer sample conversions for a captured document until the caller drops its token.
@@ -1963,16 +1974,22 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
+        // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
-        // Crystallize too, for its empty-layer refusal (#27719): `admit` judges the layer before the
-        // drop, and a drop that could not allocate a tile can leave it empty.
-        let crystallize = id == "filter.pixelate.crystallize";
+        // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
+        // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
+        // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
+        // the canvas, which Trim then refuses (#26687).
+        let requires_pixels = crate::filters::requires_pixels(id);
+        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
+        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
-            || id == "edit.fill"
+            || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
-            || crystallize
+            || id == "image.trim"
+            || requires_pixels
+            || posterize
         {
             self.active.and_then(|index| {
                 self.docs
@@ -1983,6 +2000,8 @@ impl Session {
         } else {
             None
         };
+        // A job's refusal arrives after this returns, too late for the checkpoint: that conversion runs inline.
+        let background = background && !(checkpoint.is_some() && id == "image.mode.indexedColor");
         // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
         // before `run` and the bookkeeping after it see the same untrusted params as `run`
         // (#8604). A panic there leaves no per-command flag set for the next command, and fails
@@ -2003,7 +2022,7 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!crystallize || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2085,6 +2104,21 @@ impl Session {
                 && !self.tools.mask_targeted;
             if id == "image.adjustments.gradientMap" || pixel_gradient_layer {
                 supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
+            }
+        }
+        // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
+        // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
+        if id == "layer.newAdjustmentLayer.colorBalance"
+            && self.recording.playing == 0
+            && self.recording.batch_depth == 0
+            && params.get("preserveLuminosity").is_none_or(Value::is_null)
+            && let Some(last) = self.edit_state.color_balance_preserve_luminosity
+        {
+            match &mut params {
+                Value::Object(map) => {
+                    map.insert("preserveLuminosity".into(), last.into());
+                }
+                _ => params = json!({"preserveLuminosity": last}),
             }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
@@ -2338,7 +2372,8 @@ impl Session {
         if !extra.is_empty()
             && let Some(st) = self.active_mut()
         {
-            st.last_damage = Some(d.union(&extra));
+            // The layer is laid out again under any Clarity and Dehaze or Light layer above it.
+            st.last_damage = Some(d.union(&crate::damage::grow_spatial(&st.doc, extra)));
             st.record_damage();
         }
     }
@@ -2394,6 +2429,7 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
+        crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
@@ -2493,6 +2529,7 @@ impl Session {
             }
         }
         let prev_active = self.active;
+        let used = self.use_order();
         let target = match doc {
             // A job past its commit has done its work outside the session (a save wrote its
             // file); a closed document doesn't undo that, so its result still applies, to no
@@ -2574,6 +2611,10 @@ impl Session {
         if target.is_some() && self.active == target {
             self.active = prev_active.filter(|i| *i < self.docs.len()).or(self.active);
             self.note_active_change();
+        }
+        // The visit to the job's document is not the user's own use of it.
+        if target.is_some() {
+            self.restore_use_order(used);
         }
         r
     }

@@ -379,7 +379,7 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
     h.run_steps(2);
     // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
-    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], None, false));
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }
@@ -774,6 +774,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -792,6 +794,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
@@ -895,6 +899,8 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -917,6 +923,8 @@ fn tab_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -941,6 +949,8 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -1030,7 +1040,16 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
     ctx.data_mut(|d| {
         d.insert_temp(
             super::key(),
-            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false, prepared_target: None },
+            super::Transfer {
+                source: source_doc,
+                layers: vec![paint.0],
+                grab: None,
+                label: "paint".to_string(),
+                selection_only: false,
+                prepared_target: None,
+                locked: None,
+                background: false,
+            },
         );
     });
     super::finish(h.state_mut(), &ctx);
@@ -1127,4 +1146,169 @@ fn drop_target_at_prefers_main_canvas_over_native_floating_window_behind_root() 
     // When ROOT is raised in front of the native floating window, the main canvas wins instead.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
     assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(0));
+}
+
+/// Two flat documents, "source-doc" (40×30) and "dest-doc" (60×50), each with only a Background, the Move tool active.
+fn flat_harness(mode: &str, depth: u32, auto_select: bool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut s = photocraft_engine::Session::new();
+    for (name, w, h) in [("source-doc", 40, 30), ("dest-doc", 60, 50)] {
+        s.execute("file.new", json!({"width": w, "height": h, "name": name, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        assert!(s.active().unwrap().doc.background().is_some(), "{name} is flat");
+    }
+    s.set_active(0);
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.tool_options.move_auto_select = auto_select;
+    h.run_steps(8);
+    h
+}
+
+/// The Background arrived in "dest-doc" as an ordinary layer, the source is as `before` with no alert open, and one
+/// Undo takes the copy back.
+fn assert_background_copied(h: &mut Harness<'_, Box<PhotocraftApp>>, before: &photocraft_doc::Document, steps: usize, case: &str) {
+    let docs = h.state().session.documents();
+    assert_eq!(docs[1].doc.layers.len(), 2, "{case}: the image arrives");
+    let copied = &docs[1].doc.layers[1];
+    assert!(!docs[1].doc.is_background(copied.id) && !copied.locks.position, "{case}: an ordinary layer");
+    let size = photocraft_engine::layer_multi_cmds::layer_bounds(copied).unwrap();
+    assert_eq!((size.width(), size.height()), (40, 30), "{case}: the whole image");
+    assert_eq!(*docs[0].doc, *before, "{case}: the source document is unchanged");
+    assert_eq!(docs[0].history.entries().len(), steps, "{case}: no step in the source");
+    assert_eq!(docs[0].selected_layers(), [docs[0].doc.layers[0].id], "{case}: the source keeps its layer selection");
+    assert!(!h.state().dialog_open(), "{case}: no conversion offer or lock alert");
+    assert_eq!(h.state().session.active_index(), Some(1), "{case}: the destination is shown");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{case}: one Undo removes the copy");
+}
+
+#[test]
+fn a_lone_background_dragged_onto_a_tab_is_copied_and_leaves_the_source() {
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8)] {
+        for auto_select in [false, true] {
+            let case = format!("{mode} {depth}, Auto-Select {auto_select}");
+            let mut h = flat_harness(mode, depth, auto_select);
+            let source = &h.state().session.documents()[0];
+            let (before, steps) = (source.doc.clone(), source.history.entries().len());
+            let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+            let over_tab = tab(&h, "dest-doc");
+            let drop = h.state().last_canvas_rect.center();
+            drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+            assert_background_copied(&mut h, &before, steps, &case);
+        }
+    }
+}
+
+/// Auto-Select deselects a lone Background on a click or a marquee over it: the next drag copies it all the same.
+#[test]
+fn a_deselected_lone_background_is_still_copied_with_auto_select() {
+    for depth in [8, 16] {
+        let mut h = flat_harness("rgb", depth, true);
+        h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+        h.run_steps(2);
+        let source = &h.state().session.documents()[0];
+        assert!(source.selected_layers().is_empty());
+        let (before, steps) = (source.doc.clone(), source.history.entries().len());
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let over_tab = tab(&h, "dest-doc");
+        let drop = h.state().last_canvas_rect.center();
+        drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+        assert_background_copied(&mut h, &before, steps, &format!("depth {depth}"));
+    }
+}
+
+#[test]
+fn a_lone_background_can_be_dragged_directly_between_tiles_and_floating_windows() {
+    for floating in [false, true] {
+        let case = if floating { "windows" } else { "tiles" };
+        let mut h = flat_harness("rgb", 8, true);
+        if floating {
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+            h.run_steps(4);
+            for (_, rect) in &mut h.state_mut().ui.document_windows.floating {
+                *rect = Rect::from_min_size(egui::pos2(50.0, 80.0), vec2(500.0, 400.0));
+            }
+            h.state_mut().ui.document_windows.floating[1].1 = Rect::from_min_size(egui::pos2(600.0, 80.0), vec2(500.0, 400.0));
+        } else {
+            tile(&mut h);
+        }
+        h.state_mut().session.set_active(0);
+        h.run_steps(4);
+        let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
+        let (grab, drop) = (to_screen(&view(0), 9.0, 11.0), to_screen(&view(1), 25.0, 35.0));
+        let source = &h.state().session.documents()[0];
+        let (before, steps) = (source.doc.clone(), source.history.entries().len());
+        drag_along(&mut h, &[grab, drop], Modifiers::NONE);
+        let copied = photocraft_engine::layer_multi_cmds::layer_bounds(&h.state().session.documents()[1].doc.layers[1]).unwrap();
+        assert!((copied.x0 - 16).abs() <= 1 && (copied.y0 - 24).abs() <= 1, "{case}: the grabbed point lands under the pointer: {copied:?}");
+        assert_background_copied(&mut h, &before, steps, case);
+    }
+}
+
+#[test]
+fn a_lone_background_released_in_its_own_document_still_asks_and_copies_nothing() {
+    for depth in [8, 16] {
+        let mut h = flat_harness("rgb", depth, false);
+        let cells = tile(&mut h);
+        let before = h.state().session.documents()[0].doc.clone();
+        let view = view_of(h.state(), 0, cells[0].1.shrink(1.0));
+        let (grab, drop) = (to_screen(&view, 9.0, 11.0), to_screen(&view, 20.0, 15.0));
+        drag_along(&mut h, &[grab, cells[1].1.center(), drop], Modifiers::NONE);
+        assert!(h.state().dialog_open(), "depth {depth}: the conversion offer or the lock alert opens");
+        let docs = h.state().session.documents();
+        assert_eq!(*docs[0].doc, *before, "depth {depth}");
+        assert_eq!(docs[1].doc.layers.len(), 1, "depth {depth}: nothing is copied");
+    }
+}
+
+#[test]
+fn a_lone_background_that_visits_another_tab_and_comes_back_still_asks() {
+    // (depth, Auto-Select, a dialog opens): a 16-bit drag with Auto-Select on is the marquee, which opens nothing.
+    for (depth, auto_select, asks) in [(8, false, true), (8, true, true), (16, false, true), (16, true, false)] {
+        let mut h = flat_harness("rgb", depth, auto_select);
+        let before = h.state().session.documents()[0].doc.clone();
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let (over_dest, over_source) = (tab(&h, "dest-doc"), tab(&h, "source-doc"));
+        let back = to_screen(&active_view(h.state()), 20.0, 15.0);
+        drag_along(&mut h, &[grab, over_dest, over_source, back], Modifiers::NONE);
+        let docs = h.state().session.documents();
+        let case = format!("depth {depth}, Auto-Select {auto_select}");
+        assert_eq!(h.state().dialog_open(), asks, "{case}");
+        assert_eq!(h.state().session.active_index(), Some(0), "{case}: the source is shown");
+        assert_eq!(*docs[0].doc, *before, "{case}: the source is unchanged");
+        assert_eq!(docs[1].doc.layers.len(), 1, "{case}: nothing is copied");
+    }
+}
+
+/// An edit while the button is held, after the transfer began, ends what the drag may do with the Background.
+#[test]
+fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked() {
+    use crate::canvas::tools::move_tool::LockedRelease;
+    for (edit, dest) in [("layer.new.layer", 1), ("layer.new.layerFromBackground", 1), ("layer.new.layerFromBackground", 0)] {
+        let mut h = flat_harness("rgb", 16, false);
+        let ctx = h.ctx.clone();
+        let background = h.state().session.documents()[0].doc.layers[0].id;
+        assert!(super::begin(h.state(), &ctx, vec![background], [9.0, 11.0], Some(LockedRelease::Alert), true));
+        h.state_mut().run(edit, json!({})).unwrap();
+        super::drop(h.state_mut(), &ctx, dest, super::DropTarget::Tab, false);
+        assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
+        assert!(!h.state().dialog_open(), "{edit} to {dest}: no stale lock alert");
+    }
+}
+
+#[test]
+fn a_duotone_background_which_no_document_takes_is_refused_as_locked() {
+    let mut h = flat_harness("grayscale", 8, false);
+    h.state_mut().run("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().doc.background().is_some());
+    let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+    let over_tab = tab(&h, "dest-doc");
+    drag_along(&mut h, &[grab, over_tab], Modifiers::NONE);
+    assert!(h.state().dialog_open(), "the lock alert opens");
+    assert!(!h.state().ui.status_error, "no failed copy: {}", h.state().ui.status);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }

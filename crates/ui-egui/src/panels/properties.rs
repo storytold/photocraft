@@ -139,7 +139,7 @@ fn kind_label(layer: &Layer) -> String {
         return tl!("Frame").into();
     }
     match &layer.content {
-        LayerContent::Adjustment(a) => a.label().to_string(),
+        LayerContent::Adjustment(a) => a.layer_label().to_string(),
         LayerContent::Group(g) if g.artboard.is_some() => "Artboard".to_string(),
         other => format!("{} Layer", other.kind_name()),
     }
@@ -418,7 +418,7 @@ mod tests {
         let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
         crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
         h.run_steps(8);
-        assert!(h.query_by_label("Align Horizontal Centers").is_none(), "one layer: Document properties only");
+        assert!(h.query_by_label("Align horizontal centers").is_none(), "one layer: Document properties only");
         // The Background is still the active layer once Block joins the selection.
         h.state_mut().run("layer.select", json!({"layer": block, "mode": "add"})).unwrap();
         h.state_mut().run("layer.select", json!({"layer": bg, "mode": "add"})).unwrap();
@@ -433,7 +433,7 @@ mod tests {
         crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 300.0}}})).unwrap();
         h.run_steps(4);
         let pane = h.get_by_role_and_label(Role::TabPanel, "Properties").rect();
-        let align = h.get_by_role_and_label(Role::Button, "Align Horizontal Centers");
+        let align = h.get_by_role_and_label(Role::Button, "Align horizontal centers");
         assert!(pane.contains_rect(align.rect()), "the actual Align button {:?} must be inside the visible Properties pane {pane:?}", align.rect());
         align.click();
         h.run_steps(4);

@@ -4,53 +4,15 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::{ColorTable, Document, Layer, LayerId};
+use photocraft_doc::{ColorTable, Document, Layer, LayerContent, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
-use crate::{DocState, EngineError, Result, history_source_cmds};
+pub use photocraft_engine_core::history_source::{
+    SourceRefusal, checked_source, fill_path_source_usable, fill_source_usable, paint_source, same_mode_and_depth,
+};
 
-/// The document the History Brush and Fill › History paint from: the `state` (History panel row)
-/// or `snapshot` passed, else the source set in the History panel. A source of another canvas
-/// size is refused rather than painting shifted pixels (after Crop, Canvas Size or Image Size):
-/// Photoshop refuses too, "the current canvas size does not match that of the history state"
-/// (its message as users report it; Adobe's help doesn't document the case).
-pub fn paint_source(st: &DocState, p: &Value, cmd: &str) -> Result<Arc<Document>> {
-    checked_source(st, p, cmd)?.map_err(|why| {
-        EngineError::Other(match why {
-            SourceRefusal::NoSource => "the History Brush source was deleted: set a new source in the History panel".into(),
-            SourceRefusal::CanvasSize { source } => format!(
-                "the current canvas size ({}×{}) does not match that of the History Brush source ({}×{}): set a source of this size in the History panel",
-                st.doc.size.width, st.doc.size.height, source.width, source.height
-            ),
-        })
-    })
-}
-
-/// Why [`checked_source`] found no source to paint from, so each tool can word it (#12638).
-#[derive(Debug)]
-pub enum SourceRefusal {
-    /// No `state` or `snapshot` passed, and the History panel's source was deleted.
-    NoSource,
-    /// The source has another canvas size than the document.
-    CanvasSize { source: photocraft_geom::Size },
-}
-
-/// [`paint_source`] with the refusal left to the caller: bad params and a `state` or `snapshot`
-/// that is gone are errors, the two refusals the tools word themselves are the inner `Err`.
-pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result::Result<Arc<Document>, SourceRefusal>> {
-    let doc = match history_source_cmds::parse(st, p, cmd)? {
-        Some(src) => history_source_cmds::source_of(st, src).ok_or_else(|| EngineError::Other("that history state or snapshot is gone".into()))?,
-        None => match history_source_cmds::source(st).and_then(|src| history_source_cmds::source_of(st, src)) {
-            Some(doc) => doc,
-            None => return Ok(Err(SourceRefusal::NoSource)),
-        },
-    };
-    if doc.size != st.doc.size {
-        return Ok(Err(SourceRefusal::CanvasSize { source: doc.size }));
-    }
-    Ok(Ok(doc))
-}
+use crate::{DocState, EngineError, Result};
 
 /// Only a canvas-size refusal, for the Eraser's temporary availability rule. A missing source,
 /// invalid source reference, colour-mode difference or missing target keeps its own handling.
@@ -65,20 +27,69 @@ pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
     matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
 }
 
-/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
-/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
-/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
-/// disagreeing.
-pub fn fill_source_usable(st: &DocState) -> bool {
-    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+/// What a history source lacks of the mask the Eraser targets ([`eraser_source_lacks_mask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingMask {
+    /// The layer or group itself is not in the source.
+    Layer,
+    /// The mask is not in the source.
+    Mask,
 }
 
-/// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
-/// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
-/// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
-/// pair was measured for Fill.
-pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
-    source.mode == st.doc.mode && source.depth == st.doc.depth
+/// The Eraser's availability rule on a layer's or group's mask (#28521), or with `filter` on a smart object's filter
+/// mask (#28514): what a source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is
+/// not in the source reads as a missing filter mask, as measured. `None` when the source has the mask, and for a
+/// source whose filter mask was never painted ([`filter_mask_deleted`]): that keeps the command's own handling.
+pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
+    let source = checked_source(st, &Value::Null, "paint.historyBrush").ok()?.ok()?;
+    if source.mode != st.doc.mode {
+        return None;
+    }
+    let layer = source.layer(id);
+    if !filter {
+        return match layer {
+            None => Some(MissingMask::Layer),
+            Some(layer) => layer.mask.is_none().then_some(MissingMask::Mask),
+        };
+    }
+    let missing = match layer.map(|layer| &layer.content) {
+        Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
+        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => filter_mask_deleted(st, &source, id),
+        _ => true,
+    };
+    missing.then_some(MissingMask::Mask)
+}
+
+/// The same rule on an alpha channel or the Quick Mask, whichever `target` (a command's `target` parameter) names
+/// (#28521): whether a source of this canvas size and colour mode has none. An alpha channel is matched by its
+/// position, as the restore reads it. Spot channels were not measured and keep the command's own handling.
+pub fn eraser_source_lacks_channel(st: &DocState, target: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    let Ok(Ok(source)) = checked_source(st, &Value::Null, "paint.historyBrush") else { return false };
+    if source.mode != st.doc.mode {
+        return false;
+    }
+    match target_of(&serde_json::json!({ "target": target })) {
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) && source.channels.get(i).is_none(),
+        Target::QuickMask => source.quick_mask.is_none(),
+        Target::Pixels | Target::Mask | Target::FilterMask => false,
+    }
+}
+
+/// Whether the filter mask that smart object `id` lacks in `source` was deleted. A filter mask is stored only once it
+/// is painted, so a deleted one and one never painted look the same in `source` itself: the states before it tell them
+/// apart. Unknown (`false`) once those states are gone.
+fn filter_mask_deleted(st: &DocState, source: &Arc<Document>, id: LayerId) -> bool {
+    let rows = st.history.row_ids().count();
+    let Some(row) = (0..rows).find(|row| st.history.row_doc(*row, &st.doc).is_some_and(|doc| Arc::ptr_eq(&doc, source))) else { return false };
+    for doc in (0..row).rev().filter_map(|row| st.history.row_doc(row, &st.doc)) {
+        match doc.layer(id).map(|layer| &layer.content) {
+            Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => return true,
+            Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Shown by the Eraser when its history source is in another document colour mode.

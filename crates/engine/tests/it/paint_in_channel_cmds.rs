@@ -128,7 +128,9 @@ mod apply_image_darker_lighter_tests {
             assert!(apply(&mut s, bad).is_err(), "{bad} is refused");
         }
         assert_rgb(&s, 50, [200, 100, 50], "nothing changed");
-        // Calculations keeps refusing them.
+        assert!(s.active().unwrap().doc.channels.is_empty());
+        // Calculations keeps refusing them for 16-bit sources (8-bit ones take them as Normal, #14513).
+        let mut s = session("rgb", 16);
         for blending in ["darkerColor", "lighterColor"] {
             let e = s.execute("image.calculations", json!({"source1": {}, "source2": {}, "blending": blending})).unwrap_err();
             assert!(e.to_string().contains("unsupported blending"), "{e}");

@@ -62,7 +62,9 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Lock Layers", |doc, _| {
         // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
         let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
-        let given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
+        given.sort_by_key(|(_, on)| *on);
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             for (k, v) in &given {
@@ -123,7 +125,7 @@ fn rename_target(doc: &Document, names: &HashMap<&str, Vec<LayerId>>, value: &Va
 /// space and a zero-padded count, in the order listed: "Frame 001", "Frame 002", ...
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "layer.renameLayer";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
     let ids = match p.get("layers") {
         None | Some(Value::Null) => vec![crate::commands::layer_param(s, p)?],
         Some(Value::String(mode)) if mode == "selected" => {
@@ -177,7 +179,7 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn reverse(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
-    s.edit("Reverse", |doc, _| {
+    s.edit("Reverse Layers", |doc, _| {
         let background = crate::background_cmds::background_id(doc);
         let ids = top_level(doc, &sel);
         if ids.len() < 2 {
@@ -214,10 +216,28 @@ fn not_indexed(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+/// Group Layers (⌘G) needs a selected layer other than the Background (#27147) and refuses an Indexed Color
+/// document (#20028). The Background among other layers was not measured and keeps today's behaviour.
 pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
-    not_indexed(s)
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
+}
+
+/// [`can_group_layers`] for a call that names the layer `target` (an existing layer of the active document): the
+/// check the command makes with `target` temporarily active, so an availability query with the same params agrees
+/// with the run. The selection is the document's when it holds `target`, else `target` alone.
+pub(crate) fn can_group_named_layer(s: &Session, target: LayerId) -> std::result::Result<(), String> {
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if crate::selected_in(&d.doc, Some(target), d.selection()).iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
 }
 
 /// Group from Layers is greyed while the Background or an artboard is among the selected layers,
@@ -266,7 +286,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     // Both commands open the group when it holds one layer or group (#18492).
     let expanded = ids.len() == 1;
-    let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
+    // The Layers panel's group button leaves the name of Group from Layers; Layer › Group Layers keeps its own.
+    let from_footer = p.get(crate::new_layer::FOOTER_ORIGIN).and_then(Value::as_bool) == Some(true);
+    let history_label = if from_layers || from_footer { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
         // selected or not; a clipped layer that goes in without its base is released, as in the
@@ -442,18 +464,15 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     )
 }
 
-/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
-/// inside a group, with a layer or vector mask or effects, a group or an adjustment layer as the base, and a hidden base
-/// were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose Fill, Blend If, Advanced Blending
-/// or excluded channels the merged layer could not carry without changing the composite (review of #18858).
+/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing layer with layers clipped to it, at the top level or
+/// in a group, also with effects, a layer mask or a lower Fill (#18936). A base with a vector mask, and a group or an
+/// adjustment layer as the base, were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose
+/// Blend If, Advanced Blending or excluded channels the merged layer could not carry without changing the composite
+/// (review of #18858). A hidden base has no such merge.
 pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
     let Some(l) = doc.layer(id) else { return false };
-    doc.path_of(id).is_some_and(|p| p.len() == 1)
-        && l.visible
-        && l.mask.is_none()
+    l.visible
         && l.vector_mask.is_none()
-        && l.effects.items.is_empty()
-        && l.fill_opacity >= 1.0
         && l.blend_if.is_default()
         && l.advanced.is_default()
         && l.excluded_channels == 0
@@ -461,23 +480,61 @@ pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
         && !crate::clip_group::clipped_to(doc, id).is_empty()
 }
 
+/// Merge Down with one layer selected: it and the layer directly below it in the same parent must be visible and without
+/// Lock all of their own, and the one below can't be a group, nor a shape under a type layer (#27146). The other pairs,
+/// a lock held by a group and several selected layers were not measured and stay available.
+pub(crate) fn can_merge_down(s: &Session) -> std::result::Result<(), String> {
+    let upper = crate::active_layer_of(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let below = super::super::ops::layer_below(&d.doc, upper.id).map_err(|e| e.to_string())?;
+    let lower = d.doc.layer(below).ok_or("no layer below to merge into")?;
+    let refusal = match (&upper.content, &lower.content) {
+        _ if !upper.visible => "the layer is hidden",
+        _ if upper.locks.all => "the layer is locked",
+        _ if !lower.visible => "the layer below is hidden",
+        _ if lower.locks.all => "the layer below is locked",
+        (_, LayerContent::Group(_)) => "the layer below is a group",
+        (LayerContent::Text(_), LayerContent::Shape(_)) => "a type layer can't be merged into a shape layer",
+        _ => return Ok(()),
+    };
+    Err(refusal.into())
+}
+
+/// Merge Layers (⌘E): with one layer selected that is neither a clip base nor a group it is Merge Down, so it needs what
+/// that needs.
+pub(super) fn can_merge_layers(s: &Session) -> std::result::Result<(), String> {
+    super::has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.selected_layers() {
+        [id] if !merges_clipping_mask(&d.doc, *id) && !d.doc.layer(*id).is_some_and(Layer::is_group) => can_merge_down(s),
+        _ => Ok(()),
+    }
+}
+
 /// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
-/// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
-/// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.
+/// Fill, opacity, effects, locks, colour label and link; its layer mask is applied. Clipped pixels are blended inside the
+/// base's pixels and dropped outside it, so the composite does not change; hidden clipped layers are discarded, as Merge
+/// Layers does.
 fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
     s.edit("Merge Clipping Mask", |doc, active| {
         let clipped = crate::clip_group::clipped_to(doc, base_id);
         let base = doc.layer(base_id).ok_or(EngineError::NoLayer(base_id))?.clone();
         let format = doc.pixel_format();
-        // The group alone, the base drawn plainly: its blend mode and opacity stay on the result.
+        // The group alone, the base drawn plainly: its blend mode, opacity, Fill and effects stay on the result.
         let mut plain = base.clone();
         plain.blend = photocraft_doc::BlendMode::Normal;
         plain.opacity = 1.0;
-        let mut solo = Document::new("merge", doc.size, format.mode, format.sample);
-        solo.icc_profile = doc.icc_profile.clone();
+        plain.fill_opacity = 1.0;
+        plain.effects = Default::default();
+        // The document's own settings (its global light among them) draw the clipped layers' effects.
+        let mut solo = doc.clone();
         let mut stack = vec![plain];
         stack.extend(clipped.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned());
         solo.layers = stack.into();
+        solo.mark_from_artboard(doc, std::iter::once(base_id).chain(clipped.iter().copied()));
         // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
         let pixels = if doc.is_background(base_id) {
             crate::pixels::composite_layers(&solo, format, None)
@@ -488,6 +545,8 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
         merged.id = base_id;
         merged.blend = base.blend;
         merged.opacity = base.opacity;
+        merged.fill_opacity = base.fill_opacity;
+        merged.effects = base.effects;
         merged.locks = base.locks;
         merged.label = base.label;
         merged.link_group = base.link_group;
@@ -531,9 +590,12 @@ pub fn deletion_neighbours(doc: &Document, target: LayerId) -> Vec<LayerId> {
 /// Delete Layer with several layers selected.
 pub fn delete_selected(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
-    s.edit("Delete Layers", |doc, active| {
+    // Keep the existing name for a selection made entirely of groups (#30495).
+    let groups_only = s.active().is_some_and(|st| sel.iter().all(|id| st.doc.layer(*id).is_some_and(Layer::is_group)));
+    s.edit(if groups_only { "Delete Layers" } else { "Delete Layer" }, |doc, active| {
         let ids = top_level(doc, &sel);
-        let neighbours = active.map(|id| deletion_neighbours(doc, id)).unwrap_or_default();
+        // The roots are in bottom-to-top stack order, independent of the last click.
+        let neighbours = ids.last().map(|&id| deletion_neighbours(doc, id)).unwrap_or_default();
         let before = crate::clip_group::Before::read(doc, &ids);
         let bound = crate::variables_cmds::bound_layers(doc);
         for id in &ids {
@@ -698,8 +760,16 @@ pub fn set_visible_selected(s: &mut Session, visible: bool) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[path = "../../layer_delete_several_history_tests.rs"]
+mod layer_delete_several_history_tests;
+
+#[cfg(test)]
 #[path = "group_from_layers_keeps_layer_tags_tests.rs"]
 mod group_from_layers_keeps_layer_tags_tests;
+
+#[cfg(test)]
+#[path = "../../layer_delete_several_active_tests.rs"]
+mod layer_delete_several_active_tests;
 
 #[cfg(test)]
 #[path = "group_from_layers_lock_carry_tests.rs"]
@@ -708,3 +778,7 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../lock_layers_replace_order_tests.rs"]
+mod lock_layers_replace_order_tests;

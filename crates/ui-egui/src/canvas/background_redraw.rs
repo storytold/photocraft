@@ -32,6 +32,7 @@ use std::sync::{Arc, Weak};
 use photocraft_doc::{DocId, Document, Effect, Fill, FxPaint, Layer, LayerContent};
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_geom::{Affine, Rect};
+use photocraft_raster::Surface;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
@@ -50,6 +51,11 @@ const BATCH: usize = 4;
 
 /// Finished redraws kept: a state and the one before it (a solo and its restore).
 const KEEP: usize = 2;
+
+/// How long an edit has to be the last one before the redraw it restarted goes on. During a stroke
+/// every step restarts it: without the pause each worker did work the next step threw away, and
+/// the step waited behind it for the thread pool.
+const EDIT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// [`GpuCanvas::refresh`] kind of a redraw served from a [`Kept`] composite.
 pub(crate) const KEPT: &str = "kept";
@@ -119,6 +125,10 @@ enum Piece {
 pub(crate) struct Redraw {
     blocks: Vec<Rect>,
     pending: Vec<bool>,
+    /// What the view showed of the document when it started.
+    visible: Rect,
+    /// The part of `visible` it was last started to redraw, without blocks left from before.
+    damaged: Rect,
     left: usize,
     /// Pixels uploaded so far.
     drawn: u64,
@@ -300,7 +310,7 @@ fn preview_level(scale: f32) -> Option<u32> {
 
 /// `r` (document pixels) in the pixels of a level `k` times smaller, covering every pixel `r`
 /// touches.
-fn reduce(r: Rect, k: i32) -> Rect {
+pub(super) fn reduce(r: Rect, k: i32) -> Rect {
     Rect::new(
         r.x0.div_euclid(k),
         r.y0.div_euclid(k),
@@ -314,23 +324,19 @@ fn reduce(r: Rect, k: i32) -> Rect {
 /// mask and shape feathers, vector mask and shape paths, stroke widths, pattern fill tiles), so styled documents look right
 /// at the reduced size. Only a stand-in: the full redraw replaces it.
 pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
+    preview_document_with(doc, k, &mut photocraft_compose::proxy::downsample)
+}
+
+/// [`preview_document`] with every surface reduced by `shrink`.
+pub(crate) fn preview_document_with(doc: &Document, k: u32, shrink: &mut dyn FnMut(&Surface, u32) -> Surface) -> Document {
     fn scale_layer(l: &mut Layer, k: f32) {
         photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, 1.0 / k);
-        // Pattern tiles and offsets the style scaling leaves alone.
+        // Glow pattern tiles, which the style scaling leaves alone.
         for e in &mut l.effects.items {
-            match e {
-                Effect::OuterGlow(g) | Effect::InnerGlow(g) => {
-                    if let FxPaint::Pattern { scale, .. } = &mut g.paint {
-                        *scale /= k;
-                    }
-                }
-                Effect::BevelEmboss(b) => {
-                    if let Some(t) = &mut b.texture {
-                        t.phase = (t.phase.0 / k, t.phase.1 / k);
-                    }
-                }
-                Effect::PatternOverlay { phase, .. } => *phase = (phase.0 / k, phase.1 / k),
-                _ => {}
+            if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = e
+                && let FxPaint::Pattern { scale, .. } = &mut g.paint
+            {
+                *scale /= k;
             }
         }
         l.effects.reference = l.effects.reference.map(|(x, y)| (x / f64::from(k), y / f64::from(k)));
@@ -352,6 +358,12 @@ pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
                 sh.feather /= k;
                 if let Some(st) = &mut sh.stroke {
                     st.width /= k;
+                }
+                for paint in sh.fill.iter_mut().chain(sh.stroke.as_mut().map(|st| &mut st.paint)) {
+                    if let Fill::Pattern { scale, phase, .. } = paint {
+                        *scale /= k;
+                        *phase = (phase.0 / k, phase.1 / k);
+                    }
                 }
             }
             LayerContent::Group(g) => {
@@ -376,7 +388,7 @@ pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
             _ => {}
         }
     }
-    let mut p = photocraft_compose::proxy::proxy_document(doc, k);
+    let mut p = photocraft_compose::proxy::proxy_document_with(doc, k, shrink);
     if k > 1 {
         for l in &mut p.layers {
             scale_layer(l, k as f32);
@@ -456,10 +468,15 @@ pub(crate) fn start(
     if !pending.contains(&true) {
         return;
     }
-    // A reduced first picture when the redraw covers what the view shows (one still to land is
-    // drawn again from `doc`).
+    // A reduced first picture when the redraw covers most of what the view shows: a large layer moved
+    // a step leaves a strip of it unchanged (one still to land is drawn again from `doc`). Also when
+    // a block in view outside `region` is left from an earlier redraw, so a held Move step doesn't
+    // wait for it at full size.
     let in_view = visible.intersect(&doc.bounds());
-    let preview = preview_level(scale).filter(|_| !in_view.is_empty() && region.contains_rect(&in_view)).or(preview);
+    let damaged = region.intersect(&in_view);
+    let most = damaged.size().area() >= in_view.size().area() / 2;
+    let left_over = shown.is_none() && all.iter().zip(&pending).any(|(b, &p)| p && b.intersect(&region).is_empty() && !b.intersect(&in_view).is_empty());
+    let preview = preview_level(scale).filter(|_| !in_view.is_empty() && (most || left_over)).or(preview);
     let Some(format) = gpu.prepare_texture(doc.id.0, &doc) else { return };
     // This exact state was drawn a moment ago: upload its blocks rather than composite them.
     if let Some(k) = app.kept.find(&doc, display_key, gamma, format, &all) {
@@ -490,6 +507,7 @@ pub(crate) fn start(
             text_gamma: gamma,
             format,
             visible,
+            damaged,
             blocks: all,
             pending,
             preview,
@@ -499,6 +517,7 @@ pub(crate) fn start(
             gpu_attempt_ms,
             keep,
             prefix,
+            after_edit: region.is_empty(),
         },
     );
 }
@@ -641,6 +660,16 @@ pub(crate) fn progress(app: &PhotocraftApp) -> Option<crate::panels::status_bar:
     Some(crate::panels::status_bar::Progress { label: tl!("Redrawing").to_owned(), fraction: Some(r.fraction()), cancel: None, refused: None })
 }
 
+/// Whether document `doc`'s redraw has shown nothing complete of its state yet: neither the reduced
+/// first picture nor, with none to come, every block in view of what it was last started to redraw.
+/// Replacing it now would drop work nobody saw.
+pub(crate) fn view_pending(app: &PhotocraftApp, doc: DocId) -> bool {
+    app.redraws.get(&doc).is_some_and(|r| {
+        let awaited = if r.preview.is_some() { r.visible } else { r.damaged };
+        r.shown.is_none() && r.blocks.iter().zip(&r.pending).any(|(b, &p)| p && !b.intersect(&awaited).is_empty())
+    })
+}
+
 /// Stop document `doc`'s redraw (its canvas was redrawn some other way, or is gone).
 pub(crate) fn cancel(app: &mut PhotocraftApp, doc: DocId) {
     app.redraws.remove(&doc);
@@ -681,6 +710,8 @@ struct Spawn {
     text_gamma: u32,
     format: eframe::wgpu::TextureFormat,
     visible: Rect,
+    /// [`Redraw::damaged`].
+    damaged: Rect,
     blocks: Vec<Rect>,
     pending: Vec<bool>,
     /// The mip level of a reduced first picture to draw first.
@@ -695,6 +726,8 @@ struct Spawn {
     keep: (Vec<Option<Vec<u8>>>, u64, u64),
     /// The GPU canvas's CPU prefix cache the blocks composite through.
     prefix: Arc<photocraft_compose::PrefixCache>,
+    /// Only going on after an edit ([`restart`]): waits [`EDIT_PAUSE`] for the next one.
+    after_edit: bool,
 }
 
 fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
@@ -705,6 +738,7 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
         text_gamma,
         format,
         visible,
+        damaged,
         blocks,
         pending,
         preview,
@@ -714,6 +748,7 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
         gpu_attempt_ms,
         keep: (collected, collected_bytes, cap),
         prefix,
+        after_edit,
     } = s;
     let id = doc.id;
     let kept_doc = doc.clone();
@@ -731,6 +766,13 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
     let work = (blocks.clone(), stop.clone(), ctx.clone());
     let spawned = std::thread::Builder::new().name("canvas-redraw".into()).spawn(move || {
         let (blocks, stop, ctx) = work;
+        // In short sleeps: a replaced worker soon lets go of its document.
+        for _ in 0..if after_edit { 10 } else { 0 } {
+            std::thread::sleep(EDIT_PAUSE / 10);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+        }
         // A panic stops the redraw: the receiver sees the worker gone and drops it.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
@@ -749,6 +791,8 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
         Redraw {
             blocks,
             pending,
+            visible,
+            damaged,
             left,
             drawn,
             preview,
@@ -812,17 +856,15 @@ fn draw(
         if stop.load(Ordering::Relaxed) {
             return;
         }
+        let piece = |&block: &usize| Piece::Block {
+            block,
+            texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
+        };
         // Never reached in the browser ([`enabled`]); it only has to build there, without rayon.
         #[cfg(not(target_arch = "wasm32"))]
-        let batch = batch.par_iter();
+        let pieces: Vec<Piece> = if photocraft_compose::multithreaded() { batch.par_iter().map(piece).collect() } else { batch.iter().map(piece).collect() };
         #[cfg(target_arch = "wasm32")]
-        let batch = batch.iter();
-        let pieces: Vec<Piece> = batch
-            .map(|&block| Piece::Block {
-                block,
-                texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
-            })
-            .collect();
+        let pieces: Vec<Piece> = batch.iter().map(piece).collect();
         for p in pieces {
             if stop.load(Ordering::Relaxed) || tx.send(p).is_err() {
                 return;

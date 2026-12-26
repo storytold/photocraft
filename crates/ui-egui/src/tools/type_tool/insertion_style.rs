@@ -4,7 +4,7 @@ use craft::text::ui::editor::{EditKind, TextSelection};
 
 use super::options_bar::styles_at;
 use super::{LayerId, PhotocraftApp, json, text_layer};
-use crate::state::{StyledTextClipboard, TypeInsertionStyle};
+use crate::state::{StyledTextClipboard, TextEdit, TypeInsertionStyle};
 
 pub(in crate::tools) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
     let ed = app.ui.text_edit.as_ref()?;
@@ -72,6 +72,8 @@ fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut TypeInse
     };
     update(&mut next, t);
     app.ui.type_insertion_style = Some(next);
+    // A style waiting at the caret leaves the revision the paste's name is keyed to.
+    app.ctx().data_mut(|data| data.remove::<PasteLabel>(paste_label_key()));
     true
 }
 
@@ -431,6 +433,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     }
     if kind == EditKind::Pasted {
         super::editing::name_edit_history(app);
+        set_paste_label(app, &ed, "Undo Paste Text");
     }
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.caret = caret;
@@ -505,12 +508,26 @@ pub(crate) fn with_plain_paste_availability<R>(app: &mut PhotocraftApp, body: im
     body(app)
 }
 
+/// The name Edit > Undo takes after a paste into the open edit. It is kept beside the history step, which the paste
+/// shares with the rest of the edit, and holds only while nothing else changes the document or the style waiting at the
+/// caret.
 #[derive(Clone)]
-struct PlainPasteLabel {
+struct PasteLabel {
+    name: &'static str,
     document: u64,
     revision: u64,
     layer: u64,
     session: String,
+}
+
+fn paste_label_key() -> egui::Id {
+    egui::Id::unique("type-paste-undo-label")
+}
+
+fn set_paste_label(app: &PhotocraftApp, ed: &TextEdit, name: &'static str) {
+    let Some(st) = app.session.active() else { return };
+    let label = PasteLabel { name, document: st.doc.id.0, revision: st.revision, layer: ed.layer, session: ed.session.clone() };
+    app.ctx().data_mut(|data| data.insert_temp(paste_label_key(), label));
 }
 
 pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
@@ -567,20 +584,17 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
         p.revision = app.session.active()?.revision;
         Some(p)
     });
-    if let Some(st) = app.session.active() {
-        let label = PlainPasteLabel { document: st.doc.id.0, revision: st.revision, layer: ed.layer, session: ed.session };
-        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PASTE_PLAIN), label));
-    }
+    set_paste_label(app, &ed, "Undo Paste Text with no Formatting");
     super::focus_editor(app.ctx());
     Ok(reply)
 }
 
+/// Edit > Undo's name right after a paste (with or without formatting) into the open edit.
 pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     let ed = app.ui.text_edit.as_ref()?;
     let st = app.session.active()?;
-    let label = app.ctx().data(|data| data.get_temp::<PlainPasteLabel>(egui::Id::unique(PASTE_PLAIN)))?;
-    (label.document == st.doc.id.0 && label.revision == st.revision && label.layer == ed.layer && label.session == ed.session)
-        .then_some("Undo Paste Text with no Formatting")
+    let label = app.ctx().data(|data| data.get_temp::<PasteLabel>(paste_label_key()))?;
+    (label.document == st.doc.id.0 && label.revision == st.revision && label.layer == ed.layer && label.session == ed.session).then_some(label.name)
 }
 
 #[cfg(test)]
@@ -594,3 +608,7 @@ mod styled_text_clipboard_tests;
 #[cfg(test)]
 #[path = "missing_glyph_runs_tests.rs"]
 mod missing_glyph_runs_tests;
+
+#[cfg(test)]
+#[path = "paste_undo_name_tests.rs"]
+mod paste_undo_name_tests;

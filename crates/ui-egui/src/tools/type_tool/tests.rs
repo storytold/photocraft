@@ -365,7 +365,12 @@ fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
     app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
 }
 
-/// A character toggle is a history state of its own, so the first commit's rename is one too.
+/// A style change under no session key, as automation makes it: a history state of its own.
+fn bold_as_own_step(app: &mut PhotocraftApp, id: LayerId) {
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 2], "fauxBold": true})).unwrap();
+}
+
+/// A style change of its own state ends the session's, so the first commit's rename is a state too.
 /// Undoing back to the provisional "Layer N" must not strand the layer there: its text names it
 /// again at the next edit (#12047).
 #[test]
@@ -374,9 +379,7 @@ fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     commit(&mut app);
     assert_eq!(name_of(&app, id), "Hi");
     app.run("edit.undo", json!({})).unwrap();
@@ -386,34 +389,30 @@ fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
     assert_eq!(name_of(&app, id), "Bye", "the name follows the text again");
 }
 
-/// Cancel after a character toggle keeps the typed layer (its latest state is not the session's
+/// Cancel after a style change of its own state keeps the typed layer (its latest state is not the session's
 /// own), and that layer is named from its text, not left as the provisional "Layer N" (#12047).
 #[test]
-fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
+fn cancel_after_a_separate_style_step_names_the_kept_layer_from_its_text() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     cancel(&mut app);
     assert_eq!(name_of(&app, id), "Hi");
     app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
     assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
 }
 
-/// The same after typing on past the toggle: the last state carries the session's key, cancel
+/// The same after typing on past that change: the last state carries the session's key, cancel
 /// undoes only that one, and the layer that remains is named from its text too (#12047).
 #[test]
-fn cancel_after_typing_past_a_character_toggle_names_the_kept_layer_from_its_text() {
+fn cancel_after_typing_past_a_separate_style_step_names_the_kept_layer_from_its_text() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     let ed = app.ui.text_edit.as_mut().unwrap();
     (ed.anchor, ed.caret) = (2, 2);
     insert(&mut app, "!");
