@@ -38,6 +38,13 @@ fn candle_keeps_the_corners_of_a_long_path() {
 }
 
 #[test]
+fn candle_work_stays_bounded_on_paths_with_many_bends() {
+    let spec = FlameSpec { flame_type: FlameType::CandleLight, width: 1000.0, ..Default::default() };
+    let zigzag: Vec<(f32, f32)> = (0..4096).map(|i| (i as f32 * 2.0, if i % 2 == 0 { 511.0 } else { 513.0 })).collect();
+    assert!(flame(&spec, &[zigzag]).len() <= 160 + 128);
+}
+
+#[test]
 fn candle_follows_the_flame_style() {
     let spec = FlameSpec { flame_type: FlameType::CandleLight, ..Default::default() };
     let normal = draw(&spec);

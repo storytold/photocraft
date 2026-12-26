@@ -357,6 +357,46 @@ impl Spine {
         let l = (dx * dx + dy * dy).sqrt().max(1e-6);
         ((a.0 + dx * t, a.1 + dy * t), (dx / l, dy / l))
     }
+
+    /// Indices of interior vertices to keep so that the polyline through them strays at
+    /// most `tol` from the whole polyline (Douglas–Peucker). At most `max` are returned,
+    /// the ones that matter most first, so a path with very many bends stays bounded.
+    fn significant_vertices(&self, tol: f32, max: usize) -> Vec<usize> {
+        let dist = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-12 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
+        };
+        // The farthest vertex strictly between `lo` and `hi`, as (distance bits, lo, hi, index).
+        let farthest = |lo: usize, hi: usize| {
+            let mut best = (0.0f32, lo);
+            for k in lo + 1..hi {
+                let d = dist(self.pts[k], self.pts[lo], self.pts[hi]);
+                if d.is_finite() && d > best.0 {
+                    best = (d, k);
+                }
+            }
+            (best.0.to_bits(), lo, hi, best.1)
+        };
+        let mut kept = Vec::new();
+        if self.pts.len() < 3 {
+            return kept;
+        }
+        // Non-negative floats order like their bit patterns.
+        let mut heap = std::collections::BinaryHeap::new();
+        heap.push(farthest(0, self.pts.len() - 1));
+        while let Some((bits, lo, hi, k)) = heap.pop() {
+            if kept.len() >= max || f32::from_bits(bits) <= tol {
+                break;
+            }
+            kept.push(k);
+            heap.push(farthest(lo, k));
+            heap.push(farthest(k, hi));
+        }
+        kept.sort_unstable();
+        kept
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -618,16 +658,15 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                 };
                 let sway = width * 0.1 * turb;
                 let phase = rng.f() * std::f32::consts::TAU;
-                // Evenly spaced samples, plus every noticeable bend of the path so the
-                // capsules joining them cannot cut across a corner.
+                // Evenly spaced samples, plus the vertices that keep the joining capsules
+                // within half a pixel of the path (at most `MAX_BENDS` of them, the most
+                // significant first, so the work stays bounded on paths with many bends).
+                const MAX_BENDS: usize = 128;
                 let len = spine.len();
-                let corners: Vec<f32> = (1..spine.pts.len().saturating_sub(1))
-                    .filter(|&k| {
-                        let (a, b, c) = (spine.pts[k - 1], spine.pts[k], spine.pts[k + 1]);
-                        let (v, w) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
-                        let (lv, lw) = ((v.0 * v.0 + v.1 * v.1).sqrt(), (w.0 * w.0 + w.1 * w.1).sqrt());
-                        lv > 1e-3 && lw > 1e-3 && (v.0 * w.0 + v.1 * w.1) / (lv * lw) < 0.99 && spine.cum[k] > 0.5 && spine.cum[k] < len - 0.5
-                    })
+                let corners: Vec<f32> = spine
+                    .significant_vertices(0.5, MAX_BENDS)
+                    .into_iter()
+                    .filter(|&k| spine.cum[k] > 0.5 && spine.cum[k] < len - 0.5)
                     .map(|k| spine.cum[k] / len)
                     .collect();
                 let mut us: Vec<f32> = (0..=steps)
@@ -1609,6 +1648,23 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
 mod tests {
     use super::*;
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    fn significant_vertices_follow_an_error_bound_and_a_budget() {
+        // A shallow zigzag turning 7° at every vertex of a long path keeps them all.
+        let (mut p, mut pts) = ((0.0f32, 0.0f32), vec![(0.0f32, 0.0f32)]);
+        for i in 0..13 {
+            let a = if i % 2 == 0 { 3.5f32 } else { -3.5 }.to_radians();
+            p = (p.0 + 1000.0 * a.cos(), p.1 + 1000.0 * a.sin());
+            pts.push(p);
+        }
+        assert_eq!(Spine::new(pts).significant_vertices(0.5, 128), (1..13).collect::<Vec<_>>());
+        // Collinear points and vertices within the tolerance are dropped.
+        assert!(Spine::new(vec![(0.0, 0.0), (50.0, 0.0), (100.0, 0.2), (200.0, 0.0)]).significant_vertices(0.5, 128).is_empty());
+        // A path with thousands of bends is capped at the budget.
+        let zigzag: Vec<(f32, f32)> = (0..4096).map(|i| (i as f32 * 2.0, if i % 2 == 0 { 0.0 } else { 3.0 })).collect();
+        assert_eq!(Spine::new(zigzag).significant_vertices(0.5, 128).len(), 128);
+    }
 
     #[test]
     fn composite_draws_a_disc_and_respects_the_clip() {
