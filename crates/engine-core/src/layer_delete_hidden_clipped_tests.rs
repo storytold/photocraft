@@ -33,3 +33,20 @@ fn layers_clipped_to_a_hidden_base_go_with_it() {
     let (_, left) = left_after_hiding("C1");
     assert_eq!(left, ["B", "C2*"], "a hidden clipped layer goes alone");
 }
+
+#[test]
+fn the_count_includes_selected_layers_inside_a_removed_group() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let base = s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].clone();
+    s.execute("layer.setProps", json!({"layer": base, "visible": false})).unwrap();
+    let child = s.execute("layer.new.layer", json!({"name": "H"})).unwrap()["layer"].clone();
+    s.execute("layer.setProps", json!({"layer": child, "visible": false})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.setProps", json!({"layer": group, "clipped": true})).unwrap();
+
+    let deleted = s.execute("layer.delete.hiddenLayers", json!({})).unwrap()["deleted"].clone();
+    assert_eq!(deleted, 3, "the base, the clipped group and its hidden child");
+    assert!(names(&s).is_empty(), "{:?}", names(&s));
+}

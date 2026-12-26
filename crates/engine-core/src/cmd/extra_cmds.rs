@@ -926,19 +926,21 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer `find` names (whole subtrees), keeping at least one layer.
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. `deleted` counts the named layers,
+/// those inside a removed group too.
 fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
-        fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
-            let before = ls.len();
+        // The named layers anywhere in the tree, those inside a group that goes too.
+        fn count(ls: &[Layer], doomed: &HashSet<LayerId>) -> usize {
+            ls.iter().map(|l| usize::from(doomed.contains(&l.id)) + l.children().map_or(0, |ch| count(ch, doomed))).sum()
+        }
+        fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) {
             ls.retain(|l| !doomed.contains(&l.id));
-            let mut n = before - ls.len();
             for l in ls.iter_mut() {
                 if let Some(ch) = l.children_mut() {
-                    n += rec(ch, doomed);
+                    rec(ch, doomed);
                 }
             }
-            n
         }
         let backup = doc.layers.clone();
         // The layers that lose their base, read before the doomed ones go (clip_group rule 3: layers
@@ -946,7 +948,8 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
         let doomed: HashSet<LayerId> = find(doc).into_iter().collect();
         let before = crate::clip_group::Before::deleting(doc, &doomed);
         let bound = crate::variables_cmds::bound_layers(doc);
-        let n = rec(&mut doc.layers, &doomed);
+        let n = count(&doc.layers, &doomed);
+        rec(&mut doc.layers, &doomed);
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
