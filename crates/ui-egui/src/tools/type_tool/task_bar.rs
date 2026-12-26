@@ -300,20 +300,27 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
     if let Some(picked) = pick.picked {
         fam = picked;
-        app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
         // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
-        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+        let named_style = if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
             style = picked_style;
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else {
-            apply(app, json!({"font": fam}), None);
+            false
+        };
+        let props = if named_style { json!({"font": fam, "fontStyle": style}) } else { json!({"font": fam}) };
+        // The saved width and slant are compared with the family held before this pick.
+        if let Some(chosen) = props.as_object() {
+            super::defaults::drop_replaced_shape_defaults(app, chosen);
         }
+        app.ui.tool_options.type_font = fam.clone();
+        if named_style {
+            app.ui.tool_options.type_style = style.clone();
+        }
+        apply(app, props, None);
     }
 
     // 2. Keep typed sizes in the field until commit (#22348), but preview the whole drag.
