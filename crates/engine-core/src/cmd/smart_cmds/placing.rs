@@ -351,17 +351,18 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
 
 /// Convert to Smart Object's build (#18463): the layer's own opacity and blend mode move into the
 /// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
-/// composite, so the document looks the same before and after.
+/// composite, so the document looks the same before and after (except for an adjustment layer, see
+/// [`converted_layers`]).
 fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
     single_layer_to_smart(doc, l, true, |inner| converted_layers(doc, &l.name, vec![inner]))
 }
 
-/// [`layers_to_smart`] for the Convert to Smart Object command: an adjustment layer draws nothing by
-/// itself but still converts, to contents of the canvas size (#30215). Inside, it has nothing below
-/// it to change, so the new smart object is transparent and the layers below show unadjusted, as in
-/// the reference application.
+/// [`layers_to_smart`] for the Convert to Smart Object command: layers that render nothing still
+/// convert when an adjustment layer is among them (or in a group among them), to contents of the
+/// canvas size (#30215). Inside, the adjustment has nothing below it to change, so the new smart
+/// object is transparent and the layers below show unadjusted, as in the reference application.
 fn converted_layers(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
-    let adjusts = layers.iter().any(|l| matches!(l.content, LayerContent::Adjustment(_)));
+    let adjusts = layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Adjustment(_))));
     build_smart(doc, name, layers, adjusts.then(|| doc.bounds()))
 }
 
@@ -476,7 +477,8 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
         b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
     }
     if b.is_empty() {
-        b = empty_bounds.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
+        // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
+        b = empty_bounds.filter(|_| buf.rect == region).ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
     }
     // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
     // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
@@ -552,8 +554,16 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         } else if ids.len() == 1 {
             single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
         } else {
-            let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
-            converted_layers(doc, &l.name, children)?
+            let mut children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
+            // Layers that are all clipped leave their base outside: the smart object is clipped to it in their
+            // place, as measured, so a clipped layer above them keeps its base (#30215).
+            let clipped = children.iter().all(|c| c.clipped);
+            if clipped {
+                children.iter_mut().for_each(|c| c.clipped = false);
+            }
+            let mut so = converted_layers(doc, &l.name, children)?;
+            so.clipped = clipped;
+            so
         };
         let new_id = so.id;
         // As with Group Layers, place the result in the top selected root's parent. Insert
