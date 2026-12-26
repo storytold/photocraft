@@ -2551,7 +2551,7 @@ pub(crate) fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, fro
         return;
     };
     if resumed.is_some() {
-        journal.remove(at);
+        app.session.remove_journal_entry(at);
     } else if let Some(map) = journal[at].1.as_object_mut() {
         map.remove("missingImage");
     }

@@ -103,6 +103,8 @@ pub struct ActionRecording {
     /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
     /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
     pub script_files: Vec<(usize, Option<usize>)>,
+    /// The journal entries that running background jobs may still take back ([`Session::watch_journal_entry`]).
+    pub(crate) watched: Vec<(crate::jobs::JobId, usize)>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

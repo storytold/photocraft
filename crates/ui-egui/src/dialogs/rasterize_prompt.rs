@@ -535,7 +535,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         open_cam(app, kind, doc, layer_id, drop, Some(why));
         return Err(why.to_owned());
     }
-    let step = (app.session.journal.len(), kind.command());
+    let entry = app.session.journal.len();
     let rasterized = rasterize(app, kind, doc, layer)?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
@@ -544,14 +544,15 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     match moved {
         Ok(Some(job)) => {
             if let Some(st) = app.session.active() {
-                let waiting = CamRasterized { job, document: st.doc.id, state: st.history.current_id(), step };
+                let waiting = CamRasterized { job, document: st.doc.id, state: st.history.current_id(), kind };
                 app.jobs.cam_rasterized.push(waiting);
+                app.session.watch_journal_entry(job, entry);
             }
         }
         Ok(None) => {}
         Err(err) => {
             let told = !app.ui.status_error;
-            take_back_rasterize(app, step);
+            take_back_rasterize(app, kind, Some(entry));
             if told {
                 // The refusal is on screen as an alert already.
                 return Ok(json!({ "refused": err }));
@@ -564,18 +565,16 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
-/// Takes back the rasterize step of the active document, its last one, and its journal entry (`step`: index and command),
+/// Takes back the rasterize step of the active document, its last one, and its journal entry (at `entry`),
 /// so a recorded action doesn't keep it. Not an Undo: in non-linear history that lands on a later state the rasterize
 /// step moved below itself, and Toggle Last State would grey out (#29663).
-fn take_back_rasterize(app: &mut PhotocraftApp, (at, command): (usize, &str)) {
-    if !app.session.rollback() || app.session.journal.get(at).is_none_or(|(id, _)| id != command) {
+fn take_back_rasterize(app: &mut PhotocraftApp, kind: Kind, entry: Option<usize>) {
+    if !app.session.rollback() {
         return;
     }
-    // Only this entry: other steps can follow it by the time a background job ends, another document's waiting move
-    // among them.
-    app.session.remove_journal_entry(at);
-    for waiting in app.jobs.cam_rasterized.iter_mut().filter(|c| c.step.0 > at) {
-        waiting.step.0 -= 1;
+    // Only this entry: other steps can follow it by the time a background job ends.
+    if let Some(at) = entry.filter(|at| app.session.journal.get(*at).is_some_and(|(id, _)| id == kind.command())) {
+        app.session.remove_journal_entry(at);
     }
 }
 
@@ -586,8 +585,8 @@ pub(crate) struct CamRasterized {
     document: photocraft_doc::DocId,
     /// The rasterize step's history state: only while it is the current one is there something to take back.
     state: u64,
-    /// The rasterize step's journal index and command.
-    step: (usize, &'static str),
+    /// The kind of layer that was rasterized. The session watches the step's journal entry for the job.
+    kind: Kind,
 }
 
 /// A job ended: a Content-Aware Move refused only in its job (no selected pixel lands on the canvas) takes back the
@@ -596,16 +595,17 @@ pub(crate) struct CamRasterized {
 pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let Some(i) = app.jobs.cam_rasterized.iter().position(|c| c.job == e.id) else { return };
     let c = app.jobs.cam_rasterized.remove(i);
+    let entry = app.session.unwatch_journal_entry(c.job);
     if !matches!(e.outcome, JobOutcome::Failed(_)) {
         return;
     }
     let Some(index) = app.session.documents().iter().position(|st| st.doc.id == c.document && st.history.current_id() == c.state) else { return };
     let (previous, visited) = (app.session.active().map(|st| st.doc.id), app.session.visited_active());
     if previous == Some(c.document) {
-        take_back_rasterize(app, c.step);
+        take_back_rasterize(app, c.kind, entry);
     } else {
         app.session.visit(index);
-        take_back_rasterize(app, c.step);
+        take_back_rasterize(app, c.kind, entry);
         app.session.return_from_visits(previous, visited);
     }
 }

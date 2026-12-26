@@ -126,23 +126,34 @@ fn session_entry(s: &Session, key: &str) -> Option<usize> {
     (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
 }
 
-/// Keep every document's folded entry pointing at it after the journal entry at `at` went out
-/// (`inserted` false) or came in.
+/// Keep every document's folded entry and the entries jobs watch pointing at it after the journal entry at `at` went
+/// out (`inserted` false) or came in.
 fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
-    for st in &mut s.docs {
-        if let Some(folded) = &mut st.type_steps.folded {
-            if inserted && *folded >= at {
-                *folded += 1;
-            } else if !inserted && *folded > at {
-                *folded -= 1;
-            }
+    let folded = s.docs.iter_mut().filter_map(|st| st.type_steps.folded.as_mut());
+    for index in folded.chain(s.recording.watched.iter_mut().map(|(_, index)| index)) {
+        if inserted && *index >= at {
+            *index += 1;
+        } else if !inserted && *index > at {
+            *index -= 1;
         }
     }
 }
 
 impl Session {
-    /// Take the journal entry at `at` out for good: the recording's start, the script files run in it and every
-    /// document's folded entry keep pointing at the entries they did.
+    /// Follow the journal entry at `at` while `job` runs: entries before it can come and go meanwhile (Undo and Redo in
+    /// another document's type session). [`Self::unwatch_journal_entry`] says where it is.
+    pub fn watch_journal_entry(&mut self, job: crate::jobs::JobId, at: usize) {
+        self.recording.watched.push((job, at));
+    }
+
+    /// Stop following `job`'s journal entry; returns where it is now.
+    pub fn unwatch_journal_entry(&mut self, job: crate::jobs::JobId) -> Option<usize> {
+        let i = self.recording.watched.iter().position(|(watching, _)| *watching == job)?;
+        Some(self.recording.watched.remove(i).1)
+    }
+
+    /// Take the journal entry at `at` out for good: the recording's start, the script files run in it, every document's
+    /// folded entry and the entries jobs watch keep pointing at the entries they did.
     pub fn remove_journal_entry(&mut self, at: usize) {
         if at >= self.journal.len() {
             return;
