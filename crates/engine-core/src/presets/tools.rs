@@ -99,6 +99,49 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
     presets
 }
 
+/// A tool preset whose name an earlier row of the list has, with its place in the whole list.
+#[derive(Serialize, Deserialize)]
+struct SameNameRow {
+    at: usize,
+    preset: ToolPreset,
+}
+
+/// `presets` as the preferences hold them: the first row of each name, and the later ones ([`SameNameRow`]) for a key of
+/// their own. Builds from before presets could share a name (#28405) keep one row per name of the first list; they
+/// don't know the second key, so a save of theirs leaves it in the settings file and [`with_same_names`] restores it.
+pub(super) fn split_same_names(presets: &[ToolPreset]) -> (Vec<ToolPreset>, Option<Value>) {
+    let mut names = std::collections::HashSet::new();
+    let mut first = Vec::with_capacity(presets.len());
+    let mut later = Vec::new();
+    for (at, preset) in presets.iter().enumerate() {
+        if names.insert(preset.name.as_str()) {
+            first.push(preset.clone());
+        } else {
+            later.push(SameNameRow { at, preset: preset.clone() });
+        }
+    }
+    let later = (!later.is_empty()).then(|| json!(later));
+    (first, later)
+}
+
+/// Puts the rows [`split_same_names`] took out back in their places, checked as [`load`] checks them. An older build may
+/// have changed `presets` meanwhile: a place past its end is the end.
+pub(crate) fn with_same_names(mut presets: Vec<ToolPreset>, later: &Value) -> Vec<ToolPreset> {
+    for row in later.as_array().into_iter().flatten() {
+        if presets.len() >= MAX_PRESETS {
+            break;
+        }
+        let Some(at) = row["at"].as_u64() else { continue };
+        let Some(preset) = load(json!([row["preset"]])).pop() else { continue };
+        if preset.name.is_empty() && presets.iter().any(|p| p.name.is_empty()) {
+            continue;
+        }
+        let at = usize::try_from(at).unwrap_or(usize::MAX).min(presets.len());
+        presets.insert(at, preset);
+    }
+    presets
+}
+
 fn norm(t: &str) -> String {
     t.to_ascii_lowercase().replace([' ', '_', '-'], "").trim_end_matches("tool").to_string()
 }
@@ -370,9 +413,15 @@ pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
 /// by Tool and the saved sets (without blank paths and at most the newest [`MAX_SAVED_SETS`], so a hand-edited file
 /// can't make the list unbounded). What the file leaves out stays. A sorted list the file left out (the built-in set,
 /// in its own order) comes back sorted.
-pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorted: Option<bool>, sets: Option<Vec<String>>) {
+pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, same_names: Option<Value>, sorted: Option<bool>, sets: Option<Vec<String>>) {
+    let given = presets.is_some();
     if let Some(presets) = presets {
         st.tool_presets = load(presets);
+    }
+    if let Some(later) = same_names {
+        // The settings file leaves out a first list that is the built-in set: the rows go into the session's.
+        let first = if given { std::mem::take(&mut st.tool_presets) } else { split_same_names(&st.tool_presets).0 };
+        st.tool_presets = with_same_names(first, &later);
     }
     if let Some(sorted) = sorted {
         st.tool_presets_sorted = sorted;

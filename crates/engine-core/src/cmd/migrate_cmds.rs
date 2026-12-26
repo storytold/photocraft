@@ -48,7 +48,8 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut tool_presets = Vec::new();
     if let Some(arr) = v.get("tool_presets").cloned() {
         let room = crate::presets::tools::MAX_PRESETS.saturating_sub(ps.tool_presets.len());
-        for t in new_tool_presets(&ps.tool_presets, crate::presets::tools::load(arr)) {
+        let file = crate::presets::tools::with_same_names(crate::presets::tools::load(arr), &v["tool_presets_same_name"]);
+        for t in new_tool_presets(&ps.tool_presets, file) {
             if tool_presets.len() >= room {
                 break;
             }

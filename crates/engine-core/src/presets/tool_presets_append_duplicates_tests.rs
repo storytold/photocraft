@@ -109,6 +109,41 @@ fn same_named_presets_survive_a_restart_and_a_saved_set() {
     assert_eq!(rows(&loaded), rows(&s));
 }
 
+/// A build from before presets could share a name keeps the first row of each name it reads, and writes that list back.
+#[test]
+fn an_older_build_that_saves_the_preferences_loses_no_same_named_preset() {
+    let crop = ToolPreset { name: "Ink".into(), tool: "crop".into(), options: json!({}) };
+    let quill = ToolPreset { name: "Quill".into(), ..ink(5.0) };
+    let list = [ink(20.0), crop.clone(), quill.clone(), ink(80.0)];
+    let mut s = crate::session();
+    s.presets_mut().tool_presets = list.to_vec();
+    let mut file = s.prefs_value();
+    let read = file["presets"]["tool_presets"].as_array().unwrap();
+    assert_eq!(*read, [json!(ink(20.0)), json!(quill)], "the older build reads one row of each name, so it drops none");
+
+    // It deletes the last preset and saves its own list.
+    file["presets"]["tool_presets"].as_array_mut().unwrap().pop();
+    let mut back = crate::session();
+    back.load_prefs_json(&file.to_string()).unwrap();
+    assert_eq!(rows(&back), [ink(20.0), crop, ink(80.0)]);
+}
+
+#[test]
+fn a_built_in_appended_twice_survives_the_settings_file() {
+    let mut s = crate::session();
+    s.execute("tool.presets.reset", json!({"mode": "append"})).unwrap();
+    let mut saved = s.saved_prefs();
+    assert!(saved.presets.get("tool_presets").is_none(), "the first rows are the built-in set, which the file leaves out");
+    let mut back = crate::session();
+    back.set_saved_prefs(saved.clone());
+    assert_eq!(rows(&back), rows(&s));
+
+    // Without the later rows the list is the built-in set again.
+    saved.presets.as_object_mut().unwrap().remove("tool_presets_same_name");
+    back.set_saved_prefs(saved);
+    assert_eq!(rows(&back), builtin());
+}
+
 #[test]
 fn a_new_preset_still_gets_a_numbered_name() {
     let mut s = two_inks();
