@@ -3702,7 +3702,12 @@ fn keep_radii_blocks_only_the_edit_transform_export() {
     assert!(transform_to("edit.transform", &relative).is_none());
     assert!(transform_to("select.transformSelection", &relative).is_some());
     // A move alone draws nothing anew, so the flag changes nothing to replay.
-    for moved in [json!({"dx": 3, "dy": 2, "keepRadii": true}), json!({"dx": 3, "scaleX": 100, "scaleY": 100, "keepRadii": true})] {
+    for moved in [
+        json!({"dx": 3, "dy": 2, "keepRadii": true}),
+        json!({"dx": 3, "scaleX": 100, "scaleY": 100, "keepRadii": true}),
+        // Within the engine's 1e-9 of a new size: it keeps the radii in neither case.
+        json!({"dx": 3, "scaleX": 100.000000001, "keepRadii": true}),
+    ] {
         assert!(transform_to("edit.transform", &moved).is_some());
     }
     for resized in [json!({"scaleX": 50, "keepRadii": true}), json!({"scaleY": 150, "keepRadii": true}), json!({"rotate": 10, "keepRadii": true})] {

@@ -1570,6 +1570,23 @@ fn check_keep_radii(p: &Value, affine: Option<Affine>) -> Result<()> {
     Ok(())
 }
 
+/// The corner radii of the live rectangles that `l` is or holds (a group's children transform with it).
+fn kept_radii(l: &Layer, out: &mut Vec<(LayerId, [f64; 4])>) {
+    match &l.content {
+        LayerContent::Group(g) => g.children.iter().for_each(|c| kept_radii(c, out)),
+        _ => out.extend(crate::vector_cmds::corner_radii(l).map(|radii| (l.id, radii))),
+    }
+}
+
+/// Gives the rectangles `kept_radii` found their radii back, after the transform scaled them.
+fn restore_radii(l: &mut Layer, kept: &[(LayerId, [f64; 4])]) {
+    if let LayerContent::Group(g) = &mut l.content {
+        g.children.iter_mut().for_each(|c| restore_radii(c, kept));
+    } else if let Some((_, radii)) = kept.iter().find(|(id, _)| *id == l.id) {
+        crate::vector_cmds::set_corner_radii(l, *radii);
+    }
+}
+
 fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The shape tools' bounding box, Transform Again and Edit › Transform's presets run this command and name the
     // step as the reference does. Passed in, not renamed after: the edit may land later as a job.
@@ -1768,14 +1785,17 @@ fn transform_doc(
             crate::extra_cmds::background_to_layer(doc, id);
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let radii = crate::vector_cmds::corner_radii(l).filter(|_| keep_radii);
+        let mut radii = Vec::new();
+        if keep_radii {
+            kept_radii(l, &mut radii);
+        }
         let doc_sel = layer_sel(l);
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
-        if let Some(radii) = radii {
-            crate::vector_cmds::set_corner_radii(l, radii);
+        if !radii.is_empty() {
+            restore_radii(l, &radii);
         }
     }
     if !h.is_identity() {

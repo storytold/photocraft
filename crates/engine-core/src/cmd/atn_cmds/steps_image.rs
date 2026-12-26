@@ -112,7 +112,8 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     // `keepRadii` (a size typed in Properties) has no field either: a replay would scale the corners. Only
     // `edit.transform` reads it, and only for a new size: `select.transformSelection` has no radii, and a move alone
     // (no scale other than 100 %, no rotation) draws nothing anew, so both export as they did.
-    let unscaled = |k: &str| !given(k) || p[k].as_f64() == Some(100.0);
+    // As the engine reads it: a scale within 1e-9 of 100 % (as a fraction) leaves the size as it is.
+    let unscaled = |k: &str| !given(k) || p[k].as_f64().is_some_and(|v| (v / 100.0 - 1.0).abs() <= 1e-9);
     let moves_only = unscaled("scaleX") && unscaled("scaleY") && !nonzero("rotate");
     if id == "edit.transform" && given("keepRadii") && p["keepRadii"] != json!(false) && !moves_only {
         return None;

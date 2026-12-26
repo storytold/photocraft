@@ -502,22 +502,32 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     sh.psd_raw = None;
 }
 
-/// The corner radii of a layer that is a live rectangle and has the outline they give: every anchor and both control
-/// points of every knot lie within 0.1 px of a knot of the drawing. A stretched one has corners that no radius
-/// describes, and one with more outlines would lose them in a new drawing.
+/// The corner radii of a layer that is a live rectangle and has the outline they give: its knots are those of the drawing,
+/// anchors and both control points within 0.1 px, from any knot on and all in the same direction. A stretched one has
+/// corners that no radius describes, and one with more outlines would lose them in a new drawing.
 pub(crate) fn corner_radii(layer: &Layer) -> Option<[f64; 4]> {
     let LayerContent::Shape(ShapeLayer { live: Some(live @ LiveShape::Rect { radii, .. }), path, .. }) = &layer.content else { return None };
     let [outline] = path.subpaths.as_slice() else { return None };
     let drawn = vector::shapes::live_path(live);
+    let [fresh] = drawn.subpaths.as_slice() else { return None };
+    let n = fresh.knots.len();
+    if n == 0 || outline.knots.len() != n {
+        return None;
+    }
     let close = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).hypot(a.y - b.y) < 0.1;
-    // A file holds rounded positions, can start at another corner and can run the other way round.
-    let near = |a: &photocraft_doc::Knot| {
-        drawn.subpaths.iter().flat_map(|s| &s.knots).any(|b| {
-            close(a.anchor, b.anchor)
-                && ((close(a.in_ctrl, b.in_ctrl) && close(a.out_ctrl, b.out_ctrl)) || (close(a.in_ctrl, b.out_ctrl) && close(a.out_ctrl, b.in_ctrl)))
+    let same = |a: &photocraft_doc::Knot, b: &photocraft_doc::Knot, reversed: bool| {
+        let (a_in, a_out) = if reversed { (a.out_ctrl, a.in_ctrl) } else { (a.in_ctrl, a.out_ctrl) };
+        close(a.anchor, b.anchor) && close(a_in, b.in_ctrl) && close(a_out, b.out_ctrl)
+    };
+    // A file holds rounded positions, can start at another corner and can run the other way round: as a whole, never
+    // knot by knot.
+    let matches = |start: usize, reversed: bool| {
+        outline.knots.iter().enumerate().all(|(i, a)| {
+            let j = if reversed { (start + n - i % n) % n } else { (start + i) % n };
+            same(a, &fresh.knots[j], reversed)
         })
     };
-    outline.knots.iter().all(near).then_some(*radii)
+    (0..n).any(|start| matches(start, false) || matches(start, true)).then_some(*radii)
 }
 
 /// Gives a layer that still is a live rectangle these corner radii and draws it anew. Radii that don't fit are limited in

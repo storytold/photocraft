@@ -167,3 +167,41 @@ fn a_bent_outline_scales_as_before() {
     };
     assert_eq!(wider(&mut h, true), wider(&mut h, false));
 }
+
+#[test]
+fn a_rectangle_in_a_transformed_group_keeps_its_radii() {
+    let mut h = harness(true);
+    let app = h.state_mut();
+    let rect = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(group, rect, "the group is the target");
+    app.run("edit.transform", json!({"layer": group.0, "scaleX": 200, "scaleY": 200, "keepRadii": true})).unwrap();
+    let LayerContent::Shape(inner) = &app.session.active().unwrap().doc.layer(rect).unwrap().content else { panic!("a shape layer") };
+    let Some(LiveShape::Rect { radii, .. }) = &inner.live else { panic!("a live rectangle") };
+    assert_eq!(*radii, RADII);
+    assert_eq!(inner.path, photocraft_vector::shapes::live_path(inner.live.as_ref().unwrap()), "drawn with them");
+}
+
+#[test]
+fn an_outline_with_one_knot_turned_round_scales_as_before() {
+    let mut h = harness(true);
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    // Every knot has a partner in a fresh drawing, but this one has its handles the other way round: not one outline.
+    h.state_mut()
+        .session
+        .edit("turn", |doc, _| {
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(id).unwrap().content else { panic!("a shape layer") };
+            let knot = &mut shape.path.subpaths[0].knots[1];
+            std::mem::swap(&mut knot.in_ctrl, &mut knot.out_ctrl);
+            Ok(())
+        })
+        .unwrap();
+    let wider = |h: &mut H, keep: bool| {
+        h.state_mut().run("edit.transform", json!({"scaleX": 200, "scaleY": 200, "keepRadii": keep})).unwrap();
+        let after = shape(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        after
+    };
+    assert_eq!(wider(&mut h, true), wider(&mut h, false));
+}
