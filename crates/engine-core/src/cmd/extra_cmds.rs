@@ -926,13 +926,16 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer `find` names (whole subtrees), keeping at least one layer. `deleted` counts the named layers,
-/// those inside a removed group too.
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. `deleted` counts every layer that goes,
+/// the whole subtree of a removed group included, whether `find` named it or not.
 fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
-        // The named layers anywhere in the tree, those inside a group that goes too.
+        // The layers that go: a named layer with everything inside it, and the named layers deeper in the groups that stay.
         fn count(ls: &[Layer], doomed: &HashSet<LayerId>) -> usize {
-            ls.iter().map(|l| usize::from(doomed.contains(&l.id)) + l.children().map_or(0, |ch| count(ch, doomed))).sum()
+            fn whole(l: &Layer) -> usize {
+                1 + l.children().map_or(0, |ch| ch.iter().map(whole).sum())
+            }
+            ls.iter().map(|l| if doomed.contains(&l.id) { whole(l) } else { l.children().map_or(0, |ch| count(ch, doomed)) }).sum()
         }
         fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) {
             ls.retain(|l| !doomed.contains(&l.id));

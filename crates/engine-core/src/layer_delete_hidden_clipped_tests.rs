@@ -50,3 +50,20 @@ fn the_count_includes_selected_layers_inside_a_removed_group() {
     assert_eq!(deleted, 3, "the base, the clipped group and its hidden child");
     assert!(names(&s).is_empty(), "{:?}", names(&s));
 }
+
+#[test]
+fn the_count_does_not_depend_on_the_visibility_inside_a_removed_group() {
+    for child_visible in [true, false] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let child = s.execute("layer.new.layer", json!({"name": "H"})).unwrap()["layer"].clone();
+        s.execute("layer.setProps", json!({"layer": child, "visible": child_visible})).unwrap();
+        s.execute("layer.groupLayers", json!({})).unwrap();
+        let group = s.active().unwrap().active_layer.unwrap().0;
+        s.execute("layer.setProps", json!({"layer": group, "visible": false})).unwrap();
+
+        let deleted = s.execute("layer.delete.hiddenLayers", json!({})).unwrap()["deleted"].clone();
+        assert_eq!(deleted, 2, "the hidden group and its child, child visible: {child_visible}");
+        assert!(names(&s).is_empty(), "{:?}", names(&s));
+    }
+}
