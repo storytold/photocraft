@@ -862,8 +862,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             Ok(json!(o.flip_horizontal))
         }
         "view.pixelAspectRatioCorrection" => {
-            o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);
-            Ok(json!(o.pixel_aspect_correction))
+            let was = o.pixel_aspect_correction;
+            let on = flag_param(p, was);
+            o.pixel_aspect_correction = on;
+            if on && !was {
+                crate::view_pixel_aspect_correction_note::turned_on(app);
+            }
+            Ok(json!(on))
         }
         "view.patternPreview" => {
             let was = o.pattern_preview;

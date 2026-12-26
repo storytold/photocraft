@@ -35,6 +35,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
     "view.screenMode.fullScreen.notice",
+    "view.pixelAspectRatioCorrection.note",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
