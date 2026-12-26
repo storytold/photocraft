@@ -136,7 +136,9 @@ fn a_mask_or_channel_target_is_refused_not_ignored() {
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute(id, params).unwrap();
         let (doc, before) = (s.active().unwrap().doc.clone(), steps(&s));
-        // The caller names the mask.
+        // The caller names the mask: the call is greyed as it is refused.
+        assert!(!s.is_enabled_with(LAST, &json!({"target": "mask"})), "{id}: the target of the call");
+        assert!(s.is_enabled_with(LAST, &json!({"target": "pixels"})), "{id}: the pixels named");
         assert!(s.execute(LAST, json!({"target": "mask"})).is_err(), "{id}: the target of the call");
         // The Channels panel targets it.
         s.execute("channel.target", json!({"channel": "mask"})).unwrap();
@@ -146,5 +148,18 @@ fn a_mask_or_channel_target_is_refused_not_ignored() {
         // The layer's pixels again.
         s.execute("channel.target", json!({"channel": "composite"})).unwrap();
         assert!(s.is_enabled(LAST), "{id}: the pixels");
+    }
+}
+
+#[test]
+fn a_type_layer_with_its_mask_targeted_is_refused_before_it_is_rasterized() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute(id, params).unwrap();
+        s.execute("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        let why = s.disabled_reason_with(LAST, &json!({"target": "mask"})).unwrap_or_default();
+        assert!(why.contains("mask or channel"), "{id}: {why}");
+        assert!(!why.contains("active layer is a Type layer"), "{id}: {why}");
     }
 }

@@ -460,6 +460,26 @@ fn last_filter_repeating_a_drawing_filter_offers_no_smart_object() {
     }
 }
 
+/// With a type layer's mask targeted in the Layers panel, Last Filter repeating a drawing filter is greyed and asks
+/// nothing: the repeat would be refused after the text was rasterized. Targeting the layer itself brings the prompt back.
+#[test]
+fn last_filter_repeating_a_drawing_filter_on_a_targeted_mask_asks_nothing() {
+    let mut app = app_with(Kind::Type);
+    app.run("filter.render.flame", json!({})).unwrap();
+    let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
+    app.run("layer.select", json!({"layer": text.0})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert!(app.layer_mask_targeted());
+    assert!(filter_needs(&app, "filter.lastFilter").is_none(), "no rasterize prompt on the mask");
+    assert!(!crate::menus::is_enabled(&app, "filter.lastFilter"), "greyed on the mask");
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    assert!(filter_needs(&app, "filter.lastFilter").is_some(), "the type layer's pixels ask");
+}
+
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the
 /// prompt (Flame, Tree, Picture Frame already run on a type layer: they render on a new layer).
 #[test]

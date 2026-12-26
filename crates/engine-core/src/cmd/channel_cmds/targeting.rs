@@ -168,7 +168,8 @@ fn refuses_masks(id: &str) -> bool {
 /// Point refuse any mask or channel; what edits a smart object's filter mask needs one; and what
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
 /// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
-/// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
+/// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer; Last Filter repeating a drawing
+/// filter refuses any mask or channel. None when the
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
@@ -216,6 +217,15 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
     {
         return Some(r);
+    }
+    // Last Filter repeating a drawing filter (Flame, Picture Frame, Tree) draws on pixels only: a mask or channel target
+    // refuses it before anything else is checked, so the Type-layer refusal of `has_filterable_layer` cannot lead to a
+    // rasterize prompt for a repeat that is then refused.
+    if id == "filter.lastFilter"
+        && crate::filters::last_filter(s).is_some_and(|(filter, _)| crate::filters::is_drawing_filter(&filter))
+        && let Err(why) = crate::filters::drawing_target_refusal(p)
+    {
+        return Some(Err(why));
     }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params

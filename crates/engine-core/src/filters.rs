@@ -806,6 +806,16 @@ pub fn is_drawing_filter(id: &str) -> bool {
     DRAWING_FILTERS.contains(&id)
 }
 
+/// The refusal of a mask or channel target in `params` (the target a call runs with, the Channels panel's filled in):
+/// a drawing filter draws on the layer's pixels only.
+pub(crate) fn drawing_target_refusal(params: &Value) -> std::result::Result<(), String> {
+    if crate::channel_cmds::target_of(params) == crate::channel_cmds::Target::Pixels {
+        Ok(())
+    } else {
+        Err("this filter draws on layer pixels, not on a mask or channel".into())
+    }
+}
+
 /// Whether Last Filter may repeat `id` on the layer that `params` name, or on the active one. A drawing filter adds a
 /// layer of its own where it finds no pixels to draw on, and a repeat must not. It draws on the layer's pixels only,
 /// so a mask or channel target, named by the call or by the Channels panel, is refused rather than ignored.
@@ -813,9 +823,7 @@ fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Re
     if !is_drawing_filter(id) {
         return Ok(());
     }
-    if crate::channel_cmds::target_of(&crate::channel_cmds::inject_target(s, id, params.clone())) != crate::channel_cmds::Target::Pixels {
-        return Err("this filter draws on layer pixels, not on a mask or channel".into());
-    }
+    drawing_target_refusal(&crate::channel_cmds::inject_target(s, id, params.clone()))?;
     let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
     match s.active().and_then(|state| state.doc.layer(layer)) {
         Some(layer) if matches!(layer.content, LayerContent::Raster(_)) && layer.generative.is_none() => Ok(()),
