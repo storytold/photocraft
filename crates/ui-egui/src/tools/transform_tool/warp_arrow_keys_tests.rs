@@ -86,10 +86,9 @@ fn no_tool_or_chord_edits_the_document_behind_the_warp() {
     let select = |app: &mut PhotocraftApp| {
         app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 200})).unwrap();
     };
-    let mut h = warp_harness(Tool::Move, select);
-    let canvas = crate::canvas::document_display::CanvasHost::primary(h.state(), 0).canvas_id();
     for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Move, Modifiers::ALT), (Tool::RectMarquee, Modifiers::COMMAND)] {
-        h.state_mut().ui.tool = tool;
+        let mut h = warp_harness(tool, select);
+        let canvas = crate::canvas::document_display::CanvasHost::primary(h.state(), 0).canvas_id();
         h.ctx.memory_mut(|m| m.request_focus(canvas));
         h.run_steps(2);
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(canvas), "{tool:?} {mods:?}");
