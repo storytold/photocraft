@@ -136,6 +136,8 @@ pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
+#[cfg(test)]
+mod layer_slice_state_tests;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
 #[cfg(test)]
