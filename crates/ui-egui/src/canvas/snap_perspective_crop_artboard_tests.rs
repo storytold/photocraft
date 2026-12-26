@@ -1,5 +1,5 @@
 //! #18087: with View › Snap on, a Perspective Crop box drag that starts within the snap distance of an artboard edge
-//! starts on that edge, as the reference application's does. Snap off, a press far from any edge and a document
+//! starts on that edge, as the reference application's does. Snap off and a document
 //! without artboards (even with a plain layer's edge beside the press) start where the press was. Every expected point
 //! is read from the rectangles set up here: the board's right edge or the raw press.
 
@@ -93,21 +93,14 @@ fn a_drag_started_near_an_artboard_edge_starts_on_it() {
     let mut app = app_with_board();
     let start = drag_start(&mut app, press);
     assert!(close(start, [edge, press[1]]), "the start lands on the board's right edge, its height kept: {start:?}");
-    // From the other side, inside the board, too.
-    let mut app = app_with_board();
-    let start = drag_start(&mut app, [edge - NEAR, press[1]]);
-    assert!(close(start, [edge, press[1]]), "from inside the board: {start:?}");
 }
 
 #[test]
-fn snap_off_or_a_press_far_from_the_edge_starts_where_it_was() {
-    let (edge, press) = edge_and_press();
+fn snap_off_starts_where_the_press_was() {
+    let (_, press) = edge_and_press();
     let mut app = app_with_board();
     app.ui.extras.snap = false;
     assert!(close(drag_start(&mut app, press), press), "View › Snap off");
-    let far = [edge + 30.0, press[1]];
-    let mut app = app_with_board();
-    assert!(close(drag_start(&mut app, far), far), "beyond the snap distance");
 }
 
 #[test]

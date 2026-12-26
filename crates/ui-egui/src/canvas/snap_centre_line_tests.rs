@@ -31,7 +31,7 @@ fn test_document() -> Box<PhotocraftApp> {
     app
 }
 
-/// Drags B from its centre (675, 460) by `by` and returns the snap lines of the last move.
+/// Drags B from its centre (675, 460) by `by`, takes the drag back and returns the snap lines of the last move.
 fn drag_b(app: &mut PhotocraftApp, by: [f64; 2]) -> Vec<SnapLine> {
     let m = egui::Modifiers::NONE;
     let (x, y) = (675.0 + by[0], 460.0 + by[1]);
@@ -39,6 +39,7 @@ fn drag_b(app: &mut PhotocraftApp, by: [f64; 2]) -> Vec<SnapLine> {
     tool_event(app, ToolEvent::Move { x: 675.0 + by[0] / 2.0, y: 460.0 + by[1] / 2.0, pressure: 1.0 }, m);
     let lines = tool_event_response(app, ToolEvent::Move { x, y, pressure: 1.0 }, m).snapped;
     tool_event(app, ToolEvent::Up { x, y }, m);
+    app.run("edit.undo", json!({})).unwrap();
     lines
 }
 
@@ -47,27 +48,17 @@ fn vertical(lines: &[SnapLine], x: f64, kind: SnapKind) -> Option<(f64, f64)> {
 }
 
 #[test]
-fn a_centre_guide_runs_from_centre_to_centre() {
+fn a_centre_guide_runs_from_centre_to_centre_and_an_edge_guide_spans_both_layers() {
     let mut app = test_document();
     // B's centre x to 452 (2 px off C's 450) and its top to 500: B spans y 500..620, centre y 560.
     let lines = drag_b(&mut app, [-223.0, 100.0]);
     let (from, to) = vertical(&lines, 450.0, SnapKind::LayerCenter).unwrap_or_else(|| panic!("a centre guide at x=450: {lines:?}"));
     // The drag runs in screen points, so B's centre lands within a rounding error of 560.
     assert!((from - 150.0).abs() < 0.5 && (to - 560.0).abs() < 0.5, "from C's centre to B's centre: {from}..{to}");
-}
-
-#[test]
-fn an_edge_guide_still_spans_both_layers() {
-    let mut app = test_document();
     // B's left to 102 (2 px off A's 100), B still spanning y 400..520.
     let lines = drag_b(&mut app, [-498.0, 0.0]);
     let (from, to) = vertical(&lines, 100.0, SnapKind::LayerEdge).unwrap_or_else(|| panic!("an edge guide at x=100: {lines:?}"));
     assert_eq!((from, to), (100.0, 520.0), "from A's top to B's bottom");
-}
-
-#[test]
-fn the_canvas_centre_guide_runs_across_the_canvas() {
-    let mut app = test_document();
     // B's centre y to 402 (2 px off the canvas centre 400), away from every layer's edge and centre.
     let lines = drag_b(&mut app, [0.0, -58.0]);
     let line = lines.iter().find(|l| l.along == Axis::X && l.position == 400.0 && l.kind == SnapKind::Center);
