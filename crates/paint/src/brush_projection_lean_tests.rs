@@ -71,6 +71,18 @@ fn a_soft_dab_lengthens_along_the_lean_too() {
 }
 
 #[test]
+fn a_soft_tilt_scale_dab_is_taller_than_an_upright_one() {
+    // Without Brush Projection, Tilt Scale stretches the tip's height; its soft rows keep that height, as the hard ones do.
+    for hardness in [0.0, 1.0] {
+        let brush = BrushSettings { hardness, ..projected(Control::PenTilt) };
+        let brush = BrushSettings { shape_dynamics: ShapeDynamics { brush_projection: false, ..brush.shape_dynamics }, ..brush };
+        let (upright_w, upright_h) = ink_box_above(&tap(&brush, 0.0, 0.0), 0.05);
+        let (w, h) = ink_box_above(&tap(&brush, 45.0, 0.0), 0.05);
+        assert!(h > upright_h && w <= upright_w + 1, "hardness {hardness}: {w}x{h}, upright {upright_w}x{upright_h}");
+    }
+}
+
+#[test]
 fn a_lengthened_dab_keeps_its_soft_ends_and_its_mixer_load() {
     let brush = BrushSettings { hardness: 0.0, ..projected(Control::PenPressure) };
     let dab =
