@@ -1236,7 +1236,8 @@ fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2], zoom: f64) ->
 /// widget sits at its arc's centre, at least `CornerWidgets::INSET` points inside the corner (the
 /// framework places it in document units at the view's zoom, here `zoom`). It shows unless a side is under 30
 /// screen points, and a press within the pointer's reach of it takes it. Both of those are measured
-/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width.
+/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width. A hidden or
+/// locked rectangle shows none and counts by where they would be.
 fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f64; 2], zoom: f64) -> bool {
     let aspect = f64::from(app.ui.view.display_aspect());
     // The length on the screen, in points, of a document vector (rotation and flip keep lengths).

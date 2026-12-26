@@ -93,7 +93,7 @@ fn draws_over(app: &PhotocraftApp, id: LayerId) -> bool {
 }
 
 /// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press,
-/// without those a shape tool [`draws_over`].
+/// without those a shape tool [`draws_over`]; one of those hides the box, which leaves only the shapes with widgets.
 /// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
 pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
     if !editing(app) {
@@ -399,7 +399,7 @@ pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
 }
 
 /// The selected layers that are live shapes with corners, front first: the widget of the topmost shape wins a
-/// press where two reach it. Empty when no widgets show. Hidden and locked layers are in it: the Rectangle's
+/// press where two reach it. Empty when the tool shows no widgets. Hidden and locked layers are in it: the Rectangle's
 /// right-click menu wasn't measured on them and goes by where their widgets would be.
 pub(crate) fn live_corners(app: &PhotocraftApp) -> Vec<CornerTarget> {
     if !corners_show(app) {

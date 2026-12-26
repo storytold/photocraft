@@ -142,6 +142,7 @@ fn a_shape_tool_draws_over_the_handles_of_a_hidden_or_locked_shape() {
     for (tool, kind, from, command, params) in [
         (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.hideLayers", json!({})),
         (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.hideLayers", json!({})),
         (Tool::Line, "line", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
         (Tool::Rectangle, "roundedRect", [580.0, 380.0], "layer.hideLayers", json!({})),
     ] {
