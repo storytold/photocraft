@@ -731,6 +731,7 @@ fn rabbit_picker_uses_current_address_after_retargeting() {
                 photocraft_engine::adjust_params::CurvesEyedropper::White,
                 [sample; 3],
                 photocraft_doc::ColorMode::Grayscale,
+                Some(before.depth),
             )
             .unwrap();
             assert!(sample_at(&mut app, 8.0, 8.0));
