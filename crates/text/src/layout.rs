@@ -442,6 +442,7 @@ impl Layouter {
     /// Breaks one paragraph and stacks its lines below the previous paragraph's.
     fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
+        para.hang_list(&mut self.lcx, &mut fonts.fcx);
         let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
         // A soft hyphen inside a ligature (the letters of "of-fice" in a font with an "ff"
         // ligature) is skipped by the shaper, so the letters still join: the line could not end
