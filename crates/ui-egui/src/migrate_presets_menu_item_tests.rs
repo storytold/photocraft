@@ -32,10 +32,17 @@ fn migrate_presets_opens_a_box_that_enter_and_escape_close() {
         let steps = |app: &PhotocraftApp| app.session.active().map(|st| st.history.past_len());
         let before = steps(h.state());
         let ctx = h.ctx.clone();
-        let (request, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.presets.migratePresets"}));
-        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-            panic!("the menu item replies at once");
+        let mut invoke = |params: serde_json::Value| {
+            let request = json!({"id": "edit.presets.migratePresets", "params": params});
+            let (request, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", request);
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+                panic!("the menu item replies at once");
+            };
+            (reply, h.state().dialog_open())
         };
+        let (reply, open) = invoke(json!({"path": "presets.json"}));
+        assert!(reply["ok"] == false && !open, "document {document}: a path is refused without a box: {reply}");
+        let (reply, _) = invoke(json!({}));
         assert_eq!(reply["ok"], true, "document {document}: {reply}");
         h.run_steps(4);
         let alert = h.get_by_role_and_label(Role::Dialog, "PhotoCraft");
