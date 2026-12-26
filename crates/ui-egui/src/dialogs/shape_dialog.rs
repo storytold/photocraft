@@ -42,7 +42,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
         options = options.recalled().zero_width();
     }
     let dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
-    // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
+    // Create Ellipse's size alerts carry the dialog's own title, "Create Ellipse", as the reference's do (#13230, #33982).
     // The other kinds' alerts weren't measured and keep the app's name.
     let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
     Some(app.framework.dialogs.open(dialog))
@@ -182,8 +182,8 @@ pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, 
     dx.hypot(dy) <= 1.0
 }
 
-/// Opens the alert of a size typed past its range, once, then draws the shape of a Create Shape dialog that
-/// finished OK this pass.
+/// Opens the alert of a size typed past its range or of text that is no number, once, then draws the shape of a
+/// Create Shape dialog that finished OK this pass.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(alert) = app.framework.dialogs.get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert) {
         let _ = super::alerts::show(app, alert);
