@@ -1570,3 +1570,7 @@ mod scale_effects_rounding_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_locks_tests.rs"]
 mod layer_mask_from_transparency_locks_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_cmyk_tests.rs"]
+mod remove_matte_cmyk_tests;
