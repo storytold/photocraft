@@ -59,10 +59,15 @@ fn menu_bar_shown(h: &H) -> bool {
     h.query_by_label("File").is_some() && h.query_by_label("Help").is_some()
 }
 
+/// One window for the empty workspace's rules, each step from the state the one before left.
 #[test]
-fn tab_hides_the_chrome_of_the_empty_workspace_and_brings_it_back() {
+fn tab_hides_the_chrome_of_the_empty_workspace_and_moves_on_from_controls() {
     let mut h = window(false);
     assert_eq!(chrome(&h), SHOWN);
+    press(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(chrome(&h), SHOWN, "Shift+Tab hides nothing");
+    assert!(craft::ui::runtime::focus::has_any(&h.ctx), "Shift+Tab moves the focus");
+
     crate::layers_panel_nodes::click(&mut h, egui::pos2(500.0, 500.0), Modifiers::NONE);
     tab(&mut h);
     assert_eq!(chrome(&h), HIDDEN, "Tab hides the options bar, the toolbar and the panels");
@@ -70,11 +75,7 @@ fn tab_hides_the_chrome_of_the_empty_workspace_and_brings_it_back() {
     tab(&mut h);
     assert_eq!(chrome(&h), SHOWN, "Tab again brings them back");
     assert!(!craft::ui::runtime::focus::has_any(&h.ctx), "neither press moved the focus");
-}
 
-#[test]
-fn the_menu_bar_takes_the_keyboard_with_the_chrome_hidden() {
-    let mut h = window(false);
     tab(&mut h);
     assert_eq!(chrome(&h), HIDDEN);
     press(&mut h, Key::F10, Modifiers::NONE);
@@ -82,11 +83,7 @@ fn the_menu_bar_takes_the_keyboard_with_the_chrome_hidden() {
     press(&mut h, Key::Escape, Modifiers::NONE);
     tab(&mut h);
     assert_eq!(chrome(&h), SHOWN, "after Escape on the menu bar, Tab brings the panels back");
-}
 
-#[test]
-fn tab_moves_on_from_a_field_and_from_a_control_the_keyboard_reached() {
-    let mut h = window(false);
     let at = h.get_by_role_and_label(Role::SpinButton, "Flow").rect().center();
     crate::layers_panel_nodes::click(&mut h, at, Modifiers::NONE);
     assert!(h.get_by_role_and_label(Role::SpinButton, "Flow").is_focused());
@@ -97,29 +94,21 @@ fn tab_moves_on_from_a_field_and_from_a_control_the_keyboard_reached() {
     tab(&mut h);
     assert_eq!(chrome(&h), SHOWN, "Tab from that control moves on too");
     assert!(craft::ui::runtime::focus::has_any(&h.ctx));
+
+    crate::layers_panel_nodes::click(&mut h, egui::pos2(500.0, 500.0), Modifiers::NONE);
+    crate::dialogs::alerts::alert(h.state_mut(), "Still here");
+    h.run_steps(4);
+    assert!(h.state().dialog_open());
+    tab(&mut h);
+    assert_eq!(chrome(&h), SHOWN, "Tab in a dialog hides nothing behind it");
 }
 
 #[test]
-fn shift_tab_still_moves_the_focus() {
-    let mut h = window(false);
-    press(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert_eq!(chrome(&h), SHOWN);
-    assert!(craft::ui::runtime::focus::has_any(&h.ctx));
-}
-
-#[test]
-fn tab_on_the_home_screen_and_in_a_dialog_still_moves_the_focus() {
+fn tab_on_the_home_screen_still_moves_the_focus() {
     let mut h = window(true);
     tab(&mut h);
     assert!(craft::ui::runtime::focus::has_any(&h.ctx), "Tab on Home moves the focus");
     h.state_mut().run("file.new", json!({"width": 8, "height": 8})).unwrap();
     h.run_steps(6);
     assert_eq!(chrome(&h), SHOWN, "Tab on Home hid nothing");
-
-    let mut h = window(false);
-    crate::dialogs::alerts::alert(h.state_mut(), "Still here");
-    h.run_steps(4);
-    assert!(h.state().dialog_open());
-    tab(&mut h);
-    assert_eq!(chrome(&h), SHOWN, "Tab in a dialog hides nothing behind it");
 }

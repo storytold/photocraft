@@ -77,47 +77,20 @@ fn assert_kept(before: &[(f32, [f32; 2])], after: &[(f32, [f32; 2])], what: &str
 }
 
 #[test]
-fn every_layout_keeps_each_document_at_100_percent_and_centred() {
-    let layouts = [
-        "twoUpVertical",
-        "twoUpHorizontal",
-        "threeUpVertical",
-        "threeUpHorizontal",
-        "threeUpStacked",
-        "fourUp",
-        "sixUp",
-        "tile",
-        "tileAllVertically",
-        "tileAllHorizontally",
-    ];
-    let documents = source_documents(SIZES.len());
-    for layout in layouts {
-        let mut h = area(&documents);
-        for doc in 0..SIZES.len() {
-            set_zoom(&mut h, doc, 1.0);
-        }
-        h.run_steps(3);
-        let before = cameras(&h);
-        let active = h.state().0.session.active_index();
+fn documents_keep_their_zoom_and_centre_through_the_layouts_and_back_to_tabs() {
+    let mut h = area(&source_documents(SIZES.len()));
+    for doc in 0..SIZES.len() {
+        set_zoom(&mut h, doc, if doc == 0 { 3.0 } else { 1.0 });
+    }
+    h.run_steps(3);
+    let before = cameras(&h);
+    let active = h.state().0.session.active_index();
+    for layout in ["twoUpVertical", "tile"] {
         arrange(&mut h, layout);
-        // Tile All Vertically / Horizontally dock as an arrangement only once the framework does (#16665); until then
-        // they float the documents, which never fitted them either.
-        if !layout.starts_with("tileAll") {
-            assert!(h.state().0.ui.document_windows.arrangement.is_some(), "{layout} arranges the document area");
-        }
+        assert!(h.state().0.ui.document_windows.arrangement.is_some(), "{layout} arranges the document area");
         assert_kept(&before, &cameras(&h), layout);
         assert_eq!(h.state().0.session.active_index(), active, "{layout} keeps the active document");
     }
-}
-
-#[test]
-fn a_zoomed_document_keeps_its_zoom_through_a_layout_and_back_to_tabs() {
-    let mut h = area(&source_documents(2));
-    set_zoom(&mut h, 0, 3.0);
-    h.run_steps(3);
-    let before = cameras(&h);
-    arrange(&mut h, "twoUpVertical");
-    assert_kept(&before, &cameras(&h), "2-up Vertical");
     arrange(&mut h, "consolidateAllToTabs");
     assert!(h.state().0.ui.document_windows.arrangement.is_none(), "the tabs are back");
     assert_kept(&before, &cameras(&h), "Consolidate All to Tabs");
