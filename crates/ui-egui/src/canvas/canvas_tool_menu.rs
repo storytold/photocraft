@@ -1317,6 +1317,10 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if command == "path.delete" && own_shape_path(app, menu) {
         return "Delete Vector Mask";
     }
+    // The Delete Anchor Point menu names the subpaths with selected anchors in these two rows (#33486).
+    if menu.tool == Tool::DeleteAnchorPoint && matches!(command, "path.fill" | "path.stroke") {
+        return anchor_paint_label(app, menu, label, command);
+    }
     if menu.tool == Tool::PathSelection {
         return path_selection_row_label(app, menu, label, command);
     }
@@ -1381,21 +1385,45 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
 /// The components selected on the path the engine calls `name` (`saved`: a saved path called "layer").
 fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Option<Vec<std::ops::Range<usize>>> {
     let (target, path, heads) = crate::path_components::selected(app)?;
-    let st = app.session.active()?;
-    let same = match target {
+    let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
+    (engine_name_is(app, target, name, saved) && !components.is_empty()).then_some(components)
+}
+
+/// Is `target` the path the engine calls `name` (`saved`: a saved path called "layer")?
+fn engine_name_is(app: &PhotocraftApp, target: PathRef, name: &str, saved: bool) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    match target {
         PathRef::Work => name == "work",
         PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || saved)),
         // Without a Work Path, "work" is the layer's path too, as in the engine.
         PathRef::Layer(id) => (name == "layer" && !saved || name == "work" && st.doc.work_path.is_none()) && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
-    };
-    let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
-    (same && !components.is_empty()).then_some(components)
+    }
+}
+
+/// The subpaths with anchors selected in the Add (#33081) or Delete Anchor Point tool (#33486), on the path the menu was
+/// opened for; `None` for another tool, with no current anchor selection, with the anchors on another path, or while a
+/// Pen path is being drawn (the menu's rows then act on the whole path).
+fn anchor_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+    let ds = &app.ui.direct_selection;
+    if !matches!(menu.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
+        || ds.anchors.is_empty()
+        || pen_pending(app)
+        || !crate::direct_select::still_valid(app, ds)
+    {
+        return None;
+    }
+    if !engine_name_is(app, ds.target?, menu.path_name.as_deref()?, menu.path_saved) {
+        return None;
+    }
+    let subpaths: std::collections::BTreeSet<usize> = ds.anchors.iter().map(|&[subpath, _]| subpath).collect();
+    Some(subpaths.into_iter().collect())
 }
 
 /// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected
 /// components. With Direct Selection, the selected anchors' subpath; Make Selection… takes the shape (component) that
-/// holds it, so a joined inner subpath that cuts a hole stays with its outer one.
+/// holds it, so a joined inner subpath that cuts a hole stays with its outer one. With Add or Delete Anchor Point, the
+/// subpaths with selected anchors; Make Selection… still takes the whole path there.
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
         if command != "path.toSelection" {
@@ -1405,6 +1433,11 @@ fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             .and_then(|(target, _)| crate::direct_select::path_of(app, &target))
             .and_then(|path| path.components().into_iter().find(|c| c.contains(&subpath)));
         return Some(shape.map_or_else(|| vec![subpath], |c| c.collect()));
+    }
+    if command != "path.toSelection"
+        && let Some(subpaths) = anchor_subpaths(app, menu)
+    {
+        return Some(subpaths);
     }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
 }
@@ -1505,30 +1538,28 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], ta
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
 /// anchors of the targeted path selected they read **Fill Subpath…** / **Stroke Subpath…** for one
 /// subpath, **Fill Subpaths…** / **Stroke Subpaths…** for several, and **Free Transform Points**.
-/// With no path targeted the transform row reads **Free Transform**. The transform row opens the box
-/// over the selected anchors (#33087). Fill and Stroke only change their labels: they still act on the
-/// whole path.
+/// With no path targeted the transform row reads **Free Transform**. Fill and Stroke act on the
+/// subpaths they name (#33081); the transform row opens the box over the selected anchors (#33087).
 fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     if !menu.has_path {
         return if command == "path.transform" { "Free Transform" } else { label };
     }
-    // The other rows keep their label: return before looking at the selection, once per row.
-    if !matches!(command, "path.fill" | "path.stroke" | "path.transform") {
-        return label;
-    }
-    let ds = &app.ui.direct_selection;
-    let Some([first, _]) = ds.anchors.first() else { return label };
-    if !crate::direct_select::still_valid(app, ds) {
-        return label;
-    }
-    let several = ds.anchors.iter().any(|[s, _]| s != first);
     match command {
-        "path.fill" if several => "Fill Subpaths…",
-        "path.fill" => "Fill Subpath…",
-        "path.stroke" if several => "Stroke Subpaths…",
-        "path.stroke" => "Stroke Subpath…",
+        "path.fill" | "path.stroke" => anchor_paint_label(app, menu, label, command),
         "path.transform" if crate::vector_ui::free_transform_points(app) => "Free Transform Points",
         _ => label,
+    }
+}
+
+/// The Fill and Stroke rows of the Add and Delete Anchor Point menus: they name the subpaths with selected anchors,
+/// the ones they act on; with none selected the row keeps `label` and acts on the whole path.
+fn anchor_paint_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
+    let Some(subpaths) = anchor_subpaths(app, menu) else { return label };
+    match (command, subpaths.len() > 1) {
+        ("path.fill", false) => "Fill Subpath…",
+        ("path.fill", true) => "Fill Subpaths…",
+        (_, false) => "Stroke Subpath…",
+        (_, true) => "Stroke Subpaths…",
     }
 }
 
@@ -3105,8 +3136,9 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if command == "path.clippingPath.set" && !targets_saved_path(menu) {
         return Err(NO_PATH.to_string());
     }
-    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267). Make
-    // Selection… takes a path that is selected whole as the path itself, inversion included.
+    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267), the
+    // first two also on the subpaths with selected anchors (#33081, #33486). Make Selection… takes a path that is
+    // selected whole as the path itself, inversion included.
     if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu, command)

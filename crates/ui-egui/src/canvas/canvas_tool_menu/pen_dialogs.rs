@@ -225,8 +225,9 @@ pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, sa
     open_with(app, command, name, None, saved, None);
 }
 
-/// Path Selection's Fill Subpath…, Stroke Subpath… (#13289) and Make Selection… (#29267): the dialog of `command` for
-/// the subpaths `subpaths` of the path `name` only.
+/// Path Selection's Fill Subpath…, Stroke Subpath… (#13289) and Make Selection… (#29267), and the first two of Direct
+/// Selection and Add or Delete Anchor Point (#33081, #33486): the dialog of `command` for the subpaths `subpaths` of the
+/// path `name` only.
 pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
     open_with(app, command, name, Some(subpaths), saved, None);
 }
