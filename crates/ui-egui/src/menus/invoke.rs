@@ -1588,7 +1588,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
-        "filter.lastFilter" if params.as_object().is_none_or(|object| object.is_empty()) => {
+        "filter.lastFilter" if params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty) => {
             let filter = last_filter_asking(app)?;
             Some(crate::filter_dialog::open(app, &filter).map(dialog_reply))
         }
@@ -1626,7 +1626,8 @@ fn last_filter_asking(app: &PhotocraftApp) -> Option<String> {
         || matches!(filter.as_str(), "filter.lensCorrection" | "filter.render.lightingEffects")
         || filter.starts_with("filter.blurGallery.");
     let asks = crate::filter_dialog::has_dialog(&filter) && !crate::filter_dialog::menu_runs_at_once(&filter);
-    (asks && !own_window && app.session.is_enabled(&filter)).then_some(filter)
+    let refused = !app.session.is_enabled(&filter) || crate::enable_rules::refusal(app, &filter, &json!({})).is_some();
+    (asks && !own_window && !refused).then_some(filter)
 }
 
 /// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance

@@ -32,11 +32,11 @@ fn confirm(app: &mut PhotocraftApp) {
     crate::dialogs::confirm(app, &ctx, id).expect("OK was accepted");
 }
 
-/// The active layer's smart filters and the document's history states.
-fn filters_and_states(app: &PhotocraftApp) -> (Vec<String>, usize) {
+/// The active layer's smart filters, each with its radius, and the document's history states.
+fn filters_and_states(app: &PhotocraftApp) -> (Vec<(String, Option<f64>)>, usize) {
     let st = app.session.active().unwrap();
     let filters = match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
-        LayerContent::Smart(sm) => sm.smart_filters.iter().map(|f| f.command.clone()).collect(),
+        LayerContent::Smart(sm) => sm.smart_filters.iter().map(|f| (f.command.clone(), f.params["radius"].as_f64())).collect(),
         _ => Vec::new(),
     };
     (filters, st.history.past_len())
@@ -75,7 +75,7 @@ fn last_filter_asks_with_the_filters_dialog_on_a_smart_object_only() {
     choose(&mut app, LAST);
     radius(&mut app);
     confirm(&mut app);
-    assert_eq!(filters_and_states(&app), (vec![BLUR.to_owned()], before.1 + 1), "OK adds one smart filter in one step");
+    assert_eq!(filters_and_states(&app), (vec![(BLUR.to_owned(), Some(7.0))], before.1 + 1), "OK adds one smart filter in one step");
 
     // A script's Last Filter, and a last filter without a dialog, are added at once.
     app.run(LAST, json!({})).unwrap();
@@ -88,7 +88,7 @@ fn last_filter_asks_with_the_filters_dialog_on_a_smart_object_only() {
     app.run(BLUR, json!({"radius": 2.0})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.select_filter_mask_target(Some(layer.0));
-    let (_, states) = filters_and_states(&app);
+    let count = filters_and_states(&app).0.len();
     choose(&mut app, LAST);
-    assert_eq!((dialog(&app), filters_and_states(&app).1), (None, states + 1), "a targeted filter mask");
+    assert_eq!((dialog(&app), filters_and_states(&app).0.len()), (None, count + 1), "a targeted filter mask");
 }
