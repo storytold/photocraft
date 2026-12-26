@@ -56,6 +56,8 @@ fn a_double_click_on_an_alternate_sets_its_feature_on_the_selected_character_onl
         .allow_missing_glyphs()
         .with_size(egui::vec2(400.0, 500.0))
         .with_max_steps(64)
+        // The default quarter second a step sets the clicks of a double-click too far apart.
+        .with_step_dt(1.0 / 60.0)
         .build_app(|ui, app: &mut PhotocraftApp| body(app, ui), app);
 
     // Only a caret, and a character without alternates: no cells.
