@@ -47,6 +47,7 @@ fn control(h: &mut H, method: &str, params: Value) -> Value {
 #[test]
 fn shift_click_from_standard_asks_and_cancel_keeps_standard() {
     let mut h = app_harness(app(ScreenMode::Standard, false));
+    let document = h.state().session.active().unwrap().doc.clone();
     let steps = h.state().session.active().unwrap().history.past_len();
     click(&mut h, Modifiers::SHIFT);
     pending(&h);
@@ -55,6 +56,8 @@ fn shift_click_from_standard_asks_and_cancel_keeps_standard() {
     h.run_steps(5);
     assert!(h.state().framework.dialogs.is_empty());
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "Cancel leaves the history alone");
+    assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc), "Cancel leaves the document alone");
 
     click(&mut h, Modifiers::SHIFT);
     pending(&h);
@@ -68,6 +71,8 @@ fn shift_click_from_standard_asks_and_cancel_keeps_standard() {
 #[test]
 fn accessibility_activation_and_control_answers_use_the_same_pending_mode() {
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    let document = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
     h.get_by_label("Cycle Screen Mode").click();
     h.run_steps(4);
     let id = pending(&h);
@@ -75,12 +80,17 @@ fn accessibility_activation_and_control_answers_use_the_same_pending_mode() {
     assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
     h.run_steps(4);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "cancelling the forward entry leaves the history alone");
+    assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc), "cancelling the forward entry leaves the document alone");
     h.get_by_label("Cycle Screen Mode").click();
     h.run_steps(4);
     let id = pending(&h);
     assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":id}))["ok"], true);
     h.run_steps(6);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen, "the original cycle command was consumed, not replayed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "entering Full Screen adds no history step");
 }
 
 #[test]
@@ -158,6 +168,11 @@ fn other_toolbar_edges_and_the_f_key_keep_their_existing_routes() {
     tap(&mut h, Key::F, Modifiers::NONE);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert!(h.state().framework.dialogs.is_empty(), "F enters Full Screen without the notice");
+
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    tap(&mut h, Key::F, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty(), "keyboard Shift+F enters Full Screen from Standard without the notice");
 }
 
 #[test]
