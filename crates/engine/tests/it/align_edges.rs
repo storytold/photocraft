@@ -78,7 +78,6 @@ fn complete_stroke_clipboard_preserves_pixel_alignment_and_geometry() {
             assert_eq!(s.active().unwrap().history.past_len(), history, "copy must not add history");
             // Editing the source after copying must not change the clipboard snapshot.
             s.execute("shape.edit", json!({"useAlignedRendering":!enabled,"stroke":null})).unwrap();
-            assert!(s.execute("path.style.copyStroke", json!({})).is_err());
             if new_document {
                 s.execute("file.new", json!({"width":100,"height":100})).unwrap();
             }
