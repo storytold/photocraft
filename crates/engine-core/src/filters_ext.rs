@@ -530,10 +530,26 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
 }
 
 /// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep
-/// the radius they hold, so this is not part of [`params_for`].
+/// the radius they hold, so this is not part of [`params_for`]. A fraction of exactly one half was not measured, so it
+/// is left as given.
 pub(crate) fn round_halftone_radius(radius: &mut Value) {
-    if let Some(n) = radius.as_f64() {
+    if let Some(n) = radius.as_f64().filter(|n| !is_half(*n)) {
         *radius = json!(n.round().clamp(4.0, 127.0));
+    }
+}
+
+/// Whether `n` has a fraction of exactly one half.
+pub(crate) fn is_half(n: f64) -> bool {
+    n.fract().abs() == 0.5
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the Color Halftone radius that ran, so a
+/// step recorded on pixels also replays on a smart object, which refuses one outside the range (#27337).
+pub(crate) fn journal_halftone_radius(_: &Session, id: &str, p: &mut Value) {
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = p.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
     }
 }
 

@@ -1,4 +1,5 @@
-//! #27337: a scripted Color Halftone runs with the closest whole radius the dialog allows.
+//! #27337: a scripted Color Halftone runs with the closest whole radius the dialog allows. An exact half, and a radius
+//! outside the range on a smart object, were not measured and behave as before.
 
 use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;
@@ -53,7 +54,7 @@ fn a_radius_that_is_no_number_is_refused_and_changes_nothing() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
-/// A recorded step keeps the radius as given, and an actions file takes only the ones the dialog allows.
+/// A step written by hand keeps the radius as given, and an actions file takes only the ones the dialog allows.
 #[test]
 fn a_recorded_radius_exports_as_the_one_the_filter_used() {
     for (given, used) in [(200.0, 127), (0.0, 4), (8.4999999, 8)] {
@@ -64,6 +65,33 @@ fn a_recorded_radius_exports_as_the_one_the_filter_used() {
         loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
         assert_eq!(loaded.actions().list.actions()[0].steps[0].params["maxRadius"], json!(used), "{given}");
     }
+}
+
+/// Neither case was measured, so both behave as they did before the radius was clamped and rounded.
+#[test]
+fn an_exact_half_and_a_smart_object_radius_outside_the_range_behave_as_before() {
+    assert_eq!(halftone(json!(8.5)).1, 8.5);
+    let mut s = session();
+    for radius in [3.5, 127.5] {
+        assert!(s.execute(HALFTONE, json!({"maxRadius": radius})).is_err(), "{radius}");
+    }
+
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for radius in [0, 3, 128, 200] {
+        let error = s.execute(HALFTONE, json!({"maxRadius": radius})).unwrap_err().to_string();
+        assert!(error.contains("maxRadius"), "{radius}: {error}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn a_radius_clamped_on_pixels_repeats_on_a_smart_object() {
+    let mut s = session();
+    s.execute(HALFTONE, json!({"maxRadius": 200})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("filter.lastFilter", json!({})).unwrap();
 }
 
 /// The canvas with the smart object's filters rendered.

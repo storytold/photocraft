@@ -196,7 +196,8 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         {
             value = json!(n.round());
         }
-        // The native command runs a scripted radius as the closest whole one the dialog allows (#27337).
+        // The native command runs a scripted radius as the closest whole one the dialog allows (#27337). An exact half
+        // runs as given, and like any fraction is refused here.
         if (id, *param) == ("filter.pixelate.colorHalftone", "maxRadius") {
             crate::filters_ext::round_halftone_radius(&mut value);
         }
