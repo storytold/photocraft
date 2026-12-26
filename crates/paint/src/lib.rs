@@ -584,6 +584,8 @@ mod airbrush_rate_tests;
 #[cfg(test)]
 mod bg_eraser_spacing_half_tip_tests;
 #[cfg(test)]
+mod brush_one_pixel_tip_tests;
+#[cfg(test)]
 mod brush_tests;
 #[cfg(test)]
 mod eraser_soft_build_up_falloff_tests;
