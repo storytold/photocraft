@@ -90,6 +90,48 @@ fn a_named_layer_a_channel_and_a_new_layer_are_filtered() {
     assert!(background(&s) == *before.walk()[0].2, "the selected layer keeps its pixels");
 }
 
+/// A document mode or depth that rules the filter out is the reason shown, as without a second layer.
+#[test]
+fn the_document_mode_and_depth_reasons_come_before_the_layer_count() {
+    let mut s = both_selected();
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+    let raw = s.disabled_reason("filter.cameraRaw").unwrap_or_default();
+    assert!(raw.contains("RGB or Grayscale"), "{raw}");
+    assert!(s.execute("filter.cameraRaw", json!({})).unwrap_err().to_string().contains("RGB or Grayscale"));
+    let why = s.disabled_reason(MOSAIC).unwrap_or_default();
+    assert!(why.contains("several layers"), "{why}");
+
+    let mut s = both_selected();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+    let wide = s.disabled_reason(crate::lens_cmds::WIDE).unwrap_or_default();
+    assert!(wide.contains("32-bit"), "{wide}");
+    assert!(s.execute(crate::lens_cmds::WIDE, json!({})).unwrap_err().to_string().contains("32-bit"));
+}
+
+/// Last Filter is judged on the filter it repeats and the target that filter runs with: with a smart
+/// object's filter mask shown it edits that mask, so the menu doesn't refuse it, as it doesn't
+/// refuse the filter itself.
+#[test]
+fn last_filter_on_a_shown_filter_mask_is_not_refused() {
+    let mut s = both_selected();
+    s.execute("layer.select", json!({"name": "Background"})).unwrap();
+    s.execute(CONVERT, json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.edit("filter mask", |doc, _| crate::smart_cmds::filter_mask_surface(doc, smart).map(drop)).unwrap();
+    s.execute("layer.select", json!({"name": "Top", "mode": "add"})).unwrap();
+    s.set_active_layer(Some(smart));
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+
+    let several = |s: &crate::Session, id: &str| s.disabled_reason(id).unwrap_or_default().contains("several layers");
+    assert!(several(&s, "filter.lastFilter") && several(&s, MOSAIC), "the pixels of the smart object are refused");
+    s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
+    assert!(!several(&s, MOSAIC), "{:?}", s.disabled_reason(MOSAIC));
+    assert!(!several(&s, "filter.lastFilter"), "{:?}", s.disabled_reason("filter.lastFilter"));
+}
+
 #[test]
 fn convert_for_smart_filters_takes_all_selected_layers() {
     let mut s = both_selected();
