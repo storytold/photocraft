@@ -119,12 +119,30 @@ fn same_document_paste_centres_on_the_active_selection() {
         }
         assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
     }
-    // Without a selection a same-document copy that fits keeps its place.
+    // Without a selection the painted pixels go to the middle of the canvas (#29661), here copied
+    // with a larger selection.
     s.execute("layer.select", json!({"layer": layer})).unwrap();
-    rect(&mut s, [50, 50, 40, 20]);
+    rect(&mut s, [30, 30, 100, 100]);
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
-    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+    assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
+    // Measured: 75 x 27 px at 62,224 land at 162,136.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(62, 224, 75, 27), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
+    // A layer copied whole (a smart object) counts with what hangs over the canvas edge. With a
+    // selection active it keeps its place.
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, -182, 0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
+    rect(&mut s, [200, 150, 60, 40]);
+    assert_eq!(paste(&mut s), Rect::from_xywh(-20, 136, 75, 27));
 }
 
 #[test]
@@ -1899,16 +1917,16 @@ fn content_centred_just_left_of_a_board_is_not_placed_in_it() {
     assert_eq!(crate::layer_place::centre(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), (-1, -1));
 }
 
-/// In a document without artboards nothing changes (#10538 review): Paste in the same document
-/// keeps the canvas position, and the clip has no source board.
+/// A document without artboards has no board to keep a place on (#10538 review): the clip has no
+/// source board, and Paste goes to the middle of the canvas (#29661).
 #[test]
-fn paste_in_a_document_without_artboards_keeps_the_canvas_position() {
+fn paste_in_a_document_without_artboards_goes_to_the_canvas_centre() {
     let mut s = session();
     s.execute("edit.copy", json!({})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().board, None);
     let r = s.execute("edit.paste", json!({})).unwrap();
-    assert_eq!(r["offset"], json!([0, 0]));
-    assert_eq!(active_bounds(&s), Rect::new(10, 10, 50, 30));
+    assert_eq!(r["offset"], json!([20, 30]));
+    assert_eq!(active_bounds(&s), Rect::new(30, 40, 70, 60));
 }
 
 /// Pasting onto a smaller board keeps the same offset from the board's origin; what falls past
