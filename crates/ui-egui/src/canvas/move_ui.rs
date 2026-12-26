@@ -714,8 +714,10 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
 /// a target or a group holding it is clipped to a base that stays put, or is the base of visible
-/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
-/// than Normal, that stays put applies to a target from above.
+/// clipped layers that stay put; when a visible adjustment layer, or a layer blending other than
+/// Normal, that stays put applies to a target from above; or when a mask that stays put cuts
+/// them: that of a group holding a target (the group stays, so its mask does, linked or not), or
+/// a moving layer's unlinked mask.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -731,8 +733,18 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
                 _ => false,
             }
     }
+    /// Whether `l` has an enabled mask, of pixels or a vector one, that stays put while the layers
+    /// in it move (`holder`: any) or while it moves itself (an unlinked one).
+    fn mask_stays(l: &photocraft_doc::Layer, holder: bool) -> bool {
+        l.mask.as_ref().is_some_and(|m| m.enabled && (holder || !m.linked)) || l.vector_mask.as_ref().is_some_and(|v| v.enabled && (holder || !v.linked))
+    }
     let walk = doc.walk();
     let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    // The drop leaves such a mask cutting the layers where it is; the snapshot, cut by it, would
+    // carry it along.
+    if walk.iter().any(|(_, _, l)| l.visible && moving.contains(&l.id) && mask_stays(l, false)) {
+        return false;
+    }
     let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
     let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
     // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
@@ -757,6 +769,10 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
         // The groups holding it: one blending other than Normal blends the picture against nothing.
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // The groups holding it that stay put keep their masks where they are.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !moving.contains(&g.id) && mask_stays(g, true)) {
             return false;
         }
         // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
