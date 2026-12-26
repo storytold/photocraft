@@ -161,6 +161,8 @@ struct UiRuleFacts<'a> {
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
     pin_warp: bool,
+    /// Edit › Copy: a path is selected in the Paths panel, so it copies that.
+    copies_target: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -325,6 +327,7 @@ impl<'a> RuleFacts<'a> {
                 path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 pin_warp: app.distort.puppet.is_some(),
+                copies_target: crate::path_components::copies_target(app),
             },
         }
     }

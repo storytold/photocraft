@@ -62,12 +62,18 @@ pub(crate) fn lands_on(r: PathRef, path: &Path, at: [f64; 2], tol: f64) -> bool 
 /// that lent Path Selection (`DirectSelection::lent`).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     let (r, path) = selection_target(app)?;
+    let heads = anchored_heads(app, &path);
+    (!heads.is_empty()).then_some((r, path, heads))
+}
+
+/// The first subpath of each component of `path` that has a selected anchor, in order.
+fn anchored_heads(app: &PhotocraftApp, path: &Path) -> Vec<usize> {
     let components = path.components();
     let mut heads: Vec<usize> =
         app.ui.direct_selection.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
     heads.sort_unstable();
     heads.dedup();
-    (!heads.is_empty()).then_some((r, path, heads))
+    heads
 }
 
 /// The path the component selection is on, when it may be acted on: the checks `selected` makes
@@ -442,6 +448,51 @@ fn uneditable_layer_path(app: &PhotocraftApp) -> bool {
         .or_else(|| crate::vector_ui::active_shape_path(app))
         .or_else(|| crate::vector_ui::active_type_path(app))
         .is_some_and(|(id, _)| !crate::direct_select::writable(app, &PathRef::Layer(id)))
+}
+
+/// The Work Path or saved path selected in the Paths panel, as a drawn path is, when Edit › Copy copies it rather than
+/// the layer's pixels (#33960): with every tool but the shape tools, also with a pixel selection or a mask targeted.
+fn copied_target(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    let ui = &app.ui;
+    if ui.text_edit.is_some() || ui.transform.is_some() || crate::vector_ui::is_shape_tool(ui.tool) {
+        return None;
+    }
+    let st = app.session.active()?;
+    // The panel's selection can still be another document's until the next `sync_views`.
+    app.path_document.as_ref().filter(|(id, ..)| *id == st.doc.id)?;
+    let (r, path) = match ui.selected_path.as_deref()? {
+        "work" => (PathRef::Work, st.doc.work_path.as_ref()?),
+        "layer" if !crate::vector_ui::active_path_is_saved(app) => return None,
+        name => st.doc.paths.iter().enumerate().find(|(_, p)| p.name == name).map(|(i, p)| (PathRef::Saved(i), &p.path))?,
+    };
+    (!path.subpaths.is_empty()).then_some((r, path))
+}
+
+/// Does Edit › Copy copy the path selected in the Paths panel: not with components selected, which [`copies`] takes.
+pub(crate) fn copies_target(app: &PhotocraftApp) -> bool {
+    copied_target(app).is_some() && !copies(app)
+}
+
+/// Edit › Copy with a path selected in the Paths panel: copies all of it, or the components just pasted into it while
+/// they are selected, whatever the tool.
+pub(crate) fn copy_target(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
+    let (r, path) = copied_target(app).ok_or_else(|| EngineError::Other(tl!("no path components are selected").into()))?;
+    let selection = &app.ui.direct_selection;
+    let mut heads = Vec::new();
+    if selection.target == Some(r) && crate::direct_select::still_valid(app, selection) {
+        heads = anchored_heads(app, path);
+    }
+    if heads.is_empty() {
+        heads = path.components().into_iter().map(|c| c.start).collect();
+    }
+    let mut params = r.params(app);
+    params["subpaths"] = json!(heads);
+    // Ordered against pixels copied before, as in [`copy`].
+    if let Some(why) = app.session.clipboard_busy() {
+        return Err(EngineError::Other(why));
+    }
+    let _ = app.import_os_clipboard();
+    app.run_typed("path.copyComponents", params)
 }
 
 /// Path Selection's drag by `d` with components selected on the path it edits: moves those

@@ -150,14 +150,14 @@ fn paste_components(s: &mut Session, p: &Value) -> Result<Value> {
     // No Work Path yet: the components make one, as the Pen's first path does.
     let create = is_work(Some(&name)) && s.active().is_some_and(|st| st.doc.work_path.is_none());
     let (mut r, start) = if create {
-        let path = s.edit("Paste", |doc, _| {
+        let path = s.edit("Paste Path", |doc, _| {
             doc.work_path = Some(copy.clone());
             Ok(path_json(&copy))
         })?;
         (json!({ "name": name, "path": path }), 0)
     } else {
         let mut start = 0;
-        let r = edit_path(s, CMD, p, "Paste", |path| {
+        let r = edit_path(s, CMD, p, "Paste Path", |path| {
             start = path.subpaths.len();
             path.subpaths.extend(copy.subpaths.iter().cloned());
             Ok(())
