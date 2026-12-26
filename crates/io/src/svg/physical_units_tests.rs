@@ -56,6 +56,8 @@ fn the_unit_is_read_from_the_root_tag_only() {
         (r#"<svg xmlns="http://www.w3.org/2000/svg" width="2&#105;n" height="1&#x69;n">"#, (144, 72)),
         // One side of each kind was not measured, so it stays as it was.
         (r#"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="96px">"#, (192, 96)),
+        (r#"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="100%">"#, (192, 96)),
+        (r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="1in">"#, (192, 96)),
     ] {
         assert_eq!(opened(&format!("{head}{inner}</svg>")), want, "{head}");
     }

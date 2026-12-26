@@ -863,13 +863,12 @@ fn scan(xml: &[u8], limit: usize) -> Result<(usize, Option<std::ops::Range<usize
 }
 
 /// Whether the root `tag` gives the page a size in inches, centimetres, millimetres, points or picas: both sides, or the
-/// only one that has a length.
+/// only one that has an attribute. A side in percent is not physical, so beside a physical side the page keeps its size.
 fn has_physical_size(tag: &str) -> bool {
     let physical = |side: &str| {
         let length = craft_xml::unescape(attribute(tag, side)?);
         let length = length.trim();
-        // The whole page is also what a side without a length means.
-        (!length.ends_with('%')).then(|| ["in", "cm", "mm", "pt", "pc"].iter().any(|unit| length.ends_with(unit)))
+        Some(["in", "cm", "mm", "pt", "pc"].iter().any(|unit| length.ends_with(unit)))
     };
     let sides = [physical("width"), physical("height")];
     sides.contains(&Some(true)) && !sides.contains(&Some(false))
