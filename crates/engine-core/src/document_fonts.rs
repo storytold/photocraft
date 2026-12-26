@@ -59,6 +59,23 @@ struct Registry {
     bytes: u64,
 }
 
+impl Registry {
+    /// What [`register`] answers without reading the file: it is registered already, as the file `stamp` describes,
+    /// or there is no room for it. `None` when it is to be read and registered.
+    fn answer(&self, key: &Path, stamp: Stamp) -> Option<Result<Vec<String>, Skip>> {
+        let known = match self.files.get(key) {
+            Some((s, names)) if *s == stamp => Some(names),
+            _ if stamp.id.is_some() => self.files.values().find(|(s, _)| *s == stamp).map(|(_, names)| names),
+            _ => None,
+        };
+        match known {
+            Some(names) if names.is_empty() => Some(Err(Skip::Unreadable)),
+            Some(names) => Some(Ok(names.clone())),
+            None => (self.bytes.saturating_add(stamp.len) > MAX_SESSION_BYTES).then_some(Err(Skip::SessionBudget)),
+        }
+    }
+}
+
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(Registry { files: HashMap::new(), bytes: 0 }))
@@ -237,23 +254,22 @@ pub fn select<T>(candidates: Vec<T>, len: impl Fn(&T) -> u64, skipped: &mut Skip
 /// (the automation workspace) read through it and use this for the session's bookkeeping. `read`
 /// must give the bytes of the file the stamp describes and refuse any other.
 ///
-/// The registry stays locked from the lookup to the insert, so two opens at once register a font
-/// once. The same file under another spelling of its path (equal stamp with a file identity) is
-/// the same font.
+/// The registry is not locked while `read` runs: the file may be on a server that doesn't answer,
+/// and the fonts of every other open would wait for it. Two opens at once can so both read a font,
+/// but only the first to finish registers it. The same file under another spelling of its path
+/// (equal stamp with a file identity) is the same font.
 pub fn register(key: PathBuf, stamp: Stamp, read: impl FnOnce() -> Option<Vec<u8>>) -> Result<Vec<String>, Skip> {
-    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
-    let cached = match registry.files.get(&key) {
-        Some((s, names)) if *s == stamp => Some(names.clone()),
-        _ if stamp.id.is_some() => registry.files.values().find(|(s, _)| *s == stamp).map(|(_, names)| names.clone()),
-        _ => None,
-    };
-    if let Some(names) = cached {
-        return if names.is_empty() { Err(Skip::Unreadable) } else { Ok(names) };
-    }
-    if registry.bytes.saturating_add(stamp.len) > MAX_SESSION_BYTES {
-        return Err(Skip::SessionBudget);
+    let lock = || registry().lock().unwrap_or_else(|e| e.into_inner());
+    let answer = lock().answer(&key, stamp);
+    if let Some(answer) = answer {
+        return answer;
     }
     let bytes = read().ok_or(Skip::Unreadable)?;
+    // Another open may have registered this font, or used up the room, during the read.
+    let mut registry = lock();
+    if let Some(answer) = registry.answer(&key, stamp) {
+        return answer;
+    }
     let len = bytes.len() as u64;
     let names = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).register_font_data(bytes);
     if !names.is_empty() {
@@ -296,6 +312,61 @@ fn read_font(path: &Path, stamp: Stamp) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).ok()?);
     file.take(metadata.len() + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 == metadata.len()).then_some(bytes)
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn stamp(len: usize) -> Stamp {
+        Stamp::new(len as u64, None, None)
+    }
+
+    /// The other open's file is on a server that doesn't answer: its read ends only when the test says so.
+    #[test]
+    fn a_read_that_does_not_end_holds_up_no_other_font() {
+        let font: &'static [u8] = &photocraft_text::fonts::INTER_REGULAR;
+        let (reading, read_started) = channel();
+        let (answer, server) = channel::<()>();
+        let stalled = std::thread::spawn(move || {
+            register(PathBuf::from("stalled-read/server.ttf"), stamp(1), || {
+                reading.send(()).unwrap();
+                let _ = server.recv();
+                None
+            })
+        });
+        read_started.recv().unwrap();
+        let (done, other) = channel();
+        std::thread::spawn(move || done.send(register(PathBuf::from("stalled-read/local.ttf"), stamp(font.len()), || Some(font.to_vec()))));
+        let families = other.recv_timeout(Duration::from_secs(60)).expect("the local font waits for the server");
+        assert!(families.is_ok_and(|f| !f.is_empty()));
+        drop(answer);
+        assert_eq!(stalled.join().unwrap(), Err(Skip::Unreadable));
+    }
+
+    /// Two opens of one folder can read a file at once. What the first one registered is kept: the second one's
+    /// bytes, no font here so that using them would show, are dropped.
+    #[test]
+    fn a_font_registered_during_the_read_is_not_registered_again() {
+        let font: &'static [u8] = &photocraft_text::fonts::INTER_REGULAR;
+        let register_font = |read: &dyn Fn() -> Vec<u8>| register(PathBuf::from("read-twice/font.ttf"), stamp(font.len()), || Some(read()));
+        let (send, first) = channel();
+        let second = register_font(&|| {
+            // On a thread, so that a lock held here fails the test instead of hanging it.
+            let send = send.clone();
+            std::thread::spawn(move || send.send(register(PathBuf::from("read-twice/font.ttf"), stamp(font.len()), || Some(font.to_vec()))));
+            check_first(&first);
+            b"not a font".to_vec()
+        });
+        assert!(second.is_ok_and(|f| !f.is_empty()));
+    }
+
+    fn check_first(first: &std::sync::mpsc::Receiver<Result<Vec<String>, Skip>>) {
+        let families = first.recv_timeout(Duration::from_secs(60)).expect("the first open waits for the second one's read");
+        assert!(families.is_ok_and(|f| !f.is_empty()));
+    }
 }
 
 #[cfg(all(test, unix))]
