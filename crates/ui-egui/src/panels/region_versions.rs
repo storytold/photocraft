@@ -237,7 +237,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (
-                app.layers_rename,
+                super::panel_docking::renamed_layer(app),
                 app.dock_model.layers_name.commit,
                 app.find_layers_focus,
                 app.pending_reveal.as_ref().map(|(layer, _)| *layer),

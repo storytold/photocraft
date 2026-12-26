@@ -40,7 +40,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    use craft::layers::ui::panel::LayersPanel;
+    use craft::layers::ui::panel::{LayersPanel, document_hash};
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
     use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
@@ -128,7 +128,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.find_layers_focus {
         panel = panel.focus_filter_name();
     }
-    if let Some(id) = app.layers_rename {
+    let renamed = super::panel_docking::renamed_layer(app);
+    if let Some(id) = renamed {
         panel = panel.start_rename(LayerRowKey::Layer(id));
     }
     if app.dock_model.layers_name.commit {
@@ -140,6 +141,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or the memoized body would replay the other look.
     // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
     let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+    // The id LayersPanel gives its list of rows.
+    let rows = ui.scope_id().with(("layers-rows", document_hash(st.doc.id)));
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
@@ -153,6 +156,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // A measuring run or a replay reports no focus: only the real run's says where the keys go.
     if out.requests_taken {
+        super::panel_docking::release_renamed_rows(app, &ctx, renamed.is_some(), rows, out.focused);
         let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
         let editing = field.is_some_and(|field| panel.contains(field.rect.center()));
         app.layers_rows_clicked = pressed_here || (app.layers_rows_clicked && (out.focused || pointer_busy || editing));
@@ -165,7 +169,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.requests_taken {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
-        app.layers_rename = None;
+        if renamed.is_some() {
+            app.layers_rename = None;
+        }
         app.dock_model.layers_name.editing = ctx.text_edit_focused().then_some(doc);
     }
     if filter != before || on == app.ui.layer_filter_off {
@@ -504,6 +510,10 @@ mod rename_spaces_tests;
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_show_panel_tests.rs"]
+mod rename_show_panel_tests;
 
 #[cfg(test)]
 #[path = "layers_rename_tab_click_tests.rs"]

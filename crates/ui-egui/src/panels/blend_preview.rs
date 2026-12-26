@@ -37,7 +37,9 @@ pub(crate) struct BlendPreview {
 pub(crate) fn layers_shown(app: &PhotocraftApp) -> bool {
     let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
     let hidden = chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden;
-    (!hidden || chrome.revealed.is_some()) && crate::panel_docking::is_front(app, "layers") && !crate::crop_ui::pending(app)
+    (!hidden || chrome.revealed.is_some() || crate::panel_docking::shows_over_hidden(app, "layers"))
+        && crate::panel_docking::is_front(app, "layers")
+        && !crate::crop_ui::pending(app)
 }
 
 /// Ends any active preview while keeping its bounds so the canvas restores just that area.
