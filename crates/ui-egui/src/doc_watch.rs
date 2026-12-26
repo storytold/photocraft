@@ -1,7 +1,7 @@
 //! Open documents whose own file another app changes. While Preferences › General › Auto-Update
 //! Open File-based Documents is on (it is off by default, #25927), the desktop app watches each open
 //! document's file with craft's [`FileWatch`]: a document without unsaved changes is reloaded in
-//! place, as File › Revert does (one undoable "Revert" step, same tab and view), and the status
+//! place (one undoable "Update From File" step, same tab and view), and the status
 //! bar says so; one with unsaved changes asks first, once it is in front, and Cancel keeps the
 //! changes until the file changes again.
 //!
@@ -562,6 +562,10 @@ impl PhotocraftApp {
         };
         match reverted {
             Ok(loaded) => {
+                // A background reload has already returned to the tab in front.
+                if let Some(st) = self.session.document_mut(doc) {
+                    st.history.set_current_label("Update From File");
+                }
                 // This version is the document's own now (Save no longer asks about it). One written
                 // while it was read is not: the watcher finds it next.
                 self.record_disk_version(doc, &path, change.stamp);

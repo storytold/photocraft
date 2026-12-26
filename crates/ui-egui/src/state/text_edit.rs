@@ -40,7 +40,7 @@ pub struct TypeInsertionStyle {
     /// Whether typing should set the baseline shift instead of inheriting it from the text.
     #[serde(default)]
     pub baseline_shift_explicit: bool,
-    /// The character toggles chosen at the caret (faux bold, caps, ...), as `type.edit` run keys with their values.
+    /// The character toggles chosen at the caret (faux bold, caps, ...) and settings reset there, as `type.edit` run keys with their values.
     #[serde(default)]
     pub toggles: serde_json::Map<String, serde_json::Value>,
 }
