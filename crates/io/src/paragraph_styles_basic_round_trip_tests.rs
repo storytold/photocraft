@@ -29,10 +29,12 @@ fn reopened(doc: &Document) -> Document {
     crate::import("t.psd", &saved.bytes).unwrap().document
 }
 
-/// The size and alignment the document's text has.
-fn look(doc: &Document) -> (f32, TextAlign) {
+/// The font, size, alignment and space after of the document's text; both sizes in 1/100 pt.
+fn look(doc: &Document) -> (String, i32, TextAlign, i32) {
     let LayerContent::Text(t) = &doc.layers[0].content else { panic!("a type layer") };
-    (t.runs[0].style.size_pt.round(), t.paragraphs[0].style.align)
+    let (run, para) = (&t.runs[0].style, &t.paragraphs[0].style);
+    let hundredths = |pt: f32| (pt * 100.0).round() as i32;
+    (run.font_family.clone(), hundredths(run.size_pt), para.align, hundredths(para.space_after_pt))
 }
 
 #[test]
@@ -42,7 +44,7 @@ fn basic_paragraph_keeps_what_it_sets() {
     styles.basic.char_attrs = attrs(json!({"size_pt": 30.0, "kerning": "Optical"}));
     styles.basic.para_attrs = attrs(json!({"align": "Center", "direction": "Rtl"}));
     let mut named = styles.clone();
-    for (id, name, para_attrs) in [(1, "Inherits", json!({})), (2, "Left", json!({"align": "Left", "space_after_pt": 7.0}))] {
+    for (id, name, para_attrs) in [(1, "Inherits", json!({})), (2, "Left", json!({"align": "Left", "direction": "Ltr"}))] {
         named.paragraph.push(ParagraphStyleDef { id, name: name.into(), para_attrs: attrs(para_attrs), ..Default::default() });
     }
     for (styles, para) in [(styles, None), (named, Some(2))] {
@@ -54,11 +56,9 @@ fn basic_paragraph_keeps_what_it_sets() {
             assert_eq!(back.text_styles.paragraph.len(), doc.text_styles.paragraph.len());
             for def in &back.text_styles.paragraph {
                 assert_eq!(back.text_styles.resolve_char(Some(def.id), None, "Inter").size_pt, 30.0, "{}", def.name);
-                let align = doc.text_styles.resolve_para(Some(def.id)).align;
-                assert_eq!(back.text_styles.resolve_para(Some(def.id)).align, align, "{}", def.name);
+                // One that sets nothing goes on following Basic Paragraph; Left stays set over Center.
+                assert_eq!(Some(&def.para_attrs), doc.text_styles.para_style(def.id).map(|d| &d.para_attrs), "{}", def.name);
             }
-            // A style that sets nothing goes on following Basic Paragraph.
-            assert!(back.text_styles.paragraph.first().is_none_or(|def| def.para_attrs.is_empty()));
             assert_eq!(look(back), look(&doc));
         }
     }
@@ -68,12 +68,17 @@ fn basic_paragraph_keeps_what_it_sets() {
 fn an_unchanged_basic_paragraph_stays_without_attributes() {
     let mut doc = document(TextStyles::default(), None);
     assert_eq!(reopened(&doc).text_styles, TextStyles::default());
+    // The normal sheet, 48 pt Georgia here, is not a change to it, next to a named style either.
+    doc.text_styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Named".into(), ..Default::default() });
+    let back = reopened(&doc).text_styles;
+    assert_eq!((back.basic, back.paragraph.len()), (TextStyles::default().basic, 1));
+    doc.text_styles.paragraph.clear();
     // Also when the file it was opened from had some.
     doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 30.0}));
     let mut opened = reopened(&doc);
     assert!(!opened.text_styles.is_empty());
     // Without a type layer the file has no place for them, and the save says so.
-    let empty = Document { layers: Vec::new(), ..opened.clone() };
+    let empty = Document { layers: Vec::new().into(), ..opened.clone() };
     let warnings = crate::export(&empty, "t.psd", &crate::ExportOptions::default()).unwrap().warnings;
     assert!(warnings.iter().any(|w| w.starts_with("paragraph styles were not saved")), "{warnings:?}");
     opened.text_styles = TextStyles::default();

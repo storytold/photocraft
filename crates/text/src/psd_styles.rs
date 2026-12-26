@@ -117,19 +117,37 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
 /// `Paragraph` and one `Character`, each value as JSON text. Left out when it sets none (#31482).
 const BASIC_PARAGRAPH_ATTRS: &str = "PhotoCraftBasicParagraph";
 
+/// Our own entry of a named paragraph sheet: the attributes the style sets that `Properties` has no
+/// place for, each value as JSON text.
+const MORE_ATTRS: &str = "PhotoCraftMoreAttributes";
+
+/// Whether the paragraph attribute `name` has no place in a sheet's `Properties`.
+fn not_in_properties(name: &str) -> bool {
+    matches!(name, "direction" | "list")
+}
+
+/// `attrs` as a dictionary, each value as JSON text ([`valid_attrs`] reads it).
+fn json_dict<'a>(attrs: impl IntoIterator<Item = (&'a String, impl ToString)>) -> E {
+    E::Dict(attrs.into_iter().map(|(name, value)| (name.clone(), E::String(value.to_string()))).collect())
+}
+
 /// The value of [`BASIC_PARAGRAPH_ATTRS`] for `basic`, `None` when it sets nothing.
 fn basic_entry(basic: &ParagraphStyleDef) -> Option<E> {
-    let dict = |attrs: &StyleAttrs| E::Dict(attrs.iter().map(|(name, value)| (name.clone(), E::String(value.to_string()))).collect());
     let set = !basic.para_attrs.is_empty() || !basic.char_attrs.is_empty();
-    set.then(|| E::Dict(vec![("Paragraph".into(), dict(&basic.para_attrs)), ("Character".into(), dict(&basic.char_attrs))]))
+    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&basic.char_attrs))]))
 }
 
 /// What [`basic_entry`] wrote into the resource dictionary `res`: the paragraph and the character attributes.
 fn basic_attrs(res: &E) -> Option<(StyleAttrs, StyleAttrs)> {
     let entry = res.get(BASIC_PARAGRAPH_ATTRS)?;
-    let para = valid_attrs(entry.get("Paragraph"), |a| apply_attrs(&ParagraphStyle::default(), a).ok().map(|s| para_attrs(&s)));
+    let para = valid_attrs(entry.get("Paragraph"), all_para_attrs);
     let chr = valid_attrs(entry.get("Character"), |a| apply_attrs(&CharStyle::default(), a).ok().map(|s| char_attrs(&s)));
     Some((para, chr))
+}
+
+/// Every attribute of a paragraph style that sets `attrs`, `None` when it can't set them.
+fn all_para_attrs(attrs: &StyleAttrs) -> Option<StyleAttrs> {
+    apply_attrs(&ParagraphStyle::default(), attrs).ok().map(|s| para_attrs(&s))
 }
 
 /// The attributes in `entry` that a style has, with a value of the right type. `applied` gives all
@@ -137,11 +155,12 @@ fn basic_attrs(res: &E) -> Option<(StyleAttrs, StyleAttrs)> {
 fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleAttrs>) -> StyleAttrs {
     let Some(E::Dict(items)) = entry else { return StyleAttrs::new() };
     let one = |(name, value): &(String, E)| {
-        let single = StyleAttrs::from_iter([(name.clone(), value.as_str()?.parse().ok()?)]);
-        let read = applied(&single)?.remove(name)?;
-        // A number too large for the attribute reads as infinite, which JSON has no value for.
-        applied(&StyleAttrs::from_iter([(name.clone(), read.clone())]))?;
-        Some((name.clone(), read))
+        let set = StyleAttrs::from_iter([(name.clone(), value.as_str()?.parse().ok()?)]);
+        let (name, given) = set.iter().next()?;
+        // A number too large for the attribute reads as infinite, which JSON writes as null.
+        let read = applied(&set)?.remove(name)?;
+        let fits = (!read.is_null() || given.is_null()) && applied(&StyleAttrs::from_iter([(name.clone(), read)])).is_some();
+        fits.then(|| (name.clone(), given.clone()))
     };
     items.iter().filter_map(one).collect()
 }
@@ -151,11 +170,14 @@ fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleA
 fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
     let named = sheet.get(SET_ATTRS).and_then(E::as_array)?;
     let mut read = para_attrs(&para_style(&[], sheet.get("Properties")?, k));
-    Some(named.iter().filter_map(E::as_str).filter_map(|a| read.remove_entry(a)).collect())
+    let mut set: StyleAttrs = named.iter().filter_map(E::as_str).filter_map(|a| read.remove_entry(a)).collect();
+    set.extend(valid_attrs(sheet.get(MORE_ATTRS), all_para_attrs).into_iter().filter(|(a, _)| not_in_properties(a)));
+    Some(set)
 }
 
-/// Our own entry of a named character or paragraph sheet: the names of the attributes the style sets. The data
-/// alone does not tell them: one font name holds family, weight and slant, whichever are set.
+/// Our own entry of a named character or paragraph sheet: the names of the attributes the style
+/// sets. The data alone does not tell them: one font name holds family, weight and slant, whichever
+/// are set, and a paragraph sheet holds every value, also the inherited ones.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
 /// The attributes the character style of the named `sheet` sets, as [`SET_ATTRS`] names them.
@@ -265,20 +287,19 @@ fn remove_key(d: &mut E, key: &str) {
 
 /// Whether a `TySh` block carries named sheets beyond the normal ones.
 pub fn has_named_sheets(tysh: &[u8]) -> bool {
-    let Some(e) = parse_tysh(tysh).and_then(|t| engine_data(&t.text)) else {
-        return false;
-    };
-    let Some(res) = e.get("ResourceDict") else {
-        return false;
-    };
-    let n = |k: &str| res.get(k).and_then(E::as_array).map_or(0, <[E]>::len);
-    n("StyleSheetSet") > 1 || n("ParagraphSheetSet") > 1
+    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| names_sheets(&e))
 }
 
-/// Whether a `TySh` block says what Basic Paragraph sets.
-pub fn has_basic_paragraph(tysh: &[u8]) -> bool {
+/// Whether a `TySh` block carries named sheets or says what Basic Paragraph sets.
+pub fn has_styles(tysh: &[u8]) -> bool {
     let engine = parse_tysh(tysh).and_then(|t| engine_data(&t.text));
-    engine.is_some_and(|e| e.path(&["ResourceDict", BASIC_PARAGRAPH_ATTRS]).is_some())
+    let basic = |e: &E| e.get("ResourceDict").or_else(|| e.get("DocumentResources")).is_some_and(|r| r.get(BASIC_PARAGRAPH_ATTRS).is_some());
+    engine.is_some_and(|e| names_sheets(&e) || basic(&e))
+}
+
+fn names_sheets(engine: &E) -> bool {
+    let n = |k: &str| engine.path(&["ResourceDict", k]).and_then(E::as_array).map_or(0, <[E]>::len);
+    n("StyleSheetSet") > 1 || n("ParagraphSheetSet") > 1
 }
 
 /// Rewrites the style sheets of a `TySh` block from the document's styles and the layer's run
@@ -302,15 +323,15 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         let mut pset: Vec<E> = keep_p.into_iter().collect();
         for d in &styles.paragraph {
             let p = styles.resolve_para(Some(d.id));
-            // `Properties` has no place for the direction and the list.
-            let set = d.para_attrs.keys().filter(|a| !matches!(a.as_str(), "direction" | "list"));
-            let set = set.map(|a| E::String(a.clone())).collect();
+            let set = d.para_attrs.keys().filter(|a| !not_in_properties(a)).map(|a| E::String(a.clone())).collect();
+            let more = json_dict(d.para_attrs.iter().filter(|(a, _)| not_in_properties(a)));
             pset.push(E::Dict(vec![
                 ("Name".into(), E::String(d.name.clone())),
                 ("DefaultStyleSheet".into(), E::Int(0)),
                 ("Parent".into(), E::Int(0)),
                 ("Properties".into(), paragraph_properties(&p, k)),
                 (SET_ATTRS.into(), E::Array(set)),
+                (MORE_ATTRS.into(), more),
             ]));
         }
         rd.set("StyleSheetSet", E::Array(sset));
@@ -455,7 +476,7 @@ mod tests {
         assert_eq!(read(E::Int(1)), Some(Default::default()));
         let (para, chr) = read(E::Dict(vec![
             ("Paragraph".into(), set(&[("align", "\"Up\""), ("nope", "1"), ("style_sheet", "7"), ("hyphenate", "{")])),
-            ("Character".into(), set(&[("size_pt", "1e300"), ("tracking", "\"x\""), ("underline", "true")])),
+            ("Character".into(), set(&[("size_pt", "1e300"), ("leading_pt", "1e300"), ("tracking", "\"x\""), ("underline", "true")])),
         ]))
         .unwrap();
         assert_eq!((para.len(), chr.keys().collect::<Vec<_>>()), (0, vec!["underline"]));
