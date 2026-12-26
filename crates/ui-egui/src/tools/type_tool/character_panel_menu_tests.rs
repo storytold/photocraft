@@ -351,7 +351,7 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in [C::TateChuYoko, C::FractionalWidths, C::SystemLayout, C::NoBreak] {
+    for label in [C::FractionalWidths, C::SystemLayout, C::NoBreak] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
@@ -402,6 +402,37 @@ fn standard_vertical_roman_alignment_turns_the_roman_text_of_vertical_layers() {
     fire(&mut app, label);
     assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman), "upright again");
     assert!(!checked(&app, label), "unchecked again");
+}
+
+/// #32333: Tate-chu-yoko is greyed for horizontal type; for vertical type it is live, off at first, and sets and
+/// clears the setting on the selected layers.
+#[test]
+fn tate_chu_yoko_sets_the_characters_of_vertical_layers_side_by_side() {
+    let (mut app, ids) = app();
+    let label = C::TateChuYoko;
+    assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(false), "greyed for horizontal type");
+    fire(&mut app, C::ChangeTextOrientation);
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false));
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| style(&app, id).tate_chu_yoko));
+    assert!(checked(&app, label));
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| !style(&app, id).tate_chu_yoko));
+}
+
+/// Without a type layer the rows set the next type's style, and the one chosen last ends the other there too.
+#[test]
+fn the_vertical_type_rows_end_each_other_for_the_next_type() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let marks = |app: &PhotocraftApp| (checked(app, C::StandardVerticalRomanAlignment), checked(app, C::TateChuYoko));
+    fire(&mut app, C::TateChuYoko);
+    assert_eq!(marks(&app), (false, true));
+    fire(&mut app, C::StandardVerticalRomanAlignment);
+    assert_eq!(marks(&app), (true, false));
+    fire(&mut app, C::TateChuYoko);
+    fire(&mut app, C::TateChuYoko);
+    assert_eq!(marks(&app), (false, false), "off leaves the characters upright");
 }
 
 /// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.

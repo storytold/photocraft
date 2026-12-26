@@ -12,6 +12,9 @@ pub enum VClass {
     /// Upright through its vertical alternate (brackets, the long-vowel mark, dashes); rotated
     /// when the font has none.
     AlternateOrRotate = 2,
+    /// Side by side in one cell of the column, whatever the character (tate-chu-yoko, #32333).
+    /// Set by the style, never by [`vertical_class`].
+    Cross = 3,
 }
 
 /// The vertical-type class of a character.
@@ -61,6 +64,19 @@ pub(super) struct VGlyph {
     pub(super) origin: f32,
     /// Rotated: distance from the column centre line to the glyph's baseline (px).
     pub(super) centre: f32,
+    /// Tate-chu-yoko: where the glyph goes in its cell.
+    pub(super) cross: Option<CrossGlyph>,
+}
+
+/// A tate-chu-yoko glyph's place in its cell.
+#[derive(Clone, Copy)]
+pub(super) struct CrossGlyph {
+    /// The cell (index into the paragraph's), whose glyphs share one baseline.
+    pub(super) cell: usize,
+    /// From the column's centre line to the glyph's origin, to the right (px).
+    pub(super) x: f32,
+    /// Below the cell's baseline (px): a mark's own offset.
+    pub(super) y: f32,
 }
 
 /// Vertical metrics of a font instance: `VORG`, `vhea`/`vmtx`, else the ideographic em box.
@@ -70,7 +86,7 @@ pub(super) struct VMetrics<'a> {
     /// px per font unit.
     scale: f32,
     /// Em-box fallback origin (px below the cell top).
-    em_origin: f32,
+    pub(super) em_origin: f32,
 }
 
 impl<'a> VMetrics<'a> {
