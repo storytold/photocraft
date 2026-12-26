@@ -581,6 +581,13 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
+            // A ⌥-swapped stroke's curve is stronger than the tool's own, so its hold goes on to that
+            // curve's 100 % result.
+            Self::Tone { burn: true, range, protect: false, alt_swap: true, .. }
+                if airbrush && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, 1.0, range, true).is_some() =>
+            {
+                Some(Box::new(move |c: [f32; 3]| c.map(|v| alt_swap_tone_curve(v, 1.0, range, true).unwrap_or(v))) as ToneLimit)
+            }
             Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
             _ => None,
         };
