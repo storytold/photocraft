@@ -64,7 +64,8 @@ pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -
 }
 
 /// Whether layers linked to the selected ones take part as if they were selected. Not measured together with a pixel
-/// selection or with links that reach into groups: there linked layers keep travelling with their partner.
+/// selection or with links that reach into groups or artboards: there linked layers keep travelling with their partner,
+/// also those of another link in the same selection.
 fn links_join(doc: &Document, sel: &[LayerId]) -> bool {
     if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
         return false;
@@ -219,9 +220,14 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let mut sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    // Linked layers are distributed as if they were selected, each by its own move (#30479).
+    // Where links join (see `links_join`), linked layers are distributed as if they were selected, each by its own
+    // move, and a position-locked one is refused before anything moves (#30479).
     let linked_join = links_join(&before, &sel);
-    sel.extend(joining_partners(&before, &sel));
+    let partners = joining_partners(&before, &sel);
+    if let Some(refusal) = position_locked(&before, &partners, true) {
+        return Err(EngineError::Other(refusal));
+    }
+    sel.extend(partners);
     let name = match kind.as_str() {
         "topEdges" => "Distribute Top Edges",
         "verticalCenters" => "Distribute Vertical Centers",
@@ -278,9 +284,12 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 }
             }
         }
-        if !linked_join {
-            moves = moves.into_iter().flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().map(move |l| (l, dx, dy))).collect();
-        }
+        // A linked layer without content has no place in the row and still follows its partner.
+        let own_move = |id: LayerId| linked_join && items.iter().any(|(item, _)| *item == id);
+        let moves: Vec<_> = moves
+            .into_iter()
+            .flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().filter(move |l| *l == id || !own_move(*l)).map(move |l| (l, dx, dy)))
+            .collect();
         let moves = dedup_moves(doc, moves);
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())

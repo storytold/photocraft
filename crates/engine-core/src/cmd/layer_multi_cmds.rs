@@ -86,13 +86,17 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
+    let sel = d.selected_layers();
     // A layer linked to a selected one counts as selected (#30479).
-    let mut sel = d.selected_layers().to_vec();
-    sel.extend(align::joining_partners(&d.doc, &sel));
-    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
-        return Err("cannot distribute layers with the Background selected".into());
+    let partners = align::joining_partners(&d.doc, sel);
+    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id) || partners.contains(&bg.id)) {
+        return Err("cannot distribute layers with the Background selected or linked to a selected layer".into());
     }
-    if sel.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    if let Some(refusal) = position_locked(&d.doc, &partners, false) {
+        return Err(refusal);
+    }
+    let count = if partners.is_empty() { sel.len() } else { top_level(&d.doc, &[sel, &partners].concat()).len() };
+    if count >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;

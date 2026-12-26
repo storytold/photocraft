@@ -41,7 +41,7 @@ fn document(linked: [usize; 2]) -> (Session, [LayerId; 4]) {
 #[test]
 fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     // Two selected layers and a linked third one: B goes halfway between A and C.
-    let (mut s, ids @ [a, b, c, d]) = document([0, 2]);
+    let (mut s, ids @ [a, b, _, d]) = document([0, 2]);
     select(&mut s, &[a, b]);
     assert!(s.is_enabled("layer.distribute.leftEdges"));
     assert_eq!(left_edges(&mut s, ids), [20, 135, 250, 330]);
@@ -49,6 +49,20 @@ fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds().y0, 95);
     select(&mut s, &[b, d]);
     assert!(!s.is_enabled("layer.distribute.leftEdges"), "neither has a linked layer");
+    s.edit("Lock", |doc, _| {
+        doc.layer_mut(ids[2]).unwrap().locks.position = true;
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[a, b]);
+    assert!(!s.is_enabled("layer.distribute.leftEdges"), "C, linked to A, is position-locked");
+
+    let (mut s, ids @ [.., d]) = document([0, 2]);
+    let background = s.active().unwrap().doc.background().unwrap().id;
+    select(&mut s, &[background, d]);
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    select(&mut s, &ids);
+    assert!(!s.is_enabled("layer.distribute.leftEdges"), "D is linked to the Background");
 
     // The linked layer moves by itself, whether it is selected as well or not.
     for with_c in [false, true] {
@@ -56,6 +70,22 @@ fn a_linked_layer_is_distributed_as_if_it_were_selected() {
         select(&mut s, if with_c { &[a, b, c, d] } else { &[a, b, d] });
         assert_eq!(left_edges(&mut s, ids), [20, 123, 227, 330], "C selected: {with_c}");
     }
+
+    // A linked layer without content cannot be spaced, so it (and its mask) still follows its partner.
+    let (mut s, [a, b, c, d]) = document([1, 3]);
+    s.edit("Mask only", |doc, _| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(330, 60, 350, 110), &[1.0]);
+        let layer = doc.layer_mut(d).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 400, 300), &[0.0; 4]);
+        layer.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[a, b, c]);
+    s.execute("layer.distribute.leftEdges", json!({})).unwrap();
+    let mask = s.active().unwrap().doc.layer(d).unwrap().mask.as_ref().unwrap().surface.content_bounds();
+    assert_eq!((left(&s, b), mask.x0), (135, 315));
 }
 
 #[test]
