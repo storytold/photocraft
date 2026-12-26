@@ -12,8 +12,8 @@ use photocraft_text::engine_data::{self, Value as E};
 use photocraft_text::psd::{engine_data as read_engine_data, parse_tysh, write_tysh};
 use serde_json::{Value, json};
 
-/// "plain styled", all of it in the paragraph style 1: "plain " with every attribute of its own,
-/// "styled" as the style gives it.
+/// "plain styled", all of it in the paragraph style 1: "plain " with attributes of its own,
+/// "styled" in the character style "Loud".
 fn document(paragraph: &[(&str, Value, Value)]) -> Document {
     let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
     doc.resolution_dpi = 72.0;
@@ -23,7 +23,7 @@ fn document(paragraph: &[(&str, Value, Value)]) -> Document {
         doc.text_styles.paragraph.push(def);
     }
     let own = CharStyle { font_family: "Arial".into(), weight: 700, size_pt: 48.0, color: Color::rgb(0.0, 0.0, 1.0), ..Default::default() };
-    let styled = doc.text_styles.resolve_char(Some(1), None, "Inter");
+    let styled = doc.text_styles.resolve_char(Some(1), Some(1), "Inter");
     let mut text = TextLayer { text: "plain styled".into(), ..Default::default() };
     text.runs = vec![TextRun { len: 6, style: own }, TextRun { len: 6, style: styled }];
     text.paragraphs = vec![ParagraphRun { len: 12, style: doc.text_styles.resolve_para(Some(1)) }];
@@ -76,6 +76,7 @@ fn a_paragraph_style_gains_and_loses_no_attribute() {
     assert_same_styles(&first.text_styles, &doc.text_styles, "saved once");
     // "plain " has no swashes, though its paragraph style sets them.
     assert_eq!(looks(&mut first), looks(&mut doc));
+    assert_eq!(text(&mut first).paragraphs, text(&mut doc).paragraphs);
     let mut second = reopened(&first);
     assert_same_styles(&second.text_styles, &doc.text_styles, "saved twice");
     assert_eq!(text(&mut second).runs, text(&mut first).runs);
@@ -102,6 +103,7 @@ fn attributes_from_a_character_sheet_of_another_application_are_kept() {
     crate::text_styles_map::import(&mut doc);
     let names: Vec<&str> = doc.text_styles.character.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Loud", "Title"]);
-    assert_eq!(doc.text_styles.paragraph[0].char_attrs.get("size_pt"), Some(&json!(28.0)));
+    let title = &doc.text_styles.paragraph[0];
+    assert_eq!((Value::Object(title.char_attrs.clone()), Value::Object(title.para_attrs.clone())), (json!({"size_pt": 28.0}), json!({"align": "Center"})));
     assert_same_styles(&reopened(&doc).text_styles, &doc.text_styles, "saved here");
 }
