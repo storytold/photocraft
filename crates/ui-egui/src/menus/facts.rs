@@ -143,6 +143,8 @@ struct UiRuleFacts<'a> {
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,
+    /// Edit › Paste Special › Paste Text Attributes follows the app's own copy of styled text, which moves no other fact.
+    paste_text_attributes: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -317,6 +319,7 @@ impl<'a> RuleFacts<'a> {
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
+                paste_text_attributes: crate::canvas_tool_menu::paste_text_attributes_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,

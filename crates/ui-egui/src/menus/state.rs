@@ -191,11 +191,12 @@ fn last_type_convert(app: &PhotocraftApp) -> Option<bool> {
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id()).get(&document).copied())
 }
 
-/// The Type rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
-/// Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
+/// The rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
+/// Paste Text Attributes as its right-click row (#29697), Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
 fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
+        crate::canvas_tool_menu::PASTE_TEXT_ATTRIBUTES => Some(crate::canvas_tool_menu::paste_text_attributes_enabled(app)),
         "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
         crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
         // The reference greys Type > OpenType > Justification Alternates in every state measured, also with the

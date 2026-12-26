@@ -101,7 +101,7 @@ impl HeadlessCounts {
 }
 
 /// Minimum number of live catalog items. Raise it when parity grows; never lower it.
-pub const FLOOR: usize = 663;
+pub const FLOOR: usize = 717;
 
 /// One top-level menu's coverage.
 #[derive(Clone, Debug, serde::Serialize)]

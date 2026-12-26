@@ -1381,6 +1381,15 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Some(app.run(id, params))
         }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
+        // Edit › Paste Special › Paste Text Attributes acts on the edit's selection with the copied style, as its
+        // right-click row does (#29697), but not in a type mask edit, whose right-click menu has no such row; with
+        // params (anything but null or an empty object) or in a mask edit the engine command runs as is.
+        crate::canvas_tool_menu::PASTE_TEXT_ATTRIBUTES
+            if crate::type_tool::active_edit(app).is_some_and(|ed| !ed.mask)
+                && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty())) =>
+        {
+            Some(crate::canvas_tool_menu::paste_text_attributes(app, ctx).map(|()| Value::Null))
+        }
         // Type › Match Font… without params: its window (with params: the engine searches or applies).
         crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
         command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {

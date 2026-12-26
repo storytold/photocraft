@@ -1895,7 +1895,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             id: "type.pasteTextAttributes",
             label: "Paste Text Attributes",
-            menu: &[],
+            menu: &["Edit", "Paste Special"],
             shortcut: None,
             params: Box::leak(
                 format!(
