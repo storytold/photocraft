@@ -82,7 +82,7 @@ fn an_unset_scale_is_blank_and_an_unset_language_reads_multiple() {
 fn a_scale_ends_at_its_limits_keeps_zero_and_is_unset_when_emptied() {
     let (mut h, _) = advanced(json!({"size": 20}));
     for (label, attr) in SCALES {
-        for (typed, share) in [("150", 1.5), ("5000", 10.0), ("-20", 0.0), ("80", 0.8), ("0", 0.0)] {
+        for (typed, share) in [("150.4", 1.5), ("5000", 10.0), ("-20", 0.0), ("80", 0.8), ("0", 0.0)] {
             enter(&mut h, label, typed);
             assert_eq!(pending(&h), json!({"size_pt": 20.0, attr: share}), "{label}: {typed}");
         }
@@ -122,8 +122,17 @@ fn a_style_that_holds_the_values_shows_them_and_loses_only_the_emptied_one() {
     include(&mut h, "Baseline shift");
     click(&mut h, Role::Button, "OK");
     let attrs = stored(&h);
-    assert!(attrs.get("horizontal_scale").is_none() && attrs.get("vertical_scale").is_some() && attrs["language"] == "ar", "{attrs}");
+    assert!(
+        attrs.get("horizontal_scale").is_none() && attrs["vertical_scale"].as_f64().is_some_and(|v| (v - 1.2).abs() < 1e-6) && attrs["language"] == "ar",
+        "{attrs}"
+    );
     assert_eq!(text_style(&h, layers[0]).horizontal_scale, 1.0, "the text is back at its own width");
+}
+
+#[test]
+fn a_language_the_list_lacks_is_shown_by_its_tag() {
+    let (h, _) = advanced(json!({"language": "en-AU"}));
+    assert_eq!(language(&h).as_deref(), Some("en-AU"));
 }
 
 #[test]
