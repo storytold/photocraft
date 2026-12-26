@@ -738,6 +738,9 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         let key = chord(key);
         prefs.shortcuts.get(id).is_some_and(|k| chord(k) == key) || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| chord(k) == key))
     };
+    // The keys the system takes, as ⌘` on a Mac (it switches windows). The keymap can't bind one, and a command given
+    // no other key would keep its default: the composite its ⌘2, which is Green's here.
+    let reserved = craft::keymap::reserved::system(craft::ui::runtime::windows::os_of(app.ctx()));
     // Every key the user assigned: the table never takes one of them from its command.
     let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
     let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
@@ -753,6 +756,7 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
                 keys.push(key.clone());
             }
         }
+        keys.retain(|key| !held_by_action(&reserved, key));
         match runtime_by_id().get(id) {
             Some(bridged) => overrides.insert(bridged.command().key(), keys),
             None => overrides.insert(id, keys),
@@ -1078,12 +1082,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_stroke(app, f)).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_canvas(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f) {
+        if f.target.is_some() || held_by_canvas(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1286,6 +1290,11 @@ fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
     if fired.source == FireSource::Key && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
 }
 
+/// Whether unfinished work on the canvas takes a key's command, which then runs nothing.
+fn held_by_canvas(app: &PhotocraftApp, f: &Fired) -> bool {
+    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f)
+}
+
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
 /// nothing for them, as in Photoshop (#11807): the history and the tool stay until the quad is applied or cancelled.
 /// Only a finished quad does, not corners still being clicked; Redo, the menus and a key the user gave a tool run as
@@ -1295,7 +1304,24 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
         return false;
     }
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
-    if id == "edit.undo" || next_in_group_letter(id).is_some() {
+    id == "edit.undo" || is_tool_letter(app, f)
+}
+
+/// The transform box of a patch the Content-Aware Move tool dropped takes the tool letters as a pending Perspective Crop
+/// does, as in the reference application (#33347): a tool switch would discard the move. A key-up still runs, so a letter
+/// held since before the drop is let go.
+fn held_by_dropped_patch(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && app.ui.tool == Tool::ContentAwareMove
+        && crate::cam_transform::active(app)
+        && is_tool_letter(app, f)
+}
+
+/// Whether a key's command is a default tool letter or any letter's Shift step. A plain key the user gave a tool is none.
+fn is_tool_letter(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = f.command.id.as_str();
+    if next_in_group_letter(id).is_some() {
         return true;
     }
     if let Some(letter) = crate::tool_shortcuts::pick_letter(id) {
@@ -1699,6 +1725,10 @@ mod quick_mask_free_transform_tests;
 #[cfg(test)]
 #[path = "size_keys_during_stroke_tests.rs"]
 mod size_keys_during_stroke_tests;
+
+#[cfg(test)]
+#[path = "legacy_channel_keys_mac_tests.rs"]
+mod legacy_channel_keys_mac_tests;
 
 #[cfg(test)]
 #[path = "command_keys_during_stroke_tests.rs"]
