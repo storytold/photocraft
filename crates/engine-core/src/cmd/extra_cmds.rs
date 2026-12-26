@@ -988,10 +988,10 @@ fn empty_layers(doc: &Document) -> Vec<LayerId> {
     out
 }
 
-/// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
+/// Nothing in the layer, and no Lock All that keeps it (#30018). A mask or effects are not content (#30021). A group without any layer goes even when locked.
 fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty(),
         LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
         _ => false,
     }
@@ -1745,6 +1745,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod delete_empty_locked_tests;
+#[cfg(test)]
+mod delete_empty_masked_styled_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
