@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker::{self, Kind};
-use super::style_options::{Edit, edit_of, option_values};
+use super::style_options::{Edit, edit_of, option_values, switch_boxes_back};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
 
@@ -213,7 +213,17 @@ fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params
         && let Some(opening) = styles.para_style(pending.id)
     {
         let resolved = &entry(styles, kind, opening)["resolved"];
-        next.char_attrs.retain(|key, value| opening.char_attrs.contains_key(key) || !same(resolved["character"].get(key), value));
+        let before = &resolved["character"];
+        if let Some(features) = next.char_attrs.get_mut("features") {
+            switch_boxes_back(features, before);
+        }
+        // `kerning` and `kern` are one value: half of it would mix with a later change of Basic Paragraph.
+        let kerning = ["kerning", "kern"];
+        let new_kerning = kerning.iter().any(|key| next.char_attrs.get(*key).is_some_and(|value| !same(before.get(key), value)));
+        next.char_attrs.retain(|key, value| {
+            let changed = if kerning.contains(&key.as_str()) { new_kerning } else { !same(before.get(key), value) };
+            opening.char_attrs.contains_key(key) || changed
+        });
         next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || !same(resolved["paragraph"].get(key), value));
     }
     *pending = next;

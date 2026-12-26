@@ -55,7 +55,8 @@ fn a_style_that_sets_nothing_shows_full_values_and_ok_stores_none() {
     assert_eq!(seen(&mut h), (texts(["Metrics", "Normal", "Normal", "100", "100"]), true, vec!["liga", "calt"]));
     page(&mut h, PAGES[1]);
     let unset = language(&h);
-    assert!(!unset.is_some_and(|name| name.contains("English") || name == "Multiple"), "no language is claimed");
+    let claims = |name: &str| name == "Multiple" || crate::type_tool::language_entries().iter().any(|(_, language)| language == name);
+    assert!(!unset.as_deref().is_some_and(claims), "no language is claimed: {unset:?}");
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0}));
 }
@@ -96,4 +97,27 @@ fn changes_reach_every_layer_keep_other_tags_and_show_again() {
     assert_eq!(seen(&mut h), (texts(["Metrics", "Small Caps", "Superscript", "120", "80"]), false, vec!["frac"]));
     page(&mut h, PAGES[1]);
     assert_eq!(language(&h).as_deref(), Some("Arabic"));
+}
+
+/// Basic Paragraph's alternate 3 is on, and switching its box off and on again does not make it alternate 1.
+#[test]
+fn boxes_switched_back_store_nothing_and_kerning_is_stored_with_its_number() {
+    let (mut h, _, style) = window(true, json!({"size": 20}));
+    let base = json!({"id": 0, "attrs": {"features": [{"tag": "salt", "value": 3}]}});
+    h.state_mut().run("type.paragraphStyle.set", base).unwrap();
+    open(&mut h, style);
+    page(&mut h, PAGES[2]);
+    let opening = ticked(&h);
+    assert!(opening.contains(&"salt"), "{opening:?}");
+    for name in ["Fractions", "Contextual Alternates", "Stylistic Alternates"] {
+        click(&mut h, Role::CheckBox, name);
+        assert_ne!(ticked(&h), opening, "{name}");
+        click(&mut h, Role::CheckBox, name);
+    }
+    assert_eq!(ticked(&h), opening);
+    page(&mut h, PAGES[0]);
+    open_kerning_list(&mut h);
+    pick(&mut h, "Optical");
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({"size_pt": 20.0, "kerning": "Optical", "kern": 0.0}));
 }

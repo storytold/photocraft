@@ -270,11 +270,31 @@ fn ticked_features(attrs: &Value) -> Vec<&'static str> {
     OPENTYPE_BOXES.into_iter().filter(|tag| feature_on(&own, tag)).collect()
 }
 
-/// The OpenType boxes that are ticked for a paragraph style, which results in `style` (#29170). Text without a `calt`
-/// entry is drawn with contextual alternates, so that box is on until the style switches them off.
+/// The OpenType boxes that are ticked for a paragraph style, which results in `style` (#29170).
 fn resulting_features(style: &CharStyle) -> Vec<&'static str> {
-    let by_default = |tag: &str| tag == "calt" && !style.features.iter().any(|feature| feature.tag == tag);
-    OPENTYPE_BOXES.into_iter().filter(|tag| by_default(tag) || feature_on(style, tag)).collect()
+    let on = |tag: &str| if matches!(tag, "liga" | "dlig") { feature_on(style, tag) } else { in_use(&style.features, tag) };
+    OPENTYPE_BOXES.into_iter().filter(|tag| on(tag)).collect()
+}
+
+/// Whether text with `features` is drawn with the feature `tag`: a number above 1 picks one of several alternates. Text
+/// without a `calt` entry has contextual alternates, so they are on until a style switches them off.
+fn in_use(features: &[FontFeature], tag: &str) -> bool {
+    features.iter().find(|feature| feature.tag == tag).map_or(tag == "calt", |feature| feature.value > 0)
+}
+
+/// Gives every box that stands as at the opening its entry of then again in `pending`, the `features` list of a
+/// paragraph style: an alternate's number, or none. The style resulted in the attributes `opening` then.
+pub(super) fn switch_boxes_back(pending: &mut Value, opening: &Value) {
+    let opening = features_of(opening);
+    let Ok(mut features) = serde_json::from_value::<Vec<FontFeature>>(pending.clone()) else { return };
+    for tag in OPENTYPE_BOXES.into_iter().filter(|tag| in_use(&features, tag) == in_use(&opening, tag)).collect::<Vec<_>>() {
+        match (features.iter().position(|feature| feature.tag == tag), opening.iter().find(|feature| feature.tag == tag)) {
+            (Some(at), Some(then)) => features[at].clone_from(then),
+            (Some(at), None) => drop(features.remove(at)),
+            (None, _) => {}
+        }
+    }
+    *pending = json!(features);
 }
 
 /// The attributes that switch the OpenType feature `tag` in a style whose features are those of `attrs`: a character
