@@ -517,6 +517,11 @@ pub fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
 
 /// [`set_lum`] clipping at `top` instead of 1 (see [`blend_rgb_within`]).
 fn set_lum_within(c: [f32; 3], l: f32, top: f32) -> [f32; 3] {
+    // A neutral input or a black target can only give grey. Avoid losing a dark
+    // target when subtracting and adding a much brighter HDR value.
+    if top == f32::MAX && (l == 0.0 || (c[0] == c[1] && c[1] == c[2])) {
+        return [l; 3];
+    }
     let d = l - lum(c);
     clip_color([c[0] + d, c[1] + d, c[2] + d], top)
 }

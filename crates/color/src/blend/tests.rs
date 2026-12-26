@@ -343,6 +343,16 @@ fn add_and_divide_clip_at_integer_depths_but_not_in_float() {
 }
 
 #[test]
+fn hdr_color_and_luminosity_keep_dark_targets_under_bright_colors() {
+    for (mode, swap) in [(BlendMode::Color, false), (BlendMode::Luminosity, true)] {
+        let mix = |base, color| if swap { blend_rgb_hdr(mode, color, base) } else { blend_rgb_hdr(mode, base, color) };
+        let dark = [0.001; 3];
+        assert_eq!(mix(dark, [65_504.0; 3]), [lum(dark); 3]);
+        assert_eq!(mix([0.0; 3], [32_768.0, 0.0, 0.0]), [0.0; 3]);
+    }
+}
+
+#[test]
 fn luminosity_and_color_swap_components() {
     let cb = [0.8, 0.2, 0.2];
     let cs = [0.1, 0.1, 0.9];
