@@ -654,7 +654,8 @@ fn start_save_typed(
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
-    let merged_image = settings.psd_maximize_compatibility;
+    // Judged from the snapshot the worker writes: the live document may change while it runs.
+    let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
     #[cfg(not(target_arch = "wasm32"))]

@@ -2983,7 +2983,7 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
-    let merged = settings.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(doc);
+    let merged = PhotocraftApp::written_merged_image(settings, doc);
     app.note_merged_image(doc.id, path, None, merged, true, false);
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);

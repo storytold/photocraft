@@ -678,6 +678,10 @@ impl PhotocraftApp {
     /// decides it, as the document goes by that name from then on. `path` and `location` are as
     /// [`Self::saved_automation`] takes them: which file a scripted save replaced is told by its
     /// `location`, never by a request path that is relative to the write root.
+    ///
+    /// `merged` is whether the document that was exported, the snapshot the writer got, holds the real
+    /// merged image: [`Self::written_merged_image`]. The live document is never asked, as it may have
+    /// changed since (a command during a Save a Copy picker or a background save).
     pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, location: Option<&str>, merged: bool, copy: bool, automation: bool) {
         use photocraft_engine::file_cmds::{holds_at, same_file};
         // `None`: a scripted save whose file has no recordable location.
@@ -689,6 +693,12 @@ impl PhotocraftApp {
         if becomes_own || replaced && confirmed {
             st.note_merged_image(path, merged);
         }
+    }
+
+    /// Whether a PSD exported from `doc` with `settings` holds the real merged image: the settings ask
+    /// for it, or `doc` can't be written without it.
+    pub(crate) fn written_merged_image(settings: &ExportSettings, doc: &photocraft_engine::doc::Document) -> bool {
+        settings.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(doc)
     }
 
     /// What a save writes by default under the preferences: File Handling › Image Previews
@@ -800,12 +810,13 @@ impl PhotocraftApp {
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
+        let merged = Self::written_merged_image(settings, &st.doc);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
-        self.note_merged_image(doc, &path, None, settings.psd_maximize_compatibility, copy, false);
+        self.note_merged_image(doc, &path, None, merged, copy, false);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
     }
@@ -1181,6 +1192,7 @@ impl PhotocraftApp {
         ensure_memory_to_save(&state.doc, &target, &settings)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
+        let merged = Self::written_merged_image(&settings, &state.doc);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
         let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
         let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
@@ -1188,7 +1200,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
-        self.note_merged_image(doc, &target, location.as_deref(), settings.psd_maximize_compatibility, copy, true);
+        self.note_merged_image(doc, &target, location.as_deref(), merged, copy, true);
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
@@ -1760,6 +1772,31 @@ mod tests {
         assert_eq!(scripted(&mut app, "other.psd", Some("a.psd"), true), Some(true), "written over the document's file");
         assert_eq!(scripted(&mut app, "a.psd", Some("/write-root/a.psd"), false), Some(true), "another file of the request's name");
         assert_eq!(scripted(&mut app, "a.psd", None, false), Some(true), "a file with no recordable location");
+    }
+
+    /// #28449: the choice a save leaves comes from the document that was written, not the live one, which a
+    /// command may have changed meanwhile (Indexed Color needs the real merged image in a PSD).
+    #[test]
+    fn the_merged_image_choice_comes_from_the_written_snapshot() {
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.saved_to("a.psd".to_string());
+        let choice = |app: &PhotocraftApp| app.session.active().unwrap().doc.file_encoding.psd_merged_image;
+        let snapshot = app.session.active().unwrap().doc.clone();
+        assert!(!photocraft_io::psd_always_has_merged_image(&snapshot));
+        app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+        assert!(photocraft_io::psd_always_has_merged_image(&app.session.active().unwrap().doc), "the live document needs the merged image");
+        let settings = ExportSettings { psd_maximize_compatibility: false, ..ExportSettings::default() };
+        crate::view_cmds::write_copy_with(&mut app, &snapshot, "a.psd", &settings).unwrap();
+        assert_eq!(choice(&app), Some(false), "a copy over the document's file writes what the snapshot needs");
+        let indexed = app.session.active().unwrap().doc.clone();
+        crate::view_cmds::write_copy_with(&mut app, &indexed, "a.psd", &settings).unwrap();
+        assert_eq!(choice(&app), Some(true), "a document that can't be written without it");
     }
 
     /// #28449: a plain Save writes the merged image the PSD has and leaves out one it lacks. Save As
