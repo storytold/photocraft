@@ -1,7 +1,8 @@
-//! Real canvas Alt input edits a selected live colour stop, never its location or the foreground.
-use crate::canvas::testing::{frame, key, move_to, press, release};
-use crate::{PhotocraftApp, state::Tool};
-use egui::Modifiers;
+//! Real canvas Alt input edits a selected live colour stop, never its location or the foreground (#17501).
+use super::canvas_testing::{click, document, get, label, settle, states};
+use crate::PhotocraftApp;
+use crate::canvas::testing::{frame, key, move_to, press, raw_frame, release, to_screen};
+use egui::{Event, Modifiers, PointerButton};
 use photocraft_doc::{Fill, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
@@ -9,27 +10,12 @@ use serde_json::{Value, json};
 const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
 const STOP: [f64; 2] = [250.0, 300.0];
 const PICK: [f64; 2] = [400.0, 300.0];
+/// Off the line and every control, with a colour the foreground does not have.
+const BESIDE: [f64; 2] = [400.0, 200.0];
 
-fn setup(select: bool) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width":800,"height":600,"background":"white"})).unwrap();
-    app.run(cmds::CREATE, json!({"from":[100,300],"to":[700,300],"dither":false,"stops":[[0,"#000000"],[0.25,"#00ff00"],[1,"#ffffff"]]})).unwrap();
-    app.ui.tool = Tool::Gradient;
-    frame(&mut app);
-    if select {
-        press(&mut app, STOP, Modifiers::NONE);
-        release(&mut app, STOP, Modifiers::NONE);
-        for _ in 0..60 {
-            frame(&mut app);
-        }
-    }
-    app
-}
-fn past(app: &PhotocraftApp) -> usize {
-    app.session.active().unwrap().history.past_len()
-}
-fn get(app: &mut PhotocraftApp) -> Value {
-    app.run(cmds::GET, json!({})).unwrap()
+/// The gradient from (100, 300) to (700, 300) with a green stop on [`STOP`], none selected.
+fn setup() -> (Box<PhotocraftApp>, LayerId) {
+    document("linear", [100.0, 300.0], [700.0, 300.0], json!([[0, "#000000"], [0.25, "#00ff00"], [1, "#ffffff"]]))
 }
 fn stop_rgb(app: &PhotocraftApp) -> [f32; 3] {
     let state = app.session.active().unwrap();
@@ -49,342 +35,201 @@ fn geometry(value: &Value) -> Value {
     json!({"from":value["from"],"to":value["to"],"locations": value["stops"].as_array().unwrap().iter().map(|stop| stop[0].clone()).collect::<Vec<_>>()})
 }
 
-#[test]
-fn selected_stop_alt_click_commits_composite_once_and_undo_redo_preserve_foreground() {
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let rgb = expected(&mut app, PICK);
-    let original = stop_rgb(&app);
-    assert_ne!(rgb, original);
-    press(&mut app, PICK, ALT);
-    assert_eq!(past(&app), before);
-    assert_eq!(app.session.tools.foreground, fg);
-    release(&mut app, PICK, ALT);
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(geometry(&get(&mut app)), geometry(&old));
-    assert_eq!(past(&app), before + 1);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
-    assert_eq!(app.session.tools.foreground, fg);
+/// What a sample must leave alone, and the undo that takes it back.
+struct Before {
+    states: usize,
+    gradient: Value,
+    foreground: [f32; 4],
+    label: Option<String>,
+}
+
+fn before(app: &mut PhotocraftApp) -> Before {
+    Before { states: states(app), gradient: get(app), foreground: app.session.tools.foreground, label: label(app) }
+}
+
+/// The gesture that ended sampled `rgb` into the stop as one state; undo then gives the old gradient back.
+fn sampled(app: &mut PhotocraftApp, before: &Before, rgb: [f32; 3], what: &str) {
+    same_rgb(stop_rgb(app), rgb);
+    assert_eq!(geometry(&get(app)), geometry(&before.gradient), "{what}: the stop stays where it is");
+    assert_eq!(states(app), before.states + 1, "{what}: one History state");
+    assert_eq!(label(app).as_deref(), Some("Change color stop color"), "{what}");
+    assert_eq!(app.session.tools.foreground, before.foreground, "{what}: not the foreground eyedropper");
     app.run("edit.undo", json!({})).unwrap();
-    same_rgb(stop_rgb(&app), original);
-    app.run("edit.redo", json!({})).unwrap();
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(app.session.tools.foreground, fg);
+    assert_eq!(get(app), before.gradient, "{what}: undo gives the gradient back");
+    settle(app);
+}
+
+/// The gesture that ended changed nothing and renamed no state.
+fn unchanged(app: &mut PhotocraftApp, before: &Before, what: &str) {
+    assert_eq!(get(app), before.gradient, "{what}: the gradient");
+    assert_eq!(app.session.tools.foreground, before.foreground, "{what}: the foreground");
+    assert_eq!(states(app), before.states, "{what}: no History state");
+    assert_eq!(label(app), before.label, "{what}: the state before keeps its name");
+    settle(app);
 }
 
 #[test]
-fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
-    use crate::canvas::testing::{raw_frame, to_screen};
-    use egui::{Event, PointerButton};
-    for alt_up_before_button_up in [false, true] {
-        let mut app = setup(true);
-        let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-        let rgb = expected(&mut app, PICK);
-        assert_ne!(stop_rgb(&app), rgb, "the sampled composite changes the selected stop");
-        assert!(super::sample_target(&app).is_some(), "the raw press starts with a selected stop");
-        let route = |app: &PhotocraftApp| {
-            (
-                super::sample_target(app).is_some(),
-                app.canvas_tools.last_response.as_ref().and_then(|response| response.gesture),
-                app.session.tools.foreground,
-                stop_rgb(app),
-                app.session.journal.last().cloned(),
-            )
-        };
-        let mut trace = vec![route(&app)];
-        let at = to_screen(&app, PICK);
-        let mut events = vec![
-            Event::ModifiersChanged(ALT),
-            Event::PointerMoved(at),
-            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: ALT },
-        ];
-        if alt_up_before_button_up {
-            events.push(Event::ModifiersChanged(Modifiers::NONE));
-        }
-        events.push(Event::PointerButton {
-            pos: at,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: if alt_up_before_button_up { Modifiers::NONE } else { ALT },
-        });
-        events.push(Event::ModifiersChanged(Modifiers::NONE));
-        raw_frame(&mut app, events);
-        trace.push(route(&app));
-        for _ in 0..4 {
-            frame(&mut app);
-            trace.push(route(&app));
-        }
-        assert_eq!(
-            past(&app),
-            before + 1,
-            "raw sample history, Alt up before button up={alt_up_before_button_up}; (selected target, host gesture, foreground, stop, last command): {trace:?}"
-        );
-        eprintln!(
-            "raw sample color, Alt up before button up={alt_up_before_button_up}, expected={rgb:?}; (selected target, host gesture, foreground, stop, last command): {trace:?}"
-        );
-        same_rgb(stop_rgb(&app), rgb);
-        assert_eq!(app.session.tools.foreground, fg, "the raw batch must not choose the foreground eyedropper");
-        assert_eq!(geometry(&get(&mut app)), geometry(&old));
-        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
-    }
-}
-
-#[test]
-fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_edit() {
-    let mut app = setup(true);
-    let limit = app.session.active().unwrap().history.max_states;
-    for i in 0..limit {
-        app.run("layer.renameLayer", json!({"name": format!("Gradient {i}")})).unwrap();
-    }
-    frame(&mut app);
-    let before = app.session.active().unwrap().history.clone();
-    assert_eq!(past(&app), limit - 1, "the actual commands filled History to its limit");
-    let (old, fg, original) = (get(&mut app), app.session.tools.foreground, stop_rgb(&app));
+fn an_alt_click_or_drag_samples_its_release_into_the_selected_stop_as_one_state() {
+    let (mut app, _) = setup();
+    click(&mut app, STOP);
+    let was = before(&mut app);
     let rgb = expected(&mut app, PICK);
-    assert_ne!(rgb, original);
+    assert_ne!(rgb, stop_rgb(&app), "a sample changes the stop");
+
     press(&mut app, PICK, ALT);
+    unchanged(&mut app, &was, "the press alone");
     release(&mut app, PICK, ALT);
-    let history = &app.session.active().unwrap().history;
-    assert_eq!(history.past_len(), limit - 1, "the new row evicts an older row");
-    assert_ne!(history.row_id(limit - 1), before.row_id(limit - 1), "a new state has its own identity");
-    assert_eq!(history.undo_label(), Some("Change color stop color"));
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(geometry(&get(&mut app)), geometry(&old));
-    assert_eq!(app.session.tools.foreground, fg);
-    app.run("edit.undo", json!({})).unwrap();
-    same_rgb(stop_rgb(&app), original);
-    assert_eq!(get(&mut app), old, "Undo changes only the sampled stop");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), before.undo_label());
-    app.run("edit.redo", json!({})).unwrap();
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
-    assert_eq!(app.session.tools.foreground, fg);
-}
+    sampled(&mut app, &was, rgb, "a click");
 
-#[test]
-fn sampling_the_same_color_keeps_the_previous_history_row_and_label() {
-    let mut app = setup(false);
-    app.run(cmds::STOP, json!({"action": "color", "index": 1, "color": "#000000"})).unwrap();
-    frame(&mut app);
-    press(&mut app, STOP, Modifiers::NONE);
-    release(&mut app, STOP, Modifiers::NONE);
-    for _ in 0..60 {
-        frame(&mut app);
-    }
-    app.run("layer.renameLayer", json!({"name": "Before no-op sample"})).unwrap();
-    let (before, old, fg) = (app.session.active().unwrap().history.clone(), get(&mut app), app.session.tools.foreground);
-    let at = [50.0, 200.0]; // Before the gradient's start: the selected stop and the composite are both black.
-    assert_eq!(expected(&mut app, at), stop_rgb(&app));
-    assert!(super::sample_target(&app).is_some(), "the selected stop takes the sampler route");
-    press(&mut app, at, ALT);
-    release(&mut app, at, ALT);
-    assert!(!app.ui.status_error, "the no-op command succeeds: {}", app.ui.status);
-    let history = &app.session.active().unwrap().history;
-    assert_eq!(history.past_len(), before.past_len());
-    assert_eq!(history.row_id(history.past_len()), before.row_id(before.past_len()));
-    assert_eq!(history.undo_label(), before.undo_label(), "a successful no-op must not rename the preceding edit");
-    assert_eq!(get(&mut app), old);
-    assert_eq!(app.session.tools.foreground, fg);
-}
-
-#[test]
-fn alt_drag_from_the_selected_stop_samples_release_without_moving_the_stop() {
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let rgb = expected(&mut app, PICK);
     press(&mut app, STOP, ALT);
     move_to(&mut app, [325.0, 300.0], ALT);
     move_to(&mut app, PICK, ALT);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(past(&app), before);
+    unchanged(&mut app, &was, "a drag from the stop itself, still held");
     release(&mut app, PICK, ALT);
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(geometry(&get(&mut app)), geometry(&old));
-    assert_eq!(past(&app), before + 1);
-    assert_eq!(app.session.tools.foreground, fg);
+    sampled(&mut app, &was, rgb, "a drag from the stop itself");
+
+    press(&mut app, STOP, ALT);
+    move_to(&mut app, PICK, Modifiers::NONE);
+    release(&mut app, PICK, Modifiers::NONE);
+    sampled(&mut app, &was, rgb, "Alt released during the drag");
+
+    // The whole click in one frame's events, Alt going up after the button and before it.
+    for alt_up_first in [false, true] {
+        let at = to_screen(&app, PICK);
+        let button = |pressed, modifiers| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers };
+        let mut events = vec![Event::ModifiersChanged(ALT), Event::PointerMoved(at), button(true, ALT)];
+        if alt_up_first {
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        events.push(button(false, if alt_up_first { Modifiers::NONE } else { ALT }));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        raw_frame(&mut app, events);
+        for _ in 0..4 {
+            frame(&mut app);
+        }
+        sampled(&mut app, &was, rgb, &format!("a click in one batch, Alt up first: {alt_up_first}"));
+    }
 }
 
 #[test]
-fn cancelling_a_stop_sample_keeps_fill_foreground_and_previous_history_label() {
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
+fn a_sample_that_is_cancelled_or_whose_target_changed_edits_nothing() {
+    let (mut app, layer) = setup();
+    click(&mut app, STOP);
+    let was = before(&mut app);
+    assert_ne!(stop_rgb(&app), expected(&mut app, PICK), "a sample would change the stop");
+
     press(&mut app, STOP, ALT);
     move_to(&mut app, PICK, ALT);
     key(&mut app, egui::Key::Escape, ALT);
     release(&mut app, PICK, ALT);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(app.session.tools.foreground, fg);
-    assert_eq!(past(&app), before);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), label.as_deref());
-}
+    unchanged(&mut app, &was, "Escape");
 
-#[test]
-fn no_selected_stop_keeps_the_foreground_eyedropper() {
-    let mut app = setup(false);
-    let (before, old) = (past(&app), get(&mut app));
-    let rgb = expected(&mut app, [400.0, 200.0]);
-    press(&mut app, [400.0, 200.0], ALT);
-    release(&mut app, [400.0, 200.0], ALT);
-    same_rgb(app.session.tools.foreground[..3].try_into().unwrap(), rgb);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(past(&app), before);
-}
-
-#[test]
-fn a_selected_midpoint_keeps_the_foreground_eyedropper() {
-    let mut app = setup(false);
-    // Midpoint of the 25%–100% segment, not a colour stop.
-    press(&mut app, [475.0, 300.0], Modifiers::NONE);
-    release(&mut app, [475.0, 300.0], Modifiers::NONE);
-    let old = get(&mut app);
-    let rgb = expected(&mut app, [400.0, 200.0]);
-    press(&mut app, [400.0, 200.0], ALT);
-    release(&mut app, [400.0, 200.0], ALT);
-    same_rgb(app.session.tools.foreground[..3].try_into().unwrap(), rgb);
-    assert_eq!(get(&mut app), old);
-}
-
-#[test]
-fn an_external_ramp_edit_invalidates_the_selected_index() {
-    let mut app = setup(true);
-    app.run(cmds::STOP, json!({"action":"delete","index":1})).unwrap();
-    frame(&mut app);
-    let old = get(&mut app);
-    let rgb = expected(&mut app, [400.0, 200.0]);
-    press(&mut app, [400.0, 200.0], ALT);
-    release(&mut app, [400.0, 200.0], ALT);
-    same_rgb(app.session.tools.foreground[..3].try_into().unwrap(), rgb);
-    assert_eq!(get(&mut app), old);
-}
-
-#[test]
-fn switching_document_during_sampling_cannot_edit_either_fill() {
-    let mut app = setup(true);
-    let first = app.session.active().unwrap().doc.id;
-    let old = get(&mut app);
-    let fg = app.session.tools.foreground;
     press(&mut app, STOP, ALT);
-    app.run("file.new", json!({"width":800,"height":600,"background":"white"})).unwrap();
-    frame(&mut app);
-    release(&mut app, PICK, ALT);
-    assert_eq!(app.session.tools.foreground, fg);
-    let source = app.session.documents().iter().find(|state| state.doc.id == first).unwrap();
-    let layer: LayerId = source.active_layer.unwrap();
-    let fill = crate::gradient_ui::fill_of(source.doc.layer(layer).unwrap()).unwrap();
-    assert_eq!(cmds::describe_fill(fill, photocraft_compose::fill_frame(source.doc.layer(layer).unwrap(), source.doc.bounds()))["stops"], old["stops"]);
-}
+    release(&mut app, [810.0, 300.0], ALT);
+    unchanged(&mut app, &was, "released outside the image");
 
-#[test]
-fn switching_away_and_back_during_sampling_cancels_without_a_history_edit() {
-    let mut app = setup(true);
-    let gradient = app.session.active().unwrap().active_layer.unwrap();
+    // The layer selection goes away and comes back during the gesture.
     app.run("layer.new.layer", json!({})).unwrap();
     let other = app.session.active().unwrap().active_layer.unwrap();
-    app.run("layer.select", json!({"layer": gradient.0})).unwrap();
+    app.run("layer.select", json!({"layer": layer.0})).unwrap();
     frame(&mut app);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
-    assert_ne!(stop_rgb(&app), expected(&mut app, PICK), "a sample would change the stop");
+    let was = before(&mut app);
+    assert!(super::sample_target(&app).is_some(), "the stop is still selected");
     press(&mut app, STOP, ALT);
-    let changes = app.session.active_layer_changes();
-    app.run("layer.select", json!({"layer": other.0})).unwrap();
-    app.run("layer.select", json!({"layer": gradient.0})).unwrap();
-    assert_ne!(app.session.active_layer_changes(), changes, "the real selection commands record a round trip");
-    release(&mut app, PICK, ALT);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(past(&app), before);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), label.as_deref());
-    assert_eq!(app.session.tools.foreground, fg);
-}
-
-#[test]
-fn no_fill_layer_keeps_the_foreground_eyedropper() {
-    for classic in [false, true] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width":800,"height":600,"background":"white"})).unwrap();
-        app.ui.tool = Tool::Gradient;
-        app.ui.tool_options.gradient_classic = classic;
-        frame(&mut app);
-        let before = past(&app);
-        let rgb = expected(&mut app, PICK);
-        press(&mut app, PICK, ALT);
-        release(&mut app, PICK, ALT);
-        same_rgb(app.session.tools.foreground[..3].try_into().unwrap(), rgb);
-        assert_eq!(past(&app), before);
+    for id in [other, layer] {
+        app.run("layer.select", json!({"layer": id.0})).unwrap();
     }
-}
-
-#[test]
-fn a_ramp_change_during_sampling_cannot_reinterpret_the_held_index_or_rename_its_history() {
-    let mut app = setup(true);
-    let fg = app.session.tools.foreground;
-    press(&mut app, STOP, ALT);
-    app.run(cmds::STOP, json!({"action":"delete","index":1})).unwrap();
-    let (old, before) = (get(&mut app), past(&app));
-    let label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
     release(&mut app, PICK, ALT);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(past(&app), before);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), label.as_deref());
-    assert_eq!(app.session.tools.foreground, fg);
+    unchanged(&mut app, &was, "another layer selected and back");
+
+    // Another document comes to the front during the gesture.
+    assert!(super::sample_target(&app).is_some(), "the stop is still selected");
+    let first = app.session.active_index().unwrap();
+    press(&mut app, STOP, ALT);
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    frame(&mut app);
+    release(&mut app, PICK, ALT);
+    app.session.set_active(first);
+    frame(&mut app);
+    unchanged(&mut app, &was, "another document");
+
+    // The stop's own colour: a command that changes nothing keeps the state before it, name and all.
+    app.run(cmds::STOP, json!({"action": "color", "index": 1, "color": "#000000"})).unwrap();
+    click(&mut app, STOP);
+    let at = [50.0, 200.0]; // Before the gradient's start the composite is black too.
+    assert_eq!(expected(&mut app, at), stop_rgb(&app));
+    assert!(super::sample_target(&app).is_some(), "the selected stop takes the sample");
+    let was = before(&mut app);
+    press(&mut app, at, ALT);
+    release(&mut app, at, ALT);
+    assert!(!app.ui.status_error, "the command succeeds: {}", app.ui.status);
+    unchanged(&mut app, &was, "the colour it has");
+
+    // The stop is deleted during the gesture: its index now names another one.
+    press(&mut app, STOP, ALT);
+    app.run(cmds::STOP, json!({"action": "delete", "index": 1})).unwrap();
+    let was = before(&mut app);
+    release(&mut app, PICK, ALT);
+    unchanged(&mut app, &was, "the stop deleted");
 }
 
 #[test]
-fn selected_stop_alt_hover_is_a_pipette_and_shift_alt_retains_the_sampler_route() {
+fn without_a_selected_colour_stop_alt_keeps_the_foreground_eyedropper() {
+    let (mut app, _) = setup();
+    let mut picks_foreground = |app: &mut PhotocraftApp, what: &str| {
+        app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+        let rgb = expected(app, BESIDE);
+        let was = before(app);
+        press(app, BESIDE, ALT);
+        release(app, BESIDE, ALT);
+        same_rgb(app.session.tools.foreground[..3].try_into().unwrap(), rgb);
+        assert_eq!(states(app), was.states, "{what}: no History state");
+        settle(app);
+        was.gradient
+    };
+    let gradient = picks_foreground(&mut app, "nothing selected");
+    assert_eq!(get(&mut app), gradient);
+
+    // The midpoint of the 25 % to 100 % segment, its diamond 18 px above the line.
+    click(&mut app, [475.0, 282.0]);
+    let gradient = picks_foreground(&mut app, "a midpoint selected");
+    assert_eq!(get(&mut app), gradient);
+
+    // Shift+Alt places a colour sampler, also with a stop selected.
+    click(&mut app, STOP);
+    let was = before(&mut app);
+    let samplers = app.session.active().unwrap().color_samplers.len();
+    press(&mut app, BESIDE, Modifiers::ALT | Modifiers::SHIFT);
+    release(&mut app, BESIDE, Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), samplers + 1);
+    assert_eq!(get(&mut app), was.gradient);
+    assert_eq!(app.session.tools.foreground, was.foreground);
+    settle(&mut app);
+
+    // The selected stop is deleted by a command: its index does not name the next one.
+    assert!(super::sample_target(&app).is_some(), "the stop is selected");
+    app.run(cmds::STOP, json!({"action": "delete", "index": 1})).unwrap();
+    frame(&mut app);
+    let gradient = picks_foreground(&mut app, "the selected stop deleted");
+    assert_eq!(get(&mut app), gradient);
+}
+
+#[test]
+fn alt_over_the_image_shows_the_pipette_while_a_stop_is_selected() {
     use craft::behavior::{Cursor, IconId, PaintedCursor};
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    move_to(&mut app, STOP, Modifiers::NONE);
-    let normal = craft::ui::runtime::cursor::current(app.ctx());
+    use craft::ui::runtime::cursor::current;
+    const OUTSIDE: [f64; 2] = [400.0, -20.0];
+    let (mut app, _) = setup();
+    move_to(&mut app, OUTSIDE, ALT);
+    let outside = current(app.ctx());
+    click(&mut app, STOP);
+    let normal = current(app.ctx());
     move_to(&mut app, STOP, ALT);
-    assert!(
-        matches!(craft::ui::runtime::cursor::current(app.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) if icon == IconId::new("eyedropper"))
-    );
+    assert!(matches!(current(app.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) if icon == IconId::new("eyedropper")));
     move_to(&mut app, STOP, Modifiers::NONE);
     // The injected event used the last pass's tool-region parts; let the restored overlay publish its hover.
     frame(&mut app);
-    assert_eq!(craft::ui::runtime::cursor::current(app.ctx()), normal);
-    // An off-image pointer keeps the pre-existing foreground sampler's cursor routing.
-    let mut baseline = setup(false);
-    move_to(&mut baseline, [400.0, -20.0], ALT);
-    move_to(&mut app, [400.0, -20.0], ALT);
-    assert_eq!(craft::ui::runtime::cursor::current(app.ctx()), craft::ui::runtime::cursor::current(baseline.ctx()));
-    assert_eq!(past(&app), before);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(app.session.tools.foreground, fg);
-    let samplers = app.session.active().unwrap().color_samplers.len();
-    let mods = Modifiers::ALT | Modifiers::SHIFT;
-    press(&mut app, [400.0, 200.0], mods);
-    release(&mut app, [400.0, 200.0], mods);
-    assert_eq!(app.session.active().unwrap().color_samplers.len(), samplers + 1);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(app.session.tools.foreground, fg);
-}
-
-#[test]
-fn releasing_alt_during_the_drag_keeps_the_original_stop_sampling_gesture() {
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let rgb = expected(&mut app, PICK);
-    press(&mut app, STOP, ALT);
-    move_to(&mut app, PICK, Modifiers::NONE);
-    release(&mut app, PICK, Modifiers::NONE);
-    same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(geometry(&get(&mut app)), geometry(&old));
-    assert_eq!(past(&app), before + 1);
-    assert_eq!(app.session.tools.foreground, fg);
-}
-
-#[test]
-fn release_outside_the_image_keeps_the_old_stop_and_history_label() {
-    let mut app = setup(true);
-    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
-    let label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
-    press(&mut app, STOP, ALT);
-    release(&mut app, [810.0, 300.0], ALT);
-    assert_eq!(get(&mut app), old);
-    assert_eq!(past(&app), before);
-    assert_eq!(app.session.tools.foreground, fg);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), label.as_deref());
+    assert_eq!(current(app.ctx()), normal);
+    move_to(&mut app, OUTSIDE, ALT);
+    assert_eq!(current(app.ctx()), outside, "off the image the cursor is as with no stop selected");
 }

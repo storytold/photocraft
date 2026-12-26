@@ -12,6 +12,7 @@ use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::json;
 
+use super::canvas_testing::settle;
 use super::{held_selection, prune_shared_selections, set_shared_selection, shared_selection};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{click, frame, move_to, press, release};
@@ -121,131 +122,59 @@ fn has_delete_stop(h: &Harness<Box<PhotocraftApp>>) -> bool {
     h.get_all_by_role(Role::Button).any(|n| n.accesskit_node().label().as_deref() == Some("Delete stop"))
 }
 
-fn past(app: &PhotocraftApp) -> usize {
-    app.session.active().unwrap().history.past_len()
-}
-
 #[test]
-fn selecting_a_canvas_stop_selects_it_in_properties() {
+fn a_canvas_stop_stays_selected_in_properties_until_it_is_deleted_and_undo_does_not_select_it_again() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
-    let document = document(&app);
-    set_shared_selection(app.ctx(), document, layer, None, &current_stops(&app, layer), revision(&app));
-
-    // End/start handles outrank the colour stops at the same points, so select via a middle stop, added by a click
-    // beside the line (#17497).
+    // A click beside the line adds a stop and selects it (#17497).
     let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
     click(&mut app, beside, Modifiers::NONE);
+    assert_eq!(current_stops(&app, layer).color.len(), 3, "a stop was added");
     assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "the canvas selects the new middle stop");
 
-    let h = props(app);
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Properties keeps the canvas selection");
-    let value = location_value(&h);
-    assert!(value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"), "Properties shows the middle stop: {value}");
-}
-
-#[test]
-fn selecting_a_properties_stop_selects_it_on_the_canvas() {
-    let app = make_fill_app();
-    let layer = fill_layer(&app);
-    let document = document(&app);
-    set_shared_selection(app.ctx(), document, layer, Some(StopRef::Color(0)), &current_stops(&app, layer), revision(&app));
-    let mut h = props(app);
-
-    // Prefer the colour-stop label: a bare "100%" can match an opacity stop first under Split rows.
-    let at = marker(&h, "Color stop 2 of 2").center();
-    click_at(&mut h, at);
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Properties selects the end colour stop");
-
-    frame(h.state_mut());
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "the canvas keeps the Properties selection");
-}
-
-#[test]
-fn adding_a_stop_on_the_canvas_keeps_both_on_the_new_stop() {
-    let mut app = make_fill_app();
-    let layer = fill_layer(&app);
-
-    // A click beside the line adds a stop (#17497).
-    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
-    click(&mut app, beside, Modifiers::NONE);
-
-    let stops = app.run(cmds::GET, json!({})).unwrap();
-    assert_eq!(stops["stops"].as_array().unwrap().len(), 3, "a stop was added");
-    assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "the canvas selects the new middle stop");
-
-    let h = props(app);
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Properties follows the new stop");
-    let value = location_value(&h);
-    assert!(value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"), "Location is the middle stop: {value}");
-}
-
-#[test]
-fn moving_a_selected_stop_keeps_the_shared_selection() {
-    let mut app = make_fill_app();
-    let layer = fill_layer(&app);
-    let original = [20.0 + 160.0 / 3.0, 60.0];
-    // A click beside the line adds the stop (#17497); the drag below starts on it, on the line.
-    let beside = crate::gradient_ui::testing::above(&mut app, original, 15.0);
-    click(&mut app, beside, Modifiers::NONE);
-    assert_eq!(selected(&app, layer), Some(StopRef::Color(1)));
-    for _ in 0..60 {
-        frame(&mut app);
-    }
-    press(&mut app, original, Modifiers::NONE);
-    move_to(&mut app, [20.0 + 160.0 * 0.4, 60.0], Modifiers::NONE);
-    release(&mut app, [20.0 + 160.0 * 0.4, 60.0], Modifiers::NONE);
-    assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "a valid non-structural move keeps the same selected stop");
+    settle(&mut app);
+    let moved = [20.0 + 160.0 * 0.4, 60.0];
+    press(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
+    move_to(&mut app, moved, Modifiers::NONE);
+    release(&mut app, moved, Modifiers::NONE);
+    assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "a move keeps the same selected stop");
     app.run(cmds::STOP, json!({"layer": layer.0, "action": "color", "index": 1, "color": "#ff0000"})).unwrap();
     frame(&mut app);
     assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "recoloring keeps the same selected stop");
-    let h = props(app);
-    assert!(has_location(&h), "Properties still shows the moved stop's fields");
-}
 
-#[test]
-fn deleting_a_selected_canvas_stop_clears_both_surfaces_and_undo_stays_clear() {
-    let mut app = make_fill_app();
-    let layer = fill_layer(&app);
-    let before = past(&app);
-
-    // A click beside the line adds the stop (#17497); a click on the stop, on the line, selects it again.
-    let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    let beside = crate::gradient_ui::testing::above(&mut app, on_line, 15.0);
-    click(&mut app, beside, Modifiers::NONE);
-    assert_eq!(selected(&app, layer), Some(StopRef::Color(1)));
-
-    for _ in 0..60 {
-        frame(&mut app);
-    }
-    click(&mut app, on_line, Modifiers::NONE);
-    crate::canvas::testing::key(&mut app, egui::Key::Delete, Modifiers::NONE);
-
-    let stops = app.run(cmds::GET, json!({})).unwrap();
-    assert_eq!(stops["stops"].as_array().unwrap().len(), 2, "the middle stop is gone");
-    assert_eq!(selected(&app, layer), None, "deleting the selected stop clears the shared selection");
     let mut h = props(app);
-    assert!(!has_location(&h), "Properties has no selected stop after the canvas deletes it");
-    assert!(!has_delete_stop(&h), "Properties exposes no deletion control after the canvas deletes the selection");
+    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Properties keeps the canvas selection");
+    let value = location_value(&h);
+    assert!(value.contains("40"), "Properties shows the middle stop: {value}");
+
+    settle(h.state_mut());
+    click(h.state_mut(), moved, Modifiers::NONE);
+    crate::canvas::testing::key(h.state_mut(), egui::Key::Delete, Modifiers::NONE);
+    assert_eq!(current_stops(h.state(), layer).color.len(), 2, "the middle stop is gone");
+    assert_eq!(selected(h.state(), layer), None, "deleting the selected stop clears the shared selection");
+    h.run_steps(3);
+    assert!(!has_location(&h) && !has_delete_stop(&h), "Properties has no selected stop after the canvas deletes it");
 
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(3);
-    let stops = h.state_mut().run(cmds::GET, json!({})).unwrap();
-    assert_eq!(stops["stops"].as_array().unwrap().len(), 3, "undo restores the middle stop");
+    assert_eq!(current_stops(h.state(), layer).color.len(), 3, "undo restores the middle stop");
     assert_eq!(selected(h.state(), layer), None, "undo does not revive the deleted stop's old index");
-    assert!(!has_location(&h), "Properties has no selected stop after undo");
-    assert!(!has_delete_stop(&h), "Properties exposes no deletion control after undo restores the stop");
-    assert!(past(h.state()) >= before);
+    assert!(!has_location(&h) && !has_delete_stop(&h), "Properties has no selected stop after undo");
 }
 
 #[test]
-fn deleting_a_selected_properties_stop_clears_both_surfaces_and_undo_stays_clear() {
+fn a_properties_stop_stays_selected_on_the_canvas_until_it_is_deleted_and_undo_does_not_select_it_again() {
     let mut app = make_fill_app();
     // A click beside the line adds a middle stop (#17497).
     let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
     click(&mut app, beside, Modifiers::NONE);
     let layer = fill_layer(&app);
     let mut h = props(app);
+    let end = marker(&h, "Color stop 3 of 3").center();
+    click_at(&mut h, end);
+    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "Properties selects the end colour stop");
+    frame(h.state_mut());
+    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "the canvas keeps the Properties selection");
     let middle = marker(&h, "Color stop 2 of 3");
     click_at(&mut h, middle.center());
     assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)));
@@ -390,7 +319,9 @@ fn a_selection_does_not_cross_to_another_document_with_the_same_layer_id() {
 
 #[test]
 fn shared_selection_state_drops_closed_documents_and_removed_layers() {
-    let app = make_fill_app();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    app.run(cmds::CREATE, json!({"from": [20, 60], "to": [180, 60]})).unwrap();
     let document = document(&app);
     let layer = fill_layer(&app);
     let stops = current_stops(&app, layer);
