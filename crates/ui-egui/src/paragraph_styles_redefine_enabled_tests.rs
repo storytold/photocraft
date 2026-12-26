@@ -3,9 +3,14 @@
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::text_styles::ParagraphStyleDef;
 use serde_json::json;
 
-use crate::character_styles_redefine_tests::{REDEFINE, edit, harness, offered, panel, run};
+use crate::character_styles_redefine_tests::{AppHarness, REDEFINE, edit, harness, offered, panel, run};
+
+fn loud(h: &AppHarness) -> &ParagraphStyleDef {
+    &h.state().session.active().unwrap().doc.text_styles.paragraph[0]
+}
 
 #[test]
 fn the_redefine_button_needs_a_named_paragraph_style_with_overrides() {
@@ -21,15 +26,23 @@ fn the_redefine_button_needs_a_named_paragraph_style_with_overrides() {
     text.anchor = text.caret;
     h.run_steps(6);
     assert_eq!(offered(&mut h), (true, true), "a bare caret in text with a local size");
-    crate::type_tool::commit(h.state_mut());
-    h.run_steps(6);
-    assert_eq!(offered(&mut h), (true, true), "a type layer with a local size");
-
     panel(&h).get_by_role_and_label(Role::Button, REDEFINE).click();
     h.run_steps(6);
-    assert_eq!(offered(&mut h), (false, true), "Redefine took the size into the style");
-    let style = &h.state().session.active().unwrap().doc.text_styles.paragraph[0];
-    assert_eq!(style.char_attrs.get("size_pt"), Some(&json!(30.0)));
+    assert_eq!(offered(&mut h), (false, true), "Redefine at the caret took the size into the style");
+    assert_eq!(loud(&h).char_attrs.get("size_pt"), Some(&json!(30.0)));
+    crate::type_tool::commit(h.state_mut());
+    h.run_steps(6);
+
+    run(&mut h, "type.setStyle", json!({"layer": layer, "size": 35}));
+    assert_eq!(offered(&mut h), (true, true), "a type layer with a local size");
+    panel(&h).get_by_role_and_label(Role::Button, "Panel Menu").click();
+    h.run_steps(12);
+    h.get_by_role_and_label(Role::MenuItem, "Redefine Style").click();
+    h.run_steps(6);
+    assert_eq!(offered(&mut h), (false, true), "the panel menu took the size into the style");
+    assert_eq!(loud(&h).char_attrs.get("size_pt"), Some(&json!(35.0)));
+    run(&mut h, "type.setStyle", json!({"layer": layer, "align": "center"}));
+    assert_eq!(offered(&mut h), (true, true), "a local alignment alone");
 
     run(&mut h, "type.paragraphStyle.apply", json!({"id": 0, "layer": layer, "clearOverrides": true}));
     assert_eq!(offered(&mut h), (false, false), "Basic Paragraph without overrides");
@@ -38,4 +51,11 @@ fn the_redefine_button_needs_a_named_paragraph_style_with_overrides() {
     for button in ["Style Options…", "Duplicate style"] {
         assert!(!panel(&h).get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "{button} stays for Basic Paragraph");
     }
+    edit(&mut h);
+    assert_eq!(offered(&mut h), (false, false), "Basic Paragraph with overrides in a text edit");
+    crate::type_tool::commit(h.state_mut());
+    h.run_steps(6);
+    run(&mut h, "type.paragraphStyle.redefine", json!({"id": 0, "layer": layer}));
+    let basic = &h.state().session.active().unwrap().doc.text_styles.basic;
+    assert_eq!(basic.char_attrs.get("size_pt"), Some(&json!(50.0)), "the command still redefines Basic Paragraph");
 }
