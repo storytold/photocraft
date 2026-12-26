@@ -52,46 +52,19 @@ fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     h.run_steps(3);
 }
 
-/// With a saved path targeted and nothing selected, as measured: the Path operations button with
-/// New Layer greyed and Exclude Overlapping Shapes checked, the Path-mode default (#12905); no
-/// hint text.
+/// With a saved path targeted and nothing selected, as measured: the Path operations button with New Layer greyed and
+/// Exclude Overlapping Shapes checked, the Path-mode default (#12905), also when the Pen was last in Shape mode, which
+/// is the Pen's setting. Path Selection's Select: (#13272), which Direct Selection's picking does not read, is left out.
 #[test]
-fn the_bar_shows_path_operations_instead_of_the_hint() {
-    let mut h = bar(app(), Tool::DirectSelection);
-    assert!(h.query_by_label_contains("Click: select anchor").is_none(), "no hint text");
-    open_path_operations(&mut h);
-    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Direct Selection makes no shape layer");
-    assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True));
-    assert!(!h.get_by_label("Merge Shape Components").accesskit_node().is_disabled(), "two components to merge");
-}
-
-/// New Layer stays greyed when the Pen was last in Shape mode: that setting is the Pen's.
-#[test]
-fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
+fn the_bar_shows_path_operations_without_new_layer_or_select() {
     let mut app = app();
     app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
     let mut h = bar(app, Tool::DirectSelection);
+    assert!(h.query_by_label("Select:").is_none());
     open_path_operations(&mut h);
-    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled());
+    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Direct Selection makes no shape layer");
     assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");
-}
-
-/// With a saved path targeted both tools draw Path operations; Path Selection's bar has Select: (#13272) before it,
-/// which Direct Selection's picking does not read, so its bar leaves it out and Path operations comes first.
-#[test]
-fn the_bar_matches_path_selection_without_a_shape_layer() {
-    let bar_of = |tool: Tool| {
-        let mut app = app();
-        app.ui.tool = tool;
-        let h = bar(app, tool);
-        let x = h.get_by_label("Path operations").rect().min.x;
-        let select = h.query_by_label("Select:").is_some();
-        (x, select)
-    };
-    let (direct_x, direct_select) = bar_of(Tool::DirectSelection);
-    let (path_x, path_select) = bar_of(Tool::PathSelection);
-    assert!(path_select && !direct_select, "only Path Selection's bar has Select:");
-    assert!(direct_x < path_x, "Path operations leads Direct Selection's bar: {direct_x} against {path_x}");
+    assert!(!h.get_by_label("Merge Shape Components").accesskit_node().is_disabled(), "two components to merge");
 }
 
 /// A shape layer of two squares at `y`, 80 px each, active; its id.

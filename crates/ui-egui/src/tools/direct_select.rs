@@ -689,8 +689,9 @@ mod freeform_command_tests {
 
     #[test]
     fn command_with_freeform_and_curvature_edits_the_selected_saved_path_after_modifier_release() {
+        let mut app = app(Tool::FreeformPen);
         for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-            let mut app = app(tool);
+            app.ui.tool = tool;
             let original = app.session.active().unwrap().doc.clone();
             let n = app.session.active().unwrap().history.past_len();
             let command = Modifiers { command: true, ctrl: true, ..Default::default() };

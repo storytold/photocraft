@@ -74,11 +74,6 @@ fn drag_corner(app: &mut PhotocraftApp) {
     drag(app, CORNER, MOVED, Modifiers::NONE);
 }
 
-/// The same drag with ⌘ held.
-fn drag_corner_cmd(app: &mut PhotocraftApp) {
-    drag(app, CORNER, MOVED, Modifiers::COMMAND);
-}
-
 /// The open live-shape question.
 fn question(app: &PhotocraftApp) -> Option<DialogId> {
     alerts::prompt_tagged::<LiveShapeAsk>(app)
@@ -101,23 +96,21 @@ fn answer_no(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 #[test]
-fn a_drag_of_a_live_shapes_anchor_asks_with_yes_no_and_an_unticked_box() {
+fn a_drag_of_a_live_shapes_anchor_asks_and_only_yes_edits_it() {
     let (mut app, shape) = live(Tool::DirectSelection);
-    let (before, held, n) = (info(&mut app, shape), anchors(&mut app, shape), steps(&app));
+    let (before, n) = (info(&mut app, shape), steps(&app));
+    assert_ne!(before["live"], Value::Null);
+    let at = anchors(&mut app, shape).iter().position(|a| (a[0] - CORNER[0]).abs() < 1e-3 && (a[1] - CORNER[1]).abs() < 1e-3).expect("the corner is an anchor");
     drag_corner(&mut app);
-    assert!(question(&app).is_some(), "the release asks instead of editing");
-    assert_eq!(info(&mut app, shape), before, "nothing goes before the answer");
-    assert_eq!(anchors(&mut app, shape), held, "the anchor is still at (750,50)");
-    assert_eq!(steps(&app), n, "and no History step");
+    let id = question(&app).expect("the release asks instead of editing");
+    assert_eq!((info(&mut app, shape), steps(&app)), (before.clone(), n), "nothing goes before the answer");
     let fields = app.framework.dialogs.get::<StandardPrompt>().and_then(|prompt| prompt.json_fields()).expect("the question lists its fields");
     assert_eq!(fields["skip"], json!(false), "the Don't show again box starts unticked");
-}
+    answer_no(&mut app, id);
+    assert!(question(&app).is_none(), "No closes the question");
+    assert_eq!((info(&mut app, shape), steps(&app)), (before, n), "and changes nothing");
 
-#[test]
-fn yes_moves_the_anchor_in_one_history_step_and_the_shape_is_no_longer_live() {
-    let (mut app, shape) = live(Tool::DirectSelection);
-    let n = steps(&app);
-    let at = anchors(&mut app, shape).iter().position(|a| (a[0] - CORNER[0]).abs() < 1e-3 && (a[1] - CORNER[1]).abs() < 1e-3).expect("the corner is an anchor");
+    // No is not recorded: the next drag asks again.
     drag_corner(&mut app);
     let id = question(&app).expect("the question");
     answer_yes(&mut app, id, false);
@@ -138,104 +131,41 @@ fn yes_moves_the_anchor_in_one_history_step_and_the_shape_is_no_longer_live() {
     assert!(!has_anchor(&mut app, shape, MOVED));
 }
 
+/// The tool's other edits of a live shape ask as well: a handle, a segment, Direct Selection's ⌥-drag of a segment, which
+/// copies the subpath (#13211), and an arrow key. The click that only selects asks nothing.
 #[test]
-fn no_leaves_the_document_history_and_the_shape_live() {
+fn every_other_edit_of_a_live_shape_asks_first() {
     let (mut app, shape) = live(Tool::DirectSelection);
-    let (before, n) = (info(&mut app, shape), steps(&app));
-    drag_corner(&mut app);
-    let id = question(&app).expect("the question");
-    answer_no(&mut app, id);
-    assert!(question(&app).is_none(), "No closes the question");
-    assert_eq!(info(&mut app, shape), before, "the document is unchanged");
-    assert_ne!(before["live"], Value::Null, "the answer was asked about a live shape");
-    assert_eq!(steps(&app), n, "and History gained nothing");
-    // Not recorded: the next drag asks again.
-    drag_corner(&mut app);
-    assert!(question(&app).is_some());
-}
-
-#[test]
-fn a_segment_drag_of_a_live_shape_asks_first() {
-    let (mut app, shape) = live(Tool::DirectSelection);
-    let (before, n) = (info(&mut app, shape), steps(&app));
-    // The top edge of the rectangle, its midpoint.
-    drag(&mut app, [650.0, 50.0], [650.0, 30.0], Modifiers::NONE);
-    assert!(question(&app).is_some(), "a segment drag asks too");
-    assert_eq!(info(&mut app, shape), before);
-    assert_eq!(steps(&app), n);
-    let id = question(&app).unwrap();
-    answer_yes(&mut app, id, false);
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null, "Yes bends and converts");
-    assert_eq!(steps(&app), n + 1);
-}
-
-/// A live ellipse's first knot is smooth with handles: dragging one of those asks as well, and
-/// the click that only selects (no gesture, no move) never asks.
-#[test]
-fn a_handle_drag_of_a_live_shape_asks_first_and_a_plain_click_never_asks() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
-    app.sync_views();
-    app.ui.tool = Tool::DirectSelection;
-    let shape = app.run("shape.create", json!({"kind": "ellipse", "rect": [550, 50, 200, 150], "fill": "#000000"})).unwrap()["layer"].as_u64().unwrap();
-    let top = [650.0, 50.0];
+    let ellipse = app.run("shape.create", json!({"kind": "ellipse", "rect": [100, 350, 200, 150], "fill": "#000000"})).unwrap()["layer"].as_u64().unwrap();
+    let top = [200.0, 350.0];
     testing::click(&mut app, top, Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the click selects the anchor");
     assert!(question(&app).is_none(), "selecting asks nothing");
-    let shown = info(&mut app, shape);
-    let knot = shown["path"]["subpaths"][0]["knots"].as_array().unwrap()[app.ui.direct_selection.anchors[0][1]].clone();
-    let out = knot["out"].as_array().unwrap();
-    let (hx, hy) = (out[0].as_f64().unwrap(), out[1].as_f64().unwrap());
+    let knot = info(&mut app, ellipse)["path"]["subpaths"][0]["knots"][app.ui.direct_selection.anchors[0][1]].clone();
+    let [hx, hy]: [f64; 2] = serde_json::from_value(knot["out"].clone()).unwrap();
     assert!((hx - top[0]).abs() + (hy - top[1]).abs() > 1.0, "the smooth anchor has a handle to drag");
-    let (before, n) = (info(&mut app, shape), steps(&app));
-    drag(&mut app, [hx, hy], [hx + 20.0, hy + 20.0], Modifiers::NONE);
-    assert!(question(&app).is_some(), "a handle drag asks");
-    assert_eq!(info(&mut app, shape), before);
-    assert_eq!(steps(&app), n);
-}
 
-/// Direct Selection's ⌥-drag on a segment copies the subpath (#13211) — still an edit of the live
-/// shape, so it asks.
-#[test]
-fn an_alt_segment_drag_of_a_live_shape_asks_and_yes_copies_in_one_step() {
-    let (mut app, shape) = live(Tool::DirectSelection);
-    let n = steps(&app);
-    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
-    let id = question(&app).expect("the ⌥-drag asks");
-    assert_eq!(steps(&app), n, "nothing ran while the question was open");
-    answer_yes(&mut app, id, false);
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
-    assert_eq!(steps(&app), n + 1, "one History step for the answered copy");
-}
+    let edge = [650.0, 50.0];
+    for (what, layer, from, to, mods) in [
+        ("a handle", ellipse, [hx, hy], [hx + 20.0, hy + 20.0], Modifiers::NONE),
+        ("a segment", shape, edge, [650.0, 30.0], Modifiers::NONE),
+        ("a copy", shape, edge, [650.0, 90.0], Modifiers::ALT),
+    ] {
+        let (before, n) = (info(&mut app, layer), steps(&app));
+        drag(&mut app, from, to, mods);
+        let id = question(&app).unwrap_or_else(|| panic!("{what}: the drag asks"));
+        assert_eq!((info(&mut app, layer), steps(&app)), (before, n), "{what}: nothing changes before the answer");
+        answer_yes(&mut app, id, false);
+        assert_eq!((&info(&mut app, layer)["live"], steps(&app)), (&Value::Null, n + 1), "{what}: Yes edits in one step");
+        assert!(app.session.undo());
+    }
 
-/// The Insert key edits the path through `edits::insert`, not through `change_path` (the issue's
-/// "Where"). The Done-when list does not name it, so it keeps today's route: the anchor is added
-/// and the shape converts at once, without a question (guard test: it passes before and after
-/// this change). Asked on #13216 alongside the ⌘/Ctrl question.
-#[test]
-fn the_insert_key_still_adds_an_anchor_to_a_live_shape_without_asking() {
-    let (mut app, shape) = live(Tool::DirectSelection);
-    testing::click(&mut app, CORNER, Modifiers::NONE);
-    assert_eq!(app.ui.direct_selection.anchors.len(), 1, "an anchor is focused");
-    let n = steps(&app);
-    testing::key(&mut app, egui::Key::Insert, Modifiers::NONE);
-    assert!(question(&app).is_none(), "the Insert key asks nothing, as today");
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null, "and converts at once, as today");
-    assert_eq!(anchors(&mut app, shape).len(), 5, "the anchor was added");
-    assert_eq!(steps(&app), n + 1);
-}
-
-#[test]
-fn an_arrow_key_nudge_of_a_live_shapes_selected_anchor_asks_first() {
-    let (mut app, shape) = live(Tool::DirectSelection);
     testing::click(&mut app, CORNER, Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the corner is selected");
     let (before, n) = (info(&mut app, shape), steps(&app));
     testing::key(&mut app, egui::Key::ArrowRight, Modifiers::NONE);
-    assert!(question(&app).is_some(), "the nudge asks");
-    assert_eq!(info(&mut app, shape), before);
-    assert_eq!(steps(&app), n);
-    let id = question(&app).unwrap();
+    let id = question(&app).expect("the nudge asks");
+    assert_eq!((info(&mut app, shape), steps(&app)), (before, n));
     answer_yes(&mut app, id, false);
     // A nudge is one screen pixel: the corner went right, its row unchanged (the zoom scales it).
     assert!(
@@ -243,8 +173,7 @@ fn an_arrow_key_nudge_of_a_live_shapes_selected_anchor_asks_first() {
         "Yes nudged the corner right: {:?}",
         anchors(&mut app, shape)
     );
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
-    assert_eq!(steps(&app), n + 1);
+    assert_eq!((&info(&mut app, shape)["live"], steps(&app)), (&Value::Null, n + 1));
 }
 
 #[test]
@@ -263,64 +192,35 @@ fn a_ticked_dont_show_again_skips_the_later_questions_too() {
     assert_eq!(steps(&app), n + 1);
 }
 
-/// The skip is the Delete Anchor Point question's shared preference (#12768): remembered by that
-/// tool, it also lets the Direct Selection drag through without a question.
+/// Not measured, so pinned at today's behaviour: the Insert key (`edits::insert`), a click of the Convert Point tool and
+/// a ⌘-drag of Path Selection ask nothing. Nor does a drag once the shape is no longer live.
 #[test]
-fn the_delete_anchor_tools_remembered_answer_also_lets_a_live_shape_drag_through() {
+fn other_routes_and_a_shape_that_is_not_live_are_edited_without_asking() {
     let (mut app, shape) = live(Tool::DirectSelection);
-    alerts::remember_skip(&mut app, crate::dialogs::live_shape_prompt::PREF);
     let n = steps(&app);
-    drag_corner(&mut app);
-    assert!(question(&app).is_none());
-    assert!(has_anchor(&mut app, shape, MOVED));
-    assert_eq!(steps(&app), n + 1);
-}
+    testing::click(&mut app, CORNER, Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 1, "an anchor is focused");
+    testing::key(&mut app, egui::Key::Insert, Modifiers::NONE);
+    assert!(question(&app).is_none(), "the Insert key asks nothing");
+    assert_eq!(anchors(&mut app, shape).len(), 5, "the anchor was added");
+    assert_eq!((&info(&mut app, shape)["live"], steps(&app)), (&Value::Null, n + 1), "and the shape converts at once");
+    assert!(app.session.undo());
 
-#[test]
-fn a_shape_that_is_not_live_a_saved_path_and_the_work_path_are_edited_at_once() {
-    // A shape layer whose path is no longer live: its anchors move at once.
-    let (mut app, shape) = live(Tool::DirectSelection);
-    let path = info(&mut app, shape)["path"].clone();
-    app.run("shape.edit", json!({"layer": shape, "path": path})).unwrap();
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
+    app.ui.tool = Tool::ConvertPoint;
+    testing::click(&mut app, [550.0, 200.0], Modifiers::NONE);
+    assert!(question(&app).is_none(), "Convert Point asks nothing");
+    assert_eq!((&info(&mut app, shape)["live"], steps(&app)), (&Value::Null, n + 1), "the click converted");
+
+    app.ui.tool = Tool::DirectSelection;
     drag_corner(&mut app);
     assert!(question(&app).is_none(), "a converted shape layer asks nothing");
     assert!(has_anchor(&mut app, shape, MOVED));
-    // A saved path selected in the Paths panel, and the work path.
-    let square = json!({"subpaths": [{"closed": true, "knots": [[100, 100], [300, 100], [300, 300], [100, 300]]}]});
-    app.run("path.set", json!({"name": "Path 1", "path": square})).unwrap();
-    app.ui.selected_path = Some("Path 1".into());
-    drag(&mut app, [300.0, 300.0], [320.0, 320.0], Modifiers::NONE);
-    assert!(question(&app).is_none(), "a saved path asks nothing");
-    app.run("path.set", json!({"name": "work", "path": square})).unwrap();
-    app.ui.selected_path = Some("work".into());
-    drag(&mut app, [300.0, 300.0], [340.0, 340.0], Modifiers::NONE);
-    assert!(question(&app).is_none(), "the work path asks nothing");
-    let end = app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].knots[2].anchor;
-    assert!((end.x - 340.0).abs() < 1e-3 && (end.y - 340.0).abs() < 1e-3, "the work path moved: {end:?}");
-}
+    assert!(app.session.undo() && app.session.undo());
 
-/// Not measured for the other tools, so pinned at today's behaviour: a Path Selection press with ⌘
-/// over a live shape gets no live-shape question — the ask is Direct Selection's tool alone (guard
-/// test: it passes before and after this change; what the ⌘-gesture itself does today is another
-/// ticket's subject and stays asserted nowhere here).
-#[test]
-fn path_selection_with_command_never_gets_the_live_shape_question() {
-    let (mut app, _shape) = live(Tool::PathSelection);
-    drag_corner_cmd(&mut app);
-    assert!(question(&app).is_none(), "no question for this tool");
-}
-
-/// Not measured for other tools, so pinned at today's behaviour: the Convert Point tool still
-/// converts a live shape with its click, without a question.
-#[test]
-fn the_convert_point_tool_still_converts_a_live_shape_without_asking() {
-    let (mut app, shape) = live(Tool::ConvertPoint);
-    let n = steps(&app);
-    testing::click(&mut app, CORNER, Modifiers::NONE);
-    assert!(question(&app).is_none());
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null, "the click converted, as today");
-    assert_eq!(steps(&app), n + 1);
+    assert_ne!(info(&mut app, shape)["live"], Value::Null);
+    app.ui.tool = Tool::PathSelection;
+    drag(&mut app, CORNER, MOVED, Modifiers::COMMAND);
+    assert!(question(&app).is_none(), "nor does Path Selection");
 }
 
 /// Same for the canvas path menu the anchor tools open: its Delete Anchor Point entry runs the

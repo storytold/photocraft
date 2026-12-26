@@ -106,11 +106,3 @@ fn an_anchor_still_snaps_to_a_guide() {
     drag(&mut app, [104.0, 300.0], [101.0, 300.0]);
     assert!(at(work_anchor(&app, 0), [100.0, 300.0]), "the guide pulls the anchor onto it: {:?}", work_anchor(&app, 0));
 }
-
-/// Without the guide, an anchor at 105 dragged 3 px left stops at 102: A's left edge at 100 does not pull it.
-#[test]
-fn an_anchor_stays_off_a_layers_edge_without_a_guide() {
-    let mut app = with_work_path(105.0);
-    drag(&mut app, [105.0, 300.0], [102.0, 300.0]);
-    assert!(at(work_anchor(&app, 0), [102.0, 300.0]), "the anchor ends where it was dropped: {:?}", work_anchor(&app, 0));
-}

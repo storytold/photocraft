@@ -156,34 +156,8 @@ fn edit_labels(app: &PhotocraftApp) -> (String, String) {
     (free, scale.path.get(1).cloned().unwrap_or_default())
 }
 
-/// Done when: anchors selected in several subpaths, ⌘T frames only those anchors.
-#[test]
-fn anchors_across_subpaths_frame_the_box() {
-    let mut app = saved_path_app();
-    select_across_subpaths(&mut app);
-    open_box(&mut app);
-    assert_eq!(box_rect(&app), [300.0, 300.0, 400.0, 500.0], "the box spans the two selected anchors");
-    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 2], [1, 0]]}));
-}
-
-/// Done when: ... and transforms only those anchors, in one "Transform Points" step.
-#[test]
-fn anchors_across_subpaths_transform_alone_in_one_step() {
-    let mut app = saved_path_app();
-    let before = steps(&app);
-    select_across_subpaths(&mut app);
-    open_box(&mut app);
-    halve_across_subpaths(&mut app);
-    commit_box(&mut app);
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
-    let p = path1(&app);
-    assert_eq!(anchors(&p, 0), vec![[100.0, 300.0], [300.0, 300.0], [325.0, 450.0], [100.0, 500.0]], "only (300,500) of the square moved");
-    assert_eq!(anchors(&p, 1), vec![[375.0, 350.0], [700.0, 300.0]], "only the line's start moved");
-    assert!(app.session.undo(), "one Undo takes it back");
-    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]]);
-}
-
-/// Done when: anchors selected on a vector mask, ⌘T transforms only those anchors.
+/// Done when: anchors selected in several subpaths, here of a vector mask, ⌘T frames and transforms only those anchors,
+/// in one "Transform Points" step.
 #[test]
 fn anchors_on_a_vector_mask_transform_alone() {
     let (mut app, red) = vector_mask_app();
@@ -201,6 +175,8 @@ fn anchors_on_a_vector_mask_transform_alone() {
     assert_eq!(anchors(&m, 0), vec![[100.0, 300.0], [300.0, 300.0], [325.0, 450.0], [100.0, 500.0]]);
     assert_eq!(anchors(&m, 1), vec![[375.0, 350.0], [700.0, 300.0]]);
     assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the saved path the mask came from is untouched");
+    assert!(app.session.undo(), "one Undo takes it back");
+    assert_eq!(anchors(&mask(&app, red), 1), vec![[400.0, 300.0], [700.0, 300.0]]);
 }
 
 /// Two opposite corners of the live rectangle: (750,50) and (550,200).
@@ -217,8 +193,8 @@ fn nudge_box(app: &mut PhotocraftApp) {
 }
 
 /// Done when: anchors on a shape layer's path, ⌘T frames only them, and the commit asks the
-/// live-shape question; Yes transforms only those anchors in one "Transform Points" step and the
-/// shape is no longer live.
+/// live-shape question. No changes nothing; Yes transforms only those anchors in one "Transform
+/// Points" step and the shape is no longer live. With "Don't show again" ticked nothing asks.
 #[test]
 fn anchors_on_a_live_shape_ask_then_transform_alone() {
     let (mut app, layer) = shape_app();
@@ -232,68 +208,45 @@ fn anchors_on_a_live_shape_ask_then_transform_alone() {
     commit_box(&mut app);
     let id = question(&app).expect("the live-shape question");
     assert_eq!((shape(&app, layer), steps(&app)), ((held.clone(), true), before), "nothing changes before the answer");
-    answer(&mut app, id, true);
+    answer(&mut app, id, false);
     assert!(question(&app).is_none());
+    assert_eq!((shape(&app, layer), steps(&app)), ((held.clone(), true), before), "No changes nothing");
+
+    open_box(&mut app);
+    nudge_box(&mut app);
+    commit_box(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, true);
     assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
     let (p, live) = shape(&app, layer);
     assert!(!live, "the shape became a regular path");
     let moved = sorted(anchors(&p, 0));
     assert_eq!(moved, vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "only the two selected corners moved");
-}
 
-/// The live-shape question's No changes nothing: no step, the shape stays live.
-#[test]
-fn no_to_the_live_shape_question_changes_nothing() {
-    let (mut app, layer) = shape_app();
-    let held = shape(&app, layer);
-    select_two_shape_corners(&mut app, layer);
-    let before = steps(&app);
-    open_box(&mut app);
-    nudge_box(&mut app);
-    commit_box(&mut app);
-    let id = question(&app).expect("the live-shape question");
-    answer(&mut app, id, false);
-    assert_eq!((shape(&app, layer), steps(&app)), (held, before));
-}
-
-/// With the question's "Don't show again" ticked, the live shape is transformed at once.
-#[test]
-fn dont_show_again_transforms_a_live_shape_at_once() {
-    let (mut app, layer) = shape_app();
+    assert!(app.session.undo());
+    assert_eq!(shape(&app, layer), (held, true));
     alerts::remember_skip(&mut app, crate::dialogs::live_shape_prompt::PREF);
     select_two_shape_corners(&mut app, layer);
     open_box(&mut app);
     nudge_box(&mut app);
     commit_box(&mut app);
     assert!(question(&app).is_none(), "Don't show again was ticked: no question");
-    assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
-    let (p, live) = shape(&app, layer);
-    assert!(!live);
-    assert_eq!(sorted(anchors(&p, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]]);
+    assert_eq!(shape(&app, layer), (p, false), "the same transform at once");
 }
 
 /// Done when: the Edit menu reads Free Transform Points and Transform Points while anchors are
 /// selected. Otherwise the targeted saved path reads Free Transform Path (#19685) and the submenu
-/// Transform.
+/// Transform. The menu model is rebuilt when the selection changes, not only when the document does.
 #[test]
 fn the_edit_menu_names_the_point_transform() {
     let mut app = saved_path_app();
     assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "nothing selected");
+    let key = crate::menus::facts::key(&app);
     select_across_subpaths(&mut app);
+    assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
     assert_eq!(edit_labels(&app), ("Free Transform Points".into(), "Transform Points".into()), "anchors selected");
     app.ui.tool = Tool::PathSelection;
     assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "Path Selection transforms the whole path");
-}
-
-/// The labels follow the selection on a shape layer too, and the menu model is rebuilt when the
-/// selection changes, not only when the document does.
-#[test]
-fn the_edit_menu_labels_follow_the_anchor_selection() {
-    let (mut app, layer) = shape_app();
-    let key = crate::menus::facts::key(&app);
-    select_two_shape_corners(&mut app, layer);
-    assert_eq!(edit_labels(&app).0, "Free Transform Points");
-    assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
 }
 
 /// Edit › Transform Points › `id` with no box open, as the menu runs it.
@@ -319,13 +272,23 @@ fn transform_points_rotate_turns_only_the_selected_anchors() {
 }
 
 /// Edit › Transform Points › Flip Horizontal on a live shape's corners asks the live-shape question
-/// first, and its Yes flips only those corners; the shape's other corners stay.
+/// first, and its Yes flips only those corners; the shape's other corners stay. While another question
+/// is open it can't ask its own, so it reports an error (not success) and moves nothing.
 #[test]
 fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_anchors() {
     let (mut app, layer) = shape_app();
     let (held, _) = shape(&app, layer);
     select_two_shape_corners(&mut app, layer);
+    let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
     let before = steps(&app);
+    let ctx = app.ctx().clone();
+    let err = crate::menus::invoke(&mut app, &ctx, "edit.transform.flipHorizontal", json!({})).expect_err("the preset did not run");
+    assert_eq!(err, "Answer the open question first.");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held.clone(), true), before), "nothing moved");
+    assert!(question(&app).is_none(), "the live-shape question was not asked");
+    assert_eq!(app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(craft::ui::dialog::StackDialog::id), Some(other));
+    app.framework.dialogs.cancel_by_id(&ctx, other);
+
     let reply = transform_points_preset(&mut app, "edit.transform.flipHorizontal");
     let id = question(&app).expect("the live-shape question");
     assert_eq!(reply, json!({"dialog": id.value().to_string()}), "the reply names the question for a control caller");
@@ -339,23 +302,6 @@ fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_ancho
         vec![[550.0, 50.0], [550.0, 50.0], [750.0, 200.0], [750.0, 200.0]],
         "(750,50) and (550,200) flipped about x = 650; (550,50) and (750,200) stayed"
     );
-}
-
-/// Another question is open: the preset can't ask its own, so it reports an error (not success) and
-/// moves nothing.
-#[test]
-fn transform_points_preset_errors_while_another_question_is_open() {
-    let (mut app, layer) = shape_app();
-    let (held, _) = shape(&app, layer);
-    select_two_shape_corners(&mut app, layer);
-    let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
-    let before = steps(&app);
-    let ctx = app.ctx().clone();
-    let err = crate::menus::invoke(&mut app, &ctx, "edit.transform.flipHorizontal", json!({})).expect_err("the preset did not run");
-    assert_eq!(err, "Answer the open question first.");
-    assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing moved");
-    assert!(question(&app).is_none(), "the live-shape question was not asked");
-    assert_eq!(app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(craft::ui::dialog::StackDialog::id), Some(other));
 }
 
 /// Another question is open when the box on a live shape commits: its own question can't be asked,
@@ -384,31 +330,10 @@ fn box_commit_on_a_live_shape_keeps_the_box_while_another_question_is_open() {
     assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
 }
 
-/// New Layer while the box is open on a live shape commits it first (#5667); the commit's
-/// live-shape question waits for an answer, so New Layer doesn't run, and Yes still applies the
-/// box's transform (a new layer meanwhile would have made the question's transform stale).
-#[test]
-fn new_layer_waits_for_the_live_shape_question_of_the_box_commit() {
-    let (mut app, layer) = shape_app();
-    select_two_shape_corners(&mut app, layer);
-    let before = steps(&app);
-    let layers = app.session.active().unwrap().doc.layers.len();
-    open_box(&mut app);
-    nudge_box(&mut app);
-    let err = app.run("layer.new.layer", json!({})).expect_err("New Layer waits for the answer");
-    assert_eq!(err, "Answer the open question first.");
-    assert!(app.ui.transform.is_none(), "the box closed into the question");
-    assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
-    let id = question(&app).expect("the live-shape question");
-    answer(&mut app, id, true);
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
-    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
-}
-
-/// While the box commit's live-shape question is open, a command run directly (a script, the
-/// control channel, MCP) that would change the document is refused with the question's reason,
-/// so Yes still finds the document it asked about and applies the box's transform. A view command
-/// still runs.
+/// New Layer while the box is open on a live shape commits it first (#5667), and while the commit's
+/// live-shape question is open, a command run directly (a script, the control channel, MCP) that
+/// would change the document is refused with the question's reason, so Yes still finds the document
+/// it asked about and applies the box's transform. A view command still runs.
 #[test]
 fn a_command_waits_while_the_live_shape_question_is_open() {
     let (mut app, layer) = shape_app();
@@ -417,9 +342,12 @@ fn a_command_waits_while_the_live_shape_question_is_open() {
     let layers = app.session.active().unwrap().doc.layers.len();
     open_box(&mut app);
     nudge_box(&mut app);
-    commit_box(&mut app);
+    let err = app.run("layer.new.layer", json!({})).expect_err("New Layer commits the box and waits for the answer");
+    assert_eq!(err, "Answer the open question first.");
+    assert!(app.ui.transform.is_none(), "the box closed into the question");
+    assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
     let id = question(&app).expect("the live-shape question");
-    let err = app.run("layer.new.layer", json!({})).expect_err("New Layer waits for the answer");
+    let err = app.run("layer.new.layer", json!({})).expect_err("and again while the question is open");
     assert_eq!(err, "Answer the open question first.");
     assert_eq!((app.ui.status.as_str(), app.ui.status_error), ("Answer the open question first.", true), "the status bar says why");
     assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
