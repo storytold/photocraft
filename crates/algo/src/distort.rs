@@ -172,10 +172,10 @@ fn wave_coordinate(position: f32, start: i32, length: u32) -> f32 {
     let first = start as f32 + 0.5;
     let offset = position - first;
     // A round-off error just before the first centre must not jump to the last.
-    if offset.abs() <= f32::EPSILON * first.abs().max(1.0) {
-        first
-    } else if offset >= 0.0 && offset < length as f32 {
+    if offset >= 0.0 && offset < length as f32 {
         position
+    } else if offset < 0.0 && -offset <= f32::EPSILON * first.abs().max(1.0) {
+        first
     } else {
         first + offset.rem_euclid(length.max(1) as f32)
     }
