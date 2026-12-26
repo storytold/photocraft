@@ -17,8 +17,11 @@ pub(crate) struct FinishedPen {
     draft: PenPath,
     /// The document the finish made, or once resumed the one Undo went back to. A `Weak` keeps
     /// the allocation, so a later document can't reuse its address and match by mistake, and
-    /// dies once History lets go of that document.
+    /// dies once nothing holds that document.
     doc: Weak<Document>,
+    /// The History state `doc` is. Undo and Redo hand a state back as a copy once a save has
+    /// renamed the document, which leaves `doc` dead: the state's id then names it (#33131).
+    at: Option<u64>,
     /// The document the path was finished in: a new step there clears only its own Redo.
     document: DocId,
     /// The History state the finish made. Redo must bring back this state, not just a document
@@ -33,22 +36,16 @@ fn is_current(app: &PhotocraftApp, doc: &Weak<Document>) -> bool {
     app.session.active().is_some_and(|st| std::ptr::eq(Arc::as_ptr(&st.doc), doc.as_ptr()))
 }
 
-/// Is the active document the one the finish `f` made: its allocation, or the same History state with only the file's
-/// identity (its name, the source images it was opened from) changed? Undo hands the state back as a copy carrying the
-/// name a later save gave the document, so a finish a save did not follow there (an earlier one) is found by its state
-/// (#33131).
-fn made_current_document(app: &PhotocraftApp, f: &FinishedPen) -> bool {
-    if is_current(app, &f.doc) {
-        return true;
-    }
-    let (Some(st), Some(made)) = (app.session.active(), f.doc.upgrade()) else { return false };
-    if f.document != st.doc.id || f.state.is_none() || f.state != history_state(app, false) {
-        return false;
-    }
-    let mut made = (*made).clone();
-    made.name.clone_from(&st.doc.name);
-    made.file_encoding.source_images = st.doc.file_encoding.source_images;
-    made == *st.doc
+/// Is the active document the one `f.doc` names: that allocation, or the same History state handed back as a copy? A
+/// History state's id is never used again, so it names the state whatever changed beside History (the file's name, the
+/// mask display options, a layer's visibility when that is not undoable).
+fn is_on_doc(app: &PhotocraftApp, f: &FinishedPen) -> bool {
+    is_current(app, &f.doc) || (f.at.is_some() && f.at == history_state(app, false) && app.session.active().is_some_and(|st| st.doc.id == f.document))
+}
+
+/// Does History still hold the state the finish `f` made, in the list or ahead of it for Redo?
+fn history_holds(session: &photocraft_engine::Session, f: &FinishedPen) -> bool {
+    session.documents().iter().find(|st| st.doc.id == f.document).is_some_and(|st| st.history.row_ids().any(|id| Some(id) == f.state))
 }
 
 /// The id of the active document's current History state (`History::row_id`); `next` for the
@@ -74,7 +71,7 @@ pub(super) fn draft_before_finish(pen: &PenPath) -> PenPath {
 }
 
 /// After a commit of `draft` that left the document `before`: when the commit made a History
-/// step, remember the finish so Undo can give the path back. Forgets the finishes whose documents
+/// step, remember the finish so Undo can give the path back. Forgets the finishes whose states
 /// History no longer holds and this document's resumed ones, whose Redo the new step has cleared
 /// (another document's Redo is untouched).
 pub(super) fn remember_finish(app: &mut PhotocraftApp, draft: PenPath, before: &Weak<Document>) {
@@ -83,8 +80,10 @@ pub(super) fn remember_finish(app: &mut PhotocraftApp, draft: PenPath, before: &
     }
     let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
     let (doc, state) = (current_doc(app), history_state(app, false));
-    app.finished_pens.retain(|f| !(f.resumed && f.document == document) && f.doc.strong_count() > 0);
-    app.finished_pens.push(FinishedPen { draft, doc, document, state, resumed: false });
+    let session = &app.session;
+    // A History panel snapshot can still hold a document whose state left the list.
+    app.finished_pens.retain(|f| !(f.resumed && f.document == document) && (f.doc.strong_count() > 0 || history_holds(session, f)));
+    app.finished_pens.push(FinishedPen { draft, doc, at: state, document, state, resumed: false });
 }
 
 /// The draft given back belongs to the document state Undo went back to: its owner moves to that
@@ -112,10 +111,10 @@ pub(crate) fn keeping_draft(app: &mut PhotocraftApp, f: impl FnOnce(&mut Photocr
         rebind_owner(app, &mut pen);
         app.ui.pen = Some(pen);
     }
-    let doc = current_doc(app);
+    let (doc, at) = (current_doc(app), history_state(app, false));
     for i in finished {
         if let Some(finished) = app.finished_pens.get_mut(i) {
-            finished.doc = doc.clone();
+            (finished.doc, finished.at) = (doc.clone(), at);
         }
     }
 }
@@ -130,16 +129,16 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
     if app.ui.pen.is_some() || box_steps(app, "edit.undo") {
         return Ok(false);
     }
-    let Some(i) = app.finished_pens.iter().rposition(|f| !f.resumed && made_current_document(app, f)) else { return Ok(false) };
+    let Some(i) = app.finished_pens.iter().rposition(|f| !f.resumed && is_on_doc(app, f)) else { return Ok(false) };
     let before = current_doc(app);
     app.run("edit.undo", json!({}))?;
     // The finish wasn't taken back: the path stays finished.
     if is_current(app, &before) {
         return Ok(true);
     }
-    let doc = current_doc(app);
+    let (doc, at) = (current_doc(app), history_state(app, false));
     let Some(finished) = app.finished_pens.get_mut(i) else { return Ok(true) };
-    finished.doc = doc;
+    (finished.doc, finished.at) = (doc, at);
     finished.resumed = true;
     let mut draft = finished.draft.clone();
     rebind_owner(app, &mut draft);
@@ -156,7 +155,7 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
 /// state (not a step made and undone since).
 fn resumed_finish(app: &PhotocraftApp) -> Option<usize> {
     let next = history_state(app, true)?;
-    app.finished_pens.iter().rposition(|f| f.resumed && is_current(app, &f.doc) && f.state == Some(next))
+    app.finished_pens.iter().rposition(|f| f.resumed && is_on_doc(app, f) && f.state == Some(next))
 }
 
 /// The draft as Undo gave it back, ignoring what only ties it to a document state. Its target
@@ -201,7 +200,7 @@ pub(crate) fn pen_finish_on_redo(app: &mut PhotocraftApp) -> Result<bool, String
     super::host::drop_draft(app);
     let doc = current_doc(app);
     if let Some(finished) = app.finished_pens.get_mut(i) {
-        finished.doc = doc;
+        (finished.doc, finished.at) = (doc, state);
         finished.resumed = false;
     }
     Ok(true)

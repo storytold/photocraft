@@ -111,6 +111,27 @@ fn undo_after_a_save_takes_back_one_anchor_at_a_time() {
     assert!(!app.session.active().unwrap().is_dirty());
 }
 
+/// A save under another name renames the document, so Undo hands earlier states back as copies: the earlier save's step
+/// is still the Pen's, also after a further anchor and save.
+#[test]
+fn undo_goes_past_a_save_made_under_another_name() {
+    let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+    three_anchors(&mut app);
+    app.save_automation(Some("one.psd".into())).unwrap();
+    click(&mut app, 55.0, 15.0);
+    app.save_automation(Some("two.psd".into())).unwrap();
+    let drawn = |app: &PhotocraftApp| app.ui.pen.as_ref().map(|p| p.draft.knots.len());
+    menu(&mut app, "edit.undo", json!({}));
+    assert_eq!(drawn(&app), Some(3));
+    // This save's step must not make the Pen forget the first one.
+    click(&mut app, 65.0, 30.0);
+    app.save_automation(Some("two.psd".into())).unwrap();
+    for left in [3, 2] {
+        menu(&mut app, "edit.undo", json!({}));
+        assert_eq!(drawn(&app), Some(left));
+    }
+}
+
 /// Cancelling the save dialog leaves the document alone, and removing every anchor removes what a save wrote.
 #[test]
 fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
@@ -142,19 +163,35 @@ fn a_refused_path_stops_the_save_and_stays_with_the_pen() {
     assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3));
 }
 
-/// A save with no `path` of a document with no file is refused whatever the document holds: the drawing stays the Pen's.
+/// A save with no `path` of a document with no file, or with a flat one, is refused whatever the document holds: the
+/// drawing stays the Pen's.
 #[test]
 fn a_save_without_a_path_or_a_file_leaves_the_drawing_alone() {
     for mode in [craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape] {
-        let (mut app, file) = app(mode);
-        three_anchors(&mut app);
-        let (steps, layers) = (app.session.active().unwrap().history.past_len(), app.session.active().unwrap().doc.layers.len());
-        assert!(app.save_automation(None).is_err());
-        let st = app.session.active().unwrap();
-        assert_eq!((st.history.past_len(), st.doc.layers.len()), (steps, layers));
-        assert!(file.borrow().is_empty());
-        assert_eq!(app.ui.pen.as_ref().map(|p| (p.draft.knots.len(), p.saved)), Some((3, false)));
+        for own in [None, Some("flat.png")] {
+            let (mut app, file) = app(mode);
+            app.session.active_mut().unwrap().path = own.map(String::from);
+            three_anchors(&mut app);
+            let (steps, layers) = (app.session.active().unwrap().history.past_len(), app.session.active().unwrap().doc.layers.len());
+            assert!(app.save_automation(None).is_err());
+            let st = app.session.active().unwrap();
+            assert_eq!((st.history.past_len(), st.doc.layers.len()), (steps, layers), "{own:?}");
+            assert!(file.borrow().is_empty());
+            assert_eq!(app.ui.pen.as_ref().map(|p| (p.draft.knots.len(), p.saved)), Some((3, false)));
+        }
     }
+}
+
+/// The control API's format options dialog is a Save As too: what it writes has the path being drawn.
+#[test]
+fn a_save_through_the_format_options_dialog_writes_the_path_being_drawn() {
+    let (mut app, file) = app(craft::draw::ui::VectorMode::Path);
+    three_anchors(&mut app);
+    let ctx = app.ctx().clone();
+    crate::dialogs::format_prompts::open(&mut app, &ctx, &json!({"format": "tiff", "path": "x.tif"})).unwrap();
+    crate::dialogs::format_prompts::confirm(&mut app, &ctx);
+    assert!(!file.borrow().is_empty());
+    assert_eq!(counts(&work(&app)), [3]);
 }
 
 /// A draft another document's tab has open is not committed or cancelled by a save that refocused its own document.

@@ -608,6 +608,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     // Whether its own file can hold the document counts the path being drawn (#33131). With no file
                     // yet the save dialog comes first, and cancelling it must change nothing.
                     if app.session.active().is_some_and(|d| d.path.is_some()) {
+                        // Another save waiting on its format options refuses this one: before the drawing goes in.
+                        if app.save_options_open() {
+                            return Err(crate::SAVE_OPTIONS_OPEN.into());
+                        }
                         crate::vector_ui::save_draft(app)?;
                     }
                     let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
@@ -813,6 +817,10 @@ fn before_save(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Resu
     let done = crate::transform_tool::before_save(app, id, params);
     if done.is_some() || !matches!(id, "file.saveACopy" | photocraft_engine::actions_cmds::SAVE_CONTENTS) {
         return done;
+    }
+    // On a document that is no smart object's contents Save Contents is refused whatever is drawn.
+    if id == photocraft_engine::actions_cmds::SAVE_CONTENTS && !app.session.is_enabled(id) {
+        return None;
     }
     if let Err(e) = crate::vector_ui::save_draft(app) {
         return Some(Err(e));
