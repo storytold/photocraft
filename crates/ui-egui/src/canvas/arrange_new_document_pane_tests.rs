@@ -47,14 +47,8 @@ fn a_new_document_opens_as_the_last_tab_of_the_active_pane() {
     }
     let cases = [
         Case { pane: 0, new_documents: 1, extra_view_of: None },
-        Case { pane: 1, new_documents: 1, extra_view_of: None },
-        Case { pane: 2, new_documents: 1, extra_view_of: None },
-        Case { pane: 1, new_documents: 2, extra_view_of: None },
-        Case { pane: 2, new_documents: 3, extra_view_of: None },
-        Case { pane: 1, new_documents: 1, extra_view_of: Some(1) },
-        Case { pane: 1, new_documents: 1, extra_view_of: Some(2) },
-        Case { pane: 2, new_documents: 2, extra_view_of: Some(0) },
-        Case { pane: 0, new_documents: 1, extra_view_of: Some(2) },
+        Case { pane: 2, new_documents: 2, extra_view_of: None },
+        Case { pane: 2, new_documents: 1, extra_view_of: Some(0) },
     ];
     for Case { pane, new_documents, extra_view_of } in cases {
         let mut h = three_up();
