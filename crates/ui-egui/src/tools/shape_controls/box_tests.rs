@@ -331,6 +331,14 @@ fn the_ellipse_just_drawn_on_the_work_path_has_a_box() {
     assert_eq!(got.len(), 1, "the corner resized the ellipse");
     near(got[0], [400.0, 300.0, 700.0, 420.0]);
     assert_eq!((past(&app), last_step(&app).as_deref()), (steps + 1, Some("Transform Path")));
+    // The box is there again after an Undo and after a resize.
+    app.run("edit.undo", json!({})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [600.0, 400.0], [650.0, 440.0]);
+    testing::frame(&mut app);
+    drag(&mut app, [650.0, 440.0], [700.0, 420.0]);
+    assert_eq!(components(&app).len(), 1);
+    near(components(&app)[0], [400.0, 300.0, 700.0, 420.0]);
     // Off the handles a drag still adds a component, and the box goes to that one.
     drag(&mut app, [100.0, 100.0], [200.0, 200.0]);
     testing::frame(&mut app);

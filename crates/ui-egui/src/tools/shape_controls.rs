@@ -8,10 +8,11 @@
 //! the whole selection shows its two ends instead: a drag of one only makes the line longer or shorter. The `CornerWidgets` come
 //! after the box in the canvas body, so a widget wins a press where both reach.
 //!
-//! With the Ellipse tool in Path mode the box goes round the ellipse last drawn on the Work Path instead.
+//! With the Ellipse tool in Path mode the box goes round the Work Path's last component instead, when that is an upright
+//! ellipse.
 //!
 //! Neither control keeps a drag in PhotoCraft: the box's id salt carries the document, its revision,
-//! the tool and the selected layers, so a switch, an Undo or a tool change makes a new control and the library cancels
+//! the tool and the selected layers (the Work Path's box: no layers), so a switch, an Undo or a tool change makes a new control and the library cancels
 //! the press of the one that is gone.
 
 use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
@@ -23,7 +24,7 @@ use craft::draw::ui::transform::{LineEnd, LineEndDrag, LineEnds, LineLook, Rotat
 use craft::ui::canvas::ToolHost;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props, Show};
-use photocraft_doc::vector::{LiveShape, Path};
+use photocraft_doc::vector::{LiveShape, Path, PathOp};
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::Affine;
 use photocraft_vector::shapes;
@@ -282,21 +283,25 @@ fn work_ellipse(app: &PhotocraftApp) -> Option<(usize, [f64; 4])> {
     {
         return None;
     }
-    let path = app.session.active()?.doc.work_path.as_ref()?;
-    let last = path.components().pop()?;
-    if last.len() != 1 {
+    let doc = &app.session.active()?.doc;
+    let path = doc.work_path.as_ref()?;
+    let index = path.subpaths.len().checked_sub(1)?;
+    // A joined subpath is a hole or part of the component before it.
+    if index > 0 && path.effective_op(index) == PathOp::Join {
         return None;
     }
-    let sub = path.subpaths.get(last.start)?;
+    let sub = path.subpaths.get(index)?;
     let (x0, y0, x1, y1) = Path::new(vec![sub.clone()]).control_bounds()?;
     let [x, y, w, h] = normal_rect([x0, y0, x1 - x0, y1 - y0])?;
     let ellipse = shapes::ellipse(x, y, w, h);
     let knots = &ellipse.subpaths.first()?.knots;
-    let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3;
+    // A saved path is rounded to 1/2^24 of the document's size, which passes 0.001 px in a very large document.
+    let reach = (f64::from(doc.size.width.max(doc.size.height)) / f64::from(1 << 23)).max(1e-3);
+    let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < reach && (a.y - b.y).abs() < reach;
     let same = sub.closed
         && sub.knots.len() == knots.len()
         && sub.knots.iter().zip(knots).all(|(a, b)| near(a.anchor, b.anchor) && near(a.in_ctrl, b.in_ctrl) && near(a.out_ctrl, b.out_ctrl));
-    same.then_some((last.start, [x0, y0, x1, y1]))
+    same.then_some((index, [x0, y0, x1, y1]))
 }
 
 /// The box round the Work Path's subpath `index` ([`work_ellipse`]) with its bounds, the scale a drag commits and the
@@ -321,16 +326,14 @@ fn show_work_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, (
     let now = ended.or_else(|| out.edit.shown.as_ref().and_then(|shown| shown.same()).map(|shown| bounds_of(shown)));
     let Some((scale, about)) = now.and_then(|now| box_scale(bounds, now)) else { return };
     let map = Affine { m: [scale[0], 0.0, 0.0, scale[1], about[0] * (1.0 - scale[0]), about[1] * (1.0 - scale[1])] };
-    let Some(mut path) = app.session.active().and_then(|st| st.doc.work_path.clone()) else { return };
-    let Some(sub) = path.subpaths.get_mut(index) else { return };
-    for knot in &mut sub.knots {
-        *knot = knot.transform(&map);
-    }
+    let Some(sub) = app.session.active().and_then(|st| st.doc.work_path.as_ref()?.subpaths.get(index)) else { return };
     if ended.is_some() {
-        let path = photocraft_engine::vector_cmds::path_json(&path);
-        run_or_report(app, "path.set", json!({"name": "work", "path": path, "historyName": photocraft_engine::transform_cmds::TRANSFORM_PATH}));
+        // The map of this component's anchors, not the new path: a recorded drag leaves the other components alone.
+        let anchors: Vec<[usize; 2]> = (0..sub.knots.len()).map(|knot| [index, knot]).collect();
+        let params = json!({"name": "work", "anchors": anchors, "matrix": map.m, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH});
+        run_or_report(app, "path.transform", params);
     } else {
-        let outline = Path::new(vec![sub.clone()]);
+        let outline = Path::new(vec![sub.clone()]).transform(&map);
         SelectionOutline::solid(BOX_OUTLINE_LABEL, &[bez_path(&outline)]).show_at(ui, rect);
     }
 }

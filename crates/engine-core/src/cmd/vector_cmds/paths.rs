@@ -178,8 +178,6 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
     let label = match p.get("historyName").and_then(Value::as_str) {
         Some(DRAG_PATHS) => DRAG_PATHS,
-        // The Ellipse tool's box in Path mode scales one component of the path (#34025).
-        Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
         _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
     };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -442,14 +440,15 @@ fn end_lost_symmetry(named: &mut NamedPath) {
 }
 
 /// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
-/// named Rotate (#29734).
+/// named Rotate (#29734), and the box round one component of a path moves its anchors as Transform Path (#34025).
 fn transform_step_name(p: &Value) -> Result<&'static str> {
     let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
     match p.get("stepName") {
         None | Some(Value::Null) if anchors => Ok("Transform Points"),
         None | Some(Value::Null) => Ok("Transform Path"),
         Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
-        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => Ok(crate::transform_cmds::TRANSFORM_PATH),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
     }
 }
 
