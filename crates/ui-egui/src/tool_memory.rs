@@ -716,6 +716,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_magnetic(o);
     upgrade_transform(o);
     upgrade_shared_fill(o);
+    upgrade_shared_strength(o);
     upgrade_selection_edges(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
@@ -852,6 +853,15 @@ fn upgrade_shared_fill(o: &mut Map<String, Value>) {
     }
 }
 
+/// Blur, Sharpen and Smudge shared one Strength (#33405): each takes the old value.
+fn upgrade_shared_strength(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("strength").filter(Value::is_number) {
+        for key in ["blur_strength", "sharpen_strength", "smudge_strength"] {
+            put(o, &[], key, v.clone());
+        }
+    }
+}
+
 fn upgrade_eyedropper(o: &mut Map<String, Value>) {
     let size = o.remove("eyedropper_size").and_then(|v| v.as_u64()).and_then(|px| u32::try_from(px).ok()).and_then(SampleSize::from_pixels);
     if let Some(size) = size.and_then(|s| serde_json::to_value(s).ok()) {
@@ -980,6 +990,8 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
     fit(&mut o.exposure, 1.0, 100.0, d.exposure);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
+    fit(&mut o.sharpen_strength, 1.0, 100.0, d.sharpen_strength);
+    fit(&mut o.smudge_strength, 1.0, 100.0, d.smudge_strength);
     fit(&mut o.stroke_width, 0.0, 288.0, d.stroke_width);
     fit(&mut o.corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.corner_radius);
     // The framework's `LINE_WEIGHT_RANGE` is the one source of the weight bounds.
@@ -1120,6 +1132,8 @@ mod tests {
                 "eyedropper_size": 5,
                 "eyedropper_sample": "current",
                 "magnetic_width": 30.0,
+                "strength": 80.0,
+                "smudge_strength": 20.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
             }
@@ -1138,6 +1152,7 @@ mod tests {
         assert_eq!(o.perspective_crop, o.crop.size, "Perspective Crop took the fields the two tools shared");
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
+        assert_eq!((o.strength, o.sharpen_strength, o.smudge_strength), (80.0, 80.0, 20.0), "the shared Strength fills the tools without their own");
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
 
@@ -1147,7 +1162,8 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
+        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"]
+        {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());

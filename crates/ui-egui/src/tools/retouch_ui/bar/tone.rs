@@ -209,8 +209,13 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     if tool == Tool::Smudge {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
-    // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
-    let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
+    // Each tool's own (#33405). The cell writes only on a commit, so a stored fraction is not rounded (#12650).
+    let strength = match tool {
+        Tool::Sharpen => bind_tracked!(app.ui.tool_options => sharpen_strength),
+        Tool::Smudge => bind_tracked!(app.ui.tool_options => smudge_strength),
+        _ => bind_tracked!(app.ui.tool_options => strength),
+    };
+    let strength = number(tl!("Strength"), strength, 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
     let angle = match tool {
         Tool::Blur => {
             let _ = app.framework.dialogs.take::<BlurAngleAlert>();

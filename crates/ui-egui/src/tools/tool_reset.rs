@@ -326,6 +326,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         (anti_alias) => {
             "shared_anti_alias"
         };
+        // Blur's, by its stored name; [`ToolOptions::strength`] says why.
+        (strength) => {
+            "blur_strength"
+        };
         ($f:ident) => {
             stringify!($f)
         };
@@ -428,9 +432,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
-        Tool::Blur => reset!(strength, protect_detail, blur_mode),
-        Tool::Sharpen => reset!(strength, protect_detail, sharpen_mode),
-        Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
+        Tool::Blur => reset!(strength, blur_mode),
+        Tool::Sharpen => reset!(sharpen_strength, protect_detail, sharpen_mode),
+        Tool::Smudge => reset!(smudge_strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),

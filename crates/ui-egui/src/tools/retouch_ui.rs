@@ -21,12 +21,20 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
-/// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
-/// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
-/// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
-pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
-    if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
-        p["altSwap"] = json!(true);
+/// Fits the params `p` of a stroke of `tool` that ⌥ swapped from the other tool (`alt_flipped`).
+/// Dodge and Burn are marked, so the engine tones them as the reference does with Protect Tones off
+/// (#12676); with Protect Tones on the result stays the other tool's own. Blur and Sharpen take the
+/// Strength of the tool that was pressed, the one the options bar shows (#33405).
+pub(crate) fn alt_swap(app: &PhotocraftApp, tool: Tool, alt: bool, p: &mut Value) {
+    if !alt {
+        return;
+    }
+    let o = &app.ui.tool_options;
+    match tool {
+        Tool::Dodge | Tool::Burn => p["altSwap"] = json!(true),
+        Tool::Sharpen => p["strength"] = json!(o.strength),
+        Tool::Blur => p["strength"] = json!(o.sharpen_strength),
+        _ => {}
     }
 }
 
@@ -184,11 +192,11 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
         Tool::Sharpen => (
             "paint.sharpen",
-            json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
+            json!({"strength": o.sharpen_strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
         ),
         Tool::Smudge => (
             "paint.smudge",
-            json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
+            json!({"strength": o.smudge_strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
         ),
         Tool::Dodge | Tool::Burn => (
             if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" },
@@ -473,7 +481,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    alt_swap(tool, mods.alt, &mut p);
+    alt_swap(app, tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
