@@ -102,9 +102,11 @@ fn command_with_nothing_pending_is_the_move_tool_until_released() {
     assert!(!pending(&app), "and placed no corner");
 
     // ⌘ with the right button was not measured: it still opens the layer menu, as with the other tools.
+    let (placed, history) = (bounds(&app, mover), steps(&app));
     testing::secondary_click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
     let kind = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
     assert!(matches!(kind, Some(crate::canvas_tool_menu::MenuKind::Layers { .. })), "{kind:?}");
+    assert_eq!((bounds(&app, mover), steps(&app), quad(&app)), (placed, history, None), "and changes nothing else");
     app.ui.canvas_tool_menu = None;
     testing::frame(&mut app);
 
