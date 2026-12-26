@@ -469,9 +469,45 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
-fn editing_here(app: &crate::PhotocraftApp) -> bool {
+pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
+/// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
+/// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
+const GREYED_WHILE_TYPING: [&str; 25] = [
+    "layer.copyCSS",
+    "layer.copySvg",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.quickExportAsPng",
+    "layer.exportAs",
+    "layer.renameLayer",
+    "layer.smartFilter",
+    "layer.newFillLayer",
+    "layer.newAdjustmentLayer",
+    "layer.newFilterLayer",
+    "layer.blendIntoScene",
+    "layer.layerContentOptions",
+    "layer.layerMask",
+    "layer.maskAllObjects",
+    "layer.vectorMask",
+    "layer.smartObjects",
+    "layer.videoLayers",
+    "layer.groupLayers",
+    "layer.ungroupLayers",
+    "layer.hideLayers",
+    "layer.arrange",
+    "layer.combineShapes",
+    "layer.align",
+    "layer.distribute",
+];
+
+/// Whether `id` is one of [`GREYED_WHILE_TYPING`] or a row of one of its submenus.
+fn greyed_while_typing(id: &str) -> bool {
+    GREYED_WHILE_TYPING.iter().any(|row| id.strip_prefix(row).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -496,6 +532,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
     // Type menu entries stay enabled while editing, as they do there.
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
+        return true;
+    }
+    if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
@@ -629,6 +668,25 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
+    {
+        return true;
+    }
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.doc.selection.is_some()
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
     {
         return true;
     }
@@ -984,6 +1042,10 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
 mod fill_several_layers_greyed_tests;
+
+#[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]

@@ -26,7 +26,8 @@ use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
 /// The unit the type controls show lengths in (Preferences ▸ Units & Rulers ▸ Type); pixels follow the document's
-/// resolution. Values stay in points.
+/// resolution. Values stay in PostScript points; shown and typed points are of the size Units & Rulers ▸ Point/Pica Size
+/// sets, which the root env carries (#26009).
 pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     let dpi = app.session.active().map_or(72.0, |d| d.doc.resolution_dpi.max(1.0));
     let kind = match app.session.prefs().units_and_rulers.type_units {
@@ -34,7 +35,7 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
         photocraft_engine::prefs::TypeUnit::Pixels => UnitKind::Pixels,
         photocraft_engine::prefs::TypeUnit::Millimeters => UnitKind::Millimetres,
     };
-    DocUnit::new(kind, f64::from(dpi))
+    DocUnit::new(kind, f64::from(dpi)).stored_points(photocraft_engine::prefs::PointSize::PostScript.per_inch())
 }
 
 /// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
@@ -759,6 +760,10 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
+    }
+    // The saved width and slant are compared with the family held before this choice.
+    if let Some(props) = props.as_object() {
+        super::defaults::drop_replaced_shape_defaults(app, props);
     }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {

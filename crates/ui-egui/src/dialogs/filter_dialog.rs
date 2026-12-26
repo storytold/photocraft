@@ -660,6 +660,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if (command == "layer.layerStyle.globalLight" && p.key == "altitude") || (command == "select.modify.expand" && p.key == "radius") {
                 p = p.decimals(0);
             }
+            p = radial_blur_amount_row(command, p);
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
@@ -1814,6 +1815,21 @@ fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
 }
 
+/// Radial Blur's Amount is a whole number from the slider too (#30142).
+fn radial_blur_amount_row(command: &str, p: Param) -> Param {
+    if command == rows::RADIAL_BLUR && p.key == "amount" { p.decimals(0) } else { p }
+}
+
+/// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
+/// numbers, runs as Radial Blur's field shows it: halves show as the even number (#30142).
+fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == rows::RADIAL_BLUR
+        && let Some(amount) = fields.number("amount")
+    {
+        params.insert("amount".into(), json!(amount.round_ties_even()));
+    }
+}
+
 /// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
 fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == "filter.pixelate.crystallize"
@@ -1850,8 +1866,8 @@ fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
 }
 
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
-/// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
-/// OK both build their parameters here, so they cannot differ.
+/// document choices as indices, and Radial Blur's centre as `centerX` / `centerY` and its Amount as
+/// the whole number shown. The preview and OK both build their parameters here, so they cannot differ.
 pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     let mut map = match serde_json::to_value(fields) {
         Ok(Value::Object(map)) => map,
@@ -1915,6 +1931,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthMap".into(), json!("channel"));
         map.insert("depthChannel".into(), json!(index));
     }
+    apply_whole_radial_blur_amount(command, fields, &mut map);
     apply_whole_crystallize_size(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
@@ -2921,6 +2938,13 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
+    if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+        && photocraft_engine::channel_cmds::INK_FILTERS.contains(&command)
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
+    {
+        s.execute("channel.target", json!({"channel": "composite"})).ok()?;
+    }
     if let Some(ids) = round_corner_layers {
         // The session above selects the active layer alone: select the layers OK sees, so the one run below
         // refuses (a locked layer among them) or rounds all of them, as OK does. The active layer stays

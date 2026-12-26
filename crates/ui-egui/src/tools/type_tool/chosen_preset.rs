@@ -8,7 +8,7 @@ use photocraft_doc::TextLayer;
 use photocraft_doc::text::{AntiAlias, ParagraphRun, TextRun};
 use photocraft_engine::DocState;
 
-use super::defaults::target;
+use super::defaults::{active_anti_alias, target};
 use super::{LayerId, PhotocraftApp, text_layer};
 use crate::state::{Tool, ToolOptions};
 
@@ -125,9 +125,12 @@ pub(super) fn new_text_started(app: &mut PhotocraftApp, session: &str) {
 /// selected before it is again, which is no choice of the user's.
 pub(super) fn new_text_gone(app: &mut PhotocraftApp, session: &str) {
     let changes = app.session.active_layer_changes();
+    let followed = active_anti_alias(app);
     if let Some(p) = app.ui.chosen_type_preset.as_mut().filter(|p| p.new_text.as_deref() == Some(session)) {
         p.layer_changes = changes;
         p.new_text = None;
+        // Nor does the layer's anti-aliasing replace the preset's on this return (#28616).
+        app.ui.type_aa_followed = followed;
     }
 }
 

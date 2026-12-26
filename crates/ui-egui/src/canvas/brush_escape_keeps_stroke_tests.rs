@@ -73,6 +73,52 @@ fn mixer_escape_still_discards() {
     assert_eq!(steps(&app), before, "Mixer Escape keeps today's discard");
 }
 
+/// #33408: Escape ends a Blur stroke as a release there does, the rest of the drag blurs nothing and one Undo takes the
+/// kept part back. A Build-up setting does not count: this tool has no Airbrush.
+#[test]
+fn escape_keeps_the_blur_stroke_like_a_release_there() {
+    let blurring = || {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 150})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        app.run("select.inverse", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::Blur;
+        app.ui.tool_options.strength = 100.0;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        press(&mut app, [100.0, 30.0], NONE);
+        move_to(&mut app, [100.0, 70.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect::<Vec<_>>()
+    };
+    let edge = |y: usize| y * 200 + 99;
+    let mut released = blurring();
+    release(&mut released, [100.0, 70.0], NONE);
+
+    let mut app = blurring();
+    let (before, sharp) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Blur Tool");
+    move_to(&mut app, [100.0, 130.0], NONE);
+    release(&mut app, [100.0, 130.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    let kept = pixels(&app);
+    assert!(kept[edge(50)][0] > sharp[edge(50)][0], "the blurred edge stays");
+    assert_eq!(kept[edge(120)], sharp[edge(120)], "the rest of the drag blurs nothing");
+    assert!(kept == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == sharp, "one Undo takes the kept part back");
+}
+
 /// The painted alpha along row `y` of the active layer, for comparing two ways of ending the same stroke.
 fn row(app: &PhotocraftApp, y: i32) -> Vec<f32> {
     (0..200).map(|x| alpha(app, x, y)).collect()
@@ -268,4 +314,122 @@ fn escape_during_a_pen_stroke_still_discards() {
     settle(&mut app, &host);
     assert_eq!(steps(&app), before, "Escape drops the pen stroke");
     assert!(alpha(&app, 100, 70) < 0.1, "nothing stays on the layer");
+}
+
+/// #33270: Escape ends a Clone Stamp stroke as a release there does, the rest of the drag paints nothing, one Undo takes
+/// the kept stroke back, and the next stroke paints as usual. A Build-up setting does not count: it does nothing in this tool.
+#[test]
+fn escape_keeps_the_clone_stamp_stroke_like_a_release_there() {
+    let cloning = || {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 40})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::CloneStamp;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        crate::retouch_ui::set_source(&mut app, 30.0, 20.0);
+        press(&mut app, [30.0, 90.0], NONE);
+        move_to(&mut app, [90.0, 90.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.map_or([0.0; 4], |s| s.rgba(x, y))).collect::<Vec<_>>()
+    };
+    let mut released = cloning();
+    release(&mut released, [90.0, 90.0], NONE);
+
+    let mut app = cloning();
+    let (before, unpainted) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Clone Stamp");
+    move_to(&mut app, [170.0, 90.0], NONE);
+    release(&mut app, [170.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(alpha(&app, 60, 90) > 0.5, "the cloned pixels stay");
+    assert!(pixels(&app) == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == unpainted, "one Undo takes the kept stroke back");
+    press(&mut app, [30.0, 90.0], NONE);
+    move_to(&mut app, [60.0, 90.0], NONE);
+    release(&mut app, [60.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the next stroke is one state");
+    assert!(alpha(&app, 45, 90) > 0.5, "and paints");
+}
+
+/// #33097: Escape ends an Eraser stroke as a release there does, the rest of the drag erases nothing, and the next
+/// Shift+click line starts where Escape ended it. Pencil and Block mode have no
+/// Airbrush, so a setting left on does not count.
+#[test]
+fn escape_keeps_the_eraser_stroke_like_a_release_there() {
+    for (mode, airbrush) in [("brush", false), ("pencil", true), ("block", true)] {
+        let eraser = || {
+            let mut app = app();
+            app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+            app.ui.tool = Tool::Eraser;
+            app.ui.tool_options.eraser_mode = mode.into();
+            crate::paint_mouse::sync_tool_brush(&mut app);
+            app.run("tools.setBrush", json!({"brush": {"size": 13.0, "smoothing": {"amount": 0.0}}})).unwrap();
+            app.session.tools.brush.build_up = airbrush;
+            press(&mut app, [30.0, 40.0], NONE);
+            move_to(&mut app, [90.0, 40.0], NONE);
+            app
+        };
+        let mut released = eraser();
+        release(&mut released, [90.0, 40.0], NONE);
+
+        let mut app = eraser();
+        let before = steps(&app);
+        key(&mut app, egui::Key::Escape, NONE);
+        assert_eq!(steps(&app), before + 1, "{mode}: Escape commits the stroke at once");
+        assert_eq!(last_name(&app), "Eraser");
+        move_to(&mut app, [170.0, 40.0], NONE);
+        release(&mut app, [170.0, 40.0], NONE);
+        assert_eq!(steps(&app), before + 1, "{mode}: the release adds no state");
+        assert!(alpha(&app, 60, 40) < 0.1, "{mode}: the stroke stays erased");
+        let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+        assert!(pixels(&app) == pixels(&released), "{mode}: the same pixels as a release at that point");
+
+        click(&mut app, [90.0, 120.0], Modifiers::SHIFT);
+        assert!(alpha(&app, 90, 80) < 0.1, "{mode}: the line starts where Escape ended the stroke");
+        assert!(alpha(&app, 130, 80) > 0.9, "{mode}: not where the button came up");
+    }
+}
+
+/// #33021: Escape ends a Pencil stroke as a release there does, the rest of the drag paints nothing, and the next
+/// Shift+click line starts where Escape ended it.
+#[test]
+fn escape_keeps_the_pencil_stroke_like_a_release_there() {
+    let pencil = || {
+        let mut app = app();
+        app.ui.tool = Tool::Pencil;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 9.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        press(&mut app, [30.0, 40.0], NONE);
+        move_to(&mut app, [90.0, 40.0], NONE);
+        app
+    };
+    let mut released = pencil();
+    release(&mut released, [90.0, 40.0], NONE);
+
+    let mut app = pencil();
+    let before = steps(&app);
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Pencil");
+    move_to(&mut app, [170.0, 40.0], NONE);
+    release(&mut app, [170.0, 40.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(alpha(&app, 60, 40) > 0.5, "the paint stays");
+    let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+    assert!(pixels(&app) == pixels(&released), "the same pixels as a release at that point");
+
+    click(&mut app, [90.0, 120.0], Modifiers::SHIFT);
+    assert!(alpha(&app, 90, 80) > 0.5, "the line starts where Escape ended the stroke");
+    assert!(alpha(&app, 130, 80) < 0.1, "not where the button came up");
 }

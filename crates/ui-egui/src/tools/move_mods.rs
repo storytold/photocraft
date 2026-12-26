@@ -6,17 +6,19 @@
 //! - ⌥ held when the drag starts duplicates the selected layer(s) (groups included) once the
 //!   pointer actually moves, and the drag then moves the copies. Duplicate and move land as one
 //!   history step ("Move", as in Photoshop; an ⌥-arrow nudge keeps "Duplicate + Move"). ⇧⌥
-//!   combines both.
+//!   combines both. When another edit comes between an ⌥-drag's copy and its release, the two stay
+//!   separate steps, and a drag that ends without moving then leaves the copy.
 //! - Arrow keys nudge the selected layers one screen pixel (⇧: 10 px); ⌥ duplicates first. A run
 //!   of nudges is one History state (`nudge_bundle`, #2259).
-//! - With a selection the drag and the arrow keys move the selected pixels (`move_ui`): ⇧ locks
+//! - With a selection a drag from inside it and the arrow keys move the selected pixels (`move_ui`): ⇧ locks
 //!   the drag to multiples of 45° and ⌥ copies the pixels instead of duplicating the layer.
 //!
 //! The Move tool calls [`begin`] at a layer or pixel move press, [`moved`] on each drag and
-//! [`finish`] after the drag, which folds the history. The tool host's dispatcher calls
+//! [`finish`] after the drag, which folds the history ([`abandon`] when it ends without moving). The tool host's dispatcher calls
 //! [`arrow_key`] for a nudge no tool family took.
 
 use craft::keymap::Mods;
+use photocraft_doc::DocId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -28,6 +30,17 @@ const DUPLICATE_THRESHOLD: f64 = 2.0;
 /// History label of an ⌥-nudge. An ⌥-drag of a layer is a plain "Move", as in Photoshop (#11383).
 pub const DUPLICATE_MOVE_LABEL: &str = "Duplicate + Move";
 
+/// What a Move drag moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DragOf {
+    #[default]
+    Layers,
+    /// The layers and the selection, which the press was outside of (#27053).
+    LayersAndSelection,
+    /// The selected pixels (`move_ui`), which ⌥ copies itself.
+    Pixels,
+}
+
 /// Per-drag state (one Move-tool gesture at a time).
 #[derive(Clone, Debug, Default)]
 pub struct MoveDrag {
@@ -35,20 +48,54 @@ pub struct MoveDrag {
     active: bool,
     /// ⌥ was held when the drag started and the layers are not copied yet.
     alt: bool,
-    /// The drag moves selected pixels (`move_ui`), which ⌥ copies itself.
-    pixels: bool,
-    /// History length before the ⌥-drag duplicated (set once it has).
-    dup_from: Option<usize>,
+    of: DragOf,
+    /// The copy the ⌥-drag made (set once it has).
+    copy: Option<DragCopy>,
+}
+
+/// The history step an ⌥-drag's duplication added: the only one the drag may merge or take back.
+#[derive(Clone, Copy, Debug)]
+struct DragCopy {
+    doc: DocId,
+    /// The id of the history state the copy made, and the history length with it on top.
+    state: u64,
+    past: usize,
+}
+
+impl DragCopy {
+    /// The step just made in the active document.
+    fn made(app: &PhotocraftApp) -> Option<Self> {
+        let st = app.session.active()?;
+        let past = st.history.past_len();
+        Some(Self { doc: st.doc.id, state: st.history.row_id(past)?, past })
+    }
+
+    /// The active document is the copy's and its history still ends with the copy's step: no other edit, undo or
+    /// purge has come after it.
+    fn is_on_top(self, app: &PhotocraftApp) -> bool {
+        app.session.active().is_some_and(|st| {
+            st.doc.id == self.doc
+                && st.history.past_len() == self.past
+                && st.history.row_id(self.past) == Some(self.state)
+                && st.history.redo_labels().next().is_none()
+        })
+    }
+}
+
+impl MoveDrag {
+    /// The drag under way moves layers and the selection with them, whatever the layers are.
+    pub fn takes_selection(&self) -> bool {
+        self.active && self.of == DragOf::LayersAndSelection
+    }
 }
 
 fn past_len(app: &PhotocraftApp) -> Option<usize> {
     app.session.active().map(|st| st.history.past_len())
 }
 
-/// A Move drag of layers or selected pixels starts; `alt` is ⌥ at the press.
-pub fn begin(app: &mut PhotocraftApp, alt: bool) {
-    let pixels = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
-    app.move_mods = MoveDrag { active: true, alt, pixels, dup_from: None };
+/// A Move drag of `of` starts; `alt` is ⌥ at the press.
+pub fn begin(app: &mut PhotocraftApp, alt: bool, of: DragOf) {
+    app.move_mods = MoveDrag { active: true, alt, of, copy: None };
 }
 
 /// The drag has moved `screen_len` screen points from the press: the first time past
@@ -56,19 +103,19 @@ pub fn begin(app: &mut PhotocraftApp, alt: bool) {
 /// duplicating failed.
 pub fn moved(app: &mut PhotocraftApp, screen_len: f64) {
     let m = &app.move_mods;
-    if m.active && m.alt && !m.pixels && m.dup_from.is_none() && screen_len >= DUPLICATE_THRESHOLD {
-        app.move_mods.dup_from = duplicate(app);
+    if m.active && m.alt && m.of != DragOf::Pixels && m.copy.is_none() && screen_len >= DUPLICATE_THRESHOLD {
+        app.move_mods.copy = duplicate(app).and_then(|_| DragCopy::made(app));
         app.move_mods.alt = false;
     }
 }
 
 /// The pointer reflects the pending copy, then the latched duplication for the whole drag.
 pub fn copying(app: &PhotocraftApp, alt: bool) -> bool {
-    if app.move_mods.active { app.move_mods.alt || app.move_mods.dup_from.is_some() } else { alt }
+    if app.move_mods.active { app.move_mods.alt || app.move_mods.copy.is_some() } else { alt }
 }
 
-/// Duplicates the selected layers (the copies become the selection), remembering the history
-/// length before so [`fold_history`] can merge the copy and the move into one step.
+/// Duplicates the selected layers (the copies become the selection). Returns the history length
+/// before, with which [`fold_history`] can merge a nudge's copy and move into one step.
 fn duplicate(app: &mut PhotocraftApp) -> Option<usize> {
     let before = past_len(app)?;
     // In place: the copy follows the pointer from the original, artboards too (#1531). Linked
@@ -100,23 +147,49 @@ fn fold_history(app: &mut PhotocraftApp, from: usize, label: &str) {
 
 /// The Move drag in progress is an ⌥-drag that has duplicated the layers (it now moves the copies).
 pub(crate) fn duplicated(app: &PhotocraftApp) -> bool {
-    app.move_mods.active && app.move_mods.dup_from.is_some()
+    app.move_mods.active && app.move_mods.copy.is_some()
 }
 
-/// Call after the Move tool finished its drag: an ⌥-drag's copy and move become one step.
-pub fn finish(app: &mut PhotocraftApp) {
-    let st = std::mem::take(&mut app.move_mods);
-    if let Some(from) = st.dup_from {
-        fold_history(app, from, tl!("Move"));
+/// The ⌥-drag's copy is the latest step of the active document. Ask before the release records the move, for
+/// [`finish`].
+pub(crate) fn copy_on_top(app: &PhotocraftApp) -> bool {
+    app.move_mods.copy.is_some_and(|copy| copy.is_on_top(app))
+}
+
+/// The ⌥-drag has a copy that [`abandon`] can't take back now: another edit came after it, or a background job holds
+/// the history.
+pub(crate) fn copy_is_stuck(app: &PhotocraftApp) -> bool {
+    app.move_mods.copy.is_some_and(|copy| !copy.is_on_top(app) || app.session.active_job().is_some())
+}
+
+/// Call after the Move tool finished its drag, with [`copy_on_top`] as it was before the move was recorded: an
+/// ⌥-drag's copy and move become one step. An edit that came between them stays a step of its own.
+pub fn finish(app: &mut PhotocraftApp, copy_was_on_top: bool) {
+    let Some(copy) = std::mem::take(&mut app.move_mods).copy.filter(|_| copy_was_on_top) else { return };
+    let Some(st) = app.session.active_mut().filter(|st| st.doc.id == copy.doc) else { return };
+    // The move's step, if it recorded one, sits on the copy's: purging the state between them merges the two. Not
+    // when it is the only past state (a history of one state), which Undo of the move needs.
+    let moved = st.history.row_id(st.history.past_len()) != Some(copy.state);
+    if moved && (st.history.past_len() < 2 || !st.history.purge_last()) {
+        return;
     }
+    st.history.set_current_label(tl!("Move"));
 }
 
-/// Call when a Move drag ends without moving (its layers were dragged to another document): an
-/// ⌥-drag's copy is taken back.
+/// Call when a Move drag ends without moving (it was cancelled, or its layers were dragged to another document): an
+/// ⌥-drag's copy is taken back, in the document it was made in. Once another edit has come after it, it stays.
 pub fn abandon(app: &mut PhotocraftApp) {
-    if std::mem::take(&mut app.move_mods).dup_from.is_some() {
+    let Some(copy) = std::mem::take(&mut app.move_mods).copy else { return };
+    let Some(index) = app.session.documents().iter().position(|st| st.doc.id == copy.doc) else { return };
+    // A cancel can come after another document became the active one.
+    let shown = app.session.active_index();
+    app.session.set_active(index);
+    if copy.is_on_top(app) {
         // Exactly, also in non-linear history (where an undo would land on a later state).
         app.session.rollback();
+    }
+    if let Some(shown) = shown {
+        app.session.set_active(shown);
     }
 }
 

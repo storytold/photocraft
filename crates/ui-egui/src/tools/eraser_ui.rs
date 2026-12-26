@@ -575,3 +575,7 @@ mod eraser_block_mode_keys_tests;
 #[cfg(test)]
 #[path = "bg_eraser_tolerance_pose_tests.rs"]
 mod bg_eraser_tolerance_pose_tests;
+
+#[cfg(test)]
+#[path = "eraser_preset_mode_tests.rs"]
+mod eraser_preset_mode_tests;

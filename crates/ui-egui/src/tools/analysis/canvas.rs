@@ -489,9 +489,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
-                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
-                    // adding one shows Color Samplers again.
-                    app.ui.analysis.hide_color_samplers = false;
+                    reveal_samplers(app);
                     reveal_info_panel(app);
                 }
                 r
@@ -560,6 +558,25 @@ pub(crate) fn open_max_samplers_alert(app: &mut PhotocraftApp) {
     let _ = crate::dialogs::alerts::alert(app, message);
 }
 
+/// Shows the active document's sampler marks and Info rows after a click placed a sampler: a new point with no marker
+/// or Info row looks like the click did nothing. View › Extras and what else it hides stay off (#33281).
+pub(crate) fn reveal_samplers(app: &mut PhotocraftApp) {
+    app.ui.analysis.hide_color_samplers = false;
+    if !app.ui.view.extras
+        && let Some(st) = app.session.active()
+    {
+        app.ui.analysis.samplers_over_extras.insert(st.opening);
+    }
+}
+
+/// Whether the canvas draws the active document's sampler marks: the Info panel's Color Samplers is on, and View ›
+/// Extras is too unless a sampler was placed after Extras went off.
+pub(crate) fn sampler_marks_visible(app: &PhotocraftApp) -> bool {
+    let analysis = &app.ui.analysis;
+    let over_extras = || app.session.active().is_some_and(|st| analysis.samplers_over_extras.contains(&st.opening));
+    !analysis.hide_color_samplers && (app.ui.view.extras || over_extras())
+}
+
 /// Open the closed Info panel when a Color Sampler point is placed (#11745).
 pub(crate) fn reveal_info_panel(app: &mut PhotocraftApp) {
     if !crate::panel_docking::is_checked(app, "info") {
@@ -594,14 +611,18 @@ fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
 
 /// The ruler line, the sampler marks, the count markers and the note cards over the document, in the canvas body over
 /// `rect`. The marks show with every tool; the line with its handles only with the Ruler. View › Extras off hides the
-/// line (View › Show has no Ruler entry, #11987) and the sampler marks, whose points and Info readouts stay (#11741).
+/// line (View › Show has no Ruler entry, #11987) and the sampler marks
+/// ([`sampler_marks_visible`]), whose points and Info readouts stay (#11741). The sampler marks are drawn only on
+/// canvases that show the active document.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost) {
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
     let line =
         if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
-    let samplers = if extras && !app.ui.analysis.hide_color_samplers { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
+    // The marks are the active document's: a canvas showing another document draws none.
+    let samplers =
+        if app.session.active_index() == Some(host.idx) && sampler_marks_visible(app) { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {
             d.doc

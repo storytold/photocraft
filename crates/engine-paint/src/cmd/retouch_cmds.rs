@@ -41,6 +41,7 @@ pub(crate) use patch::admit_refusal as patch_admit_refusal;
 pub use patch::check as patch_check;
 pub use patch::preview as patch_preview;
 pub use patch::{EMPTY_AREA as PATCH_EMPTY_AREA, INDEXED as PATCH_INDEXED, LOCKED as PATCH_LOCKED};
+pub(crate) use remove::refuse_indexed as remove_indexed_refusal;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -683,6 +684,12 @@ mod dodge_airbrush_tests;
 
 #[cfg(test)]
 mod burn_airbrush_tests;
+
+#[cfg(test)]
+mod burn_build_up_tests;
+
+#[cfg(test)]
+mod dodge_build_up_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_history_smoothing_tests.rs"]
