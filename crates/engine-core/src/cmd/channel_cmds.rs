@@ -257,7 +257,7 @@ pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
 pub(crate) use view::{
     RedoView, activate_colors_after_delete, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo,
-    pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, view_before_step,
+    pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha, view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

@@ -196,6 +196,23 @@ impl ChannelView {
         self.color_hidden = vec![true; colors];
         self.alpha_visible = (0..n).map(|c| c == i).collect();
     }
+    /// `mask`, a mask of a layer just made, takes the target over: from a single channel, every colour channel
+    /// shows, and an alpha channel that hid them all goes off the canvas (#28270). From another target, as a redo can
+    /// find it, the eyes stay.
+    fn target_new_mask(&mut self, mask: ChannelTarget, colors: usize) {
+        if let ChannelTarget::Alpha(i) = self.target
+            && self.visible_colors(colors) == 0
+        {
+            self.set_alpha_visible(i, false);
+        }
+        if matches!(self.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
+            self.color_hidden.clear();
+        }
+        self.target = mask;
+        self.joint_alpha = None;
+        self.selected_colors.clear();
+        self.adjustment_icon = None;
+    }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
     /// deleted target leaves the composite with every colour channel shown, or, in a Multichannel
     /// document, which has no composite, a channel that is left in `doc`, the document after the
@@ -438,7 +455,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 // ---------------------------------------------------------------------------------------------
 // Undo of a step that targets the channel it creates
 
-/// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
+/// Before a step that changes the channel view, such as New Channel, which targets the channel it makes:
 /// the history state the step starts from and the channel view then.
 pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
@@ -472,6 +489,8 @@ pub(crate) enum RedoView {
     ExitQuickMask,
     /// Add Layer Mask, when the app targeted the mask it added: the mask is targeted again (#31478).
     TargetLayerMask,
+    /// New Adjustment Layer with an alpha channel targeted: the new layer's mask is targeted ([`ChannelView::target_new_mask`]).
+    TargetNewMask(ChannelTarget),
     /// Another colour mode, from one with `before` colour channels to one with `after`:
     /// [`ChannelView::change_mode`].
     ChangeMode { before: usize, after: usize },
@@ -521,6 +540,7 @@ impl RedoView {
                 v.all_inks = false;
                 v.adjustment_icon = None;
             }
+            Self::TargetNewMask(mask) => v.target_new_mask(mask, color_count(doc)),
             Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
@@ -540,6 +560,26 @@ pub(crate) fn activate_colors_after_delete(s: &mut Session, before: Option<(u64,
     fix_view(st);
     touch(st);
     keep_view_for_undo_and_redo(s, before, RedoView::ActivateColors);
+}
+
+/// After New Adjustment Layer: the new layer's mask takes the target over from an active alpha channel (#28270). Undoing
+/// the step brings `before`'s view back, redoing it targets the mask again. Quick Mask stays on, as measured; a colour or
+/// spot channel stays the target, which is not measured.
+pub(crate) fn target_new_mask_over_alpha(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    if !s.active().is_some_and(|st| st.doc.quick_mask.is_none() && st.channel_view.targets_alpha_swatches(&st.doc)) {
+        return;
+    }
+    let Some(st) = s.active_mut() else { return };
+    let mask = match st.active_layer.and_then(|id| st.doc.layer(id)) {
+        Some(layer) if layer.mask.is_some() => ChannelTarget::LayerMask,
+        Some(layer) if layer.vector_mask.is_some() => ChannelTarget::VectorMask,
+        _ => return,
+    };
+    st.channel_view.target_new_mask(mask, color_count(&st.doc));
+    fix_view(st);
+    touch(st);
+    s.set_tools_mask_target(mask == ChannelTarget::LayerMask);
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetNewMask(mask));
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
