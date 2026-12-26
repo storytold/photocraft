@@ -1,4 +1,5 @@
-//! #14142: Print's Labels line is the title of the document being printed, as its tab shows it at its view's zoom.
+//! #14142: Print's Labels line is the title of the document being printed, as its tab shows it at its view's zoom, but
+//! without "[scaled]" (#27921).
 
 use craft::print::ui::HostedPrint;
 use photocraft_engine::print_cmds::PrintExt;
@@ -16,6 +17,10 @@ fn the_label_is_the_printed_documents_tab_title_at_its_view_zoom() {
     let active = app.session.active_index().unwrap();
     app.ui.views[active].zoom = 0.5;
     app.ui.views[0].zoom = 2.0;
+    // The tab says "[scaled]" while Pixel Aspect Ratio Correction stretches the view; the label does not (#27921).
+    app.ui.view.pixel_aspect = "anamorphic2To1".into();
+    app.ui.view.pixel_aspect_correction = true;
+    assert!(app.ui.view.display_aspect() > 1.0, "the view is stretched");
     set_fields(&mut app, id, json!({"labels": true}));
     let fields = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("the Print dialog is open").fields_mut().clone();
     let title = label_title(&app, fields.bool("labels") == Some(true)).expect("a title with Labels on");
