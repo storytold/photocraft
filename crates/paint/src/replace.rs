@@ -40,7 +40,8 @@ pub enum Limits {
     /// Matching pixels connected to the brush centre.
     #[default]
     Contiguous,
-    /// Contiguous, and stop at edges (no soft tolerance falloff).
+    /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
+    /// only with Anti-alias on).
     FindEdges,
 }
 
@@ -63,7 +64,7 @@ pub struct ReplaceSettings {
     pub mode: ReplaceMode,
     pub sampling: Sampling,
     pub limits: Limits,
-    /// 0..1 (max per-channel RGB distance).
+    /// 0..1: the largest channel rise plus the largest drop from the sampled RGB colour (`dist`).
     pub tolerance: f32,
     /// Whether [`ReplaceSettings::tolerance`] follows the pen pressure, dab by dab.
     pub tolerance_control: ToleranceControl,
@@ -94,6 +95,9 @@ impl Default for ReplaceSettings {
     }
 }
 
+#[path = "replace_find_edges.rs"]
+mod find_edges;
+
 #[cfg(test)]
 #[path = "replace_tolerance_falloff_tests.rs"]
 mod replace_tolerance_falloff_tests;
@@ -106,8 +110,14 @@ mod replace_stroke_end_tests;
 #[path = "replace_tolerance_pressure_tests.rs"]
 mod replace_tolerance_pressure_tests;
 
+/// How far a colour is from the sampled one, on the scale of the Tolerance: the largest rise of a
+/// channel plus the largest drop, as the reference measures (#33074). Channels that all move the
+/// same way give the largest single change.
 fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
-    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let rise = d.iter().fold(0.0f32, |m, v| m.max(*v));
+    let drop = d.iter().fold(0.0f32, |m, v| m.max(-*v));
+    rise + drop
 }
 
 /// Replace colours along a stroke. Returns the damaged rectangle, or an error for a stroke too large to run.
@@ -163,7 +173,10 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
     // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
     let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
-    let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
+    let soft = rs.anti_alias;
+    // Find Edges grades by its own curve and by the steps on the way (#33286). With Anti-alias off
+    // it wasn't measured and stays like Contiguous.
+    let by_edges = soft && rs.limits == Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
     // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
     // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
@@ -175,6 +188,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     let match_w = move |d: f32, tol: f32| -> f32 {
         if d > tol {
             0.0
+        } else if by_edges {
+            find_edges::strength(d, tol)
         } else if soft && tol > 0.0 {
             // Soft across the whole tolerance, as the reference measures (#11916): each dab
             // replaces less the further a colour is from the sample. The exponent is fitted to
@@ -226,11 +241,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled), tol);
             }
         }
-        if rs.limits != Limits::Discontiguous {
+        let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
+        let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
+        if by_edges {
+            find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
+        } else if rs.limits != Limits::Discontiguous {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
-            let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
-            let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
             if weight[si] > 0.0 {
                 let mut stack = vec![si];
                 keep[si] = true;

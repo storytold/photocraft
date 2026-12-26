@@ -160,7 +160,8 @@ struct UiRuleFacts<'a> {
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
     /// Edit: the Paths panel's selected path takes Free Transform and greys Content-Aware Scale and Puppet Warp (#29673).
-    panel_path: bool,
+    /// Then whether Rotate and Flip take that path too (#29734), and whether Free Transform takes the selected anchors.
+    panel_path: (bool, bool, bool),
     pin_warp: bool,
 }
 
@@ -173,6 +174,8 @@ struct ShownFacts<'a> {
     point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Show › Selection Edges keeps its check while a selection made with Extras off shows (#21684).
+    selection_over_extras: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
     /// Each saved ratio's name and the bits of its factor.
     custom_pars: Vec<(&'a str, u32)>,
@@ -222,6 +225,7 @@ impl<'a> MenuFacts<'a> {
                 point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                selection_over_extras: app.active_show().selection_over_extras,
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
@@ -319,7 +323,11 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
-                panel_path: crate::vector_ui::panel_path(app).is_some(),
+                panel_path: (
+                    crate::vector_ui::panel_path(app).is_some(),
+                    crate::vector_ui::selected_work_path(app).is_some(),
+                    crate::vector_ui::free_transform_points(app),
+                ),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

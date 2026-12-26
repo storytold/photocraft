@@ -8,6 +8,9 @@ use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply};
 use crate::state::Tool;
 
+/// Opens a box that belongs to a layer.
+type Begin = fn(&mut PhotocraftApp, &egui::Context) -> Result<(), String>;
+
 const PIXEL_ITEMS: [&str; 2] = ["edit.contentAwareScale", "edit.puppetWarp"];
 
 /// The measured document: a red square 50,50-150,150 on the active layer and the path `name`, 200,100-300,200, selected
@@ -106,7 +109,7 @@ fn a_path_selected_in_the_panel_is_what_the_edit_menu_transforms_with_the_move_t
 /// Transform Controls, a copy, a placed file, a smart object's Warp) is never the path's.
 #[test]
 fn the_layer_keeps_its_own_boxes_while_a_path_is_selected() {
-    let open: [(&str, fn(&mut PhotocraftApp, &egui::Context) -> Result<(), String>); 5] = [
+    let open: [(&str, Begin); 5] = [
         ("controls", crate::transform_tool::begin_from_controls),
         ("frame", crate::transform_tool::begin_from_frame),
         ("copy", crate::transform_tool::begin_copy),
@@ -134,14 +137,25 @@ fn the_layer_keeps_its_own_boxes_while_a_path_is_selected() {
     assert_eq!(box_path(&app), None, "with a pixel selection the box is on the layer");
 }
 
-/// On the Background alone Rotate is greyed, but over the path's open box it turns the box.
+/// On the Background alone Rotate is greyed with a saved path selected, which it doesn't turn, but over that path's open
+/// box it turns the box. A selected work path it turns itself (#29734), so there it is live.
 #[test]
-fn rotate_follows_the_open_box_on_the_path() {
-    let mut app = app("work");
+fn rotate_is_live_on_the_background_when_it_turns_the_path() {
+    let mut app = app("Path 1");
     let background = app.session.active().unwrap().doc.layers[0].id;
     app.run("layer.select", json!({"layer": background.0})).unwrap();
-    app.ui.selected_path = Some("work".into());
+    app.ui.selected_path = Some("Path 1".into());
     assert_eq!(listed(&mut app, ["edit.freeTransform", "edit.transform.rotate180"]).1, [true, false], "no box open");
+    let square = json!({"subpaths": [{"closed": true, "knots": [[200, 100], [300, 100], [300, 200], [200, 200]]}]});
+    app.run("path.set", json!({"name": "work", "path": square})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    assert_eq!(listed(&mut app, ["edit.transform.rotate180"]).1, [false], "the saved path");
+    app.ui.selected_path = Some("work".into());
+    assert_eq!(listed(&mut app, ["edit.transform.rotate180"]).1, [true], "the work path");
+    let before = state(&app);
+    invoke(&mut app, "edit.transform.rotate90Cw");
+    assert!(state(&app).0 != before.0 && state(&app).1 == before.1, "the path turns, the Background stays");
+    app.ui.selected_path = Some("Path 1".into());
     invoke(&mut app, "edit.freeTransform");
     assert_eq!(listed(&mut app, ["edit.transform.rotate180"]), (names("Free Transform Path", "Transform Path"), [true]), "the path's box");
 }

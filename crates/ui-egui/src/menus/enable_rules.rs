@@ -325,6 +325,16 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
     ONE_LAYER_DISTORTS.contains(&id) && photocraft_engine::distort_cmds::several_layers_selected(doc, selected)
 }
 
+/// Whether `id`, Free Transform or a Transform submenu item, acts on the path selected in the Paths panel instead of the
+/// layer, whatever the tool: the items that open a box take a work or saved path (#29673), Rotate and Flip a work path
+/// (#29734), Again none.
+fn takes_panel_path(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if crate::transform_tool::preset_for_command(id).is_some() {
+        return crate::vector_ui::selected_work_path(app).is_some();
+    }
+    id != "edit.transform.again" && crate::vector_ui::panel_path(app).is_some()
+}
+
 /// Free Transform, every Transform submenu item (Again too), Puppet Warp and Perspective Warp are
 /// greyed while the one active layer is a hidden pixel layer or smart object, as the reference greys
 /// the whole Transform submenu there (#25398, #28115): they would open a box on, or transform, a
@@ -339,13 +349,13 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
         return false;
     }
-    // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. The
-    // items that open a box frame a path the same way. A colour channel is the layer's own. Again, Rotate and Flip turn the layer then. The two warps always
-    // open on the layer.
+    // A targeted alpha channel, the Quick Mask or a path transforms instead of the layer, so a hidden layer is not
+    // touched. A colour channel is the layer's own, and Again always repeats on the layer. The two warps always open on
+    // the layer.
     if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
         let target = crate::canvas::paint_target(app);
         let opens_box = id != "edit.transform.again" && crate::transform_tool::preset_for_command(id).is_none();
-        let path = opens_box && crate::vector_ui::free_transform_path(app).is_some();
+        let path = takes_panel_path(app, id) || (opens_box && crate::vector_ui::tool_free_transform_path(app).is_some());
         if path || target.get("channel").is_some() || target == "quickMask" {
             return false;
         }
@@ -398,7 +408,7 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         return st.doc.selection.is_some() && moved.iter().any(|id| raster(*id) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, *id));
     }
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| {
-        // The items that open a box over the path selected in the Paths panel don't ask this; Again, Rotate and Flip act
+        // An item that takes the path selected in the Paths panel ([`takes_panel_path`]) doesn't ask this; the others act
         // on the layer then (#29673).
         let pixels =
             || crate::canvas::paint_target(app) == "pixels" && !app.vector_mask_targeted() && crate::vector_ui::tool_free_transform_path(app).is_none();
@@ -486,9 +496,45 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
-fn editing_here(app: &crate::PhotocraftApp) -> bool {
+pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
+/// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
+/// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
+const GREYED_WHILE_TYPING: [&str; 25] = [
+    "layer.copyCSS",
+    "layer.copySvg",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.quickExportAsPng",
+    "layer.exportAs",
+    "layer.renameLayer",
+    "layer.smartFilter",
+    "layer.newFillLayer",
+    "layer.newAdjustmentLayer",
+    "layer.newFilterLayer",
+    "layer.blendIntoScene",
+    "layer.layerContentOptions",
+    "layer.layerMask",
+    "layer.maskAllObjects",
+    "layer.vectorMask",
+    "layer.smartObjects",
+    "layer.videoLayers",
+    "layer.groupLayers",
+    "layer.ungroupLayers",
+    "layer.hideLayers",
+    "layer.arrange",
+    "layer.combineShapes",
+    "layer.align",
+    "layer.distribute",
+];
+
+/// Whether `id` is one of [`GREYED_WHILE_TYPING`] or a row of one of its submenus.
+fn greyed_while_typing(id: &str) -> bool {
+    GREYED_WHILE_TYPING.iter().any(|row| id.strip_prefix(row).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -513,6 +559,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
     // Type menu entries stay enabled while editing, as they do there.
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
+        return true;
+    }
+    if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
@@ -547,15 +596,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     // Free Transform Path works on the Background too: it moves the path, not the pixels.
     let transform = id == "edit.freeTransform" || (id.starts_with("edit.transform.") && id != "edit.transform.again");
-    // An open box answers for what it holds, one still being prepared is a layer's. With none, Rotate and Flip open no
-    // box, so with a path selected in the Paths panel their state stays the layer's (#29673).
+    // An open box answers for what it holds, one still being prepared is a layer's (#29673).
     let on_path = || match &app.ui.transform {
         Some(open) => open.path.as_ref().is_some_and(|path| path["name"].is_string()),
         None if app.transform_preparing.is_some() => false,
-        None => {
-            crate::vector_ui::tool_free_transform_path(app).is_some()
-                || (crate::transform_tool::preset_for_command(id).is_none() && crate::vector_ui::panel_path(app).is_some())
-        }
+        None => crate::vector_ui::tool_free_transform_path(app).is_some() || takes_panel_path(app, id),
     };
     if transform && on_path() {
         return false;
@@ -1011,6 +1056,10 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
 mod fill_several_layers_greyed_tests;
+
+#[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]

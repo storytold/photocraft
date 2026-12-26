@@ -206,6 +206,25 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     }
 }
 
+/// Whether a pixel selection, a mask or a channel is what a transform would take before the path selected in the Paths
+/// panel.
+fn other_target(app: &PhotocraftApp) -> bool {
+    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
+    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
+    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some()
+}
+
+/// The work path while it is the path selected in the Paths panel, whatever the tool, for Edit ›
+/// Transform's Rotate and Flip (#29734). `None` with a selection, a targeted mask or channel, and
+/// for saved paths: these transform what they did before.
+pub(crate) fn selected_work_path(app: &PhotocraftApp) -> Option<&Path> {
+    let (name, path) = selected_document_geometry(app).filter(|_| !other_target(app))?;
+    (name == "work" && app.ui.selected_path.as_deref() == Some("work")).then_some(path)
+}
+
 /// The targeted vector mask of the active layer, if the Layers panel targets it.
 pub(crate) fn targeted_vector_mask(app: &PhotocraftApp) -> Option<(u64, Path)> {
     let id = targeted_vector_mask_id(app)?;
@@ -255,14 +274,14 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 }
 
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
-/// With Direct Selection and a clicked segment (`[subpath, knot]` it leaves) and no selected
-/// anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
-/// Photoshop (#13203). With nothing selected, the path Direct Selection targets is deleted: a
+/// With Direct Selection, Add or Delete Anchor Point (#33040), a clicked segment (`[subpath, knot]`
+/// it leaves) and no selected anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
+/// Photoshop (#13203). With nothing selected, the path these tools target is deleted: a
 /// saved path, the work path or a vector mask. The work path with the Pen, Freeform Pen,
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
+/// stays. On a shape layer with nothing selected these tools delete the layer (#13291).
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
@@ -287,7 +306,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         };
     }
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::DirectSelection
+    let usable = matches!(app.ui.tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
@@ -403,7 +422,7 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 }
 
 /// Edit › Free Transform Path (⌘T): the path the box transforms and `path.transform`'s params that
-/// name it. With Path Selection and Direct Selection it is the one Path Selection edits
+/// name it. With a path tool it is the one Path Selection edits
 /// ([`tool_free_transform_path`]), with any other tool the one selected in the Paths panel
 /// ([`panel_path`], #29673).
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
@@ -416,11 +435,7 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
 /// Whether [`free_transform_path`] is a work or saved path, not a layer's own. Asked by the menu facts every frame, so
 /// it copies no path.
 pub(crate) fn transforms_document_path(app: &PhotocraftApp) -> bool {
-    let path = if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
-        target_path_ref(app).filter(|(_, path)| path.control_bounds().is_some())
-    } else {
-        panel_path(app)
-    };
+    let path = if tool_transforms_path(app) { target_path_ref(app).filter(|(_, path)| path.control_bounds().is_some()) } else { panel_path(app) };
     path.is_some_and(|(target, _)| matches!(target, PathRef::Work | PathRef::Saved(_)))
 }
 
@@ -429,20 +444,19 @@ pub(crate) fn transforms_document_path(app: &PhotocraftApp) -> bool {
 /// mask or channel, or a path still being drawn: those were not measured and keep the layer's box.
 pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
     selected_document_geometry(app)?;
-    let st = app.session.active()?;
-    // `paint_target` answers "pixels" for a layer without pixels even with a colour channel targeted, so the
-    // engine's own colour selection is asked too.
-    let other = app.ui.pen.is_some()
-        || st.doc.selection.is_some()
-        || targeted_vector_mask_id(app).is_some()
-        || crate::canvas::paint_target(app) != "pixels"
-        || photocraft_engine::color_channels::selected(&app.session).is_some();
+    let other = app.ui.pen.is_some() || other_target(app);
     let (target, path) = target_path_ref(app).filter(|_| !other)?;
     path.control_bounds()?;
     Some((target, path))
 }
 
-/// [`free_transform_path`] with Path Selection or Direct Selection, `None` with any other tool. Asked by the boxes a
+/// Whether the tool itself makes ⌘T transform a path: Path Selection, Direct Selection, and Add Anchor Point while it has
+/// anchors selected (#33087).
+fn tool_transforms_path(app: &PhotocraftApp) -> bool {
+    matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) || free_transform_points(app)
+}
+
+/// [`free_transform_path`] while [`tool_transforms_path`], else `None`. Asked by the boxes a
 /// press on the layer's own handles opens, whatever the Paths panel has selected: Move's Show Transform Controls and the
 /// Frame tool.
 ///
@@ -452,9 +466,10 @@ pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
 /// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
-/// selection keep today's whole-path transform.
+/// selection keep today's whole-path transform. The Add Anchor Point tool transforms the anchors it has
+/// selected the same way (#33087).
 pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
-    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
+    if !tool_transforms_path(app) {
         return None;
     }
     let (target, path) = target_path(app)?;
@@ -466,13 +481,18 @@ pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Pa
     Some((params, path))
 }
 
-/// Whether ⌘T would open Free Transform Points (#16902): Direct Selection has anchors selected that
+/// The tools whose selected anchors Free Transform Points transforms: Direct Selection and Add Anchor Point (#33087).
+fn transforms_points(tool: Tool) -> bool {
+    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint)
+}
+
+/// Whether ⌘T would open Free Transform Points (#16902): the tool ([`transforms_points`]) has anchors selected that
 /// the box would transform on their own. The Edit menu then reads Free Transform Points and Transform
 /// Points. Asked by the menu facts every frame, so it returns before looking at a path when no
 /// anchor is selected, and makes the same checks as [`free_transform_path`] without building its
 /// params.
 pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
-    if app.ui.tool != Tool::DirectSelection || app.ui.direct_selection.anchors.is_empty() {
+    if !transforms_points(app.ui.tool) || app.ui.direct_selection.anchors.is_empty() {
         return false;
     }
     let Some((target, path)) = target_path_ref(app) else { return false };
@@ -520,7 +540,7 @@ fn free_transform_anchor_selection(app: &PhotocraftApp, target: PathRef, path: &
 /// Whether the tool's anchor selection is one [`free_transform_anchor_selection`] hands the box:
 /// every index addresses a knot of `path` ([`point_frame`] checks each).
 fn selected_points_span(app: &PhotocraftApp, target: PathRef, path: &Path) -> bool {
-    if app.ui.tool != Tool::DirectSelection || !matches!(target, PathRef::Work | PathRef::Saved(_) | PathRef::Layer(_)) {
+    if !transforms_points(app.ui.tool) || !matches!(target, PathRef::Work | PathRef::Saved(_) | PathRef::Layer(_)) {
         return false;
     }
     let ds = &app.ui.direct_selection;
