@@ -109,7 +109,8 @@ impl FontDb {
             .filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
             .filter(|(c, _)| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
             .collect();
-        out.sort_unstable();
+        // Stable: a character a broken map lists twice keeps its first glyph.
+        out.sort_by_key(|(c, _)| *c);
         out.dedup_by_key(|(c, _)| *c);
         out
     }

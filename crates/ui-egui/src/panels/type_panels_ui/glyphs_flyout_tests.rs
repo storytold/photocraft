@@ -69,6 +69,7 @@ fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     drop(photocraft_text::shared());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.run("window.panel.move", json!({"panel": "glyphs", "anchor": "layers", "zone": "tab"})).unwrap();
     panel_docking::show_panel(&mut app, "glyphs", Some(true)).unwrap();
     let mut h = app_harness(app);
     h.run_steps(8);
@@ -77,7 +78,11 @@ fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     let closing = [row("Close", false, false), row("Close Tab Group", false, false)];
     let by_id = shown(&h);
     assert!(by_id.len() > 8, "the grid shows glyphs: {by_id:?}");
-    assert!(!by_id.is_sorted(), "by glyph id, which is not the bundled face's code point order: {by_id:?}");
+    let style = photocraft_doc::text::CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+    let mapped = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.mapped_glyphs_for_style(&style);
+    let ids: Vec<u32> = by_id.iter().map(|code| mapped.iter().find(|(c, _)| *c as u32 == *code).expect("the face maps the cell").1).collect();
+    assert!(ids.is_sorted(), "by glyph id: {ids:?}");
+    assert!(!by_id.is_sorted(), "which is not the bundled face's code point order: {by_id:?}");
     open_menu(&mut h);
     let expected = [&[row(BY_ID, true, false), row(BY_UNICODE, false, false), row(CLEAR, false, true)][..], &closing].concat();
     assert_eq!(rows(&h), expected);
@@ -86,6 +91,11 @@ fn the_panel_menu_sorts_the_grid_and_clears_the_recent_glyphs() {
     let by_unicode = shown(&h);
     assert_eq!(by_unicode.first(), Some(&0x20));
     assert!(by_unicode.is_sorted(), "{by_unicode:?}");
+    open_menu(&mut h);
+    pick(&mut h, BY_ID);
+    assert_eq!(shown(&h), by_id);
+    open_menu(&mut h);
+    pick(&mut h, BY_UNICODE);
 
     // Popped out from its icon the panel has the same menu, and the order stays.
     h.state_mut().ui.type_panels.glyph_settings.recent = vec!["b".into(), "a".into()];
