@@ -216,6 +216,10 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    // Refused before anything moves, also when the locked layer would stay where it is (#30481).
+    if let Some(refusal) = position_locked(&before, &sel, true) {
+        return Err(EngineError::Other(refusal));
+    }
     let name = match kind.as_str() {
         "topEdges" => "Distribute Top Edges",
         "verticalCenters" => "Distribute Vertical Centers",
@@ -315,3 +319,7 @@ mod align_linked_layers_tests;
 #[cfg(test)]
 #[path = "distribute_half_pixel_tests.rs"]
 mod distribute_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "distribute_position_lock_enabled_tests.rs"]
+mod distribute_position_lock_enabled_tests;
