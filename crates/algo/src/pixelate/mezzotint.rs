@@ -25,6 +25,10 @@ fn grain(kind: MezzotintType) -> (f32, f32, f32) {
     }
 }
 
+/// The most grain a pixel gets, in standard deviations. The normal noise has rare larger values, which would flip pure
+/// black or white in Long Lines; at its strength this stays short of the middle (#30870).
+const LIMIT: f32 = 4.9;
+
 /// The weights of a Gaussian of `sigma` px. Their squares add up to 1, so smoothed noise keeps its spread.
 fn weights(sigma: f32) -> Vec<f32> {
     let reach = (sigma * 2.5).ceil() as i32;
@@ -60,7 +64,7 @@ pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, 
     let mut res = src.crop(out);
     for (px, amount) in res.chunks_exact_mut(src.ch).zip(field(out, across, down, seed)) {
         for v in px.iter_mut().take(ncol(ctx, src.ch)) {
-            *v = if *v + strength * amount > 0.5 { 1.0 } else { 0.0 };
+            *v = if *v + strength * amount.clamp(-LIMIT, LIMIT) > 0.5 { 1.0 } else { 0.0 };
         }
     }
     res
