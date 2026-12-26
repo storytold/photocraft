@@ -502,6 +502,8 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
+        // An NTSC record that declares settings is not the settings-free form, even without Fltr.
+        None if class == "NTSC" && bool_or(item, "hasoptions", false) => return None,
         None if class == "adaptCorrect" || class == "Invr" || NO_OPTIONS.contains(&class) => json!({}),
         None => return None,
         Some(f) => distort_filter_params(class, f)
