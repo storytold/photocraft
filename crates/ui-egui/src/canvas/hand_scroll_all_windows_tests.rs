@@ -89,57 +89,37 @@ fn assert_moved(before: (f32, [f32; 2]), after: (f32, [f32; 2]), expected: Vec2)
 }
 
 #[test]
-fn checkbox_is_saved_without_history_and_pans_both_views_in_image_pixels() {
+fn shift_or_the_checkbox_pans_both_views_by_the_same_image_distance() {
     let mut window = window();
-    assert!(!window.state().ui.tool_options.hand_scroll_all);
     let history = history_lengths(&window);
-    enable_scroll_all(&mut window);
-    let saved = serde_json::to_value(&*window.state().ui.tool_options).unwrap();
-    let restored: ToolOptions = serde_json::from_value(saved).unwrap();
-    assert!(restored.hand_scroll_all, "the option persists with the other tool options");
-    assert_eq!(history_lengths(&window), history, "ticking the checkbox adds no history state");
-    let before = cameras(&window);
-    drag_second(&mut window, Modifiers::NONE);
-    let after = cameras(&window);
-    assert_moved(before[1], after[1], vec2(200.0, 100.0));
-    assert_moved(before[0], after[0], vec2(200.0, 100.0));
-    assert_eq!(history_lengths(&window), history, "panning adds no history state");
-}
-
-#[test]
-fn shift_drag_pans_both_views_by_the_same_image_distance() {
-    let mut window = window();
-    let before = cameras(&window);
-    drag_second(&mut window, Modifiers::SHIFT);
-    let after = cameras(&window);
-    assert_moved(before[1], after[1], vec2(200.0, 100.0));
-    assert_moved(before[0], after[0], vec2(200.0, 100.0));
-    assert!(!window.state().ui.tool_options.hand_scroll_all);
-}
-
-#[test]
-fn checkbox_off_without_shift_pans_only_the_dragged_view() {
-    let mut window = window();
-    let before = cameras(&window);
-    drag_second(&mut window, Modifiers::NONE);
-    let after = cameras(&window);
-    assert_moved(before[1], after[1], vec2(200.0, 100.0));
-    assert_eq!(after[0], before[0]);
-}
-
-#[test]
-fn hand_zoom_buttons_change_only_the_active_view_with_scroll_all_on() {
-    for label in ["100%", "Fit Screen", "Fill Screen"] {
-        let mut window = window();
-        enable_scroll_all(&mut window);
+    let both = [vec2(200.0, 100.0); 2];
+    for (modifiers, checkbox, moved) in
+        [(Modifiers::NONE, false, [Vec2::ZERO, vec2(200.0, 100.0)]), (Modifiers::SHIFT, false, both), (Modifiers::NONE, true, both)]
+    {
+        if checkbox {
+            enable_scroll_all(&mut window);
+        }
         let before = cameras(&window);
-        let history = history_lengths(&window);
+        drag_second(&mut window, modifiers);
+        let after = cameras(&window);
+        for view in 0..2 {
+            assert_moved(before[view], after[view], moved[view]);
+        }
+        assert_eq!(window.state().ui.tool_options.hand_scroll_all, checkbox, "a drag does not change the option");
+    }
+
+    // The zoom buttons keep to the active view with the option on.
+    for label in ["100%", "Fit Screen", "Fill Screen"] {
+        let before = cameras(&window);
         window.get_by_role_and_label(Role::Button, label).click();
         window.run_steps(5);
         let after = cameras(&window);
         assert_eq!(after[0], before[0], "{label} leaves the other view unchanged");
         assert_ne!(after[1].0, before[1].0, "{label} changes the active view's zoom");
-        assert_eq!(history_lengths(&window), history, "{label} adds no history state");
-        assert!(window.state().ui.tool_options.hand_scroll_all);
     }
+
+    assert_eq!(history_lengths(&window), history, "none of it adds a history state");
+    let saved = serde_json::to_value(&*window.state().ui.tool_options).unwrap();
+    let restored: ToolOptions = serde_json::from_value(saved).unwrap();
+    assert!(restored.hand_scroll_all, "the option persists with the other tool options");
 }
