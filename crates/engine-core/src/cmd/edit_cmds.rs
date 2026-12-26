@@ -1168,6 +1168,25 @@ const AUTO_CLIP: f64 = 0.001;
 /// Image › Auto Color's id.
 const AUTO_COLOR: &str = "image.autoColor";
 
+fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Bitmap {
+        return Err("not available in Bitmap mode".into());
+    }
+    if d.selected_layers().len() > 1 {
+        return Err("select one layer for an automatic adjustment".into());
+    }
+    has_pixels(s)?;
+    let layer = active_layer(s)?;
+    if !layer.visible {
+        return Err("the active layer is hidden".into());
+    }
+    if layer.locks.all || layer.locks.pixels {
+        return Err("the active layer's pixels are locked".into());
+    }
+    Ok(())
+}
+
 /// Image › Auto Tone, Auto Contrast and Auto Color.
 pub(crate) fn is_auto_item(id: &str) -> bool {
     matches!(id, "image.autoTone" | "image.autoContrast" | AUTO_COLOR)
@@ -1803,9 +1822,9 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true, false)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
-        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
-        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "tone", p)),
+        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "contrast", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -1903,6 +1922,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_enabled_tests.rs"]
+mod image_auto_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
