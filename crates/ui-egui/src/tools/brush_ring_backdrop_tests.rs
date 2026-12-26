@@ -242,13 +242,14 @@ fn a_stroke_keeps_its_starting_look() {
 #[test]
 fn a_layer_with_effects_follows_the_pixels_after_a_stroke() {
     let mut h = harness(json!({}), 40.0);
-    fill(&mut h, None, "#ffffff");
+    // Black first: a read that panics falls back to the white ring, so the look after the edit must be the black one.
+    fill(&mut h, None, "#000000");
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.state_mut().run("layer.layerStyle.dropShadow", json!({})).unwrap();
     h.run_steps(2);
-    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "white under the pointer");
-    fill(&mut h, Some([100, 50, 200, 200]), "#000000");
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "black under the pointer");
+    fill(&mut h, Some([100, 50, 200, 200]), "#ffffff");
     hover(&mut h, 200.5, 150.5, Modifiers::NONE);
     settle(&mut h);
-    assert_eq!(shown(&h), RingTone::Light, "after black over the pointer");
+    assert_eq!(shown(&h), RingTone::Dark, "after white over the pointer");
 }
