@@ -101,3 +101,32 @@ fn the_channels_and_the_mask_of_an_empty_layer_run() {
         s.execute(ID, json!({"target": target})).unwrap_or_else(|e| panic!("{target}: {e}"));
     }
 }
+
+#[test]
+fn a_negative_zero_alpha_is_clear_in_32_bit() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "depth": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    let replace = |s: &mut Session, make: fn(&Surface) -> Surface| {
+        s.edit("pixels", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surface = make(surface);
+            Ok(())
+        })
+        .unwrap();
+    };
+    replace(&mut s, |old| {
+        let mut clear = Surface::new(old.format());
+        clear.fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, -0.0]);
+        clear
+    });
+    refused(&mut s, ID, json!({}));
+    replace(&mut s, |old| Surface::with_default(old.format(), &[1.0, 0.0, 0.0, -0.0]));
+    refused(&mut s, ID, json!({}));
+    replace(&mut s, |old| {
+        let mut clear = Surface::with_default(old.format(), &[1.0, 0.0, 0.0, -0.0]);
+        clear.fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+        clear
+    });
+    s.execute(ID, json!({})).expect("a layer with a visible square");
+}

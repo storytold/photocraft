@@ -98,8 +98,27 @@ pub fn empty_layer_message(s: &Session, id: &str, p: &Value) -> Option<&'static 
         return None;
     }
     let LayerContent::Raster(surface) = &s.active()?.doc.layer(crate::commands::layer_param(s, p).ok()?)?.content else { return None };
-    // Clear pixels can keep a colour, and an opaque default covers the layer without a stored pixel.
-    (surface.default_is_clear() && surface.covered_bounds().is_empty()).then_some(message)
+    no_pixel_shows(surface).then_some(message)
+}
+
+/// Whether no pixel of `surface` shows. Clear pixels can keep a colour, and an opaque default covers
+/// the layer without a stored pixel. A 32-bit alpha of negative zero is clear too, though its bytes
+/// are not zero, so the pixels in the bounds are read by value.
+fn no_pixel_shows(surface: &Surface) -> bool {
+    let format = surface.format();
+    // A NaN alpha is not zero, so it counts as showing.
+    if !format.alpha || surface.default_pixel().last().is_none_or(|alpha| *alpha != 0.0) {
+        return false;
+    }
+    let bounds = surface.covered_bounds();
+    if bounds.is_empty() {
+        return true;
+    }
+    if format.sample != photocraft_color::SampleType::F32 {
+        return false;
+    }
+    let alpha = format.channels() - 1;
+    !(bounds.y0..bounds.y1).any(|y| (bounds.x0..bounds.x1).any(|x| surface.sample_channel(x, y, alpha) != 0.0))
 }
 
 /// Builds the algorithm parameters for a filter command id from JSON params
