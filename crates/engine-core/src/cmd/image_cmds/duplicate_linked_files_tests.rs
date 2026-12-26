@@ -9,6 +9,7 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::Session;
+use crate::link_watch::LinkWatchExt;
 
 fn png(rgb: [u8; 3]) -> Vec<u8> {
     let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, rgb.repeat(64)).unwrap();
@@ -90,6 +91,43 @@ fn a_copy_of_two_links_to_one_file_remembers_the_older_version_read() {
         let kept = s.active().unwrap().doc.metadata.linked_stamps.get(&file).copied();
         assert_eq!(kept, Some(older), "the copy still knows that one of its layers is out of date");
     }
+}
+
+#[test]
+fn a_copy_of_two_links_that_read_different_versions_shows_the_file_out_of_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("art.png").to_string_lossy().into_owned();
+    // The version the other layer read has an older time than the file's, or a newer one (the file was since replaced by
+    // a copy that kept an old time), and either the relative or the absolute link is the one that is behind.
+    for (earlier, relative_is_behind) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = poster(folder.path());
+        s.execute("file.placeLinked", json!({"path": file})).unwrap();
+        let now = s.active().unwrap().doc.metadata.linked_stamps[&file];
+        let other = (now.0, if earlier { now.1 - 1 } else { now.1 + 1 });
+        let (relative, absolute) = if relative_is_behind { (other, now) } else { (now, other) };
+        s.edit("stamps", |doc, _| {
+            doc.metadata.linked_stamps.insert("art.png".into(), relative);
+            doc.metadata.linked_stamps.insert(file.clone(), absolute);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.duplicate", json!({})).unwrap();
+        assert_eq!(links(&s), [file.clone(), file.clone()]);
+        assert_eq!(s.out_of_date_links(), [file.clone()].into(), "one of the copy's layers is out of date");
+    }
+}
+
+#[test]
+fn a_copy_takes_no_version_from_a_path_no_layer_links_any_more() {
+    let folder = tempfile::tempdir().unwrap();
+    // Placed by its absolute path, whose record stays behind after the relink to the relative one.
+    let mut s = poster(folder.path());
+    // Long enough for the modification time to move on coarse file systems.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(folder.path().join("art.png"), png([0, 0, 255])).unwrap();
+    s.execute("layer.smartObjects.updateModifiedContent", json!({})).unwrap();
+    s.execute("image.duplicate", json!({})).unwrap();
+    assert!(s.out_of_date_links().is_empty(), "the copy shows the file as it is now");
 }
 
 #[test]

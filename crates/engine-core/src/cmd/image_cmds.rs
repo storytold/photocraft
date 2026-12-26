@@ -1,7 +1,7 @@
 //! Image menu: Image Size, Canvas Size, Crop, Trim, Mode (colour model and
 //! bit depth) conversions, Duplicate.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::doc_path::NotFollowed;
 use crate::document_preset_cmds::MAX_RESOLUTION;
+use crate::link_watch::Stamp;
 use crate::{EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -1904,26 +1905,40 @@ fn follow_links_from(doc: &mut Document, original: Option<&str>) {
     let Some(original) = original.map(std::path::Path::new) else { return };
     let items = photocraft_io::linked::item_uuids(&doc.metadata);
     let stamps = &mut doc.metadata.linked_stamps;
+    // What the layers last read of each file, by the path they link it by in the copy, so a file changed since still
+    // shows as out of date. Only links a layer uses count: a path no layer links any more can still have a record.
+    let mut read = BTreeMap::<String, Option<Stamp>>::new();
     for_each_layer(&mut doc.layers, &mut |l| {
         let LayerContent::Smart(sm) = &mut l.content else { return };
         let SmartSource::Linked { path } = &mut sm.source else { return };
-        // Relative: it resolves, but only from a document's folder.
-        if items.contains(path) || crate::doc_path::resolve_in(path, None) != Err(NotFollowed::NoDocumentFolder) {
+        if items.contains(path) {
             return;
         }
-        let Ok(file) = crate::doc_path::resolve_in(path, Some(original)) else { return };
-        let Some(file) = file.to_str().map(str::to_string) else { return };
-        // What the layer last read of the file goes along, so a file changed since still shows as out of date. When
-        // another link to the file read a different version of it, the older one is kept: the file shows as out of date
-        // as long as one of its layers is.
-        if let Some(stamp) = stamps.get(path).copied() {
-            let kept = stamps.entry(file.clone()).or_insert(stamp);
-            if stamp.1 < kept.1 {
-                *kept = stamp;
-            }
+        let stamp = stamps.get(path).copied();
+        // Relative: it resolves, but only from a document's folder.
+        if crate::doc_path::resolve_in(path, None) == Err(NotFollowed::NoDocumentFolder) {
+            let Ok(file) = crate::doc_path::resolve_in(path, Some(original)) else { return };
+            let Some(file) = file.to_str() else { return };
+            *path = file.to_string();
         }
-        *path = file;
+        let kept = read.entry(path.clone()).or_default();
+        *kept = match (*kept, stamp) {
+            // Links that read different versions: keep one the file no longer matches, so it shows as out of date.
+            // That is the older one, unless the file was since replaced by one that kept that earlier time.
+            (Some(a), Some(b)) if a != b => {
+                let (older, newer) = if b.1 < a.1 { (b, a) } else { (a, b) };
+                let now = crate::link_watch::stamp(crate::doc_path::resolve_in(path, Some(original)).ok().as_deref());
+                Some(if now == Some(older) { newer } else { older })
+            }
+            (a, b) => a.or(b),
+        };
     });
+    for (path, stamp) in read {
+        match stamp {
+            Some(stamp) => stamps.insert(path, stamp),
+            None => stamps.remove(&path),
+        };
+    }
 }
 
 /// Image → Duplicate.

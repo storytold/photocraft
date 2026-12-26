@@ -46,14 +46,14 @@ pub use crate::state::{LinkScan, Stamp};
 /// Stamps `file`, a linked path resolved by [`crate::doc_path`]; `None` (not looked at, like a
 /// missing file) when it is not followed.
 #[cfg(not(target_arch = "wasm32"))]
-fn stamp(file: Option<&std::path::Path>) -> Option<Stamp> {
+pub(crate) fn stamp(file: Option<&std::path::Path>) -> Option<Stamp> {
     let meta = std::fs::metadata(file?).ok()?;
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((meta.len(), modified.as_nanos()))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn stamp(_: Option<&std::path::Path>) -> Option<Stamp> {
+pub(crate) fn stamp(_: Option<&std::path::Path>) -> Option<Stamp> {
     None
 }
 
