@@ -164,6 +164,27 @@ fn overlay_delete_of_every_anchor_with_a_pixel_selection_deletes_only_the_shape_
     assert_eq!(layer_names(&app).len(), others, "no other layer goes");
 }
 
+/// The app's key route, with the keyboard off the overlay after a Ctrl marquee: a pixel selection does not turn the
+/// whole-shape Delete into Clear, which a shape layer refuses. The shape layer goes by its own ID.
+#[test]
+fn key_delete_of_every_anchor_with_a_pixel_selection_deletes_only_the_shape_layer() {
+    let mut app = app();
+    crate::vector_ui::make_shape(&mut app).unwrap();
+    let shape = app.session.active().unwrap().active_layer.unwrap();
+    let others = layer_names(&app).len() - 1;
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    testing::press(&mut app, [50.0, 100.0], Modifiers::COMMAND);
+    testing::move_to(&mut app, [450.0, 350.0], Modifiers::COMMAND);
+    testing::release(&mut app, [450.0, 350.0], Modifiers::COMMAND);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 3, "the marquee selects every anchor");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "a pixel selection exists");
+    press(&mut app, egui::Key::Delete);
+    let st = app.session.active().unwrap();
+    assert!(!app.ui.status_error, "no error: {}", app.ui.status);
+    assert!(st.doc.layer(shape).is_none(), "the shape layer is deleted");
+    assert_eq!(layer_names(&app).len(), others, "no other layer goes");
+}
+
 #[test]
 fn without_a_selected_anchor_delete_removes_the_work_path_not_the_layer() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {

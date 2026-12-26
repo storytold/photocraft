@@ -1316,8 +1316,20 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
                 app.ui.status_error = true;
                 return;
             }
-            // The whole Work Path or shape layer goes, as with no anchor selected.
-            Some(crate::vector_ui::CurvatureDelete::Whole(_)) | None => {}
+            // The whole Work Path goes, or the active shape layer by its own ID: the generic Delete below would pick
+            // a pixel selection's Clear (refused on a shape layer), a targeted mask, or every selected layer.
+            Some(crate::vector_ui::CurvatureDelete::Whole(whole)) => {
+                let (command, params) = match whole {
+                    crate::direct_select::PathRef::Layer(id) => ("layer.delete", json!({"layer": id})),
+                    _ => ("path.delete", json!({"name": "work"})),
+                };
+                if let Err(e) = app.run(command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return;
+            }
+            None => {}
         }
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.

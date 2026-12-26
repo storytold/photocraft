@@ -244,8 +244,9 @@ pub(crate) enum CurvatureDelete {
     Anchors(PathRef, Vec<[usize; 2]>),
     /// Every anchor of a vector mask is selected: the mask's path goes as a whole, with this command.
     Command(&'static str, Value),
-    /// Every anchor of the Work Path or of the active shape layer's path is selected: the key deletes the whole path
-    /// or layer, as it does with no anchor selected.
+    /// Every anchor of the Work Path or of the active shape layer's path is selected: the whole path, or that layer by
+    /// its ID, goes in one step. The caller deletes it itself, never through the generic Delete, which could pick a
+    /// pixel selection's Clear, a targeted mask or every selected layer.
     Whole(PathRef),
     /// Every anchor is selected on a path that cannot go as a whole (a Type Path, or a shape layer that is not the
     /// active one): nothing changes, and this is said on the status bar.
@@ -276,7 +277,7 @@ pub(crate) fn curvature_delete_of(app: &PhotocraftApp, target: PathRef, anchors:
 /// What ⌫ / Delete removes when the key reaches the app and not the path overlay: the Curvature Pen's selected
 /// anchors. An anchor a click on a segment just added is selected but does not have the keyboard, so the overlay
 /// never sees the key (#33124). With every anchor of the Work Path or of the active shape layer's path selected the
-/// key goes on to delete the whole path or layer as before ([`CurvatureDelete::Whole`]).
+/// whole path or layer goes ([`CurvatureDelete::Whole`]).
 pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<CurvatureDelete> {
     let ds = &app.ui.direct_selection;
     let usable = app.ui.tool == Tool::CurvaturePen
