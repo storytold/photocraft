@@ -76,7 +76,7 @@ fn ok_clears_the_saved_ratios_and_keeps_the_active_one() {
 #[test]
 fn append_keeps_the_saved_ratios_no_factory_entry_gives_in_their_order() {
     let (mut app, ctx) = app_with_document();
-    save(&mut app, &ctx, &[("Untitled (2)", 2.0), ("Cinema", 1.25), ("Typed NTSC", 0.910), ("Three", 3.0)]);
+    save(&mut app, &ctx, &[("Untitled (2)", 2.0), ("Cinema", 1.25), ("Typed NTSC", 0.9091), ("Three", 3.0)]);
     let (ratio, past) = (active_ratio(&app), history(&app));
     let id = ask(&mut app, &ctx);
     app.framework.dialogs.set_json_field(&ctx, id, "choice", json!("alternate")).unwrap();

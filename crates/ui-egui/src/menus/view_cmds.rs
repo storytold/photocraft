@@ -367,11 +367,11 @@ mod screen_mode_names {
 /// deleted entry keeps its look.
 pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("square", 1.0),
-    ("d1DvNtsc", 0.91),
-    ("d1DvPal", 1.09),
-    ("d1DvNtscWidescreen", 1.21),
-    ("hdv1080", 1.33),
-    ("d1DvPalWidescreen", 1.46),
+    ("d1DvNtsc", 0.9091),
+    ("d1DvPal", 1.094),
+    ("d1DvNtscWidescreen", 1.2121),
+    ("hdv1080", 1.333),
+    ("d1DvPalWidescreen", 1.4587),
     ("anamorphic2To1", 2.0),
     ("dvcproHd1080", 1.5),
 ];
