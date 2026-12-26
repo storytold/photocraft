@@ -92,18 +92,26 @@ fn text_without_pixels_stays_text_and_a_direct_call_never_asks() {
     }
 }
 
-/// Another type layer, or another document, active when OK comes: the text the question was about stays.
+/// Another type layer, or another document whose active type layer has the same id, active when OK comes: nothing is
+/// rasterized in either.
 #[test]
 fn ok_after_a_switch_to_another_layer_or_document_rasterizes_nothing() {
-    for switch in [("type.create", json!({"x": 10, "y": 70, "text": "Other"})), ("file.new", json!({"width": 60, "height": 40}))] {
+    for other_document in [false, true] {
         let mut app = app_with(Kind::Type);
         menu(&mut app, PUPPET).unwrap();
         let id = prompt(&app).expect("the question opens");
-        app.run(switch.0, switch.1).unwrap();
+        if other_document {
+            let bytes = photocraft_format::save_to_bytes(&app.session.active().unwrap().doc, &Default::default()).unwrap();
+            app.session.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
+        } else {
+            app.run("type.create", json!({"x": 10, "y": 70, "text": "Other"})).unwrap();
+        }
+        assert_eq!(active_content(&app), "Type");
+        assert!(menu(&mut app, PUPPET).is_err(), "a second question waits for the open one");
         let steps = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.revision).collect::<Vec<_>>();
         let before = steps(&app);
         answer(&mut app, id);
-        assert_eq!(steps(&app), before, "{}: no document changed", switch.0);
-        assert!(app.ui.status_error && app.distort.puppet.is_none(), "{}", switch.0);
+        assert_eq!(steps(&app), before, "other document {other_document}: nothing changed");
+        assert!(app.ui.status_error && app.distort.puppet.is_none(), "other document {other_document}");
     }
 }

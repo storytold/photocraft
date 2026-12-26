@@ -37,6 +37,10 @@ const SETTINGS_KEY: SaveKey = SaveKey::new("photocraft.puppetWarp");
 /// The text of a remesh that leaves no pixels to move.
 const NO_PIXELS: &str = "Could not use Puppet Warp: no opaque pixels at this density and expansion";
 
+/// The texts of a session that cannot open: no pixels at all, or none opaque enough for a mesh.
+const EMPTY_LAYER: &str = "Could not use Puppet Warp: the layer is empty";
+const EMPTY_MESH: &str = "Could not use Puppet Warp: no opaque pixels";
+
 fn point(v: [f64; 2]) -> Point {
     Point::new(v[0], v[1])
 }
@@ -453,23 +457,18 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
-/// The solver over `surface`'s content under `options`; an error when there is nothing to mesh.
-fn mesh_of(surface: &Surface, options: &PinWarpOptions) -> Result<PuppetPinSolver, String> {
+/// [`begin`]'s refusal of a layer with these pixels under the saved options: an empty one, or one without opaque pixels
+/// to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
+pub(crate) fn check_pixels(ctx: &egui::Context, surface: &Surface) -> Result<(), String> {
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
-        return Err("Could not use Puppet Warp: the layer is empty".into());
+        return Err(EMPTY_LAYER.into());
     }
-    let solver = PuppetPinSolver::new(surface.clone(), bounds, options);
-    if solver.is_empty() {
-        return Err("Could not use Puppet Warp: no opaque pixels".into());
+    let options = memory::saved_value::<PinWarpSettings>(ctx, &SETTINGS_KEY).options;
+    if build_mesh(surface, bounds, density_of(options.density), options.expansion).tris.is_empty() {
+        return Err(EMPTY_MESH.into());
     }
-    Ok(solver)
-}
-
-/// Whether a session could open on a layer with these pixels: the refusal [`begin`] would give (#29675).
-pub(crate) fn check_pixels(ctx: &egui::Context, surface: &Surface) -> Result<(), String> {
-    let settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
-    mesh_of(surface, &settings.options).map(|_| ())
+    Ok(())
 }
 
 /// Starts Puppet Warp on the active layer.
@@ -483,17 +482,23 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
-    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
-    let solver = mesh_of(&surface, &settings.options)?;
-    let bounds = solver.bounds;
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(EMPTY_LAYER.into());
+    }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
+    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
     // Mesh shares View › Show › Mesh so the menu and the options bar stay one setting (#18535).
     settings.show_mesh = app.ui.view.show.mesh;
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
+    let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
+    if solver.is_empty() {
+        return Err(EMPTY_MESH.into());
+    }
     app.distort.puppet = Some(PuppetSession {
         key,
         document,
