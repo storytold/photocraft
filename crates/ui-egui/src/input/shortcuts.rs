@@ -532,8 +532,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move tool and the marquees leave the selection alone
-    // on an idle Esc, as the reference application does (#17609, #33022, #20341, #28387, #33060).
+    // The Brush, the Pencil, the Selection Brush, the Move tool, the marquees and the Lasso leave the selection
+    // alone on an idle Esc, as the reference application does (#17609, #33022, #20341, #28387, #33060, #34073).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -544,6 +544,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee
             | Tool::SingleColumnMarquee
+            | Tool::Lasso
     );
     if !esc_taken && !keeps_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {
