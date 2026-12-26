@@ -296,7 +296,7 @@ pub fn commit(app: &mut PhotocraftApp) {
 }
 
 /// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
-/// Direct Selection's selected anchors, the preset turns only them, about the centre of the frame
+/// the selected anchors of Direct Selection or Add Anchor Point, the preset turns only them, about the centre of the frame
 /// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
 /// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
 /// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
@@ -325,6 +325,26 @@ pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<
         // question means this one was not asked, and nothing moved.
         return Some(asked.map(crate::menus::dialog_reply).map_err(|_| tl!("Answer the open question first.").to_owned()));
     }
+    Some(app.run("path.transform", p))
+}
+
+/// Edit › Transform › Rotate or Flip with no box open and the work path selected in the Paths panel
+/// (#29734): they turn the path about its centre, with any tool, and leave the layer. A rotation's
+/// step is named Rotate; the name of a flip's was not measured.
+pub(crate) fn work_path_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    preset_for_command(id)?;
+    if app.ui.transform.is_some() {
+        return None;
+    }
+    crate::vector_ui::selected_work_path(app)?;
+    let rotate = |degrees: i32| json!({"name": "work", "angle": degrees, "stepName": photocraft_engine::transform_cmds::ROTATE});
+    let p = match id {
+        "edit.transform.rotate180" => rotate(180),
+        "edit.transform.rotate90Cw" => rotate(90),
+        "edit.transform.rotate90Ccw" => rotate(-90),
+        "edit.transform.flipHorizontal" => json!({"name": "work", "scaleX": -1}),
+        _ => json!({"name": "work", "scaleY": -1}),
+    };
     Some(app.run("path.transform", p))
 }
 
@@ -597,7 +617,11 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     app.properties_transform_holds_enter = false;
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
-    finish(app, Some(document), LayerId(t.layer), t.made, landed);
+    // An untouched warp adds no step to fold a copy into, as inline: folding would drop the step before the copy.
+    let unchanged = matches!(&e.outcome, JobOutcome::Done(v) if v.get("changed") == Some(&json!(false)));
+    if !unchanged {
+        finish(app, Some(document), LayerId(t.layer), t.made, landed);
+    }
     let ctx = app.ctx().clone();
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
     let Some((id, params)) = after.filter(|_| landed) else { return };

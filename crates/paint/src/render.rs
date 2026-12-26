@@ -906,7 +906,14 @@ impl BrushContext {
             // Only a plain round dual tip was measured (#17315); Flip, Count with Both Axes and other
             // tip shapes keep the previous combine.
             let measured = matches!(db.tip, TipShape::Round) && db.roundness >= 1.0 && !db.flip && !(db.both_axes && db.count > 1);
-            m = if measured { dual_combine(db.mode, m, dv) } else { mask_combine(db.mode, m, dv, 1.0) };
+            let combine = |v: f32| if measured { dual_combine(db.mode, v, dv) } else { mask_combine(db.mode, v, dv, 1.0) };
+            m = if b.aliased {
+                // The Pencil paints a pixel or leaves it (#33045): the two tips' shapes are cut together at
+                // half coverage. `m` holds only the stroke's strength here, which a painted pixel keeps.
+                if combine(1.0) >= 0.5 { m } else { 0.0 }
+            } else {
+                combine(m)
+            };
         }
         if self.texture.is_some() && !b.texture.each_tip {
             m = texture_combine_for_tip(
@@ -1280,6 +1287,24 @@ struct RegionPool(Vec<Vec<f32>>);
 impl Clone for RegionPool {
     fn clone(&self) -> Self {
         Self::default()
+    }
+}
+
+/// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. A format
+/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does.
+fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool) {
+    let (da, sa) = a_idx.map_or((1.0, k), |a| (px[a], src[a] * k));
+    let alpha = if fmt.mode == ColorMode::Cmyk {
+        let (out, alpha) = blend::composite_inks(BlendMode::Multiply, [px[0], px[1], px[2], px[3]], da, [src[0], src[1], src[2], src[3]], sa, atop);
+        px[..4].copy_from_slice(&out);
+        alpha
+    } else {
+        let (out, alpha) = blend::composite_lab_multiply([px[0], px[1], px[2]], da, [src[0], src[1], src[2]], sa, atop);
+        px[..3].copy_from_slice(&out);
+        alpha
+    };
+    if let Some(a) = a_idx {
+        px[a] = alpha;
     }
 }
 
@@ -2003,6 +2028,8 @@ impl StrokeRenderer {
                         } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
+                        } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
+                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency);
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
