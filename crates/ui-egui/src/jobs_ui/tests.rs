@@ -767,7 +767,8 @@ fn save_and_close_shortcut(h: &mut Harness<'_, Box<PhotocraftApp>>, key: egui::K
     crate::shortcut_dispatch::tests::tap(h, key, egui::Modifiers::COMMAND);
 }
 
-fn start_save_shortcut(h: &mut Harness<'_, Box<PhotocraftApp>>, path: &str, save: crate::SaveFileFn, clean: bool) {
+/// Starts a background Save: with the shortcut, or for a `clean` document, whose shortcut is quiet (#29977), as a script does.
+fn start_save(h: &mut Harness<'_, Box<PhotocraftApp>>, path: &str, save: crate::SaveFileFn, clean: bool) {
     let app = h.state_mut();
     app.services.save_file = Some(save);
     app.services.export = Some(Box::new(|doc, path, _| {
@@ -779,8 +780,13 @@ fn start_save_shortcut(h: &mut Harness<'_, Box<PhotocraftApp>>, path: &str, save
     if clean {
         st.saved_revision = st.revision;
     }
-    save_and_close_shortcut(h, egui::Key::S);
-    assert!(h.state().saving(), "the Save shortcut started the background save: {}", h.state().ui.status);
+    if clean {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.save", json!({})).unwrap();
+    } else {
+        save_and_close_shortcut(h, egui::Key::S);
+    }
+    assert!(h.state().saving(), "Save started the background save: {}", h.state().ui.status);
 }
 
 #[test]
@@ -801,7 +807,7 @@ fn close_shortcut_waits_for_a_save_of_a_clean_document() {
         Ok(exported.warnings)
     });
 
-    start_save_shortcut(&mut h, path.to_str().unwrap(), save, true);
+    start_save(&mut h, path.to_str().unwrap(), save, true);
     save_and_close_shortcut(&mut h, egui::Key::W);
     let remained_open = h.state().session.documents().len() == 1;
     let wrote_early = path.exists();
@@ -821,7 +827,7 @@ fn close_shortcut_waits_for_a_save_of_a_dirty_document() {
     let mut h = app_harness();
     let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
     let path = "/tmp/photocraft-test/save-before-dirty-close.psd";
-    start_save_shortcut(&mut h, path, gates.save(None), false);
+    start_save(&mut h, path, gates.save(None), false);
     save_and_close_shortcut(&mut h, egui::Key::W);
     let remained_open = h.state().session.documents().len() == 1;
     gates.encode.store(true, Ordering::Relaxed);
@@ -838,7 +844,7 @@ fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
         let mut h = app_harness();
         let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
         let path = "/tmp/photocraft-test/save-before-failed-close.psd";
-        start_save_shortcut(&mut h, path, gates.save(fail), clean);
+        start_save(&mut h, path, gates.save(fail), clean);
         save_and_close_shortcut(&mut h, egui::Key::W);
         if fail.is_some() {
             gates.encode.store(true, Ordering::Relaxed);
@@ -862,7 +868,7 @@ fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
             assert!(h.state().discard.is_none());
         }
         let retry = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
-        start_save_shortcut(&mut h, path, retry.save(None), clean);
+        start_save(&mut h, path, retry.save(None), clean);
         retry.encode.store(true, Ordering::Relaxed);
         step_until(&mut h, |app| !app.saving());
         assert_eq!(retry.written(), [path]);
@@ -881,7 +887,7 @@ fn a_close_queued_during_save_rechecks_edits_from_save_hooks() {
         )
         .unwrap();
     let path = "/tmp/photocraft-test/save-before-new-edits.psd";
-    start_save_shortcut(&mut h, path, gates.save(None), true);
+    start_save(&mut h, path, gates.save(None), true);
     save_and_close_shortcut(&mut h, egui::Key::W);
     gates.encode.store(true, Ordering::Relaxed);
     step_until(&mut h, |app| !app.saving());
@@ -902,7 +908,7 @@ fn a_repeated_close_during_the_write_follows_the_original_tab() {
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let saving = app.session.active().unwrap().doc.id;
     let path = "/tmp/photocraft-test/save-while-switching-tabs.psd";
-    start_save_shortcut(&mut h, path, gates.save(None), true);
+    start_save(&mut h, path, gates.save(None), true);
     gates.encode.store(true, Ordering::Relaxed);
     let writing = |app: &PhotocraftApp| app.jobs.saves.first().is_some_and(|save| app.session.job(save.job).is_some_and(|job| job.message == "Writing"));
     step_until(&mut h, writing);
@@ -936,7 +942,7 @@ fn two_clean_tabs_the_second_saving(h: &mut Harness<'static, Box<PhotocraftApp>>
     st.saved_revision = st.revision;
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let saving = app.session.active().unwrap().doc.id;
-    start_save_shortcut(h, "/tmp/photocraft-test/save-before-close-many.psd", gates.save(fail), true);
+    start_save(h, "/tmp/photocraft-test/save-before-close-many.psd", gates.save(fail), true);
     saving
 }
 

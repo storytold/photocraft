@@ -1036,6 +1036,14 @@ impl PhotocraftApp {
         own == path && self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)).is_some_and(|now| now != *then)
     }
 
+    /// The active document's own file is not the one it was opened from or last saved to: another app changed it, or it
+    /// is gone. A file never stamped counts as unchanged.
+    pub(crate) fn own_file_moved_on(&self) -> bool {
+        let Some((st, path)) = self.session.active().and_then(|st| Some((st, st.path.as_deref()?))) else { return false };
+        let Some((own, then)) = self.disk_stamps.get(&st.doc.id) else { return false };
+        own == path && self.services.file_stamp.as_ref().is_some_and(|stamp| stamp(path) != Some(*then))
+    }
+
     /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.
     pub(crate) fn save_options_open(&self) -> bool {
         self.parked_save.is_some()
