@@ -1011,6 +1011,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .tab_context_menu(true)
         .tab_group_item(true)
         .native_windows(cfg!(not(target_arch = "wasm32")))
+        .flyout_collapse_button(true)
         .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
