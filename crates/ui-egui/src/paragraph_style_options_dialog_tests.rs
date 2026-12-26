@@ -39,9 +39,9 @@ fn a_double_click_opens_the_dialog_on_its_pages_and_new_does_not() {
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
     assert!(set(&mut h, "page", json!("openType")).is_err(), "a page without settings is not there");
     set(&mut h, "page", json!("indents")).unwrap();
-    let fields = ["Alignment", "Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    let labels = ["Alignment", "Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
     let named = |n: &egui_kittest::Node<'_>, name: &str| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':').eq_ignore_ascii_case(name));
-    let tops: Vec<f32> = fields
+    let tops: Vec<f32> = labels
         .map(|field| {
             h.query_all_by_role(Role::SpinButton)
                 .chain(h.query_all_by_role(Role::ComboBox))
@@ -63,10 +63,10 @@ fn ok_is_one_step_and_stores_only_what_changed() {
     let (mut h, layer, style) = window(true);
     let (before, own) = (state(&h, layer), stored(&h));
     open(&mut h, style);
-    // Tracking is not set by the style. Its shown value typed again is no change.
+    // Tracking is not set by the style. The value it opened with is no attribute, also after another one.
     let tracking = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Tracking");
     let at = h.query_all_by_role(Role::SpinButton).find(tracking).expect("the Tracking field").rect().center();
-    for typed in ["0", "50"] {
+    for typed in ["0", "50", "0", "50"] {
         pointer(&mut h, at, Modifiers::NONE, 1);
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         h.run_steps(2);
@@ -80,6 +80,8 @@ fn ok_is_one_step_and_stores_only_what_changed() {
     attrs["space_before_pt"] = json!(7.0);
     set(&mut h, "attrs", attrs).unwrap();
     assert_eq!(state(&h, layer), before, "nothing reaches the document before OK");
+    let shown = crate::canvas::display_doc(h.state_mut(), 0).0;
+    assert_eq!(shown.text_styles.paragraph[0].para_attrs["space_before_pt"], 7.0, "the canvas shows the pending style");
     click(&mut h, "OK");
     let after = state(&h, layer);
     assert_eq!((after.2, &after.0["paragraph"][0]["name"]), (before.2 + 1, &json!("Loud")));
@@ -123,7 +125,10 @@ fn an_open_text_edit_is_committed_first() {
     crate::type_tool::edit_active(app, &ctx).unwrap();
     let session = app.ui.text_edit.as_ref().expect("the edit starts").session.clone();
     app.run("type.edit", json!({"layer": layer, "replace": {"start": 0, "end": 1, "text": "x"}, "coalesce": session})).unwrap();
+    let entries = |app: &crate::PhotocraftApp| app.session.active().unwrap().history.entries();
+    let earlier = entries(app).len();
     crate::menus::invoke(app, &ctx, "window.panel.paragraphStyles", json!({"options": style})).unwrap();
+    assert_eq!((entries(app).len(), entries(app).last().map(String::as_str)), (earlier, Some("Edit Type Layer")));
     h.run_steps(SETTLE);
     assert!(is_open(&h) && h.state().ui.text_edit.is_none());
     let before = state(&h, layer);

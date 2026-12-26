@@ -181,6 +181,9 @@ fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
     match (pending, picked) {
         (Some((document, paragraph, mut params)), Some((_, picked))) => {
             params["attrs"]["color"] = picked["attrs"]["color"].clone();
+            if let Some(clear) = params["clear"].as_array_mut() {
+                clear.retain(|key| key != "color");
+            }
             Some((document, paragraph, params))
         }
         (None, Some((t, params))) => Some((t.document, t.kind.paragraph(), params)),
