@@ -391,18 +391,43 @@ fn pica_step(points_per_unit: f64) -> (f64, u32) {
 /// Rulers is on: the view lies inside them. Give the document's committed zero point to the ruler, which keeps the
 /// drag proposal between passes until [`run_rulers`] applies its completed edit. Only the active canvas takes the pointer.
 /// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
-/// rulers and the corner is the plain arrow, as in the reference application (#19590).
+/// rulers and the corner is the plain arrow, as in the reference application (#19590). A double press on either ruler
+/// opens its Preferences page ([`run_rulers`]); while [`modal_edit`] holds the canvas it still places a guide.
 pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'static>> {
     let doc = &app.session.documents().get(host.idx)?.doc;
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::given(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+    app.ui.extras.rulers.then(|| {
+        Rulers::new("Rulers", Bind::given(zero))
+            .interactive(primary)
+            .units(&UNIT_KINDS[..])
+            .corner_menu(false)
+            .arrow_pointer(true)
+            .double_press_guide(modal_edit(app))
+    })
+}
+
+/// Whether an edit that waits for its commit or cancel holds the canvas: text, a transform (Transform Symmetry's box
+/// too) or warp, a crop, or strokes of the Remove tool.
+fn modal_edit(app: &PhotocraftApp) -> bool {
+    let ui = &app.ui;
+    ui.text_edit.is_some()
+        || ui.transform.is_some()
+        // A large layer's box still being prepared.
+        || app.transform_preparing.is_some()
+        || ui.type_transform.is_some()
+        || ui.cam_transform.is_some()
+        || app.distort.active()
+        || crate::crop_ui::pending(app)
+        || crate::perspective_crop_ui::pending(app)
+        || crate::retouch_ui::bar::strokes_wait(app)
 }
 
 /// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,
 /// or is held from a press that began there. The rulers report their guide only from inside the canvas's pass, after
-/// the canvas's snap is built, and a double press on a strip commits its guide in that first pass with no drag before
-/// it, so the snap reads this to know a guide is placed. A press on the corner is the zero point's, not a guide's.
+/// the canvas's snap is built, and a double press on a strip that places a guide (see [`strips`]) commits it in that
+/// first pass with no drag before it, so the snap reads this to know a guide is placed. A press on the corner is the
+/// zero point's, not a guide's.
 pub(crate) fn strip_pressed(ui: &egui::Ui, canvas: egui::Rect) -> bool {
     let (top, left, _corner) = Rulers::strips(ui, canvas);
     let ctx = ui.ctx();
@@ -538,7 +563,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     Some(output)
 }
 
-/// The rulers' zero point and unit pick, as engine commands.
+/// The rulers' zero point and unit pick, as engine commands, and the Units & Rulers page a double press on a ruler opens.
 pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::RulersOutput) {
     let result = match rulers.zero.events.ended() {
         // A double click on the corner and the menu's Reset Zero Point set the origin back.
@@ -553,6 +578,12 @@ pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::Ru
     }
     if let Some(unit) = rulers.unit_picked.and_then(|kind| UNITS.into_iter().find(|&u| unit_kind(u) == kind)) {
         let _ = app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit.name()}));
+    }
+    if rulers.double_pressed.is_some() {
+        let ctx = app.ctx().clone();
+        if let Err(e) = crate::menus::invoke(app, &ctx, "edit.preferences.unitsAndRulers", json!({})) {
+            app.ui.status = e;
+        }
     }
 }
 
@@ -664,3 +695,7 @@ mod guide_alt_click_flip_tests;
 #[cfg(test)]
 #[path = "artboard_guides_tests.rs"]
 mod artboard_guides_tests;
+
+#[cfg(test)]
+#[path = "rulers_double_click_prefs_tests.rs"]
+mod rulers_double_click_prefs_tests;

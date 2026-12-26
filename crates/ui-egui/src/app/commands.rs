@@ -233,6 +233,34 @@ impl PhotocraftApp {
         })
     }
 
+    /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
+    /// a pick calls this when its step ends: a command, an action step of any kind, the script events the shell fires
+    /// (Start Application, Open Document, Save Document), and a background job's finishing step (Print fires its script
+    /// event there), whether a frame or a resumed action applies it. These scripts run on the session. A value left
+    /// pending would apply at a later command, under whatever tool is active then (#28230, #28241).
+    pub(crate) fn apply_picked_preset_captures(&mut self) {
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again. Another tool leaves
+        // the Pattern Stamp's choice alone (#28230). The pick checked that the library had the pattern. A script that
+        // deleted it since leaves the ID, as separate commands would, and the stroke falls back.
+        if let Some(pattern) = self.session.tools.picked_pattern.take()
+            && self.ui.tool == state::Tool::PatternStamp
+        {
+            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
+        }
+        // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        let switched = std::mem::take(&mut self.session.tools.picked_eraser_mode_switched);
+        if let Some(mode) = self.session.tools.picked_eraser_mode.take()
+            && self.ui.tool == state::Tool::Eraser
+            && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
+        {
+            // Picks of both modes changed it on the way, which ends the Shift-click line as separate picks would.
+            if switched {
+                self.last_stroke_end = None;
+            }
+            crate::canvas::strokes::set_eraser_mode(self, mode.name());
+        }
+    }
+
     /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
     /// with their parameters from `journal_start` on, so setting the color it already had counts
     /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
@@ -323,14 +351,7 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
-        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
-        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
-        if let Some(pattern) = self.session.tools.picked_pattern.take()
-            && self.ui.tool == state::Tool::PatternStamp
-            && self.session.patterns.items.iter().any(|p| p.id == pattern)
-        {
-            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
-        }
+        self.apply_picked_preset_captures();
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;
@@ -626,28 +647,7 @@ impl PhotocraftApp {
                 }
                 self.tell_side_results(id, reply);
             }
-            Err(error) => {
-                let e = error.to_string();
-                if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
-                    crate::dialogs::alerts::alert(self, e.clone());
-                }
-                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
-                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
-                }
-                self.ui.status = refusal_status(&e);
-                self.ui.status_error = true;
-                // The reference application refuses a locked type layer (#14499) and a missing
-                // replacement file (#14500) with an alert; the alert names no layer or file.
-                let alert = [photocraft_engine::DATA_SET_LAYER_LOCKED, photocraft_engine::DATA_SET_FILE_MISSING]
-                    .into_iter()
-                    .find(|a| e == *a || e.strip_prefix(a).is_some_and(|rest| rest.starts_with(" (")));
-                if id == "image.applyDataSet"
-                    && let Some(alert) = alert
-                {
-                    let _ = crate::dialogs::alerts::alert(self, tl!(alert));
-                }
-            }
+            Err(error) => self.report_refusal(id, error),
         }
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -672,6 +672,34 @@ impl PhotocraftApp {
             self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells why command `id` failed: in the status bar, and as an alert where the reference application shows one.
+    fn report_refusal(&mut self, id: &str, error: &EngineError) {
+        let e = error.to_string();
+        if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
+            crate::dialogs::alerts::alert(self, e.clone());
+        }
+        let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+        if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+            crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
+        }
+        // Fill on a hidden spot channel or ink (#28468), from the dialog, its keys or the task bar.
+        if e == photocraft_engine::hidden_target::FILL_CHANNEL_HIDDEN {
+            let _ = crate::dialogs::alerts::alert(self, tl!("Could not fill because the target channel is hidden."));
+        }
+        self.ui.status = refusal_status(&e);
+        self.ui.status_error = true;
+        // The reference application refuses a locked type layer (#14499) and a missing
+        // replacement file (#14500) with an alert; the alert names no layer or file.
+        let alert = [photocraft_engine::DATA_SET_LAYER_LOCKED, photocraft_engine::DATA_SET_FILE_MISSING]
+            .into_iter()
+            .find(|a| e == *a || e.strip_prefix(a).is_some_and(|rest| rest.starts_with(" (")));
+        if id == "image.applyDataSet"
+            && let Some(alert) = alert
+        {
+            let _ = crate::dialogs::alerts::alert(self, tl!(alert));
         }
     }
 
@@ -735,7 +763,8 @@ impl PhotocraftApp {
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
         }
-        // Making a new selection reveals its outline after View > Extras was hidden (#5597).
+        // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
+        // what else it hides stay off (#21684).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
         if result.as_ref().is_ok_and(|v| v.get("changed") != Some(&Value::Bool(false)) && v.get("pending") != Some(&Value::Bool(true)))
@@ -766,7 +795,7 @@ impl PhotocraftApp {
             )
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
-            self.ui.view.extras = true;
+            self.reveal_selection_edges();
         }
         // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
@@ -775,8 +804,9 @@ impl PhotocraftApp {
         self.select_attached_type_path(id, result);
         if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
             // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
-            // with any tool (#28145).
+            // with any tool (#28145), alone: a work path that was the target already would keep the paths selected with it.
             self.ui.selected_path = Some("work".into());
+            self.ui.also_selected_paths = None;
         }
         if result.is_ok() && path_mask {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
@@ -909,6 +939,22 @@ impl PhotocraftApp {
         show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
+    /// Shows the active document's selection outline while View › Extras is off, until Extras is next turned off
+    /// (#5597, #21684).
+    pub(crate) fn reveal_selection_edges(&mut self) {
+        self.sync_document_show();
+        if !self.ui.view.extras {
+            self.ui.document_show.selection_over_extras = true;
+        }
+    }
+
+    /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
+    /// unless the selection was made after Extras went off.
+    pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
+    }
+
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
         self.sync_document_show();
         self.ui.view.show.canvas_guides = canvas;
@@ -995,6 +1041,7 @@ impl PhotocraftApp {
                 self.last_stroke_end = None;
             }
         }
+        vector_ui::forget_stale_paths(self);
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
         crate::direct_select::cancel_stale(self);
@@ -1142,7 +1189,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
-/// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
+/// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
 /// open for editing, and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
@@ -1157,6 +1204,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1181,6 +1229,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        HIDDEN,
         SELECTED_AREA_EMPTY,
     ]
     .into_iter()
@@ -1194,6 +1243,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")

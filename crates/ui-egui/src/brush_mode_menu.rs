@@ -152,6 +152,20 @@ pub(crate) fn limits_layer_mask_modes(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Brush && app.layer_mask_targeted()
 }
 
+/// Whether the Brush paints on the inks of a Multichannel document or on a spot channel of an RGB
+/// one (#28471), which take the modes a layer mask takes. Spot channels in other colour modes and
+/// other tools were not measured.
+fn brush_on_ink(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let Some(st) = app.session.active().filter(|st| app.ui.tool == Tool::Brush && st.doc.quick_mask.is_none()) else { return false };
+    let spot = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
+    match st.doc.mode {
+        photocraft_color::ColorMode::Multichannel => !crate::panels::color::alpha_target(app),
+        photocraft_color::ColorMode::Rgb => spot,
+        _ => false,
+    }
+}
+
 /// The modes a layer mask cannot take because they require transparency or colour.
 pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
     !matches!(
@@ -271,6 +285,7 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 ];
 
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
+/// On a layer's own pixels the Pencil keeps Behind and Clear in 32-bit RGB too (#28568).
 /// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
 /// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row, except what the Pencil
@@ -329,6 +344,9 @@ fn pencil_target_greys(app: &PhotocraftApp, item: Item) -> bool {
 fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
     use photocraft_color::{ColorMode, SampleType};
     let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
+    if !allowed_on_layer_mask(item) && brush_on_ink(app) {
+        return false;
+    }
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let blend = match item {
         Item::Blend(m) => Some(m),
@@ -347,7 +365,8 @@ fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
         (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
         (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
         (ColorMode::Rgb, Some(m)) if depth == SampleType::F32 => !NOT_IN_RGB32.contains(&m),
-        (ColorMode::Rgb, None) if depth == SampleType::F32 => false,
+        // Measured for the Pencil on a layer's pixels; the Brush and single channels are not.
+        (ColorMode::Rgb, None) if depth == SampleType::F32 && (app.ui.tool != Tool::Pencil || crate::canvas::paint_target(app) != json!("pixels")) => false,
         (_, None) => !on_background(app),
         _ => true,
     }
@@ -615,6 +634,10 @@ mod clone_stamp_behind_tests;
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]
 mod paint_bucket_right_click_menu_tests;
+
+#[cfg(test)]
+#[path = "brush_mode_ink_target_tests.rs"]
+mod brush_mode_ink_target_tests;
 
 #[cfg(test)]
 #[path = "brush_mode_no_document_tests.rs"]

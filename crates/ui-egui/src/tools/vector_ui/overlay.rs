@@ -1,4 +1,5 @@
 use craft::behavior::{Buttons, CanvasView, PointerButton};
+use craft::draw::ui::EditSubpath;
 use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
@@ -45,7 +46,7 @@ pub(crate) fn selected_saved_path_index(app: &PhotocraftApp) -> Option<(usize, P
 
 /// View › Show › Target Path (under Extras) hides the paths; the Pen's path in progress stays.
 /// Free Transform Path draws the path through its box instead (transform_tool).
-fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
+pub(crate) fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
     app.ui.view.shows(app.document_show(doc).target_path) && app.ui.transform.as_ref().is_none_or(|t| t.path.is_none())
 }
 
@@ -66,8 +67,10 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods, lent: bool) -> Option<BezierToo
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document. `anchors`: the tool draws the paths' anchor squares. The Path Selection `lent`
 /// by another tool can move the Work Path, so it shows then too (#25464).
-fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -> Vec<(PathRef, EditPath)> {
+pub(super) fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
+    let work_selected =
+        app.ui.selected_path.as_deref() == Some("work") || (active && super::several_paths::also_selected(app).any(|(r, _)| r == PathRef::Work));
     let mut out: Vec<(PathRef, EditPath)> = Vec::new();
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
     if paths_shown(app, Some(doc.id)) {
@@ -78,13 +81,24 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -
         // tool is active, as in Photoshop: a Work Path left unselected (one a PSD arrived with,
         // or after Ctrl-click Load as Selection) would otherwise cover the marching ants (#6551).
         if let Some(wp) = doc.work_path.as_ref().filter(|_| work_path_shown_in(app, doc))
-            && (anchors || lent || app.ui.selected_path.as_deref() == Some("work"))
+            && (anchors || lent || work_selected)
         {
             add(PathRef::Work, moved(MovedPath::Work).unwrap_or(wp));
         }
         // The saved path selected in the Paths panel is the target path (#6550).
         if active && let Some((i, p)) = selected_saved_path_index(app) {
             add(PathRef::Saved(i), moved(MovedPath::Saved).unwrap_or(&p));
+        }
+        // So are the paths selected with it (#29911).
+        if active {
+            for (r, p) in super::several_paths::also_selected(app) {
+                match r {
+                    PathRef::Work => {}
+                    // A drag of one of them shows its moved copy, not the target path's.
+                    PathRef::Saved(i) => add(r, moved(MovedPath::Selected(i)).unwrap_or(p)),
+                    _ => add(r, p),
+                }
+            }
         }
         let st = app.session.documents().iter().find(|s| s.doc.id == doc.id);
         if let Some(l) = st.and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
@@ -116,6 +130,19 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -
     }
     // The Pen path in progress, only on the document it is drawn on: a view of another document never shows it (#5373).
     if let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()).filter(|_| app.ui.pen_doc.is_none_or(|d| d == doc.id)) {
+        // The draft stands for the subpath it carries on, as in `direct_select::edit_paths`: a Curvature Pen's next anchor
+        // bends the curve again, and the subpath's old outline would show beside it (#33131).
+        if let Some((target, index)) = crate::direct_select::drafted_subpath(app)
+            && let Some((_, path)) = {
+                // A shape layer's own path and its targeted mask have the same ref, the mask last.
+                let mut same = out.iter_mut().filter(|(r, _)| *r == target);
+                let mask = pen.owner.as_ref().is_some_and(|o| matches!(o.target, super::PenTarget::VectorMask(_)));
+                if mask { same.next_back() } else { same.next() }
+            }
+            && let Some(sub) = path.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         out.push((PathRef::Pen, EditPath::new(PathRef::Pen.key(), vec![pen.draft.clone()]).copies(false)));
     }
     out
@@ -218,9 +245,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
-    // Command temporarily edits with Direct Selection, but the selected tool still owns the cursor.
+    // Command temporarily edits with Direct Selection, but the selected tool still decides the cursor. A path being drawn
+    // is told apart from a Type Path, which takes no copies either (#27211). A Freeform Pen trace left open at a tool
+    // switch is not one the other tools are drawing.
+    let tracing = app.ui.tool == Tool::FreeformPen && app.canvas_tools.vector.freeform.draft.is_open();
+    let drawing = refs.contains(&PathRef::Pen) || tracing;
     let overlay = match crate::direct_select::path_tool(app.ui.tool, mods).filter(|_| !lent) {
-        Some(source) => overlay.cursor_tool(source),
+        Some(source) => overlay.cursor_tool(source).drawing(drawing),
         None => overlay,
     };
     let output = overlay.show_at(ui, at);
