@@ -12,6 +12,7 @@ use super::super::pen_draw_tests::drag;
 use super::super::test_input::harness;
 use super::super::{PathRow, path_rows, work_path_shown};
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 
@@ -31,11 +32,10 @@ fn overlaid(h: &H) -> usize {
 }
 
 /// A click on the Work Path's row in the Paths panel: it selects the Work Path and shows it again.
-fn select_work_path_row(h: &mut H) {
-    let app = h.state_mut();
+fn select_work_path_row(app: &mut PhotocraftApp) {
     app.ui.hidden_work_path = None;
     app.ui.selected_path = Some("work".into());
-    h.run_steps(2);
+    testing::frame(app);
 }
 
 fn press(h: &mut H, key: Key) {
@@ -45,7 +45,11 @@ fn press(h: &mut H, key: Key) {
 
 /// The first anchor of each subpath of the Work Path, if there is one.
 fn work_starts(h: &H) -> Vec<[f64; 2]> {
-    let doc = &h.state().session.active().unwrap().doc;
+    starts(h.state())
+}
+
+fn starts(app: &PhotocraftApp) -> Vec<[f64; 2]> {
+    let doc = &app.session.active().unwrap().doc;
     doc.work_path.iter().flat_map(|p| &p.subpaths).filter_map(|s| s.knots.first()).map(|k| [k.anchor.x.round(), k.anchor.y.round()]).collect()
 }
 
@@ -56,15 +60,42 @@ fn make_enabled(h: &H) -> [bool; 2] {
 
 /// What ↩ could change: the Paths panel selection, whether the Work Path is drawn, the History.
 fn state(h: &H) -> (Option<String>, bool, usize, Option<String>) {
-    let app = h.state();
+    app_state(h.state())
+}
+
+fn app_state(app: &PhotocraftApp) -> (Option<String>, bool, usize, Option<String>) {
     let history = &app.session.active().unwrap().history;
     (app.ui.selected_path.clone(), work_path_shown(app), history.past_len(), history.undo_label().map(str::to_owned))
 }
 
-fn assert_enter_changes_nothing(h: &mut H, case: &str) {
-    let before = state(h);
-    press(h, Key::Enter);
-    assert_eq!(state(h), before, "{case}");
+fn assert_enter_changes_nothing(app: &mut PhotocraftApp, case: &str) {
+    let before = app_state(app);
+    testing::key(app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app_state(app), before, "{case}");
+}
+
+/// The canvas alone, on a 200 × 100 document with the Freeform Pen: all the cases need that look only at the document
+/// and the selected path.
+fn canvas_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::FreeformPen;
+    app
+}
+
+/// A stroke across the canvas below [`LINE`], starting at (30, 50).
+const LOWER: [[f32; 2]; 3] = [[30.0, 50.0], [70.0, 70.0], [120.0, 50.0]];
+
+/// A drag through `pts` by way of the middle of each step: a trace of two points is a click to the tool.
+fn stroke(app: &mut PhotocraftApp, pts: &[[f32; 2]]) {
+    let at = |p: &[f32; 2]| p.map(f64::from);
+    testing::press(app, at(&pts[0]), Modifiers::NONE);
+    for w in pts.windows(2) {
+        testing::move_to(app, at(&[(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0]), Modifiers::NONE);
+        testing::move_to(app, at(&w[1]), Modifiers::NONE);
+    }
+    testing::release(app, at(&pts[pts.len() - 1]), Modifiers::NONE);
 }
 
 #[test]
@@ -101,118 +132,99 @@ fn escape_keeps_the_work_path_selected_and_the_next_stroke_joins_it() {
 /// deleting the Work Path as after Esc (#5702).
 #[test]
 fn delete_after_enter_deletes_the_layer_not_the_work_path() {
-    let mut h = harness(Tool::FreeformPen);
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.run_steps(2);
-    drag(&mut h, &LINE, None);
-    press(&mut h, Key::Enter);
-    press(&mut h, Key::Delete);
-    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 1, "only the Background is left");
-    assert_eq!(work_starts(&h), [[20.0, 20.0]], "the Work Path stays");
+    let mut app = canvas_app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    stroke(&mut app, &LINE);
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    testing::key(&mut app, Key::Delete, Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 1, "only the Background is left");
+    assert_eq!(starts(&app), [[20.0, 20.0]], "the Work Path stays");
 }
 
-#[test]
-fn enter_does_nothing_with_the_work_path_selected_in_the_paths_panel() {
-    let mut h = harness(Tool::FreeformPen);
-    let line = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [20, 20]}, {"anchor": [120, 20]}]}]});
-    h.state_mut().run("path.set", json!({"name": "work", "path": line})).unwrap();
-    select_work_path_row(&mut h);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the row selects the Work Path");
-    assert_enter_changes_nothing(&mut h, "no stroke since it was selected");
-}
-
-#[test]
-fn enter_does_nothing_after_undo() {
-    for strokes in [1, 2] {
-        let mut h = harness(Tool::FreeformPen);
-        for _ in 0..strokes {
-            drag(&mut h, &LINE, None);
-        }
-        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-        h.run_steps(2);
-        assert_eq!(work_starts(&h).len(), strokes - 1, "Undo took the last stroke back");
-        assert_enter_changes_nothing(&mut h, &format!("after {strokes} strokes and Undo"));
-    }
-}
-
-/// Redo brings the last stroke back but is not a stroke: ↩ after it keeps today's behaviour.
+/// Undo takes the stroke back, and Redo brings it back but is not a stroke: ↩ after either keeps today's behaviour.
 #[test]
 fn enter_does_nothing_after_undo_and_redo() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    drag(&mut h, &sine(), None);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-    h.run_steps(2);
-    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
-    h.run_steps(2);
-    assert_eq!(work_starts(&h).len(), 2, "Redo brought the second stroke back");
-    assert_eq!(state(&h).0.as_deref(), Some("work"));
-    assert_enter_changes_nothing(&mut h, "after Undo and Redo");
+    let mut app = canvas_app();
+    for strokes in [&[LINE.as_slice()][..], &[LINE.as_slice(), LOWER.as_slice()]] {
+        for pts in strokes {
+            stroke(&mut app, pts);
+        }
+        testing::key(&mut app, Key::Z, Modifiers::COMMAND);
+        assert_eq!(starts(&app).len(), strokes.len() - 1, "Undo took the last stroke back");
+        assert_enter_changes_nothing(&mut app, &format!("after {} strokes and Undo", strokes.len()));
+    }
+    testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(starts(&app).len(), 2, "Redo brought the second stroke back");
+    assert_eq!(app_state(&app).0.as_deref(), Some("work"));
+    assert_enter_changes_nothing(&mut app, "after Undo and Redo");
 }
 
-/// A stroke into a saved path leaves the Work Path as it was: ↩ with that Work Path selected
-/// afterwards in the Paths panel keeps today's behaviour.
+/// The Work Path selected in the Paths panel is no stroke into it: ↩ keeps today's behaviour with no stroke before,
+/// after a stroke into a saved path, after ↩ (it deselects once per stroke) and right after a stroke (review of #23844).
 #[test]
-fn enter_does_nothing_after_a_saved_path_stroke_and_selecting_the_work_path() {
-    let mut h = harness(Tool::FreeformPen);
-    let line = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
-    h.state_mut().run("path.set", json!({"name": "work", "path": line})).unwrap();
-    h.state_mut().run("path.set", json!({"name": "Saved", "path": line})).unwrap();
-    h.state_mut().ui.selected_path = Some("Saved".into());
-    h.run_steps(2);
-    drag(&mut h, &LINE, None);
-    select_work_path_row(&mut h);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the row selects the Work Path");
-    assert_enter_changes_nothing(&mut h, "a saved path stroke, then the Work Path selected");
+fn enter_does_nothing_after_selecting_the_work_path_in_the_paths_panel() {
+    use craft::draw::ui::paths::PathsEvent;
+    let mut app = canvas_app();
+    let saved = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
+    for name in ["work", "Saved"] {
+        app.run("path.set", json!({"name": name, "path": saved})).unwrap();
+    }
+    select_work_path_row(&mut app);
+    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the row selects the Work Path");
+    assert_enter_changes_nothing(&mut app, "no stroke since it was selected");
+
+    app.ui.selected_path = Some("Saved".into());
+    stroke(&mut app, &LINE);
+    assert_eq!(starts(&app), [[10.0, 90.0]], "the stroke went into the saved path");
+    select_work_path_row(&mut app);
+    assert_enter_changes_nothing(&mut app, "a saved path stroke, then the Work Path selected");
+
+    stroke(&mut app, &LINE);
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app_state(&app).0, None, "↩ after a stroke into it deselects it");
+    select_work_path_row(&mut app);
+    assert_enter_changes_nothing(&mut app, "reselected after ↩");
+
+    stroke(&mut app, &LOWER);
+    assert_eq!(starts(&app), [[10.0, 90.0], [20.0, 20.0], [30.0, 50.0]], "the next stroke joins it");
+    super::super::paths_panel::apply(&mut app, PathsEvent::Select(None));
+    super::super::paths_panel::apply(&mut app, PathsEvent::Select(Some(crate::direct_select::PathRef::Work)));
+    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the panel selects the Work Path again");
+    assert_enter_changes_nothing(&mut app, "reselected right after a stroke");
+    stroke(&mut app, &LINE);
+    assert_eq!(starts(&app).len(), 4, "and the stroke after that joins it too");
 }
 
 #[test]
 fn enter_keeps_a_saved_or_shape_layer_path_selected() {
-    let mut h = harness(Tool::FreeformPen);
+    let mut app = canvas_app();
     let saved = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
-    h.state_mut().run("path.set", json!({"name": "Saved", "path": saved})).unwrap();
-    h.state_mut().ui.selected_path = Some("Saved".into());
-    h.run_steps(2);
-    drag(&mut h, &LINE, None);
-    let doc = &h.state().session.active().unwrap().doc;
+    app.run("path.set", json!({"name": "Saved", "path": saved})).unwrap();
+    app.ui.selected_path = Some("Saved".into());
+    stroke(&mut app, &LINE);
+    let doc = &app.session.active().unwrap().doc;
     assert_eq!(doc.paths.iter().find(|p| p.name == "Saved").map(|p| p.path.subpaths.len()), Some(2), "the stroke joined the saved path");
-    assert_enter_changes_nothing(&mut h, "a saved path");
+    assert_enter_changes_nothing(&mut app, "a saved path");
 
-    h.state_mut().ui.tool_options.vector_mode = VectorMode::Shape;
-    drag(&mut h, &sine(), None);
-    assert_eq!(state(&h).0.as_deref(), Some("layer"), "the stroke made a shape layer");
-    assert_enter_changes_nothing(&mut h, "a shape layer's path");
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    stroke(&mut app, &LOWER);
+    assert_eq!(app_state(&app).0.as_deref(), Some("layer"), "the stroke made a shape layer");
+    assert_enter_changes_nothing(&mut app, "a shape layer's path");
 }
 
 #[test]
 fn enter_after_a_stroke_into_a_vector_mask_changes_nothing() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    let app = h.state_mut();
+    let mut app = canvas_app();
+    stroke(&mut app, &LINE);
     app.run("layer.new.layer", json!({})).unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.vectorMask.add", json!({"layer": id.0, "path": {"subpaths": [{"closed": true, "knots": [[150, 70], [190, 70], [190, 95]]}]}})).unwrap();
     app.ui.vector_mask_target = true;
-    h.run_steps(2);
-    drag(&mut h, &sine(), None);
-    let doc = &h.state().session.active().unwrap().doc;
+    stroke(&mut app, &LOWER);
+    let doc = &app.session.active().unwrap().doc;
     assert_eq!(doc.layer(id).unwrap().vector_mask.as_ref().map(|m| m.path.subpaths.len()), Some(2), "the stroke went into the mask");
-    assert_eq!(work_starts(&h), [[20.0, 20.0]], "not into the Work Path");
-    assert_enter_changes_nothing(&mut h, "a vector mask");
-}
-
-/// ↩ deselects only once per stroke: the Work Path selected again in the Paths panel after ↩
-/// keeps today's behaviour, and the next stroke joins it.
-#[test]
-fn enter_after_reselecting_the_work_path_in_the_paths_panel_does_nothing() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    press(&mut h, Key::Enter);
-    select_work_path_row(&mut h);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the row selects the Work Path again");
-    assert_enter_changes_nothing(&mut h, "reselected after ↩");
-    drag(&mut h, &sine(), None);
-    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the sine joins the line");
+    assert_eq!(starts(&app), [[20.0, 20.0]], "not into the Work Path");
+    assert_enter_changes_nothing(&mut app, "a vector mask");
 }
 
 /// ↩ belongs to the document the stroke went into: after a stroke in A, ↩ back in B, whose last
@@ -220,75 +232,33 @@ fn enter_after_reselecting_the_work_path_in_the_paths_panel_does_nothing() {
 /// changes nothing there.
 #[test]
 fn enter_in_another_document_after_a_stroke_changes_nothing() {
-    let mut h = harness(Tool::FreeformPen);
-    h.state_mut().run("file.new", json!({"width": 200, "height": 100})).unwrap();
-    h.run_steps(2);
-    drag(&mut h, &LINE, None);
-    let switch = |h: &mut H, index| {
-        assert!(h.state_mut().session.set_active(index));
-        h.run_steps(2);
-    };
-    switch(&mut h, 0);
-    drag(&mut h, &sine(), None);
-    switch(&mut h, 1);
-    select_work_path_row(&mut h);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the row selects B's Work Path");
-    assert_enter_changes_nothing(&mut h, "a stroke in another document");
-    drag(&mut h, &sine(), None);
-    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the sine joins B's line");
-}
-
-/// The screen point of the document point `p`.
-fn at(h: &mut H, p: [f32; 2]) -> egui::Pos2 {
-    crate::canvas::testing::to_screen(h.state_mut(), [f64::from(p[0]), f64::from(p[1])])
-}
-
-fn primary(h: &mut H, p: [f32; 2], down: bool) {
-    let pos = at(h, p);
-    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
-    h.run_steps(1);
-}
-
-fn pointer_to(h: &mut H, p: [f32; 2]) {
-    let pos = at(h, p);
-    h.event(egui::Event::PointerMoved(pos));
-    h.run_steps(1);
+    let mut app = canvas_app();
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    stroke(&mut app, &LINE);
+    assert!(app.session.set_active(0));
+    stroke(&mut app, &LOWER);
+    let revision = app.session.active().unwrap().revision;
+    assert!(app.session.set_active(1));
+    testing::frame(&mut app);
+    select_work_path_row(&mut app);
+    assert_eq!(app.session.active().unwrap().revision, revision, "only the document tells the two strokes apart");
+    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the row selects B's Work Path");
+    assert_enter_changes_nothing(&mut app, "a stroke in another document");
+    stroke(&mut app, &LOWER);
+    assert_eq!(starts(&app), [[20.0, 20.0], [30.0, 50.0]], "the next stroke joins B's line");
 }
 
 /// Review of #23844: ↩ while a second stroke is still held is no ↩ after a stroke. The Work Path
 /// stays selected and the stroke joins it on release, instead of being dropped.
 #[test]
 fn enter_while_the_next_stroke_is_held_changes_nothing() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    let pts = sine();
-    pointer_to(&mut h, pts[0]);
-    primary(&mut h, pts[0], true);
-    for p in &pts[1..6] {
-        pointer_to(&mut h, *p);
-    }
-    press(&mut h, Key::Enter);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the Work Path stays selected");
-    for p in &pts[6..] {
-        pointer_to(&mut h, *p);
-    }
-    primary(&mut h, *pts.last().unwrap(), false);
-    h.run_steps(2);
-    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the held stroke joins the line");
-}
-
-/// Review of #23844: the Work Path deselected and selected again in the Paths panel right after a
-/// stroke is a panel selection, so ↩ changes nothing and the next stroke joins it.
-#[test]
-fn enter_after_a_paths_panel_reselection_right_after_a_stroke_does_nothing() {
-    use craft::draw::ui::paths::PathsEvent;
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    super::super::paths_panel::apply(h.state_mut(), PathsEvent::Select(None));
-    super::super::paths_panel::apply(h.state_mut(), PathsEvent::Select(Some(crate::direct_select::PathRef::Work)));
-    h.run_steps(2);
-    assert_eq!(state(&h).0.as_deref(), Some("work"), "the panel selects the Work Path again");
-    assert_enter_changes_nothing(&mut h, "reselected in the Paths panel");
-    drag(&mut h, &sine(), None);
-    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the sine joins the line");
+    let mut app = canvas_app();
+    stroke(&mut app, &LINE);
+    testing::press(&mut app, [30.0, 50.0], Modifiers::NONE);
+    testing::move_to(&mut app, [70.0, 70.0], Modifiers::NONE);
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the Work Path stays selected");
+    testing::move_to(&mut app, [120.0, 50.0], Modifiers::NONE);
+    testing::release(&mut app, [120.0, 50.0], Modifiers::NONE);
+    assert_eq!(starts(&app), [[20.0, 20.0], [30.0, 50.0]], "the held stroke joins the line");
 }

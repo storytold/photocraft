@@ -127,7 +127,7 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
 }
 
 #[test]
-fn the_first_click_makes_the_shape_layer_right_away() {
+fn the_first_click_makes_the_shape_layer_right_away_and_enter_leaves_it() {
     let mut app = app();
     let (before, below) = (steps(&app), app.session.active().unwrap().active_layer.unwrap());
     click(&mut app, 125.0, 25.0);
@@ -141,10 +141,17 @@ fn the_first_click_makes_the_shape_layer_right_away() {
     let st = app.session.active().unwrap();
     let at = |id| st.doc.layers.iter().position(|l| l.id == id);
     assert_eq!(st.active_layer.and_then(at), at(below).map(|i| i + 1), "above the layer that was active");
+
+    key(&mut app, egui::Key::Enter);
+    assert!(app.ui.pen.is_none());
+    let list = shapes(&app);
+    assert_eq!(list.len(), 1);
+    assert_eq!(subpaths(&list[0].1), [(false, vec![[125.0, 25.0]])], "a one-anchor shape layer stays");
+    assert_eq!(steps(&app), before + 1, "finishing adds no step");
 }
 
 #[test]
-fn the_layer_fills_the_open_path_anchor_by_anchor() {
+fn the_layer_fills_the_open_path_anchor_by_anchor_and_closes_with_its_fill() {
     let mut app = app();
     let before = steps(&app);
     triangle(&mut app);
@@ -158,19 +165,19 @@ fn the_layer_fills_the_open_path_anchor_by_anchor() {
     assert_eq!(steps(&app), before + 3, "the layer, then one step per further anchor");
     assert_eq!(undo_label(&app).as_deref(), Some("Edit Shape"));
     assert_eq!(draft_len(&app), Some(3));
-}
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "Shape mode leaves no Work Path");
 
-#[test]
-fn one_click_then_enter_leaves_a_one_anchor_shape_layer() {
-    let mut app = app();
+    // A click on the first anchor closes it.
     click(&mut app, 125.0, 25.0);
-    let before = steps(&app);
-    key(&mut app, egui::Key::Enter);
-    assert!(app.ui.pen.is_none());
+    assert!(app.ui.pen.is_none(), "closing commits");
     let list = shapes(&app);
-    assert_eq!(list.len(), 1);
-    assert_eq!(subpaths(&list[0].1), [(false, vec![[125.0, 25.0]])]);
-    assert_eq!(steps(&app), before, "finishing adds no step");
+    assert_eq!(list.len(), 1, "no second layer");
+    let sh = &list[0].1;
+    assert_eq!(subpaths(sh), [(true, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
+    assert!(sh.fill.is_some());
+    assert_eq!(covered(&sh.path, 165, 35), 1.0);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| l.name.as_str()), Some("Shape 1"), "the layer is the active one");
 }
 
 #[test]
@@ -191,29 +198,23 @@ fn finishing_with_enter_or_escape_then_clicking_elsewhere_starts_a_new_layer() {
 }
 
 #[test]
-fn clicking_the_first_anchor_closes_the_same_layer_and_keeps_its_fill() {
-    let mut app = app();
-    triangle(&mut app);
-    click(&mut app, 125.0, 25.0);
-    assert!(app.ui.pen.is_none(), "closing commits");
-    let list = shapes(&app);
-    assert_eq!(list.len(), 1, "no second layer");
-    let sh = &list[0].1;
-    assert_eq!(subpaths(sh), [(true, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
-    assert!(sh.fill.is_some());
-    assert_eq!(covered(&sh.path, 165, 35), 1.0);
-    let st = app.session.active().unwrap();
-    assert_eq!(st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| l.name.as_str()), Some("Shape 1"), "the layer is the active one");
-}
-
-#[test]
-fn undo_while_drawing_takes_back_anchors_then_the_layer() {
+fn undo_and_redo_while_drawing_step_the_anchors_then_the_layer() {
     let mut app = app();
     let layers = app.session.active().unwrap().doc.layers.len();
     triangle(&mut app);
     menu(&mut app, "edit.undo");
     assert_eq!(draft_len(&app), Some(2), "the draft lost its last anchor");
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0]])], "and so did the layer");
+    menu(&mut app, "edit.redo");
+    testing::frame(&mut app);
+    assert_eq!(draft_len(&app), Some(3), "Redo brings the anchor back to the draft");
+    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
+    // It is a live draft still: the next anchor goes into the same layer.
+    click(&mut app, 125.0, 75.0);
+    assert_eq!(shapes(&app).len(), 1);
+    assert_eq!(subpaths(&shapes(&app)[0].1)[0].1.len(), 4);
+    menu(&mut app, "edit.undo");
+    menu(&mut app, "edit.undo");
     // Drawing carries on from the draft.
     click(&mut app, 175.0, 100.0);
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 100.0]])]);
@@ -226,22 +227,6 @@ fn undo_while_drawing_takes_back_anchors_then_the_layer() {
     assert!(shapes(&app).is_empty());
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
     assert!(!app.ui.status_error, "{}", app.ui.status);
-}
-
-#[test]
-fn redo_while_drawing_brings_the_anchor_back_and_the_draft_follows() {
-    let mut app = app();
-    triangle(&mut app);
-    menu(&mut app, "edit.undo");
-    assert_eq!(draft_len(&app), Some(2));
-    menu(&mut app, "edit.redo");
-    testing::frame(&mut app);
-    assert_eq!(draft_len(&app), Some(3));
-    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
-    // It is a live draft still: the next anchor goes into the same layer.
-    click(&mut app, 125.0, 75.0);
-    assert_eq!(shapes(&app).len(), 1);
-    assert_eq!(subpaths(&shapes(&app)[0].1)[0].1.len(), 4);
 }
 
 #[test]
