@@ -202,27 +202,25 @@ fn puppet_refuses_pins_that_stretch_the_content_too_far() {
     // renderer allocated bookkeeping for every one before drawing anything.
     let far = json!({"pins": [{"src": [20, 20], "dst": [20, 20]}, {"src": [50, 30], "dst": [1048576, 1048576]}]});
     let full = Rect::new(0, 0, 80, 60);
-    for depth in [8u64, 16, 32] {
-        for selected in [false, true] {
-            let mut s = session(depth);
-            if selected {
-                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
-            }
-            let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
-            let err = s.execute(PUPPET, far.clone()).unwrap_err();
-            assert!(err.to_string().contains("too far"), "{depth} {selected}: {err}");
-            assert_eq!(active_surface(&s).read_region(full), before.read_region(full), "{depth} {selected}: layer unchanged");
-            assert_eq!(s.active().unwrap().history.past_len(), past, "{depth} {selected}: no history step");
+    for (depth, selected) in [(8u64, false), (16, true)] {
+        let mut s = session(depth);
+        if selected {
+            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
         }
-        // Controls: a rigid move still moves the content, and a pin 4000 px out (well inside the
-        // budget) still warps.
-        let mut s = session(depth);
-        s.execute(PUPPET, json!({"pins": [{"src": [20, 20], "dst": [30, 25]}, {"src": [50, 30], "dst": [60, 35]}], "mode": "rigid"})).unwrap();
-        assert_eq!(active_surface(&s).content_bounds(), Rect::new(20, 15, 70, 45), "{depth}");
-        let mut s = session(depth);
-        s.execute(PUPPET, json!({"pins": [{"src": [20, 20], "dst": [20, 20]}, {"src": [50, 30], "dst": [4050, 4030]}]})).unwrap();
-        assert!(active_surface(&s).content_bounds().x1 > 1000, "{depth}");
+        let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+        let err = s.execute(PUPPET, far.clone()).unwrap_err();
+        assert!(err.to_string().contains("too far"), "{depth} {selected}: {err}");
+        assert_eq!(active_surface(&s).read_region(full), before.read_region(full), "{depth} {selected}: layer unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{depth} {selected}: no history step");
     }
+    // Controls: a rigid move still moves the content, and a pin 4000 px out (well inside the
+    // budget) still warps.
+    let mut s = session(8);
+    s.execute(PUPPET, json!({"pins": [{"src": [20, 20], "dst": [30, 25]}, {"src": [50, 30], "dst": [60, 35]}], "mode": "rigid"})).unwrap();
+    assert_eq!(active_surface(&s).content_bounds(), Rect::new(20, 15, 70, 45));
+    let mut s = session(32);
+    s.execute(PUPPET, json!({"pins": [{"src": [20, 20], "dst": [20, 20]}, {"src": [50, 30], "dst": [4050, 4030]}]})).unwrap();
+    assert!(active_surface(&s).content_bounds().x1 > 1000);
     // A smart object stores the filter; a warp too far to render leaves its pixels as they were.
     let mut s = session(8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();

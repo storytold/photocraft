@@ -524,6 +524,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "file_cmds/flatten_effects_clip_base_tests.rs"]
+mod flatten_effects_clip_base_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]
 mod load_dicom_files_tests;
 
@@ -578,6 +582,10 @@ mod layers_to_files_single_layer_tests;
 #[cfg(test)]
 #[path = "file_cmds/layers_to_files_png_names_tests.rs"]
 mod layers_to_files_png_names_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_smart_object_unsaved_tests.rs"]
+mod open_as_smart_object_unsaved_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/layers_to_files_adjustment_tests.rs"]
