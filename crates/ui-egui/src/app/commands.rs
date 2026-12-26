@@ -1292,14 +1292,12 @@ mod image_processor_empty_source_tests {
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
         let id = app.framework.dialogs.stack().top().unwrap();
-        let output = input.path().join("processed");
         app.framework.dialogs.set_json_field(&ctx, id, "input", json!(input.path())).unwrap();
-        app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output)).unwrap();
 
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert!(app.framework.dialogs.get_dyn(id).is_none());
         assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1);
         assert_eq!(app.ui.status, "There were no source files that could be opened by PhotoCraft.");
-        assert!(!output.exists());
+        assert_eq!(std::fs::read_dir(input.path()).unwrap().count(), 0, "same-location processing created nothing");
     }
 }

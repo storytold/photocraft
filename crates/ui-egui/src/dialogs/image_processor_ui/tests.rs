@@ -36,6 +36,32 @@ fn ok_with_no_file_type_ticked_keeps_the_dialog() {
 }
 
 #[test]
+fn folder_validation_keeps_the_entered_values_and_checks_file_types_first() {
+    let (mut app, ctx, id) = open();
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    set(&mut app, &ctx, id, "input", json!(""));
+    set(&mut app, &ctx, id, "saveInSameLocation", json!(false));
+    set(&mut app, &ctx, id, "keepFolderStructure", json!(true));
+    set(&mut app, &ctx, id, "output", json!(missing));
+    set(&mut app, &ctx, id, "jpeg/enabled", json!(false));
+    assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id).unwrap_err(), "You must save to at least one file type.");
+    set(&mut app, &ctx, id, "jpeg/enabled", json!(true));
+    let fields = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<super::HostedParamDialog>(id).unwrap().fields().clone();
+    let before = fields(&app);
+    assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id).unwrap_err(), "Please specify a destination folder.");
+    let alert = app.framework.dialogs.stack().top().unwrap();
+    assert_ne!(alert, id);
+    crate::dialogs::confirm(&mut app, &ctx, alert).unwrap();
+    assert_eq!(app.framework.dialogs.stack().top(), Some(id));
+    assert_eq!(fields(&app), before);
+    assert!(!missing.exists());
+    set(&mut app, &ctx, id, "output", json!(directory.path()));
+    assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id).unwrap_err(), "Choose a source folder.");
+}
+
+#[test]
 fn run_dispatches_all_enabled_formats_with_their_own_dimensions() {
     let (mut app, ctx, id) = open();
     set(&mut app, &ctx, id, "source", json!("current"));

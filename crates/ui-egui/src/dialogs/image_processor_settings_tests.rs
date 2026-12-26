@@ -186,10 +186,39 @@ fn click(h: &mut AppHarness, label: &str) {
 }
 
 #[test]
+fn folder_radios_enable_the_destination_controls_together() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let (mut h, id, _, _) = harness();
+    set(&mut h, id, "source", json!("folder"));
+    h.run_steps(4);
+    let check = |h: &AppHarness, same: bool| {
+        let radio = h.get_by_role_and_label(Role::RadioButton, "Save in Same Location");
+        assert_eq!(radio.accesskit_node().toggled() == Some(Toggled::True), same);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Keep folder structure").accesskit_node().is_disabled(), same);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Output Folder").accesskit_node().is_disabled(), same);
+    };
+    check(&h, true);
+    h.get_by_role_and_label(Role::RadioButton, "Folder").click();
+    h.run_steps(4);
+    check(&h, false);
+    h.get_by_role_and_label(Role::CheckBox, "Keep folder structure").click();
+    h.run_steps(3);
+    assert_eq!(fields(&h, id).bool("keepFolderStructure"), Some(true));
+    h.get_by_role_and_label(Role::RadioButton, "Save in Same Location").click();
+    h.run_steps(3);
+    check(&h, true);
+    assert_eq!(fields(&h, id).bool("keepFolderStructure"), Some(true));
+}
+
+#[test]
 fn the_footer_saves_and_loads_pending_values_without_running_image_processor() {
     let (mut h, id, files, written) = harness();
     for (key, value) in [
         ("source", json!("folder")),
+        ("saveInSameLocation", json!(false)),
+        ("keepFolderStructure", json!(true)),
         ("input", json!("pictures & sketches")),
         ("output", json!("exports")),
         ("includeSubfolders", json!(true)),
@@ -229,6 +258,8 @@ fn the_footer_saves_and_loads_pending_values_without_running_image_processor() {
     let (path, saved) = written.borrow_mut().pop().unwrap();
     assert_eq!(path, "preset.xml");
 
+    set(&mut h, id, "keepFolderStructure", json!(false));
+    set(&mut h, id, "saveInSameLocation", json!(true));
     set(&mut h, id, "source", json!("open"));
     set(&mut h, id, "jpeg/quality", json!(2.0));
     set(&mut h, id, "psd/enabled", json!(false));

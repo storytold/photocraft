@@ -1379,6 +1379,13 @@ fn batch_dialogs_include_all_subfolders() {
         // Select the folder source before supplying folder inputs.
         set(&mut app, &ctx, d, "source", json!("folder"));
         set(&mut app, &ctx, d, "input", json!(input));
+        if command == "file.scripts.imageProcessor" {
+            assert_eq!(fields(&app, d)["saveInSameLocation"], true);
+            assert_eq!(fields(&app, d)["keepFolderStructure"], false);
+            std::fs::create_dir(dir.join(out)).unwrap();
+            set(&mut app, &ctx, d, "saveInSameLocation", json!(false));
+            set(&mut app, &ctx, d, "keepFolderStructure", json!(true));
+        }
         set(&mut app, &ctx, d, "output", json!(dir.join(out).to_string_lossy()));
         set(&mut app, &ctx, d, "includeSubfolders", json!(true));
         confirm(&mut app, &ctx, d).unwrap();

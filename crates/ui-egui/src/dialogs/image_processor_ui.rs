@@ -21,6 +21,13 @@ const FORMATS: [&str; 3] = ["jpeg", "psd", "tiff"];
 
 /// Folds the `<format>/<option>` values into the `{jpeg: {..}, psd: {..}, tiff: {..}}` objects the command takes.
 pub(crate) fn nest(map: &mut Map<String, Value>) {
+    if map.get("source").and_then(Value::as_str) != Some("folder") {
+        map.remove("saveInSameLocation");
+        map.remove("keepFolderStructure");
+    } else if map.get("saveInSameLocation") == Some(&Value::Bool(true)) {
+        map.remove("output");
+        map.remove("keepFolderStructure");
+    }
     for format in FORMATS {
         let prefix = format!("{format}/");
         let keys: Vec<String> = map.keys().filter(|key| key.starts_with(&prefix)).cloned().collect();
@@ -56,9 +63,7 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
         }
 }
 
-/// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, when a document source has no
-/// open document, a folder source has no folder (an empty or whitespace-only path counts as none), a document source
-/// waits for the open Free Transform, Run Action is ticked with no action chosen, or no file type is ticked.
+/// Refusing Run keeps every field. Check the formats and destination before reporting an empty source folder.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let missing_document = match result.fields.text("source") {
         Some("open") => app.session.documents().is_empty(),
@@ -68,20 +73,28 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if missing_document {
         return Err(Label::from(tl!("Open a document or choose a source folder.")));
     }
-    if result.fields.text("source") == Some("folder") && result.fields.text("input").is_none_or(|input| input.trim().is_empty()) {
-        return Err(Label::from(tl!("Choose a source folder.")));
-    }
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
     }
     if result.fields.bool("runAction") == Some(true) && result.fields.text("action").is_none_or(str::is_empty) {
         return Err(Label::from(tl!("Choose an action to run.")));
     }
-    if FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
-        Ok(())
-    } else {
-        Err(Label::from(tl!("You must save to at least one file type.")))
+    if !FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
+        return Err(Label::from(tl!("You must save to at least one file type.")));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if result.fields.text("source") == Some("folder")
+        && result.fields.bool("saveInSameLocation") == Some(false)
+        && !result.fields.text("output").is_some_and(|path| std::path::Path::new(path).is_dir())
+    {
+        let message = tl!("Please specify a destination folder.");
+        crate::dialogs::alerts::alert(app, message);
+        return Err(Label::from(message));
+    }
+    if result.fields.text("source") == Some("folder") && result.fields.text("input").is_none_or(|input| input.trim().is_empty()) {
+        return Err(Label::from(tl!("Choose a source folder.")));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
