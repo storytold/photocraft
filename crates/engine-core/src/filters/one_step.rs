@@ -49,7 +49,9 @@ impl Unrasterize {
             st.coalesce = self.before.coalesce.clone();
             st.type_steps = self.before.type_steps.clone();
         }
+        st.history.set_current_label(self.before.history.current_label());
         *st.doc_mut() = self.before.doc.clone();
+        st.trim_history();
         // A save made meanwhile wrote the rasterized layer.
         let clean = !self.before.is_dirty() && st.saved_revision == self.before.saved_revision;
         st.finish_history_move(false, clean, damage);

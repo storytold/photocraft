@@ -243,8 +243,23 @@ fn last_filter_on_a_type_layer_is_one_step_or_none() {
             Ok(())
         })
         .unwrap();
+    let kept = states(&edited);
     assert!(edited.cancel_job(job));
-    assert_eq!(edited.active().unwrap().doc.name, "Edited");
+    assert_eq!((edited.active().unwrap().doc.name.as_str(), states(&edited)), ("Edited", kept));
+
+    // Saved while the job ran, the file has the rasterized layer: the type layer brought back is not saved.
+    let saved = |s: &mut Session| {
+        let state = s.active_mut().unwrap();
+        state.saved_revision = state.revision;
+    };
+    let mut written = blob();
+    written.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    written.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    saved(&mut written);
+    let Started::Job(job) = written.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+    saved(&mut written);
+    assert!(written.cancel_job(job));
+    assert!(written.active().unwrap().is_dirty());
 
     let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
     s.wait_job(job).unwrap();
@@ -252,8 +267,13 @@ fn last_filter_on_a_type_layer_is_one_step_or_none() {
     entries.push("Gaussian Blur".into());
     assert_eq!(states(&s).0, entries);
     assert_eq!(s.journal.len(), journal.len() + 2, "an action replays both commands");
+    let pixels = |s: &Session| s.active().unwrap().doc.layer(text).unwrap().surface().cloned();
+    let repeated = pixels(&s);
     s.execute("edit.undo", json!({})).unwrap();
     assert!(is_type(&s), "one undo brings the editable text back");
     s.execute("edit.redo", json!({})).unwrap();
-    assert!(!is_type(&s));
+    assert_eq!(pixels(&s), repeated);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    assert!(repeated.is_some() && repeated == pixels(&s), "the same pixels as the filter itself");
 }

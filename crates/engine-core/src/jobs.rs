@@ -1857,13 +1857,17 @@ impl Session {
         }
     }
 
+    /// The type layers the running jobs would bring back.
+    pub(crate) fn kept_type_layers(&mut self) -> impl Iterator<Item = &mut crate::filters::one_step::Unrasterize> {
+        self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_deref_mut())
+    }
+
     /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
     pub(crate) fn journal_entry_removed(&mut self, at: usize) {
         crate::type_edit_steps::shift_folded(self, at, false);
         let marks = self.recording.target.iter_mut().map(|(start, _)| start);
         let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
-        let jobs = self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_mut()).map(|before| &mut before.journal);
-        for position in marks.chain(files).chain(jobs).filter(|position| **position > at) {
+        for position in marks.chain(files).filter(|position| **position > at) {
             *position -= 1;
         }
     }
