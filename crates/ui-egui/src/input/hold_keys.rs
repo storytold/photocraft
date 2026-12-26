@@ -5,7 +5,8 @@
 //!
 //! - ⌘-arrows nudge as the Move tool's arrows do ([`cmd_nudges`]).
 //! - `~` (the backtick key) with the Brush or Pencil: a stroke started while it is held erases,
-//!   with that tool's own brush ([`erase_key`], [`erases_while_held`], #3439).
+//!   with that tool's own brush ([`erase_key`], [`erases_while_held`], #3439). With the other tools
+//!   its press shows or hides the colour channels ([`erase_key_toggles_colors`], #29289).
 //! - Space while a marquee, lasso or shape is being dragged repositions it; releasing Space goes
 //!   back to sizing it ([`repositions`], [`reposition_held`]).
 
@@ -61,6 +62,9 @@ pub fn cmd_nudges(app: &PhotocraftApp) -> bool {
         && !(selecting && app.canvas_tools.selection.outline_open())
 }
 
+/// The erase key's row in Keyboard Shortcuts.
+pub const ERASE: &str = "tools.temporary.erase";
+
 /// Tools tied to the erase key: their strokes erase with their own brush while it is held.
 pub fn erases_while_held(t: Tool) -> bool {
     matches!(t, Tool::Brush | Tool::Pencil)
@@ -73,6 +77,25 @@ pub fn erases_while_held(t: Tool) -> bool {
 /// release; [`erases_while_held`] gates the read too.
 pub fn erase_key(app: &mut PhotocraftApp, phase: FirePhase) {
     app.held_erase = phase != FirePhase::Release && erases_while_held(app.ui.tool);
+}
+
+/// Shows or hides the colour channels under an alpha channel (#29289).
+pub const TOGGLE_COLORS: &str = "channel.toggleColors";
+
+/// Does a press of the erase key show or hide the colour channels ([`TOGGLE_COLORS`]) instead? With every tool that
+/// doesn't erase with it. The two share one default key, which the keymap can't give two commands, so the erase key's
+/// press runs it, only while the user has changed the keys of neither: a fired command does not say which of its keys
+/// was pressed, so with a key added, moved or removed each command does only what its own keys say.
+pub fn erase_key_toggles_colors(app: &PhotocraftApp) -> bool {
+    let default = crate::shortcuts::default_shortcut(ERASE);
+    let own_keys = || {
+        crate::shortcuts::effective_shortcut(app, ERASE, default.as_deref()) != default
+            || !crate::shortcuts::effective_alternates(app, ERASE).is_empty()
+            // An empty entry is a key the user removed.
+            || app.session.prefs().shortcuts.contains_key(TOGGLE_COLORS)
+            || !crate::shortcuts::effective_alternates(app, TOGGLE_COLORS).is_empty()
+    };
+    !erases_while_held(app.ui.tool) && !own_keys() && crate::menus::is_enabled(app, TOGGLE_COLORS)
 }
 
 /// Is the reposition key (the momentary Hand's key, any modifiers) down? Not while editing type,

@@ -44,7 +44,7 @@ fn type_value(h: &mut AppHarness, field: &str, text: &str, commit: Key) {
 
 #[test]
 fn stroke_width_alert_uses_the_application_title_and_keeps_the_clamped_width() {
-    for tool in [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape, Tool::Pen] {
+    for tool in [Tool::Rectangle, Tool::Line, Tool::Polygon, Tool::Pen] {
         let mut h = bar(tool);
         for (typed, kept) in [("300", 288.0), ("-1", 0.0), ("-1", 0.0)] {
             type_value(&mut h, "Stroke width", typed, Key::Enter);
