@@ -239,6 +239,9 @@ fn range_unit(command: &str, p: Param) -> Param {
         // Percentages of the map's shift (Displace) and Wave's wavelengths/amplitudes stay in `is_pixel_param` so proxy
         // previews still divide them, while their fields and range alerts show bare whole numbers (#29513, #32445).
         p.decimals(0)
+    } else if command == warp_text_styles::COMMAND {
+        // Bend and both distortions: whole percents that show their plus sign and read it back. A typed "." is dropped (#32428).
+        p.decimals(0).unit(UnitKind::Percent).explicit_plus().refuse_typed_decimal()
     } else if command == rows::SHAPE_BLUR && p.key == "radius" {
         p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
