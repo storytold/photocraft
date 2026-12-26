@@ -95,6 +95,8 @@ mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod xmp_sidecar;
 
 #[cfg(test)]
 mod character_styles_no_type_layer_tests;
