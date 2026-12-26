@@ -552,9 +552,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move and the Content-Aware Move tool, the marquees and the
-    // Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
-    // #28387, #33338, #33060, #34073).
+    // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move and the Dodge tool, the marquees and
+    // the Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
+    // #28387, #33338, #33060, #34073, #33502).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -562,6 +562,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::SelectionBrush
             | Tool::Move
             | Tool::ContentAwareMove
+            | Tool::Dodge
             | Tool::RectMarquee
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee
