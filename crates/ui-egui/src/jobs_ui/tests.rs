@@ -686,7 +686,7 @@ fn close_shortcut_waits_for_a_save_of_a_dirty_document() {
 #[test]
 fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
     // The clean tab whose save fails is in `close_all_keeps_a_tab_whose_save_failed`.
-    for (clean, fail) in [(true, None), (false, Some("disk full"))] {
+    for (clean, fail) in [(true, None), (false, Some("disk full")), (false, None)] {
         let mut h = app_harness();
         let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
         let path = "/tmp/photocraft-test/save-before-failed-close.psd";
