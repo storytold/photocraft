@@ -53,6 +53,8 @@ impl PhotocraftApp {
             }
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
+            // No frame runs between two requests: a pattern this one replaced on the Brush is noted before the next.
+            crate::paint_mouse::forget_replaced_reset_pattern(self);
         }
         self.control = Some(channel);
     }

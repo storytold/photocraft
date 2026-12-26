@@ -1417,7 +1417,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
-                let i = s.add_document(doc, None);
+                let i = s.add_unsaved_document(doc);
                 return Ok(json!({ "output": output, "document": i, "layer": layer_id.0, "selected": false }));
             }
             let new_id = s.edit("Select and Mask", |doc, act| {
@@ -1466,7 +1466,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Subject",
             ["Select"],
             r##"{"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the selected layer; the composite when no pixel layer is selected)"##,
-            has_doc,
+            crate::select_extra_cmds::subject_or_sky_enabled,
             select_subject
         ),
         spec!(
