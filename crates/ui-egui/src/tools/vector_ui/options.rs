@@ -101,6 +101,10 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_operations_menu(app, ui);
         Divider::vertical().show(ui);
     }
+    if tool == Tool::PathSelection {
+        path_selection_cells(app, ui, target, open);
+        Divider::vertical().show(ui);
+    }
     if path_tool && target.is_none() {
         if tool == Tool::PathSelection {
             hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
@@ -190,6 +194,44 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
+/// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
+/// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
+/// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
+/// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
+/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let live = target.filter(|id| {
+        matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
+            && super::path_ops::targeted_vector_mask(app).is_none()
+    });
+    super::alignment::option(app, ui, live, false, live.is_some());
+    let _ = path_options_gear(app, ui, &mut open.path_options);
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+}
+
+/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
+/// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
+/// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
+/// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
+/// picker; OK stores the colour in the options the path overlay reads (#25246).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+    let was = *open;
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    if clicked(&out.response) && *open == was {
+        *open = !was;
+        // The popover was drawn this frame with the old flag: draw it again with the new one.
+        ui.ctx().request_repaint();
+    }
+    if out.pick_color.is_some() {
+        let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+            crate::notices::error(app, message);
+        }
+    }
+    out
+}
+
 /// The Pen, Freeform Pen and Curvature Pen bar.
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     // Photoshop's Pen lists Shape, Path and a greyed Pixels; the other pens keep theirs.
@@ -247,21 +289,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-            .show(ui, &mut open.path_options);
-        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
-        if clicked(&out.response) {
-            open.path_options = !open.path_options;
-            // The popover was drawn this frame with the old flag: draw it again with the new one.
-            ui.ctx().request_repaint();
-        }
-        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
-        if out.pick_color.is_some() {
-            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-                crate::notices::error(app, message);
-            }
-        }
+        let _ = path_options_gear(app, ui, &mut open.path_options);
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");

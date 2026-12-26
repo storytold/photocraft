@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{
-    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
+    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_output_bounds, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
@@ -43,51 +43,70 @@ fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
 /// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
-        if masks && let Some(m) = &mut l.mask {
-            f(&mut m.surface, true);
+        for_each_layer_surface(l, masks, f);
+        if let Some(children) = l.children_mut() {
+            for_each_surface(children, masks, f);
         }
-        if let Some(fc) = &mut l.fill_cache {
-            f(&mut fc.surface, false);
+    }
+}
+
+// Visit only this node, so Image Size can choose its noise policy once per layer without
+// changing the traversal or sampling policy of existing callers.
+fn for_each_layer_surface(l: &mut Layer, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
+    if masks && let Some(m) = &mut l.mask {
+        f(&mut m.surface, true);
+    }
+    if let Some(fc) = &mut l.fill_cache {
+        f(&mut fc.surface, false);
+    }
+    // The displayed content is only a copy of the frame at the playhead; the other frames
+    // would keep the old geometry and depth and come back stale when scrubbing (#4956).
+    if let Some(v) = &mut l.video {
+        for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            f(frame, false);
         }
-        // The displayed content is only a copy of the frame at the playhead; the other frames
-        // would keep the old geometry and depth and come back stale when scrubbing (#4956).
-        if let Some(v) = &mut l.video {
-            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
-                f(frame, false);
+    }
+    // A generative layer's stored variations resize with the pixels it currently shows.
+    if let Some(g) = &mut l.generative {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            f(v, false);
+        }
+    }
+    match &mut l.content {
+        LayerContent::Raster(s) => f(s, false),
+        LayerContent::Text(t) => {
+            if let Some(c) = &mut t.cache {
+                f(c, false)
             }
         }
-        // Likewise a generative layer's variations: picking another one shows it (#17243).
-        if let Some(g) = &mut l.generative {
-            for v in &mut std::sync::Arc::make_mut(g).variations {
-                f(v, false);
+        LayerContent::Shape(sh) => {
+            if let Some(c) = &mut sh.cache {
+                f(c, false)
             }
         }
-        match &mut l.content {
-            LayerContent::Raster(s) => f(s, false),
-            LayerContent::Text(t) => {
-                if let Some(c) = &mut t.cache {
-                    f(c, false)
-                }
+        LayerContent::Smart(sm) => {
+            if let Some(c) = &mut sm.cache {
+                f(c, false)
             }
-            LayerContent::Shape(sh) => {
-                if let Some(c) = &mut sh.cache {
-                    f(c, false)
-                }
+            // Selection-derived smart-filter masks live in document coordinates. Every
+            // canvas resize/translation must carry them with the smart object's cache;
+            // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
+            if masks && let Some(mask) = &mut sm.filter_mask {
+                f(&mut mask.surface, true);
             }
-            LayerContent::Smart(sm) => {
-                if let Some(c) = &mut sm.cache {
-                    f(c, false)
-                }
-                // Selection-derived smart-filter masks live in document coordinates. Every
-                // canvas resize/translation must carry them with the smart object's cache;
-                // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
-                if masks && let Some(mask) = &mut sm.filter_mask {
-                    f(&mut mask.surface, true);
-                }
-            }
-            LayerContent::Group(g) => for_each_surface(&mut g.children, masks, f),
-            _ => {}
         }
+        _ => {}
+    }
+}
+
+// Refresh::All redraws shapes and generated text after resizing. Only imported text
+// whose original face is unavailable keeps its mapped pixels. Smart caches are taken
+// before traversal and receive noise only in restore_unrendered when fallback is used.
+fn keeps_resized_noise_pixels(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Shape(_) => false,
+        LayerContent::Text(text) => crate::canvas_geom::keeps_own_pixels(text),
+        _ => true,
     }
 }
 
@@ -226,9 +245,23 @@ fn whole_px(v: f64, min: f64, max: f64) -> f32 {
 
 /// [`scale_effects`] for a preview that draws a style at a reduced resolution: pattern scales
 /// follow `k` exactly, so the preview matches the style it stands for (a 2 % pattern drawn at a
-/// quarter of the size is 0.5 %, not the dialog's 1 % minimum).
+/// quarter of the size is 0.5 %, not the dialog's 1 % minimum). Pattern phases are in pixels, so
+/// they follow `k` too.
 pub fn scale_effects_preview(fx: &mut Effects, k: f32) {
     scale_effects_with(fx, k, false);
+    let phase = |p: &mut (f32, f32)| *p = (p.0 * k, p.1 * k);
+    for e in &mut fx.items {
+        match e {
+            Effect::Stroke(s) => phase(&mut s.fill.phase),
+            Effect::BevelEmboss(b) => {
+                if let Some(t) = &mut b.texture {
+                    phase(&mut t.phase);
+                }
+            }
+            Effect::PatternOverlay { phase: p, .. } => phase(p),
+            _ => {}
+        }
+    }
 }
 
 fn scale_effects_with(fx: &mut Effects, k: f32, clamp: bool) {
@@ -361,6 +394,10 @@ fn scaled_dimension(p: &Value, key: &str, scale: f64, cmd: &str) -> Result<Optio
 /// Image → Image Size.
 fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let noise = match p.get("noise") {
+        None => 0,
+        Some(value) => value.as_u64().filter(|&amount| amount <= 100).ok_or_else(|| bad("image.imageSize", "`noise` must be an integer from 0 to 100"))? as u8,
+    };
     let (ow, oh) = (d.doc.size.width, d.doc.size.height);
     let resample = parse_resample(p.get("resample").and_then(Value::as_str).unwrap_or("bicubic"));
     // An Indexed Color document holds only its colour table's colours, and a save quantises to
@@ -423,14 +460,32 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         check_resample_budget("image.imageSize", &d.doc, nw, nh, ", or turn Resample off to change only the resolution")?;
     }
     let scale_styles = p.get("scaleStyles").and_then(Value::as_bool).unwrap_or(true);
+    // Only the explicit Preserve Details enlargement exposes this control. Zero and
+    // inactive authored values use exactly the existing resampling path.
+    let noise = if noise > 0 && matches!(resample, Method::Filter(Resample::PreserveDetails)) && (nw > ow || nh > oh) {
+        Some((noise, image_size_noise_peak(&d.doc, nw, nh)?))
+    } else {
+        None
+    };
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
-        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(&d.doc, nw, nh))?;
+        let need = crate::memory_gate::image_size_need(&d.doc, nw, nh);
+        // An unknown embedded-source estimate deliberately uses MAX: native admission
+        // permits its cached fallback, while wasm refuses it. Preserve that sentinel;
+        // overflow of an otherwise finite estimate must still refuse before mutation.
+        let need = if need == u64::MAX {
+            need
+        } else {
+            need.checked_add(noise.as_ref().map_or(0, |(_, peak)| peak.forecast_extra))
+                .ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?
+        };
+        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
-    s.edit("Image Size", |doc, _| {
+    let noise = noise.map(|(amount, peak)| (amount, peak.worker_bytes));
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
         // changes, while keeping the measurement scale and logged rows (#16545).
         doc.measurement.ruler = None;
@@ -439,7 +494,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
             crate::canvas_geom::set_resolution(doc, r as f32);
         }
         let filter = match resample {
-            Method::None => return Ok(()),
+            Method::None => return Ok(doc.size),
             Method::Filter(f) => f,
             Method::Automatic if nw > ow || nh > oh => Resample::PreserveDetails,
             Method::Automatic => Resample::BicubicSharper,
@@ -450,11 +505,11 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         if (nw, nh) != (ow, oh) {
             doc.selection = None;
         }
-        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))
-    })?;
+        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_noise(doc, "image.imageSize", nw, nh, filter, scale_styles, noise))?;
+        Ok(doc.size)
+    };
     // The size the document has now: without resampling `width`/`height` are ignored (#1815).
-    let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-    Ok(json!({ "width": size.width, "height": size.height }))
+    crate::jobs::edit_job(s, "Image Size", edit, |size| json!({ "width": size.width, "height": size.height }))
 }
 
 /// Refuses to resample `doc` to `nw` x `nh` px when the raster alone would pass the budget, before
@@ -493,6 +548,11 @@ pub(crate) fn resample_doc(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
 
 /// Resize document content while optionally retaining layer-effect sizes in pixels.
 fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool) -> Result<()> {
+    resample_doc_with_noise(doc, cmd, nw, nh, filter, scale_styles, None)
+}
+
+/// Image Size's positive-noise route; shared Crop and other resizing callers keep None.
+fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool, noise: Option<(u8, usize)>) -> Result<()> {
     let (ow, oh) = (doc.size.width, doc.size.height);
     let (sx, sy) = (nw as f64 / ow.max(1) as f64, nh as f64 / oh.max(1) as f64);
     if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
@@ -502,13 +562,37 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
-    for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-        *surf = if cmd == "image.imageSize" && !is_mask {
-            resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
-        } else {
-            resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
-        };
-    });
+    if noise.is_some() {
+        let mut failure = None;
+        for_each_layer(&mut doc.layers, &mut |layer| {
+            let content_noise = keeps_resized_noise_pixels(layer);
+            let content = layer.surface().map(std::ptr::from_ref);
+            for_each_layer_surface(layer, true, &mut |surf, is_mask| {
+                if failure.is_some() {
+                    return;
+                }
+                // Masks keep Bilinear without smoothing, and this layer's generated content cache is
+                // skipped because Refresh::All replaces it. Fill caches, video frames and variations are
+                // smoothed, as `image_size_noise_peak` forecasts.
+                let noise = if is_mask || (!content_noise && content == Some(std::ptr::from_ref(surf))) { None } else { noise };
+                match resize_image_surface(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas, noise) {
+                    Ok(resized) => *surf = resized,
+                    Err(error) => failure = Some(error),
+                }
+            });
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+    } else {
+        for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
+            *surf = if cmd == "image.imageSize" && !is_mask {
+                resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
+            } else {
+                resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
+            };
+        });
+    }
     let k = ((sx + sy) / 2.0) as f32;
     // Each side rounds by up to half a pixel, so the factors may differ by that much per side.
     let proportional = (sx - sy).abs() <= 0.5 / f64::from(ow.max(1)) + 0.5 / f64::from(oh.max(1));
@@ -537,11 +621,115 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
     crate::canvas_geom::refresh_before_mockups(doc);
-    let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    if noise.is_some() {
+        crate::smart_cmds::restore_unrendered(doc, taken, |c, _| resize_image_surface(c, sx, sy, filter, canvas, noise))?;
+    } else {
+        let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    }
     for id in crate::layer_multi_cmds::affected_mockups(doc, &[], true) {
         crate::smart_cmds::refresh(doc, id)?;
     }
     Ok(())
+}
+
+fn resize_noise_error(error: photocraft_algo::resize_noise::Error) -> EngineError {
+    use photocraft_algo::resize_noise::Error;
+    match error {
+        Error::Allocation(error) => error.into(),
+        Error::Cancelled => EngineError::Cancelled,
+        Error::InvalidAmount | Error::BudgetExceeded { .. } => bad("image.imageSize", error.to_string()),
+    }
+}
+
+fn resize_image_surface(source: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect, noise: Option<(u8, usize)>) -> Result<Surface> {
+    let resized = resize_surface_in_canvas(source, sx, sy, filter, canvas);
+    match noise {
+        Some((amount, budget)) => {
+            let area = scaled_rect(source.content_bounds().union(&canvas), sx, sy);
+            photocraft_algo::resize_noise::reduce_noise(resized, area, amount, budget, &photocraft_raster::Interrupt::NONE).map_err(resize_noise_error)
+        }
+        None => Ok(resized),
+    }
+}
+
+// Bound the actual resampler's stored support, not the empty span between it and
+// the canvas. The sparse worker plans neighbours of complete stored tiles, so align
+// before adding its one-pixel halo and clipping to the unchanged smoothing domain.
+fn noise_surface_tiles(surface: &Surface, sx: f64, sy: f64, canvas: Rect) -> Result<(usize, usize)> {
+    let support = resize_output_bounds(surface, sx, sy, Resample::PreserveDetails);
+    if support.is_empty() {
+        return Ok((0, 0));
+    }
+    let first = photocraft_geom::TileCoord::containing(support.x0, support.y0).rect();
+    let last = photocraft_geom::TileCoord::containing(support.x1.saturating_sub(1), support.y1.saturating_sub(1)).rect();
+    let domain = scaled_rect(surface.content_bounds().union(&canvas), sx, sy);
+    let candidates = first.union(&last).inflate(1).intersect(&domain);
+    let count = |rect: Rect| usize::try_from(rect.tile_count()).map_err(|_| bad("image.imageSize", "the noise workspace is too large"));
+    Ok((count(support)?, count(candidates)?))
+}
+
+#[derive(Default)]
+struct NoisePeak {
+    worker_bytes: usize,
+    forecast_extra: u64,
+}
+
+/// Forecast the largest extra cost of the one surface being smoothed over the
+/// existing resize estimate. This is not a bound on the whole operation: it does
+/// not revise the baseline for previously finalized surfaces or reserve native memory.
+fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> {
+    let sx = f64::from(nw) / f64::from(doc.size.width.max(1));
+    let sy = f64::from(nh) / f64::from(doc.size.height.max(1));
+    let surface_credit = crate::memory_gate::image_size_surface_need(doc, nw, nh);
+    let mut peak = NoisePeak::default();
+    let mut visit = |surface: &Surface, baseline_credit: u64| -> Result<()> {
+        if surface.tile_count() == 0 {
+            return Ok(());
+        }
+        let (source_tiles, output_tiles) = noise_surface_tiles(surface, sx, sy, doc.bounds())?;
+        if source_tiles == 0 {
+            return Ok(());
+        }
+        let bytes = photocraft_algo::resize_noise::workspace_bytes(source_tiles, output_tiles, surface.format())
+            .map_err(|error| bad("image.imageSize", error.to_string()))?;
+        if bytes as u64 > MAX_RESAMPLE_BYTES {
+            return Err(bad("image.imageSize", "the noise workspace is too large; choose a smaller size"));
+        }
+        let source_bytes = photocraft_raster::stored_tiles_bytes(source_tiles as u64, &surface.format());
+        if source_bytes == u64::MAX {
+            return Err(bad("image.imageSize", "the noise workspace is too large"));
+        }
+        let packed =
+            photocraft_algo::resize_noise::packed_reload_bytes(source_tiles, surface.format()).map_err(|error| bad("image.imageSize", error.to_string()))?;
+        let extra = (bytes as u64)
+            .checked_add(source_bytes.saturating_sub(baseline_credit))
+            .and_then(|need| need.checked_add(packed))
+            .ok_or_else(|| bad("image.imageSize", "the noise workspace is too large"))?;
+        peak.worker_bytes = peak.worker_bytes.max(bytes);
+        peak.forecast_extra = peak.forecast_extra.max(extra);
+        Ok(())
+    };
+    for (_, _, layer) in doc.walk() {
+        if keeps_resized_noise_pixels(layer)
+            && let Some(surface) = layer.surface()
+        {
+            let credit = surface_credit(surface.tile_count(), false);
+            visit(surface, credit)?;
+        }
+        for variation in layer.generative.iter().flat_map(|g| &g.variations) {
+            visit(variation, surface_credit(variation.tile_count(), true))?;
+        }
+        // The baseline estimates layer.surface() and masks, not these separate caches.
+        if let Some(cache) = &layer.fill_cache {
+            visit(&cache.surface, 0)?;
+        }
+        if let Some(video) = &layer.video {
+            for surface in video.frames.iter().chain(video.original_frames.iter().flatten()) {
+                visit(surface, 0)?;
+            }
+        }
+    }
+    Ok(peak)
 }
 
 /// [`check_resample_budget`] for the largest surface [`resample_doc`] stores while scaling by
@@ -738,8 +926,9 @@ fn fit_canvas_artboard(doc: &mut Document, id: Option<LayerId>) {
 /// Crops the document to `r` (in current document coordinates).
 /// A frame that extends past the canvas fills the Background's new area with `extension` (the
 /// background colour, as Photoshop's Crop tool does); other layers get transparent pixels there.
+/// Count points keep their document coordinates (#33353).
 pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
-    crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false)
+    crate::canvas_geom::keeping_count_points(doc, |doc| crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false))
 }
 
 /// Trim a layer export's transparent border without repainting its existing shape caches.
@@ -1156,7 +1345,7 @@ impl CropTarget {
         if let Some((w, h)) = self.size {
             // As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
             let filter = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { self.filter };
-            resample_doc(doc, "image.crop", w, h, filter)?;
+            crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc(doc, "image.crop", w, h, filter))?;
         }
         if let Some(r) = self.resolution {
             doc.resolution_dpi = r;
@@ -1396,8 +1585,79 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
     Rect::new((x0 - KERNEL_REACH).floor() as i32, (y0 - KERNEL_REACH).floor() as i32, (x1 + KERNEL_REACH).ceil() as i32, (y1 + KERNEL_REACH).ceil() as i32)
 }
 
+/// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
+/// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
+/// and position locked looks like a Background, but it still trims where it can leave a margin of the flattened image
+/// clear: with a pixel inside the canvas that is clear (pixels outside it do not count), opacity or fill below full,
+/// a layer or vector mask, or Blend If. A canvas over the compositor's render cap is not judged: every Trim of it fails
+/// in [`flatten_whole`].
+pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
+    // Over the compositor's render cap every Trim fails in `flatten_whole`; leave that to it rather than scan the canvas.
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > photocraft_compose::MAX_RENDER_PIXELS {
+        return false;
+    }
+    doc.background().is_some_and(|background| {
+        background.visible
+            && background.opacity >= 1.0
+            && background.fill_opacity >= 1.0
+            && !photocraft_compose::blend_if_active(background, doc.mode)
+            && background.mask.is_none()
+            && background.vector_mask.is_none()
+            && background.surface().is_some_and(|surface| covers_canvas(surface, doc.bounds()))
+    })
+}
+
+/// Whether no pixel of `surface` inside `canvas` is clear. Pixels outside the canvas are not looked at: a crop that
+/// keeps them leaves them in the layer, but the flattened image only has the canvas. Reads one tile at a time, and
+/// decodes a tile that lies wholly inside the canvas once however many places share it (a solid fill is one shared
+/// tile), and a missing tile (the default pixel throughout) by one pixel.
+fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
+    if !surface.format().alpha {
+        return true;
+    }
+    // A clear default with the covered pixels short of the canvas, off-canvas ones included, already settles it.
+    if surface.default_is_clear() && !surface.covered_bounds().contains_rect(&canvas) {
+        return false;
+    }
+    let mut pixels = Vec::new();
+    let mut shared: std::collections::HashMap<*const photocraft_raster::Tile, bool> = std::collections::HashMap::new();
+    let mut missing: Option<bool> = None;
+    canvas.tiles().all(|coord| {
+        let part = coord.rect().intersect(&canvas);
+        let mut covered = |part: Rect| {
+            pixels.clear();
+            pixels.resize(part.width() as usize * part.height() as usize, [0.0; 4]);
+            surface.read_rgba_into(part, &mut pixels);
+            pixels.iter().all(|pixel| pixel[3] > 0.0)
+        };
+        match surface.tile(coord) {
+            None => *missing.get_or_insert_with(|| covered(Rect::new(part.x0, part.y0, part.x0 + 1, part.y0 + 1))),
+            Some(tile) if part == coord.rect() => *shared.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| covered(part)),
+            Some(_) => covered(part),
+        }
+    })
+}
+
+/// Whether `based_on` (Trim's `basedOn`) names one of the two pixel colour choices. Any other value, or none, is
+/// judged by transparency, as [`trim`] does.
+fn trim_based_on_pixel_colour(based_on: Option<&str>) -> bool {
+    matches!(based_on, Some("topLeft" | "bottomRight"))
+}
+
+/// Refuses Trim based on Transparent pixels (the default, and what any `basedOn` other than the two pixel colour
+/// choices means) where [`trim_transparent_refused`] says so. `admit` asks too, before a floating selection drops,
+/// so a refused Trim leaves it floating.
+pub(crate) fn trim_refusal(s: &Session, p: &Value) -> Result<()> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if !trim_based_on_pixel_colour(p.get("basedOn").and_then(Value::as_str)) && trim_transparent_refused(&d.doc) {
+        return Err(bad("image.trim", "the parameters are not valid at this time: Transparent pixels is unavailable while a Background layer is visible"));
+    }
+    Ok(())
+}
+
 /// Image → Trim.
 fn trim(s: &mut Session, p: &Value) -> Result<Value> {
+    trim_refusal(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let buf = flatten_whole(&d.doc, "image.trim")?;
@@ -1406,11 +1666,10 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     if !(left || top || right || bottom) {
         return Ok(bounds(canvas));
     }
-    let based = p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent");
     let w = canvas.width() as usize;
-    let reference = match based {
-        "topLeft" => buf.px.first().copied(),
-        "bottomRight" => buf.px.last().copied(),
+    let reference = match p.get("basedOn").and_then(Value::as_str) {
+        Some("topLeft") => buf.px.first().copied(),
+        Some("bottomRight") => buf.px.last().copied(),
         _ => None,
     };
     // Transparency is judged on the image as stored at its depth: alpha under half a step rounds to 0.
@@ -1451,36 +1710,116 @@ fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     crate::color_cmds::convert_mode(s, mode, p)
 }
 
-fn is_vibrance(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Adjustment(Adjustment::Vibrance { .. }))
+/// The Image › Mode entries that discard adjustment layers of an RGB 8-bit document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscardingMode {
+    Grayscale,
+    Cmyk,
+    Lab,
+    Bits32,
 }
 
-fn has_vibrance(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| is_vibrance(layer) || layer.children().is_some_and(has_vibrance))
+impl DiscardingMode {
+    pub(crate) fn of(mode: ColorMode) -> Option<Self> {
+        match mode {
+            ColorMode::Grayscale => Some(Self::Grayscale),
+            ColorMode::Cmyk => Some(Self::Cmyk),
+            ColorMode::Lab => Some(Self::Lab),
+            _ => None,
+        }
+    }
+
+    /// The adjustment kinds the reference application discards on the way to this mode (#28454). CMYK and Lab also drop
+    /// kinds that can be made there afterwards. Grain is left to #19669.
+    fn discards(self, adjustment: &Adjustment) -> bool {
+        use Adjustment as A;
+        match adjustment {
+            A::Vibrance { .. } | A::ClarityDehaze { .. } => true,
+            A::HueSaturation { .. } | A::BlackWhite { .. } | A::ChannelMixer { .. } | A::ColorLookup { .. } => self != Self::Bits32,
+            A::ColorBalance { .. } | A::SelectiveColor { .. } => matches!(self, Self::Grayscale | Self::Lab),
+            A::Levels { .. } | A::Curves { .. } | A::Exposure { .. } => matches!(self, Self::Cmyk | Self::Lab),
+            A::PhotoFilter { .. } => self == Self::Grayscale,
+            A::Invert | A::Posterize { .. } | A::Threshold { .. } | A::GradientMap { .. } => self == Self::Bits32,
+            _ => false,
+        }
+    }
+
+    /// Whether `layer` itself is discarded. In a group, which was not measured, only Vibrance is.
+    fn discards_layer(self, layer: &Layer, in_group: bool) -> bool {
+        match &layer.content {
+            LayerContent::Adjustment(adjustment) if in_group => matches!(adjustment, Adjustment::Vibrance { .. }),
+            LayerContent::Adjustment(adjustment) => self.discards(adjustment),
+            _ => false,
+        }
+    }
+
+    fn discards_any(self, layers: &[Layer], in_group: bool) -> bool {
+        layers.iter().any(|layer| self.discards_layer(layer, in_group) || layer.children().is_some_and(|children| self.discards_any(children, true)))
+    }
+
+    /// Whether converting `doc` to this mode discards a layer. Sources other than RGB 8 bit were not measured.
+    pub(crate) fn discards_from(self, doc: &Document) -> bool {
+        doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && self.discards_any(&doc.layers, false)
+    }
 }
 
-pub(crate) fn has_rgb8_vibrance(doc: &Document) -> bool {
-    doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && has_vibrance(&doc.layers)
+fn is_light(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Adjustment(Adjustment::Light { .. }))
 }
 
-/// The two measured Image › Mode menu routes that ask about existing Vibrance layers.
-pub fn mode_change_warns_about_vibrance(doc: &Document, command: &str) -> bool {
-    matches!(command, "image.mode.grayscale" | "image.mode.bits32") && has_rgb8_vibrance(doc)
+/// Whether a 32-bit document does not hold `layer`, whose look is merged into the pixels beneath: a Light layer
+/// (#6543), and in an RGB 8-bit document the adjustment kinds `discarded` names.
+fn merged_for_float(layer: &Layer, in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    is_light(layer) || discarded.is_some_and(|mode| mode.discards_layer(layer, in_group))
 }
 
-pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<LayerId>) {
-    fn discard(layers: &mut Vec<Layer>) {
+fn any_merged_for_float(layers: &[Layer], in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    layers
+        .iter()
+        .any(|layer| merged_for_float(layer, in_group, discarded) || layer.children().is_some_and(|children| any_merged_for_float(children, true, discarded)))
+}
+
+/// What a change of `doc` to 32 bits merges into the pixels beneath: `Some` while it holds a Light layer or a layer
+/// 32 Bits/Channel discards, naming the latter.
+fn float_merge(doc: &Document) -> Option<Option<DiscardingMode>> {
+    let target = DiscardingMode::Bits32;
+    let discarded = target.discards_from(doc).then_some(target);
+    any_merged_for_float(&doc.layers, false, discarded).then_some(discarded)
+}
+
+/// Whether the Image › Mode entry `command` discards adjustment layers of `doc`, so the menu asks first.
+pub fn mode_change_warns_about_adjustments(doc: &Document, command: &str) -> bool {
+    let mode = match command {
+        "image.mode.grayscale" => DiscardingMode::Grayscale,
+        "image.mode.cmyk" => DiscardingMode::Cmyk,
+        "image.mode.lab" => DiscardingMode::Lab,
+        "image.mode.bits32" => DiscardingMode::Bits32,
+        _ => return false,
+    };
+    mode.discards_from(doc)
+}
+
+/// Removes the layers `mode` discards, those in groups only with `groups`.
+pub(crate) fn discard_mode_adjustments(doc: &mut Document, active: &mut Option<LayerId>, mode: DiscardingMode, groups: bool) {
+    discard_layers(doc, active, groups, |layer, in_group| mode.discards_layer(layer, in_group));
+}
+
+fn discard_layers(doc: &mut Document, active: &mut Option<LayerId>, groups: bool, test: impl Fn(&Layer, bool) -> bool) {
+    fn discard_in(layers: &mut Vec<Layer>, test: &impl Fn(&Layer, bool) -> bool, groups: bool, in_group: bool) {
         layers.retain_mut(|layer| {
-            if let Some(children) = layer.children_mut() {
-                discard(children);
+            if groups && let Some(children) = layer.children_mut() {
+                discard_in(children, test, groups, true);
             }
-            !is_vibrance(layer)
+            !test(layer, in_group)
         });
     }
+    let discard = |layers: &mut Vec<Layer>| discard_in(layers, &test, groups, false);
     let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
     discard(&mut doc.layers);
+    // No other layer becomes active, so the Adjustment Brush doesn't paint into one (#28451). In a
+    // group, which was not measured, the group does.
     if active.is_some_and(|id| doc.layer(id).is_none()) {
-        *active = parent.or_else(|| doc.layers.last().map(|layer| layer.id));
+        *active = parent;
     }
 }
 
@@ -1489,16 +1828,19 @@ pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
 }
 
-fn visible_vibrance(layer: &Layer) -> bool {
-    layer.visible && (is_vibrance(layer) || layer.children().is_some_and(|children| children.iter().any(visible_vibrance)))
+/// Whether `layer` shows a layer a 32-bit document does not hold.
+fn shows_merged(layer: &Layer, in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    layer.visible
+        && (merged_for_float(layer, in_group, discarded)
+            || layer.children().is_some_and(|children| children.iter().any(|child| shows_merged(child, true, discarded))))
 }
 
-fn isolated_vibrance_scope(layer: &Layer) -> bool {
+fn isolated_merge_scope(layer: &Layer) -> bool {
     layer.blend != BlendMode::PassThrough && layer.frame.is_none() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
 }
 
 /// Include a whole clipping chain with its base, as the compositor does.
-fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
+fn merged_backdrop_end(layers: &[Layer], in_group: bool, discarded: Option<DiscardingMode>) -> usize {
     let mut end = 0;
     let mut start = 0;
     while let Some(base) = layers.get(start) {
@@ -1506,7 +1848,7 @@ fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
         while !base.clipped && layers.get(next).is_some_and(|layer| layer.clipped) {
             next += 1;
         }
-        if base.visible && layers[start..next].iter().any(|layer| !isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+        if base.visible && layers[start..next].iter().any(|layer| !isolated_merge_scope(layer) && shows_merged(layer, in_group, discarded)) {
             end = next;
         }
         start = next;
@@ -1532,7 +1874,7 @@ fn contains_layer(layer: &Layer, id: LayerId) -> bool {
     layer.id == id || layer.children().is_some_and(|children| children.iter().any(|child| contains_layer(child, id)))
 }
 
-fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
+fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
     let mut source = doc.clone();
     source.layers = if isolated {
         let mut group = Layer::group("", layers.to_vec());
@@ -1544,7 +1886,7 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     crate::color_cmds::prepare_profile_smart_layers(&mut source, false)?;
     let area = crate::pixels::layer_composite_bounds_uncropped(&source);
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the Vibrance backdrop is too large to merge".into() });
+        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the backdrop of an adjustment layer is too large to merge".into() });
     }
 
     // Avoid a second 8-bit quantization. change_depth still decodes the original encoded
@@ -1552,7 +1894,7 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     let mut pixels = Surface::new(PixelFormat::RGBA32F);
     photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
         let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
-        EngineError::Other(format!("could not merge the Vibrance backdrop: {error}"))
+        EngineError::Other(format!("could not merge the backdrop of an adjustment layer: {error}"))
     })?;
     pixels.prune();
     Ok(pixels)
@@ -1560,10 +1902,10 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
 
 /// Bake the affected backdrop in the original compositing scope. Pass-through groups can
 /// change layers below them. An isolated group can be merged inside its own children instead.
-fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, isolated: bool) -> Result<()> {
-    let end = vibrance_backdrop_end(layers);
+fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, discarded: Option<DiscardingMode>, isolated: bool) -> Result<()> {
+    let end = merged_backdrop_end(layers, isolated, discarded);
     if end > 0 {
-        let pixels = render_vibrance_backdrop(doc, &layers[..end], isolated)?;
+        let pixels = render_merged_backdrop(doc, &layers[..end], isolated)?;
         if !pixels.content_bounds().is_empty() {
             let replaces_active = active.is_some_and(|id| layers[..end].iter().any(|layer| contains_layer(layer, id)));
             let mut merged = Layer::new("Merged", LayerContent::Raster(pixels));
@@ -1588,9 +1930,9 @@ fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Opt
         }
     }
 
-    for layer in layers.iter_mut().filter(|layer| isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+    for layer in layers.iter_mut().filter(|layer| isolated_merge_scope(layer) && shows_merged(layer, isolated, discarded)) {
         if let Some(children) = layer.children_mut() {
-            merge_mode_vibrance(doc, children, active, true)?;
+            merge_for_float(doc, children, active, discarded, true)?;
         }
     }
     Ok(())
@@ -1608,21 +1950,32 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         return Ok(Value::Null);
     }
     // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
-    s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
-        if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
-            if mode_change_flatten(p, "image.mode.bits32")? {
+    let p = p.clone();
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+        let mut merged = None;
+        let target = DiscardingMode::Bits32;
+        if depth == SampleType::F32 && float_merge(doc).is_some() {
+            if mode_change_flatten(&p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
-            } else {
+            } else if p.get("flatten").is_some() && target.discards_from(doc) {
+                discard_mode_adjustments(doc, active, target, false);
+            }
+            // Light layers are merged also after the discarded layers were removed. Left here: every discarded
+            // layer without a choice, else only Vibrance in a group (#28452).
+            if let Some(discarded) = float_merge(doc) {
+                merged = crate::adjust_params::light_merged(doc);
                 let mut layers = doc.layers.to_vec();
-                merge_mode_vibrance(doc, &mut layers, active, false)?;
+                merge_for_float(doc, &mut layers, active, discarded, false)?;
                 doc.layers = layers.into();
-                discard_mode_vibrance(doc, active);
+                discard_layers(doc, active, true, |layer, in_group| merged_for_float(layer, in_group, discarded));
             }
         }
         change_depth_with(doc, depth, &working);
-        Ok(())
-    })?;
-    Ok(Value::Null)
+        Ok(merged)
+    };
+    crate::jobs::edit_job(s, &format!("{} Bits/Channel", depth.bits()), edit, |merged| {
+        crate::adjust_params::with_warnings(Value::Null, merged.into_iter().collect())
+    })
 }
 
 enum DepthTone {
@@ -1893,6 +2246,7 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
         doc.icc_profile = Some(icc);
     }
     doc.depth = depth;
+    crate::adjust_params::fit_light_layers(doc);
 }
 
 /// Image → Duplicate.
@@ -1964,7 +2318,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.imageSize",
             "Image Size…",
             ["Image"],
-            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic"} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
+            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"noise":0..100=0 (integer; Reduce Noise, explicit Preserve Details enlargement only),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic"} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
             has_doc,
             image_size
         ),
@@ -2004,7 +2358,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),
@@ -2012,7 +2366,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.cmyk",
             "CMYK Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Cmyk, p)
         ),
@@ -2020,7 +2374,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.lab",
             "Lab Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
@@ -2030,7 +2384,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"flatten":bool (RGB 8-bit documents with an adjustment layer this depth cannot keep: Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map; true flattens the image first; false discards such layers and keeps the others; without it a visible one is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
             bit_depth_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
@@ -2051,6 +2405,14 @@ mod mode_indexed_bit_depth_tests;
 mod mode_change_vibrance_layer_tests;
 
 #[cfg(test)]
+#[path = "mode_32bit_discard_keeps_layers_tests.rs"]
+mod mode_32bit_discard_keeps_layers_tests;
+
+#[cfg(test)]
+#[path = "mode_discarded_adjustment_kinds_tests.rs"]
+mod mode_discarded_adjustment_kinds_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -2060,12 +2422,19 @@ mod canvas_size_relative_percent_tests;
 mod canvas_size_selection_tests;
 
 #[cfg(test)]
+mod trim_background_tests;
+
+#[cfg(test)]
 #[path = "image_cmds/duplicate_history_tests.rs"]
 mod duplicate_history_tests;
 
 #[cfg(test)]
 #[path = "image_size_drops_selection_tests.rs"]
 mod image_size_drops_selection_tests;
+
+#[cfg(test)]
+#[path = "image_size_reduce_noise_tests.rs"]
+mod image_size_reduce_noise_tests;
 
 #[cfg(test)]
 mod canvas_size_noop_history_tests;
