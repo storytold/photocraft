@@ -170,30 +170,35 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
     Box::new(state)
 }
 
-/// Takes the tool's events after the host ran. A press inside a board selects the Move tool and hands it the press: the
-/// host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the host already
-/// ended in the same pass is the Move tool's at once: a click when the pointer came up inside the press's slop, else the
-/// drag from the press to the release point (a fast flick, or a slow frame that batched the input).
+/// Takes the tool's events after the host ran: a press inside a board is the Move tool's ([`hand_over`]), the rest are
+/// applied to the boards.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, host: CanvasHost, response: &ToolHostResponse) {
     let mut events = state.take_events();
-    let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
     events.retain(|event| match event {
         ArtboardEvent::HandOff { at, mods, .. } => {
-            crate::tool_memory::select(app, Tool::Move);
-            if !ended {
-                mover.take_over([at.x, at.y], *mods);
-            } else if matches!(response.gesture, Some(GesturePhase::Commit)) {
-                let press = [at.x, at.y];
-                match released_at(app, host) {
-                    Some((to, release_mods, view, slop)) if to != press => drag_handed_over(app, press, to, *mods, release_mods, &view, slop),
-                    _ => click_handed_over(app, press, *mods),
-                }
-            }
+            hand_over(app, mover, host, [at.x, at.y], *mods, response.gesture);
             false
         }
         _ => true,
     });
     apply(app, events);
+}
+
+/// A press inside a board at `press` with `mods`, in a pass whose host reported `gesture`: selects the Move tool and
+/// hands it the press. The host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A
+/// press the host already ended in the same pass is the Move tool's at once: a click when the pointer came up less than
+/// half a document pixel from the press on each axis, else the drag from the press to the release point. A cancelled one
+/// only selects the tool.
+fn hand_over(app: &mut PhotocraftApp, mover: &mut MoveTool, host: CanvasHost, press: [f64; 2], mods: Mods, gesture: Option<GesturePhase>) {
+    crate::tool_memory::select(app, Tool::Move);
+    match gesture {
+        Some(GesturePhase::Commit) => match released_at(app, host) {
+            Some((to, release_mods, view, slop)) if to != press => drag_handed_over(app, press, to, mods, release_mods, &view, slop),
+            _ => click_handed_over(app, press, mods),
+        },
+        Some(GesturePhase::Cancel) => {}
+        _ => mover.take_over(press, mods),
+    }
 }
 
 /// Where the pass's primary pointer went up, in document space on the canvas `host` showed, with the modifiers held at

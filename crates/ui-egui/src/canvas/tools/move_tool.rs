@@ -167,8 +167,8 @@ impl MoveTool {
     }
 
     /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press inside a
-    /// board, #19827): its drag starts the Move tool's press there, and a release with no drag is a click
-    /// ([`click_handed_over`]).
+    /// board, #19827): a drag that leaves the press ([`leaves_press`]) starts the Move tool's press there, and a release
+    /// with no such drag is a click ([`click_handed_over`]).
     pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
         self.run = None;
         self.pending_drag = Some(PendingDrag { at, mods, resets_rotation: false });
@@ -346,8 +346,9 @@ pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods
     }
 }
 
-/// Whether a pointer that went down at `press` and came up at `to` left its press: moved farther than `slop` (the
-/// pointer's, in screen points) at the view's `zoom`. Inside it the press stays a click.
+/// Whether a pointer that went down at `press` and is now at `to` has left its press, by the Move gesture's own rule
+/// ([`MoveGesture::left_press`]): half a document pixel or more on either axis, at any zoom. `slop` (the pointer's, in
+/// screen points) sets the gesture's other distances, not this one. A press the pointer has not left is a click.
 fn leaves_press(press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64) -> bool {
     let style = ConstrainStyle::new(slop, slop);
     let mut gesture = MoveGesture::press(&style, Point::new(press[0], press[1]), mods, Directions::Eight);
@@ -374,9 +375,9 @@ fn snap_at_release(app: &PhotocraftApp, run: &Run, view: &CanvasView, delta: kur
 
 /// A press the Artboard tool handed over at `press` that the host ended, in the pass that handed it over, at `to`
 /// away from it: the drag and the release the Move tool never saw. `mods` are the modifiers of the press, which pick
-/// and copy, and `release_mods` those of the release, which lock the drag and suspend its snapping. A release inside
-/// the pointer's `slop` of the press is a click ([`click_handed_over`]), and leaves floating pixels as they are. Else the
-/// press starts the Move tool's own press, and the drag to `to` ends as the release of a held one does
+/// and copy, and `release_mods` those of the release, which lock the drag and suspend its snapping. A release that has
+/// not left the press ([`leaves_press`]) is a click ([`click_handed_over`]), and leaves floating pixels as they are. Else
+/// the press starts the Move tool's own press, and the drag to `to` ends as the release of a held one does
 /// (`MoveRun::release`): one Move step by the offset, snapped to the targets within reach of `view` as the held drag
 /// is, a marquee, or the lock's message. The smart guides and measures of the host's pass are not drawn: nothing shows
 /// a drag that is over.
@@ -871,6 +872,18 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // A handed-over press starts the Move tool's own press once the pointer has left it. Until then it is still a
+        // click, which adds no step and keeps floating pixels, however many moves the pass brings.
+        let still_on_press = self.state.pending_drag.as_ref().is_some_and(|pending| {
+            !pending.resets_rotation
+                && !cx.space().is_some_and(|space| {
+                    let at = space.view.to_doc(pointer.pos);
+                    leaves_press(pending.at, [at.x, at.y], pointer.mods, space.view.zoom, f64::from(cx.slop))
+                })
+        });
+        if still_on_press {
+            return;
+        }
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
             let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
@@ -901,17 +914,10 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
-        // other tool took that move): it is a drag from the press to here, which the run below ends. A release inside
-        // the press's slop is still a click.
-        let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
-            !pending.resets_rotation
-                && cx.space().is_some_and(|space| {
-                    let at = space.view.to_doc(pointer.pos);
-                    leaves_press(pending.at, [at.x, at.y], pointer.mods, space.view.zoom, f64::from(cx.slop))
-                })
-        });
-        if moved_away {
+        // A handed-over press released away from where it was pressed may have moved in the pass that handed it over
+        // (the other tool took that move): it is a drag from the press to here, which the run below ends. `drag` leaves
+        // a press the pointer has not left pending, and that one is a click.
+        if self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation) {
             self.drag(pointer, cx);
         }
         if let Some(pending) = self.state.pending_drag.take() {
@@ -1131,8 +1137,8 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for its first
-        // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
+        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for the pointer to
+        // leave it, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
         let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
         handed_over
             || self.state.run.as_ref().is_some_and(|run| {

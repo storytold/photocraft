@@ -5,8 +5,12 @@ use photocraft_doc::LayerId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use craft::behavior::GesturePhase;
+
+use super::hand_over;
+use crate::canvas::document_display::CanvasHost;
 use crate::canvas::testing::{self, ToolEvent, tool_event};
-use crate::canvas::tools::move_tool::drag_handed_over;
+use crate::canvas::tools::move_tool::{MoveTool, drag_handed_over};
 use crate::state::Tool;
 
 /// The issue's document: "Artboard 1" at 100,100-400,400 holding a filled square at 150,150-210,210, with the Artboard
@@ -117,8 +121,8 @@ fn a_drag_on_a_layer_in_a_board_moves_that_layer_with_the_move_tool() {
     assert_eq!(steps(&app), s0 + 1);
 }
 
-/// #33046: a press the host ended in the pass that handed it over, released away from where it went down (a fast flick,
-/// or a slow frame that batched the input), is the drag the Move tool never saw: it moves the layer as a held drag does.
+/// #33046: a press the host ended in the pass that handed it over, released away from where it went down, is the drag
+/// the Move tool never saw: it moves the layer as a held drag does.
 #[test]
 fn a_handed_over_press_released_away_in_the_same_pass_moves_the_layer() {
     let (mut app, ab) = board();
@@ -174,22 +178,81 @@ fn a_handed_over_drag_ended_in_the_same_pass_follows_the_release_modifiers_and_s
     }
 }
 
-/// A release inside the press's slop is a click even when the pointer is not where it went down: pixels already
-/// floating stay as they are, with no history step.
-#[test]
-fn a_handed_over_press_released_inside_its_slop_leaves_floating_pixels_alone() {
-    let (mut app, ab) = board();
-    let layer = square(&app, ab);
+/// Floats the square's pixels, moved 5 px right and down.
+fn float_square(app: &mut PhotocraftApp, board: LayerId) {
+    let layer = square(app, board);
     app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
     app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 60, "height": 60})).unwrap();
     app.session.execute("select.float", json!({"dx": 5, "dy": 5})).unwrap();
-    let offset = |app: &PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
-    assert_eq!(offset(&app), Some((5, 5)), "the pixels float");
+    assert_eq!(float_offset(app), Some((5, 5)), "the pixels float");
+}
+
+fn float_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset)
+}
+
+/// A release less than half a document pixel from the press is a click even when the pointer is not where it went down:
+/// pixels already floating stay as they are, with no history step.
+#[test]
+fn a_handed_over_press_released_inside_its_slop_leaves_floating_pixels_alone() {
+    let (mut app, ab) = board();
+    float_square(&mut app, ab);
     crate::tool_memory::select(&mut app, Tool::Move);
     let (view, s0) = (testing::view(&app).expect("the canvas was shown"), steps(&app));
     drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, craft::keymap::Mods::NONE, &view, 4.0);
-    assert_eq!(offset(&app), Some((5, 5)), "the floating pixels were not dropped");
+    assert_eq!(float_offset(&app), Some((5, 5)), "the floating pixels were not dropped");
     assert_eq!(steps(&app), s0, "a click adds no history step");
+}
+
+/// The same click with a jitter the host delivers as a drag, in a pass of its own: the Move tool's press does not start,
+/// so it drops nothing.
+#[test]
+fn a_move_that_does_not_leave_a_handed_over_press_keeps_floating_pixels() {
+    let (mut app, ab) = board();
+    float_square(&mut app, ab);
+    let s0 = steps(&app);
+    drag(&mut app, [180.0, 180.0], [180.3, 180.0], |app| {
+        assert!(app.canvas_tools.mover.has_active_press() && !app.canvas_tools.mover.dragging(), "the press is still pending");
+    });
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(float_offset(&app), Some((5, 5)), "the floating pixels were not dropped");
+    assert_eq!(steps(&app), s0, "a click adds no history step");
+}
+
+/// Hands the Move tool a press at `press` in a pass whose host reported the gesture's end, after a frame in which `button`
+/// came up at `to` with `mods` held. No input puts a press and its release in one pass here, so this runs what `drain`
+/// runs for such a hand-over.
+fn hand_over_ended(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], button: egui::PointerButton, mods: egui::Modifiers) {
+    let pos = testing::to_screen(app, to);
+    testing::raw_frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed: false, modifiers: mods }]);
+    let host = CanvasHost::main(app.session.active_index().unwrap());
+    let mut mover = MoveTool::default();
+    hand_over(app, &mut mover, host, press, craft::keymap::Mods::NONE, Some(GesturePhase::Commit));
+    assert!(!mover.has_active_press(), "an ended press waits for no drag");
+}
+
+/// A hand-over the host ended in the same pass reads the release: a drag to where it went up, under the modifiers held
+/// there, and a click where it went up on the press or where the release was another button's.
+#[test]
+fn a_hand_over_ended_in_the_same_pass_routes_by_the_release() {
+    let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+    let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    for (to, button, mods, moved) in [
+        ([210.0, 190.0], left, none, [30.0, 10.0]),
+        ([210.0, 190.0], left, shift, [30.0, 0.0]),
+        ([180.0, 180.0], left, none, [0.0, 0.0]),
+        ([210.0, 190.0], right, none, [0.0, 0.0]),
+    ] {
+        let (mut app, ab) = board();
+        let layer = square(&app, ab);
+        let (at, s0) = (square_at(&app, layer), steps(&app));
+        hand_over_ended(&mut app, [180.0, 180.0], to, button, mods);
+        let case = format!("{to:?} {button:?} {mods:?}");
+        assert_eq!(app.ui.tool, Tool::Move, "{case}");
+        assert_eq!(app.session.active().unwrap().selected_layers(), [layer], "{case}");
+        assert_eq!(square_at(&app, layer), [at[0] + moved[0], at[1] + moved[1]], "{case}");
+        assert_eq!(steps(&app), s0 + usize::from(moved != [0.0, 0.0]), "{case}");
+    }
 }
 
 /// #33046: a click held over several frames, and one that starts and ends in the same frame.
