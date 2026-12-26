@@ -292,11 +292,19 @@ fn show_unseen(app: &mut PhotocraftApp) {
     let Some(shown) = app.session.active().map(|st| st.doc.id) else { return };
     let Some(index) = app.jobs.unseen.iter().position(|u| u.doc == shown) else { return };
     let unseen = app.jobs.unseen.remove(index);
-    if let Some(layer) = unseen.layer {
+    // A reveal a command filed this frame (a control request runs before the job tick) is the
+    // newer one and stays; what was kept may be stale by now (Undo removed the layer or moved
+    // the row to redo), and then it is dropped.
+    if let Some(layer) = unseen.layer
+        && app.pending_reveal.is_none()
+        && app.session.active().is_some_and(|st| st.doc.layer(layer).is_some())
+    {
         app.pending_reveal = Some((layer, craft::layers::ui::panel::Groups::Open));
     }
     if let Some(key) = unseen.history
+        && app.ui.history_reveal.is_none()
         && crate::panels::history::selected_snapshot(app).is_none()
+        && crate::panels::history::current_key(app).as_ref() == Some(&key)
     {
         app.ui.history_reveal = Some(key);
     }
