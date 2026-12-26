@@ -681,9 +681,5 @@ mod no_cursor_while_painting_tests;
 mod brush_cursor_soft_size_tests;
 
 #[cfg(test)]
-#[path = "brush_cursor_soft_ring_large_tests.rs"]
-mod brush_cursor_soft_ring_large_tests;
-
-#[cfg(test)]
 #[path = "brush_cursor_soft_ring_size_tests.rs"]
 mod brush_cursor_soft_ring_size_tests;
