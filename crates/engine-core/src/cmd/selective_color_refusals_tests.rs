@@ -1,5 +1,5 @@
 //! #26545: Image › Adjustments › Selective Color works only in RGB and CMYK documents. In Lab,
-//! Grayscale, Indexed, Bitmap and Multichannel documents, on a hidden pixel layer, on a targeted
+//! Grayscale, Duotone, Indexed, Bitmap and Multichannel documents, on a hidden pixel layer, on a targeted
 //! layer mask and on a single targeted colour channel it is greyed and refused ("The command
 //! "Selective Color" is not currently available."), and on an empty pixel layer it stops with
 //! "Could not complete the Selective Color command because the active layer is empty.", as the
@@ -76,11 +76,15 @@ fn works(s: &mut Session, at: (i32, i32), case: &str) {
 }
 
 #[test]
-fn lab_grayscale_indexed_bitmap_and_multichannel_documents_refuse_selective_color() {
+fn selective_color_is_unavailable_outside_rgb_and_cmyk() {
     for mode in ["lab", "gray"] {
         let mut s = session(8, mode);
         refused(&mut s, SELECTIVE_COLOR_UNAVAILABLE, mode);
     }
+
+    let mut s = session(8, "gray");
+    s.execute("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    refused(&mut s, SELECTIVE_COLOR_UNAVAILABLE, "duotone");
 
     let mut s = session(8, "rgb");
     s.execute("image.mode.indexedColor", json!({})).unwrap();
