@@ -146,6 +146,43 @@ fn blur_sharpen_and_smudge_keep_their_own_strength() {
     assert!(!h.state().ui.tool_options.protect_detail, "Protect Detail is Sharpen's");
 }
 
+/// #33405: ⌥ swaps Blur and Sharpen for one stroke, which keeps the Strength of the pressed tool, the one the bar shows.
+#[test]
+fn alt_swapped_blur_and_sharpen_strokes_use_the_pressed_tools_strength() {
+    // How far an ⌥ drag along a grey edge moves the pixels, and the name of its History state.
+    let alt_drag = |tool: Tool, blur: f32, sharpen: f32| {
+        let mut app = new_app(80, 80);
+        app.run("edit.fill", json!({"color": "#a0a0a0"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 80})).unwrap();
+        app.run("edit.fill", json!({"color": "#606060"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = tool;
+        app.sync_views();
+        app.session.tools.brush.size = 20.0;
+        (app.ui.tool_options.strength, app.ui.tool_options.sharpen_strength) = (blur, sharpen);
+        let row = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let s = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            (30..50).map(|x| s.rgba(x, 40)[0]).collect::<Vec<f32>>()
+        };
+        let before = row(&app);
+        let alt = egui::Modifiers::ALT;
+        tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 30.0, pressure: 1.0 }, alt);
+        for y in [40.0, 50.0] {
+            tool_event(&mut app, ToolEvent::Move { x: 40.0, y, pressure: 1.0 }, alt);
+        }
+        tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 50.0 }, alt);
+        let moved: f32 = before.iter().zip(row(&app)).map(|(a, b)| (a - b).abs()).sum();
+        (moved, app.session.active().unwrap().history.undo_label().map(str::to_owned))
+    };
+    for (tool, swapped) in [(Tool::Blur, "Sharpen Tool"), (Tool::Sharpen, "Blur Tool")] {
+        let own = |own: f32, other: f32| if tool == Tool::Blur { alt_drag(tool, own, other) } else { alt_drag(tool, other, own) };
+        let (strong, weak) = (own(100.0, 5.0), own(5.0, 100.0));
+        assert_eq!(strong.1.as_deref(), Some(swapped));
+        assert!(strong.0 > weak.0 * 2.0, "{tool:?} at 100 % moves more than at 5 %: {strong:?} {weak:?}");
+    }
+}
+
 /// Checks that the radios in `labels` sit side by side on the row of the `row` cell (role, label), after the
 /// group's `caption` label when given.
 fn assert_radios_in_row(h: &Harness<'_, Box<PhotocraftApp>>, test: &str, row: (Role, &str), labels: &[&str], caption: Option<&str>) {
