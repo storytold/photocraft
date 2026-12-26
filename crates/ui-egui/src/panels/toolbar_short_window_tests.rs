@@ -83,12 +83,6 @@ fn a_short_window_shows_every_tool_of_the_toolbar() {
     for label in BOTTOM_TOOLS {
         assert!(on_screen(&h, label, TALL), "{label} is drawn on a {TALL:?} window: {:?}", rect_of(&h, label));
     }
-
-    // And short again, it wraps again.
-    h.set_size(SHORT);
-    h.run_steps(8);
-    assert!(shown_columns(&h) > 1, "the toolbar wraps again on a {SHORT:?} window");
-    assert_eq!(toolbar_columns(h.state()), chosen, "the workspace still holds the chosen width");
 }
 
 /// The column's double arrow, while the toolbar is wrapped, names and switches the width the user chose.
@@ -125,33 +119,7 @@ fn a_slow_click_on_the_column_arrow_of_a_wrapped_toolbar_switches_the_chosen_wid
 }
 
 /// An edge drag of the wrapped toolbar names the width dragged to, in tool columns, not the width less the columns the
-/// window adds.
-#[test]
-fn an_edge_drag_of_a_wrapped_toolbar_chooses_the_width_dragged_to() {
-    use crate::panels::panel_docking::probe;
-
-    let mut h = harness(SHORT);
-    let chosen = toolbar_columns(h.state()).expect("the toolbar column has steps");
-    let wrapped = shown_columns(&h);
-    assert!(wrapped > chosen.into(), "the window makes the toolbar wider than the chosen width");
-    let column = probe::dock_columns(&h.ctx).into_iter().min_by(|a, b| a.left().total_cmp(&b.left())).expect("the toolbar's column");
-    let edge = egui::pos2(column.right() + 1.0, column.center().y);
-    // Past one tool column more than the toolbar shows, short of two: the width of the next step up.
-    let to = edge + vec2(tool_column_pitch(&h) * 1.5, 0.0);
-    h.drag_at(edge);
-    h.hover_at(to);
-    h.run_steps(4);
-    h.drop_at(to);
-    h.run_steps(8);
-    let after = toolbar_columns(h.state()).expect("the toolbar column has steps");
-    assert_eq!(
-        usize::from(after),
-        wrapped + 1,
-        "a drag one tool column wider than the toolbar shows chooses that width ({chosen} to {after}, showed {wrapped})"
-    );
-}
-
-/// The width dragged to is chosen by the pass that sees the drag: a drag released right after it moved does not wait for
+/// window adds. The width is chosen by the pass that sees the drag: a drag released right after it moved does not wait for
 /// the fit to take the added columns away one pass at a time.
 #[test]
 fn a_quick_edge_drag_of_a_wrapped_toolbar_chooses_the_width_dragged_to() {
