@@ -567,9 +567,7 @@ impl FillCoverage {
     /// Builds the fill's coverage for `shape` over the frame `canvas` (a feather is blurred
     /// within it, as the compositor blurs a vector mask within the canvas).
     fn new(shape: &ShapeLayer, area: &Rasterizer, canvas: Rect) -> Self {
-        // A path without anchors covers nothing, and a density below 100 % must not turn that into
-        // a part-filled canvas (`1 - density × (1 - 0)`); only an inverted one covers everything.
-        if !shape.has_soft_mask() || (shape.path.is_empty() && !shape.path.inverted) {
+        if !shape.has_soft_mask() {
             return FillCoverage::Path(area.clone());
         }
         let density = if shape.density.is_finite() { shape.density.clamp(0.0, 1.0) } else { 1.0 };

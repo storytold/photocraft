@@ -79,7 +79,7 @@ fn a_vector_masks_last_anchor_is_still_refused() {
 }
 
 /// #33463: the last anchor of the Work Path and of a shape goes in one step; the emptied shape layer stays, draws
-/// nothing (also when it was inverted, as a subtracting shape is read from a file) and survives saving.
+/// nothing at full density (also when it was inverted, as a subtracting shape is read from a file) and survives saving.
 #[test]
 fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_nothing() {
     let mut s = session();
@@ -123,25 +123,44 @@ fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_no
     assert_eq!(work(doc(&s)), Some(1));
 }
 
-/// A shape with a density below 100 % (and one with a feather) draws nothing either once its
-/// last anchor is gone: an empty path is no coverage to thin out into a part-filled canvas.
+/// A blue shape with `density` and `feather` whose only anchor is deleted: its rendering.
+fn emptied_soft_shape(density: f32, feather: f32) -> photocraft_raster::Surface {
+    let mut s = session();
+    let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("soften", |doc, _| {
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
+            sh.density = density;
+            sh.feather = feather;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(LayerId(id)).unwrap().content else { panic!("shape") };
+    assert!(sh.path.is_empty() && !sh.path.inverted, "density {density}, feather {feather}");
+    sh.cache.clone().unwrap()
+}
+
+/// At full density an emptied shape draws nothing, with a feather or without (a lower density
+/// shows its fill instead, see the next test).
 #[test]
 fn an_emptied_shape_with_a_reduced_density_or_a_feather_still_draws_nothing() {
-    for (density, feather) in [(0.5, 0.0), (0.5, 4.0), (1.0, 4.0)] {
-        let mut s = session();
-        let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
-        s.edit("soften", |doc, _| {
-            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
-                sh.density = density;
-                sh.feather = feather;
-            }
-            Ok(())
-        })
-        .unwrap();
-        s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap();
-        let LayerContent::Shape(sh) = &doc(&s).layer(LayerId(id)).unwrap().content else { panic!("shape") };
-        assert!(sh.path.is_empty() && !sh.path.inverted, "density {density}, feather {feather}");
-        assert!(sh.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty()), "density {density}, feather {feather}");
+    for feather in [0.0, 4.0] {
+        assert!(emptied_soft_shape(1.0, feather).content_bounds().is_empty(), "feather {feather}");
+    }
+}
+
+/// An emptied shape's density is its vector mask's, as for any path (measured: a blue shape on
+/// white gives 128, 128, 255 over the whole canvas at 50 % density, with or without a feather):
+/// the fill shows at `1 - density` everywhere.
+#[test]
+fn an_emptied_shape_shows_its_fill_at_one_minus_its_density_everywhere() {
+    for feather in [0.0, 4.0] {
+        let cache = emptied_soft_shape(0.5, feather);
+        for (x, y) in [(0, 0), (200, 200), (399, 399)] {
+            let alpha = *cache.pixel(x, y).last().unwrap();
+            assert!((alpha - 0.5).abs() < 0.01, "feather {feather}, ({x}, {y}): {alpha}");
+        }
     }
 }
 
