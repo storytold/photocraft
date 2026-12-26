@@ -94,8 +94,8 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
         return Err("select three or more layers to distribute".into());
     }
     // A selected layer with Lock Position greys the entries, as for Align (#30481). Lock All is refused by the
-    // command only: its menu state was not measured.
-    match position_locked(&d.doc, sel, false) {
+    // command only: its menu state was not measured. A layer inside a selected group travels with the group.
+    match position_locked(&d.doc, &top_level(&d.doc, sel), false) {
         Some(refusal) => Err(refusal),
         None => Ok(()),
     }

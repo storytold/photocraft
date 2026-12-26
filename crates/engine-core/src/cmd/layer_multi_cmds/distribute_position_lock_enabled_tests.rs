@@ -194,32 +194,40 @@ fn the_unmeasured_cases_keep_todays_behaviour() {
     // Left Edges leaves A and the locked layer (the right-most left edge) where they are and moves B.
     f.s.execute("layer.distribute.leftEdges", json!({})).unwrap();
     assert_eq!(bounds(&f.s, f.held), Rect::new(320, 200, 360, 240));
+    assert_eq!(bounds(&f.s, f.b).x0, 170, "B moved to the even spacing");
 }
 
-/// Not measured: a group whose child is position-locked is not itself locked, so it keeps distributing.
+/// Not measured: a group whose child is position-locked is not itself locked, so it keeps distributing, also with that
+/// child selected next to it.
 #[test]
 fn a_group_with_a_position_locked_child_keeps_todays_behaviour() {
-    let mut f = fixture(Locks::default());
-    let child = paint("Child", Rect::new(40, 200, 60, 220));
-    let child_id = child.id;
-    let mut child = child;
-    child.locks = POSITION;
-    let group = Layer::group("Group", vec![child]);
-    let group_id = group.id;
-    f.s.edit("add", |doc, _| {
-        doc.layers.push(group);
-        Ok(())
-    })
-    .unwrap();
-    select(&mut f.s, &[f.a, f.b, group_id]);
-    assert!(doc(&f.s).effective_locks(child_id).position && !doc(&f.s).effective_locks(group_id).position);
-    for entry in ENTRIES {
-        assert!(f.s.is_enabled(entry), "{entry}: group with a locked child");
+    for child_selected in [false, true] {
+        let mut f = fixture(Locks::default());
+        let child = paint("Child", Rect::new(40, 200, 60, 220));
+        let child_id = child.id;
+        let mut child = child;
+        child.locks = POSITION;
+        let group = Layer::group("Group", vec![child]);
+        let group_id = group.id;
+        f.s.edit("add", |doc, _| {
+            doc.layers.push(group);
+            Ok(())
+        })
+        .unwrap();
+        let mut picked = vec![f.a, f.b, group_id];
+        if child_selected {
+            picked.push(child_id);
+        }
+        select(&mut f.s, &picked);
+        assert!(doc(&f.s).effective_locks(child_id).position && !doc(&f.s).effective_locks(group_id).position);
+        for entry in ENTRIES {
+            assert!(f.s.is_enabled(entry), "{entry}: group with a locked child");
+        }
+        // The group is the middle one and moves, its locked child with it.
+        let result = f.s.execute("layer.distribute.leftEdges", json!({})).unwrap();
+        assert_eq!(result["moved"], 1);
+        assert_eq!(bounds(&f.s, child_id).x0, 85);
     }
-    // The group is the middle one and moves, its locked child with it.
-    let result = f.s.execute("layer.distribute.leftEdges", json!({})).unwrap();
-    assert_eq!(result["moved"], 1);
-    assert_eq!(bounds(&f.s, child_id).x0, 85);
 }
 
 /// Three unlocked layers on an artboard, all selected, with `key` locked on the board.
@@ -260,7 +268,8 @@ fn lock_all_on_a_board_still_refuses_its_layers() {
     let (mut s, _) = on_a_locked_board("all");
     let (before, history) = (doc(&s).clone(), states(&s));
     for entry in ENTRIES.into_iter().chain(["layer.align.leftEdges"]) {
-        assert!(s.execute(entry, json!({})).is_err(), "{entry}");
+        let error = s.execute(entry, json!({})).expect_err(entry);
+        assert!(error.to_string().contains("position-locked"), "{entry}: {error}");
         assert!(*doc(&s) == before, "{entry}: nothing moved");
         assert_eq!(states(&s), history, "{entry}: no History state");
     }
@@ -280,11 +289,12 @@ fn lock_position_on_a_plain_group_greys_and_refuses_its_layers() {
     })
     .unwrap();
     select(&mut f.s, &[f.a, f.b, child_id]);
-    let before = doc(&f.s).clone();
+    let (before, history) = (doc(&f.s).clone(), states(&f.s));
     for entry in ENTRIES {
         assert!(!f.s.is_enabled(entry), "{entry}");
         let error = f.s.execute(entry, json!({})).expect_err(entry);
         assert!(error.to_string().contains(HELD), "{entry}: {error}");
         assert!(*doc(&f.s) == before, "{entry}: nothing moved");
+        assert_eq!(states(&f.s), history, "{entry}: no History state");
     }
 }

@@ -218,7 +218,7 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     // Refused before anything moves, also when the locked layer would stay where it is (#30481).
-    if let Some(refusal) = position_locked(&before, &sel, true) {
+    if let Some(refusal) = position_locked(&before, &top_level(&before, &sel), true) {
         return Err(EngineError::Other(refusal));
     }
     let name = match kind.as_str() {
