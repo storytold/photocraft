@@ -1030,8 +1030,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     if app.session.active_index() == Some(host.idx) && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         // Not a press that ⌘/Ctrl (Direct Selection), a held Space (Hand, Zoom), Free Transform or a dialog's pick takes.
+        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press.
         let draws = !out.press.mods.cmd
             && app.canvas_tools.momentary.held().is_none()
+            && !keys::held(&ctx).contains(&Key::Space)
             && app.ui.transform.is_none()
             && crate::dialogs::canvas_input::armed(app).is_none()
             && !crate::analysis::canvas::scale_ruler_on(app, host);

@@ -121,6 +121,9 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
 pub(crate) struct InterruptedPen {
     draft: PenPath,
     document: DocId,
+    /// The opening of the document the path was drawn in (`Tracked::source`): a document closed and reopened under its
+    /// id is another opening, whose History the draft doesn't belong to.
+    source: u64,
     /// The History state the switch left. In another one the draft no longer stands for the path in the document.
     state: Option<u64>,
     /// The commit made a History step, which carrying the path on takes back. One anchor, or a path the document
@@ -133,13 +136,23 @@ impl InterruptedPen {
     pub(crate) fn document(&self) -> DocId {
         self.document
     }
+
+    /// The opening of the document the path was drawn in.
+    pub(crate) fn source(&self) -> u64 {
+        self.source
+    }
+}
+
+/// The active document and its opening, as an [`InterruptedPen`] names them.
+fn active_opening(app: &PhotocraftApp) -> Option<(DocId, u64)> {
+    app.session.active_tracked().map(|st| (st.doc.id, st.source()))
 }
 
 /// After a switch to another document committed `draft` into its own, which was `before` and is active for the commit:
 /// remember the path for [`resume_interrupted`].
 pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, before: &Weak<Document>) {
-    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
-    let interrupted = InterruptedPen { draft, document, state: history_state(app, false), committed: !is_current(app, before) };
+    let Some((document, source)) = active_opening(app) else { return };
+    let interrupted = InterruptedPen { draft, document, source, state: history_state(app, false), committed: !is_current(app, before) };
     app.interrupted_pens.retain(|p| p.document != document);
     app.interrupted_pens.push(interrupted);
 }
@@ -150,8 +163,10 @@ pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, befo
 /// When the draft can't come back (the document changed meanwhile), the press adds to the path instead of replacing it.
 /// Another tool ends the path, as it ends one being drawn.
 pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
-    let Some(active) = app.session.active().map(|st| st.doc.id) else { return };
-    let entry = |app: &PhotocraftApp| app.interrupted_pens.iter().position(|p| p.document == active);
+    let Some((active, source)) = active_opening(app) else { return };
+    // An entry of an earlier opening of this document (closed and reopened under its id) is not this one's.
+    app.interrupted_pens.retain(|p| p.document != active || p.source == source);
+    let entry = |app: &PhotocraftApp| app.interrupted_pens.iter().position(|p| p.document == active && p.source == source);
     if entry(app).is_none() {
         return;
     }
@@ -161,8 +176,10 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
     }
     let Some(i) = entry(app) else { return };
     if app.ui.tool != Tool::CurvaturePen {
-        // A tool held by its key gives way to the Curvature Pen again.
-        if !crate::spring_tools::holds(app, app.ui.tool) {
+        // A tool held by its key gives way to the Curvature Pen again, and so does the Eyedropper a Color Picker put in
+        // its place until it closes (a tool the user chose meanwhile is `Kept`).
+        let picker = app.ui.tool == Tool::Eyedropper && matches!(app.dialog_dropper_tool, Some(crate::dialogs::canvas_input::DropperTool::Replaced(_)));
+        if !picker && !crate::spring_tools::holds(app, app.ui.tool) {
             end_interrupted(app);
         }
         return;
@@ -228,8 +245,8 @@ fn undo_the_switch(app: &mut PhotocraftApp) -> bool {
 /// ↩, Esc or another tool back on the document, before a press carried the interrupted path on: the path stays
 /// finished, selected as it is after either ends a path being drawn. `false` when nothing was selected.
 pub(super) fn end_interrupted(app: &mut PhotocraftApp) -> bool {
-    let active = app.session.active().map(|st| st.doc.id);
-    let Some(i) = app.interrupted_pens.iter().position(|p| Some(p.document) == active) else { return false };
+    let active = active_opening(app);
+    let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return false };
     let interrupted = app.interrupted_pens.remove(i);
     app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft, interrupted.committed)
 }

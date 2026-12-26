@@ -332,10 +332,13 @@ fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
             }
             _ => {}
         }
+        let original = path(&app, "work").subpaths[0].clone();
         click(&mut app, 60.0, 150.0);
         click(&mut app, 160.0, 150.0);
         vector_ui::pen_commit(&mut app, false);
-        assert_eq!(path(&app, "work").subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
+        let joined = path(&app, "work");
+        assert_eq!(joined.subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
+        assert_eq!(joined.subpaths[0], original, "the original subpath is unchanged, ended by {end}");
     }
 }
 
