@@ -66,6 +66,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("type-dynamic", include_bytes!("../../../assets/icons/type-dynamic.svg")),
     ("type-orientation-vertical", include_bytes!("../../../assets/icons/type-orientation-vertical.svg")),
     ("type-vertical", include_bytes!("../../../assets/icons/type-vertical.svg")),
+    ("type-warped", include_bytes!("../../../assets/icons/type-warped.svg")),
     ("vector-shape", include_bytes!("../../../assets/icons/vector-shape.svg")),
     ("x", include_bytes!("../../../assets/icons/x.svg")),
 ];
