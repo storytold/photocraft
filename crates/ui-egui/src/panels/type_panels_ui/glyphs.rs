@@ -67,7 +67,7 @@ impl GlyphSource for PhotoGlyphs {
 }
 
 /// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
+/// a text edit is open.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
@@ -90,14 +90,9 @@ fn face(app: &PhotocraftApp) -> (String, String) {
     (photocraft_text::fonts::DEFAULT_FAMILY.into(), tl!("Regular").into())
 }
 
-/// Whether a glyph has somewhere to go: a text edit, or an active type layer.
+/// Whether a glyph has somewhere to go: only an open text edit takes one, not an active type layer (#30282).
 fn can_insert(app: &PhotocraftApp) -> bool {
     app.ui.text_edit.is_some()
-        || app
-            .session
-            .active()
-            .and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
-            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// The `glyphs` registry body.
@@ -118,22 +113,17 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         type_tool::finish_font_state(app, fonts);
         app.ui.type_panels.glyph_face = Some((family, style));
     }
-    if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string())
-    {
-        app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+    if let Some(GlyphCell::Char(c)) = out.activated {
+        insert(app, &c.to_string());
     }
 }
 
-/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
-/// Returns whether it was inserted.
+/// Inserts `g` into the type being edited, replacing the selection. Without an open text edit it changes nothing.
+/// Returns whether it was inserted; a refused insert shows its reason in the status line.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
-    let p = if let Some(ed) = app.ui.text_edit.clone() {
-        let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
-        json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session })
-    } else {
-        json!({ "text": g })
-    };
+    let Some(ed) = app.ui.text_edit.clone() else { return false };
+    let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
+    let p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session });
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -174,7 +164,11 @@ mod tests {
         assert_eq!(text_of_active(&app), "ab→€");
         assert_eq!(app.ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((4, 4)));
         app.ui.text_edit = None;
-        assert!(insert(&mut app, "!"));
-        assert_eq!(text_of_active(&app), "ab→€!");
+        assert!(!insert(&mut app, "!"));
+        assert_eq!(text_of_active(&app), "ab→€");
     }
 }
+
+#[cfg(test)]
+#[path = "glyphs_outside_edit_tests.rs"]
+mod outside_edit_tests;
