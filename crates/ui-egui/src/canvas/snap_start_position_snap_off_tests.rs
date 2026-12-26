@@ -69,16 +69,15 @@ fn an_exact_match_draws_its_lines_and_one_pixel_off_none() {
     assert_eq!(span(&lines, Axis::X, 580), Some((600.0, 817.0)), "bottom to bottom: {lines:?}");
     let lines = drag(&mut app, LOW, [560, 540]);
     assert_eq!(span(&lines, Axis::X, 540), Some((560.0, 675.0)), "top on the start's centre (#28345): {lines:?}");
+    assert_eq!(span(&lines, Axis::X, 580), Some((635.0, 750.0)), "centre on the start's bottom: {lines:?}");
     let lines = drag(&mut app, LOW, [750, 537]);
     assert!(span(&lines, Axis::Y, 750).is_some(), "left on the start's right: {lines:?}");
     // With Snap on this one pairing draws no line (#25408).
     let lines = drag(&mut app, LOW, [150, 420]);
     assert_eq!(span(&lines, Axis::X, 500), Some((150.0, 750.0)), "bottom on the start's top: {lines:?}");
-    for to in [[667, 501], [749, 537]] {
+    for to in [[667, 499], [667, 501], [749, 537], [751, 537]] {
         let lines = drag(&mut app, LOW, to);
-        for (along, at) in [(Axis::X, 540), (Axis::X, 580), (Axis::Y, 750)] {
-            assert_eq!(span(&lines, along, at), None, "B at {to:?}: {lines:?}");
-        }
+        assert!(lines.is_empty(), "B at {to:?}: {lines:?}");
     }
 }
 
@@ -104,6 +103,10 @@ fn a_mask_or_another_zoom_draws_none() {
 /// Type is not measured with Snap off either. With Snap on the same drag draws its start position lines.
 #[test]
 fn type_draws_none_with_snap_off() {
+    let left = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        crate::snap_ui::snapping_rect(&st.doc, st.active_layer.unwrap()).unwrap()[0]
+    };
     let mut app = document(START, true);
     for params in [
         json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40}),
@@ -112,7 +115,9 @@ fn type_draws_none_with_snap_off() {
         app.run("type.create", params.clone()).unwrap();
         for snap in [true, false] {
             app.ui.extras.snap = snap;
+            let before = left(&app);
             let lines = drag_by(&mut app, [410.0, 570.0], [67.0, 0.0]);
+            assert!(left(&app) > before, "{params}, snap {snap}: the type moved");
             assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
             app.run("edit.undo", json!({})).unwrap();
         }

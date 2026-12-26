@@ -121,15 +121,18 @@ fn two_layers_dragged_together_draw_no_start_position_lines() {
     assert_eq!(["mover", "still"].map(|name| bounds_of(&app, name).x0), [M[0] as i32 + 100, S[0] as i32 + 100], "both moved");
 }
 
-/// A tool change or Escape cancels a running drag through the host: it moves nothing.
+/// A tool change cancels a running drag: it moves nothing, nor does the release after it.
 #[test]
 fn a_cancelled_drag_moves_nothing() {
     let mut app = app_with_mover();
-    drag_move(&mut app, [M[0] + 175.0, M[1] + 60.0]);
+    let to = [M[0] + 175.0, M[1] + 90.0];
+    drag_move(&mut app, to);
     assert!(app.canvas_tools.mover.dragging());
     let ctx = app.ctx().clone();
     let host = CanvasHost::primary(&app, 0);
     crate::canvas::tools::tool_changed(&mut app, &ctx, host);
     assert!(!app.canvas_tools.mover.dragging(), "the cancel ended the drag");
-    assert_eq!(bounds_of(&app, "mover").x0, M[0] as i32);
+    drag_up(&mut app, to);
+    let b = bounds_of(&app, "mover");
+    assert_eq!([b.x0, b.y0], [M[0] as i32, M[1] as i32]);
 }

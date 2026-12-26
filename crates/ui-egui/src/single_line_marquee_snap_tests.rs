@@ -53,10 +53,12 @@ fn lines(app: &PhotocraftApp, tool: Tool) -> Vec<i32> {
     [147, 148, 149, 150, 151, 447, 448, 449, 450, 451].into_iter().filter(|&at| has(app, tool, at)).collect()
 }
 
+const LINE_TOOLS: [Tool; 2] = [Tool::SingleColumnMarquee, Tool::SingleRowMarquee];
+
 /// How a click combines with the selection does not change where it snaps, so one bar mode, one modifier and a plain click.
 #[test]
 fn a_click_selects_the_line_under_the_pointer() {
-    for tool in [Tool::SingleColumnMarquee, Tool::SingleRowMarquee] {
+    for tool in LINE_TOOLS {
         let mut app = app(tool);
         app.ui.tool_options.set_selection_mode(tool, 3);
         click(&mut app, point(tool, 449.5), Modifiers::NONE);
@@ -99,13 +101,16 @@ fn the_command_move_stand_in_still_snaps_to_the_selection() {
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
-    for tool in [Tool::SingleColumnMarquee, Tool::SingleRowMarquee] {
+    for tool in LINE_TOOLS {
         h.state_mut().ui.tool = tool;
         assert!(!super::options(h.state(), None).selection, "{tool:?}: the line marquee itself does not snap to the selection");
     }
     h.event(egui::Event::ModifiersChanged(command));
     h.run_steps(2);
-    assert!(super::options(h.state(), None).selection, "the Command layer move snaps to the selection");
+    for tool in LINE_TOOLS {
+        h.state_mut().ui.tool = tool;
+        assert!(super::options(h.state(), None).selection, "{tool:?}: the Command layer move snaps to the selection");
+    }
 }
 
 /// Command pressed during a line drag leaves the gesture with the marquee, so the selection stays out of the targets
@@ -113,15 +118,17 @@ fn the_command_move_stand_in_still_snaps_to_the_selection() {
 #[test]
 fn command_pressed_during_a_line_drag_keeps_the_selection_out() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
-    let tool = Tool::SingleColumnMarquee;
-    let mut app = app(tool);
-    let [x, y] = point(tool, 300.5);
-    let [to_x, to_y] = point(tool, 320.5);
-    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, command);
-    assert!(!super::options(&app, None).selection, "{tool:?}: the marquee's drag still leaves the selection out");
-    tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, command);
+    let mut app = app(Tool::SingleColumnMarquee);
+    for tool in LINE_TOOLS {
+        app.ui.tool = tool;
+        let [x, y] = point(tool, 300.5);
+        let [to_x, to_y] = point(tool, 320.5);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, command);
+        assert!(!super::options(&app, None).selection, "{tool:?}: the marquee's drag still leaves the selection out");
+        tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, command);
+    }
 }
 
 /// A Command drag pressed outside the selection goes to the Move stand-in, which drags the selected pixels. Its own
