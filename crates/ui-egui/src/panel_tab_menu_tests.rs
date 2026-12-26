@@ -130,6 +130,16 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu_in_the_measured_order() {
         ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS],
         "the tab menu, without the panel's flyout and without Float, Move Panel To or Float Tab Group"
     );
+
+    // #27814: the empty room right of the group's last tab opens the front tab's menu too.
+    close_menus(&mut h);
+    let layers = centre_of(&h, Role::Tab, "Layers");
+    let right =
+        h.query_all_by_role(Role::Tab).map(|tab| tab.rect()).filter(|tab| tab.y_range().contains(layers.y)).map(|tab| tab.right()).fold(layers.x, f32::max);
+    press(&mut h, Pos2::new(right + 8.0, layers.y), PointerButton::Secondary);
+    assert_eq!(menu_rows(&h, INTERFACE_OPTIONS), rows, "the empty tab row opens the front tab's menu");
+    pick(&mut h, "Close");
+    assert!(!panel_docking::is_shown(h.state(), "layers"), "its Close row closes the front panel");
 }
 
 /// #28301: a panel row below the documents is in no dock column, so its tab menu has no Collapse to Icons.
