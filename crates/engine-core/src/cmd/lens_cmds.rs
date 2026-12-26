@@ -927,7 +927,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Lens Correction…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto"); a file in a mode or depth that command refuses is reported as an error and not written}"##,
+            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto"); a file in a mode or depth that command refuses (32-bit RGB, CMYK, Lab, Multichannel) is reported as an error and not written}"##,
             enabled: crate::file_cmds::native,
             run: lens_batch,
             journal: true,

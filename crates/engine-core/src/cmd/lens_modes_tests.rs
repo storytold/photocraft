@@ -120,8 +120,7 @@ fn adaptive_wide_angle_is_not_changed() {
 }
 
 /// Not measured in the reference application: a Lens Correction smart filter that is already in such a document keeps
-/// rendering. Neither its rendering (`apply_to_surface`) nor an edit (`layer.smartFilter.setParams`) asks this command's
-/// `enabled`. Multichannel is left out.
+/// rendering, and an edit (`layer.smartFilter.setParams`) renders too. Multichannel is left out.
 #[test]
 fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
     use photocraft_doc::LayerContent;
@@ -140,6 +139,13 @@ fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
         let st = s.active().unwrap();
         st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
     }
+    /// The layer as it renders with its smart filter hidden.
+    fn unfiltered(s: &mut Session) -> photocraft_raster::Surface {
+        s.execute("layer.smartFilter.setVisible", json!({"visible": false})).unwrap();
+        let surface = rendered(s);
+        s.execute("layer.smartFilter.setVisible", json!({"visible": true})).unwrap();
+        surface
+    }
     let distortion = json!({"distortion": 60});
     let profile = json!({"profileXml": r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#});
     for (case, convert, settings) in [
@@ -157,12 +163,14 @@ fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
         assert_eq!(filters(&s), 1, "{case}: the smart filter stays");
 
         let before = rendered(&s);
-        let out = super::apply_to_surface(LENS, &params(&s), &before, s.active().unwrap().doc.bounds()).unwrap_or_else(|| panic!("{case}: no render"));
-        assert!(out != before, "{case}: the filter still changes the pixels");
+        let plain = unfiltered(&mut s);
+        assert!(before != plain, "{case}: the layer still shows the filter");
+        assert!(rendered(&s) != plain, "{case}: the filter renders again when it is shown again");
 
         // Editing the existing filter still works, and the layer renders with the new settings.
         s.execute("layer.smartFilter.setParams", json!({"params": {"distortion": -30}})).unwrap_or_else(|e| panic!("{case}: {e}"));
         assert_eq!(params(&s)["distortion"], json!(-30), "{case}");
-        assert!(rendered(&s) != before, "{case}: the layer renders the edited filter");
+        let edited = rendered(&s);
+        assert!(edited != before && edited != plain, "{case}: the layer renders the edited filter");
     }
 }

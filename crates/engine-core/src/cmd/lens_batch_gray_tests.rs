@@ -1,6 +1,6 @@
 //! File › Automate › Lens Correction hands back a Grayscale 8-bit source as RGB 8-bit, as
 //! Photoshop does; 16- and 32-bit Grayscale and RGB up to 16 bits keep their mode and depth
-//! (#13990). A file in a mode Lens Correction refuses is reported (#30206).
+//! (#13990). A file in a mode or depth Lens Correction refuses is reported (#30206).
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::{Path, PathBuf};
