@@ -33,6 +33,10 @@ use crate::PhotocraftApp;
 /// The text of a remesh that leaves no pixels to move.
 const NO_PIXELS: &str = "Could not use Puppet Warp: no opaque pixels at this density and expansion";
 
+/// The texts of a session that cannot open: no pixels at all, or none opaque enough for a mesh.
+const EMPTY_LAYER: &str = "Could not use Puppet Warp: the layer is empty";
+const EMPTY_MESH: &str = "Could not use Puppet Warp: no opaque pixels";
+
 fn point(v: [f64; 2]) -> Point {
     Point::new(v[0], v[1])
 }
@@ -443,6 +447,20 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
+/// [`begin`]'s refusal of a layer with these pixels under the saved options: an empty one, or one without opaque pixels
+/// to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
+pub(crate) fn check_pixels(ctx: &egui::Context, surface: &Surface) -> Result<(), String> {
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(EMPTY_LAYER.into());
+    }
+    let options = memory::saved_value::<PinWarpSettings>(ctx, &SETTINGS_KEY).options;
+    if build_mesh(surface, bounds, density_of(options.density), options.expansion).tris.is_empty() {
+        return Err(EMPTY_MESH.into());
+    }
+    Ok(())
+}
+
 /// Starts Puppet Warp on the active layer.
 pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason(command) {
@@ -456,7 +474,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     let l = st.doc.layer(layer).ok_or("no layer")?;
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
-        return Err("Could not use Puppet Warp: the layer is empty".into());
+        return Err(EMPTY_LAYER.into());
     }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
@@ -470,7 +488,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
     let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
     if solver.is_empty() {
-        return Err("Could not use Puppet Warp: no opaque pixels".into());
+        return Err(EMPTY_MESH.into());
     }
     app.distort.puppet = Some(PuppetSession {
         key,
