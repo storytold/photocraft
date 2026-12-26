@@ -346,7 +346,11 @@ fn a_failed_change_does_not_move_before() {
 fn an_action_in_one_history_state_turns_before_on_a_blank_canvas() {
     let mut s = crate::session();
     s.add_document(picture(), None);
-    run(&mut s, "edit.fill", json!({"contents": "white"}));
+    s.edit("Fill", |doc, _| {
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 80, 60), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
     let turn = crate::actions_cmds::ActionStep::new("image.imageRotation.180", json!({}));
     s.actions_mut().list.push(crate::actions_cmds::Action::new("Turn", vec![turn])).unwrap();
     assert!(s.prefs().actions.create_single_history_state);

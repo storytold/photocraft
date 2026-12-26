@@ -211,7 +211,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let samplers_changed =
             st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
-            *st.doc_mut() = before.doc.clone();
+            // Equal content can still have had its canvas turned (a blank one), which the before image follows.
+            let canvas_state = st.doc.canvas_state;
+            let mut doc = before.doc.clone();
+            if doc.canvas_state.0 != canvas_state.0 {
+                Arc::make_mut(&mut doc).canvas_state = canvas_state;
+            }
+            *st.doc_mut() = doc;
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
