@@ -1475,7 +1475,7 @@ impl Conv {
                         self.note("depth", "SVG: groups nested too deeply were rasterised".to_string());
                     }
                     let name = self.name(g.id(), 1);
-                    out.extend(self.raster_layer(node, name, parent, false));
+                    out.extend(self.raster_layer(node, name, parent, None));
                     return;
                 }
                 // A group that only carries a transform (baked into its paths by usvg) or that
@@ -1513,7 +1513,7 @@ impl Conv {
             usvg::Node::Image(i) => {
                 self.note("image", "SVG: embedded images are pixel layers".to_string());
                 let name = self.name(i.id(), 2);
-                out.extend(self.raster_layer(node, name, parent, false));
+                out.extend(self.raster_layer(node, name, parent, None));
             }
             usvg::Node::Text(t) => {
                 // The outlines are in the text element's own space.
@@ -1567,7 +1567,7 @@ impl Conv {
         if p.fill().is_some_and(|f| is_pattern(f.paint())) || p.stroke().is_some_and(|s| is_pattern(s.paint())) {
             self.note("pattern", "SVG: pattern paints were rasterised, so those shapes are not editable".to_string());
             let name = self.name(p.id(), 0);
-            return self.raster_layer(node, name, parent, false);
+            return self.raster_layer(node, name, parent, None);
         }
         // A path has no transform of its own: its data is in its parent's space.
         let ts = parent.post_concat(self.global);
@@ -1585,7 +1585,9 @@ impl Conv {
         if !self.holds_gradients(p, ts, &path, data.bounds()) {
             let label = self.name(p.id(), 0);
             let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
-            if let Some(layer) = self.raster_layer(node, label.clone(), parent, true) {
+            // The box its optional cache would cover, as that cache is sized below.
+            let cache = self.cache_pixels(data.bounds(), p.stroke().map_or(0.0, |s| stroke_width(s.width().get(), ts)));
+            if let Some(layer) = self.raster_layer(node, label.clone(), parent, Some(cache)) {
                 self.note(
                     "gradient",
                     "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
@@ -1607,8 +1609,8 @@ impl Conv {
             if (kx - ky).abs() > 0.01 * kx.max(ky) {
                 self.note("stroke-scale", "SVG: strokes under a non-uniform scale keep one averaged width".to_string());
             }
-            let k = (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6);
-            let width = (s.width().get() * k).max(0.01);
+            let k = stroke_scale(ts);
+            let width = stroke_width(s.width().get(), ts);
             ShapeStroke {
                 width,
                 paint: self.paint(s.paint(), 1.0, ts, &path),
@@ -1633,17 +1635,7 @@ impl Conv {
         // The pixel cache is optional, so it is charged like any other retained raster and left
         // out (the shape renders from its path) once the budget is spent: compact geometry can
         // cover the whole canvas in every one of thousands of shapes.
-        let b = data.bounds();
-        let reach = sh.stroke.as_ref().map_or(0.0, |s| s.width);
-        let area = Rect::new(
-            (b.left() - reach).floor() as i32,
-            (b.top() - reach).floor() as i32,
-            (b.right() + reach).ceil() as i32,
-            (b.bottom() + reach).ceil() as i32,
-        )
-        .intersect(&self.canvas);
-        // Whole tiles, as the cache stores them: a narrow shape keeps far more than its area.
-        let pixels = area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
+        let pixels = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
         if self.can_retain_pixels(pixels, pixels) {
             let cache = photocraft_vector::render_shape(&sh, self.fmt, self.canvas);
             // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
@@ -1654,6 +1646,19 @@ impl Conv {
         }
         let name = name.unwrap_or_else(|| self.name(p.id(), 0));
         Some(Layer::new(name, LayerContent::Shape(sh)))
+    }
+
+    /// The whole-tile pixels a shape's optional cache would keep: its path `bounds` widened by the
+    /// full stroke width `reach`, on the canvas. A narrow shape keeps far more than its area.
+    fn cache_pixels(&self, b: tiny_skia::Rect, reach: f32) -> u64 {
+        let area = Rect::new(
+            (b.left() - reach).floor() as i32,
+            (b.top() - reach).floor() as i32,
+            (b.right() + reach).ceil() as i32,
+            (b.bottom() + reach).ceil() as i32,
+        )
+        .intersect(&self.canvas);
+        area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2)
     }
 
     /// Whether the shape model can show the linear gradients of `p`, whose outline on the canvas
@@ -1730,11 +1735,11 @@ impl Conv {
     }
 
     /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
-    /// `parent` is the absolute transform of the node's parent group. A node `with_fallback` (a
-    /// shape that can stay editable) counts its whole tiles as scratch too, as that shape's
-    /// optional cache does: it must not take allowance, which later artwork may need, where the
-    /// cache would have been left out.
-    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, with_fallback: bool) -> Option<Layer> {
+    /// `parent` is the absolute transform of the node's parent group. A node with a
+    /// `fallback_cache` (a shape that can stay editable, given the whole-tile pixels its optional
+    /// cache would keep) is refused where that cache would be left out: it must not take
+    /// allowance, which later artwork may need, that the shape would not have taken.
+    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, fallback_cache: Option<u64>) -> Option<Layer> {
         // Where the node lands, from its box in its parent's space (as usvg computes its absolute
         // box, but through `parent`, which is right inside text too).
         let bb = match node {
@@ -1761,7 +1766,13 @@ impl Conv {
         // The layer keeps whole tiles over its box, however narrow the box.
         let logical = pixels;
         let pixels = Rect::new(x0, y0, x1, y1).tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
-        if !self.can_retain_pixels(pixels, if with_fallback { pixels } else { logical }) {
+        if let Some(cache) = fallback_cache {
+            // Where that cache would have been left out, the shape stays as it is and charges nothing.
+            if !self.can_retain_pixels(cache, cache) {
+                return None;
+            }
+        }
+        if !self.can_retain_pixels(pixels, logical) {
             self.content_omitted = true;
             return None;
         }
@@ -1809,6 +1820,16 @@ impl Conv {
         self.retained_pixel_bytes += bytes;
         Some(layer)
     }
+}
+
+/// The factor by which `ts` scales a stroke's width and dashes.
+fn stroke_scale(ts: tiny_skia::Transform) -> f32 {
+    (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6)
+}
+
+/// The width on the canvas of a stroke `width` wide in drawing units.
+fn stroke_width(width: f32, ts: tiny_skia::Transform) -> f32 {
+    (width * stroke_scale(ts)).max(0.01)
 }
 
 /// The frame (`x, y, w, h`) the shape renderer lays gradients out in: the path's bounds, at least

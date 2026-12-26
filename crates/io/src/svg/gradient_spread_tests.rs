@@ -145,3 +145,35 @@ fn a_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
     assert!(!conv.content_omitted);
     assert_eq!((conv.pixel_budget, conv.retained_pixel_bytes), (MAX_PIXEL_BYTES, held));
 }
+
+#[test]
+fn a_stroked_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
+    // The stroke reaches ten pixels past the outline, so the box the pixels are drawn over starts
+    // in the second tile column; the cache box, widened by the whole width, starts in the first.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="64">
+      <defs><linearGradient id="g" x2="0.25" spreadMethod="reflect"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect x="270" y="30" width="20" height="20" fill="url(#g)" stroke="#00ff00" stroke-width="20"/>
+    </svg>"##;
+    let parsed = parse(svg.as_bytes()).unwrap();
+    let document = Document::new("gradient.svg", Size::new(600, 64), ColorMode::Rgb, SampleType::U8);
+    let fmt = document.pixel_format();
+    // Room for one tile column but not for two.
+    let tile = (photocraft_geom::TILE_SIZE as u64).pow(2) * fmt.bytes_per_pixel() as u64;
+    let pixel_budget = tile * 3 / 2;
+    let mut conv = Conv {
+        fmt,
+        canvas: document.bounds(),
+        global: tiny_skia::Transform::identity(),
+        max_group_depth: None,
+        warnings: Vec::new(),
+        noted: Vec::new(),
+        content_omitted: false,
+        counts: [0; 4],
+        pixel_budget,
+        retained_pixel_bytes: 0,
+    };
+    let layers = conv.convert_children(parsed.tree.root().children(), 0, 0, parsed.tree.root().abs_transform());
+    assert!(matches!(layers.as_slice(), [Layer { content: LayerContent::Shape(shape), .. }] if shape.cache.is_none()), "{:?}", conv.warnings);
+    assert!(!conv.content_omitted);
+    assert_eq!((conv.pixel_budget, conv.retained_pixel_bytes), (pixel_budget, 0));
+}
