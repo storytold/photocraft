@@ -81,6 +81,26 @@ fn bare_caret_size_keys_apply_only_to_newly_typed_characters() {
 }
 
 #[test]
+fn reset_paragraph_keeps_the_size_chosen_at_a_bare_caret() {
+    let (mut h, id) = harness();
+    edit_at_caret(&mut h, 4);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Period);
+    assert!(h.state().ui.type_insertion_style.is_some(), "the size is pending before the reset");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert!(crate::tools::type_tool::insertion_style::pending(h.state()).is_some(), "the reset keeps the pending size");
+
+    crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+    super::commit(h.state_mut());
+    assert_eq!(
+        runs(&h, id),
+        vec![("ABCD".into(), 48.0, 0.0, None), ("X".into(), 49.0, 0.0, None), ("EFGH\nIJKLMNOP".into(), 48.0, 0.0, None)],
+        "only the typed X takes the chosen size"
+    );
+}
+
+#[test]
 fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     for baseline in ["normal", "superscript"] {
         check_bare_caret_baseline_shift(baseline);
