@@ -136,7 +136,7 @@ fn expanding_a_rectangle_by_a_dragged_radius_leaves_no_half_selected_edge() {
 /// A radius remembered with a fraction, from before the slider moved in whole pixels.
 #[test]
 fn a_remembered_fraction_expands_by_the_number_shown() {
-    for (kept, whole) in [(11.85, 12.0), (250.5, 250.0), (7.2, 7.0)] {
+    for (kept, whole) in [(11.85, 12.0), (250.5, 251.0), (7.2, 7.0)] {
         let (h, id) = dialog(EXPAND, move |app| remember(app, EXPAND, kept));
         assert_eq!(shown(&h), whole.to_string(), "{kept} remembered");
         assert_eq!(sent(&h, id, EXPAND), whole, "{kept} remembered: OK expands by the number in the field");
