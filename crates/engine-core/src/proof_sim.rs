@@ -225,10 +225,6 @@ fn eval3(t: &Transform, v: &[f32]) -> [f32; 3] {
 
 // ------------------------------------------------------------------ commands
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
-}
-
 fn is_32(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.depth == SampleType::F32 { Ok(()) } else { Err("32-bit Preview Options apply to 32-bit documents".into()) }
@@ -279,13 +275,16 @@ fn preview_32(s: &mut Session, p: &Value) -> Result<Value> {
 
 macro_rules! kind_spec {
     ($id:literal, $label:literal) => {
+        kind_spec!($id, $label, crate::color_cmds::proof_setup_enabled)
+    };
+    ($id:literal, $label:literal, $enabled:path) => {
         CommandSpec {
             id: $id,
             label: $label,
             menu: &["View", "Proof Setup"],
             shortcut: None,
             params: "{} (sets the proof and turns Proof Colors on)",
-            enabled: has_doc,
+            enabled: $enabled,
             run: |s, _| run_kind(s, $id),
             journal: false,
         }
@@ -300,7 +299,7 @@ pub fn specs() -> Vec<CommandSpec> {
         kind_spec!("view.proofSetup.workingYellowPlate", "Working Yellow Plate"),
         kind_spec!("view.proofSetup.workingBlackPlate", "Working Black Plate"),
         kind_spec!("view.proofSetup.workingCmyPlate", "Working CMY Plates"),
-        kind_spec!("view.proofSetup.legacyMacintoshRgb", "Legacy Macintosh RGB (Gamma 1.8)"),
+        kind_spec!("view.proofSetup.legacyMacintoshRgb", "Legacy Macintosh RGB (Gamma 1.8)", crate::color_cmds::rgb_proof_enabled),
         kind_spec!("view.proofSetup.colorBlindnessProtanopia", "Color Blindness - Protanopia-type"),
         kind_spec!("view.proofSetup.colorBlindnessDeuteranopia", "Color Blindness - Deuteranopia-type"),
         CommandSpec {

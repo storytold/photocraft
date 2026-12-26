@@ -1758,6 +1758,37 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+/// View › Proof Setup (its entries, Custom… included): a document open, and not in Bitmap mode, where the reference
+/// application greys the whole submenu (#32408). An RGB profile stays allowed on CMYK and Lab, as Custom… offers RGB
+/// devices there.
+pub(crate) fn proof_setup_enabled(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.mode == ColorMode::Bitmap {
+        return Err("Proof Setup is not available for Bitmap documents".into());
+    }
+    Ok(())
+}
+
+/// The RGB proofs of View › Proof Setup (Legacy Macintosh RGB, Internet Standard RGB, Monitor RGB): greyed for CMYK and
+/// Lab documents too, as in the reference application (#32408).
+pub(crate) fn rgb_proof_enabled(s: &Session) -> std::result::Result<(), String> {
+    proof_setup_enabled(s)?;
+    let mode = s.active().ok_or("no document open")?.doc.mode;
+    if matches!(mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return Err("This proof is not available for CMYK and Lab documents".into());
+    }
+    Ok(())
+}
+
+/// View › Proof Colors: greyed for a Bitmap document, as in the reference application (#32408).
+fn proof_colors_enabled(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.mode == ColorMode::Bitmap {
+        return Err("Proof Colors is not available for Bitmap documents".into());
+    }
+    Ok(())
+}
+
 /// Edit > Convert to Profile: a document open, and not in Bitmap mode, where the reference
 /// application greys it (#14263).
 fn convert_profile_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -2462,11 +2493,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Proof Setup…",
             [],
             r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
-            has_doc,
+            proof_setup_enabled,
             proof_setup,
             false
         ),
-        spec!("view.proofColors", "Proof Colors", ["View"], r##"{"on":bool=toggle}"##, has_doc, proof_colors, false, "Cmd+Y"),
+        spec!("view.proofColors", "Proof Colors", ["View"], r##"{"on":bool=toggle}"##, proof_colors_enabled, proof_colors, false, "Cmd+Y"),
         spec!(
             "view.gamutWarning",
             "Gamut Warning",
