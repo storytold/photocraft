@@ -106,16 +106,15 @@ fn a_ctrl_drag_of_a_draft_anchor_moves_it_with_its_handles_and_leaves_the_curve_
 }
 
 #[test]
-fn a_ctrl_drag_of_a_draft_anchor_adds_no_step_while_the_path_is_a_draft() {
-    // The Curvature Pen writes its path only at the finish, and its step names are #12752's: the drag is an edit of
-    // the draft, so it neither adds a step of its own nor writes the document.
+fn a_ctrl_drag_of_a_draft_anchor_is_one_step_and_the_finish_adds_none() {
+    // #12752: the Work Path takes each edit of the draft as it is made.
     let mut app = drawing();
-    let (before, path) = (steps(&app), app.session.active().unwrap().doc.work_path.clone());
+    let before = steps(&app);
     drag(&mut app, ANCHORS[DRAGGED], RELEASE, Modifiers::COMMAND);
-    assert_eq!(steps(&app), before, "the drag of a draft is no step yet");
-    assert_eq!(app.session.active().unwrap().doc.work_path, path, "and wrote nothing to the document");
+    assert_eq!(steps(&app), before + 1, "the whole drag is one step");
+    assert_eq!(work(&app), draft(&app), "and the Work Path has the draft as the drag left it");
     testing::key(&mut app, egui::Key::Enter, Modifiers::NONE);
-    assert_eq!(steps(&app), before + 1, "the finish is still the one step it is today");
+    assert_eq!(steps(&app), before + 1, "the finish adds none");
 }
 
 #[test]

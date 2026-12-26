@@ -105,3 +105,62 @@ fn without_a_selected_anchor_delete_edits_the_targeted_path_not_the_layer() {
         assert_eq!(layers(&app), count, "{tool:?}: every layer is still there");
     }
 }
+
+/// #33084: after an anchor, Delete removes the rest of its subpath, then the whole path, and never a layer. The last
+/// corner's index is gone after the first Delete, the third one's is not.
+#[test]
+fn delete_again_removes_the_rest_of_the_subpath_and_then_the_path() {
+    for (tool, corner) in [(Tool::AddAnchorPoint, [300.0, 500.0]), (Tool::AddAnchorPoint, [100.0, 500.0]), (Tool::DirectSelection, [100.0, 500.0])] {
+        let tag = format!("{tool:?} {corner:?}");
+        let mut app = square_and_two_lines();
+        app.ui.tool = tool;
+        let (n, count) = (steps(&app), layers(&app));
+        ctrl_click(&mut app, corner);
+        press(&mut app, egui::Key::Delete);
+        let ds = &app.ui.direct_selection;
+        assert_eq!((&ds.anchors, &ds.shown), (&vec![[0, 0], [0, 1], [0, 2]], &Some(vec![0])), "{tag}: the rest of the square is selected");
+
+        press(&mut app, egui::Key::Delete);
+        assert_eq!(anchors(&path1(&app)).first(), Some(&[400.0, 300.0]), "{tag}: the square goes");
+        assert_eq!(path1(&app).subpaths.len(), 2, "{tag}: both lines stay");
+        assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 2, Some("Delete Selection")), "{tag}");
+
+        press(&mut app, egui::Key::Delete);
+        assert!(app.session.active().unwrap().doc.paths.is_empty(), "{tag}: Path 1 is deleted");
+        assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 3, Some("Delete Path")), "{tag}");
+        assert_eq!(layers(&app), count, "{tag}: every layer is still there");
+    }
+}
+
+/// #33084: with anchors of two subpaths deleted, one of which splits, the next Delete takes what both have left and
+/// not the third subpath.
+#[test]
+fn delete_again_after_anchors_of_two_subpaths_keeps_the_other_subpaths() {
+    let mut app = square_and_two_lines();
+    app.ui.tool = Tool::DirectSelection;
+    testing::click(&mut app, [300.0, 500.0], Modifiers::NONE);
+    testing::click(&mut app, [500.0, 300.0], Modifiers::SHIFT);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 2], [1, 1]]);
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(app.ui.direct_selection.shown, Some(vec![0, 1, 2]), "the square and both halves of the line");
+    let n = steps(&app);
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(anchors(&path1(&app)), vec![[400.0, 450.0], [700.0, 450.0]], "only the untouched line stays");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Selection")));
+}
+
+/// [`app`] with an open line of four anchors and one of two beside the square.
+fn square_and_two_lines() -> Box<PhotocraftApp> {
+    let mut app = app();
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": false, "knots": [[400, 300], [500, 300], [600, 300], [700, 300]]},
+        {"closed": false, "knots": [[400, 450], [700, 450]]},
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app
+}
+
+fn last_step(app: &PhotocraftApp) -> Option<String> {
+    app.session.active().unwrap().history.undo_label().map(str::to_string)
+}

@@ -241,7 +241,9 @@ fn the_curvature_pen_off_an_anchor_still_draws_and_edits_its_own_path() {
     // While drawing, a press on an anchor of the path being drawn moves that one, not the work path's.
     drag(&mut app, [170.0, 170.0], [180.0, 160.0], Modifiers::NONE);
     assert_eq!(app.ui.pen.as_ref().and_then(|p| p.triples().get(1).map(|k| k[0])), Some([180.0, 160.0]));
-    assert_eq!(work(&app), before);
+    // Nothing is selected in the Paths panel, so the new path took the old one's place with its first anchor (#12752).
+    assert_ne!(work(&app), before);
+    assert_eq!((work(&app).subpaths.len(), anchor(&app, 1)), (1, Point::new(180.0, 160.0)));
 }
 
 #[test]
@@ -822,3 +824,48 @@ fn the_open_pen_path_shows_once_under_direct_selection() {
     assert_eq!(work(&app).subpaths[1].knots[1].anchor, Point::new(170.0, 90.0), "{:?}", work(&app));
     assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(120.0, 20.0));
 }
+
+/// #33489: a click on another layer's shape, on its path or inside it, makes that layer active without a History step and
+/// takes over from a targeted saved path. Empty canvas, a marquee and a drag keep the active layer.
+#[test]
+fn a_click_on_another_layers_shape_makes_its_layer_active() {
+    let mut app = app(Tool::DirectSelection);
+    let shape = |app: &mut PhotocraftApp, x: f64| {
+        app.run("shape.create", json!({"kind": "rect", "rect": [x, 20, 60, 60], "fill": "#000000"})).unwrap();
+        app.session.active().unwrap().active_layer.unwrap()
+    };
+    let (left, right) = (shape(&mut app, 20.0), shape(&mut app, 120.0));
+    app.run("path.set", json!({"name": "Saved", "path": {"subpaths": [{"knots": [[20, 150], [180, 150]]}]}})).unwrap();
+    app.ui.selected_path = Some("Saved".into());
+    let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer;
+    let n = steps(&app);
+
+    app.ui.tool_options.path_select_all_layers = false;
+    click(&mut app, [20.0, 40.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(right), "Select: Active Layers");
+    app.ui.tool_options.path_select_all_layers = true;
+    click(&mut app, [20.0, 40.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(left), "on the side of the shape");
+    assert_eq!(app.ui.selected_path, None, "the shape's path is the target now");
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::Layer(left.0)));
+    assert!(app.ui.direct_selection.segment.is_some() && super::still_valid(&app, &app.ui.direct_selection), "the clicked segment stays selected");
+
+    click(&mut app, [150.0, 50.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(right), "inside the shape");
+    click(&mut app, [100.0, 110.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(right), "empty canvas");
+
+    drag(&mut app, [10.0, 10.0], [30.0, 30.0], Modifiers::NONE);
+    assert_eq!((app.ui.direct_selection.target, active(&app)), (Some(PathRef::Layer(left.0)), Some(right)), "a marquee");
+    click(&mut app, [20.0, 20.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(left), "an anchor that is selected already");
+    assert_eq!(app.ui.direct_selection.anchors, [[0, 0]], "and stays selected");
+    assert_eq!(steps(&app), n, "no History step");
+
+    app.run("path.moveAnchors", json!({"name": "layer", "layer": right.0, "anchors": [[0, 0]], "move": [0, 5]})).unwrap();
+    let n = steps(&app);
+    drag(&mut app, [180.0, 20.0], [190.0, 10.0], Modifiers::NONE);
+    assert_eq!((steps(&app), active(&app)), (n + 1, Some(left)), "a drag edits the shape: {}", app.ui.status);
+}
+
+mod delete_key_several_paths_tests;
