@@ -164,13 +164,16 @@ impl HueRange {
         if b.iter().any(|v| !v.is_finite()) {
             return [-45.0, -15.0, 15.0, 45.0];
         }
+        // Measure each gap between the original sliders. Subtracting a rounded running
+        // position from an equal slider can turn a zero gap into almost a full turn.
+        let b = b.map(f64::from);
         let mut out = [b[0]; 4];
         for k in 1..4 {
-            out[k] = (out[k - 1] + (b[k] - out[k - 1]).rem_euclid(360.0)).min(out[0] + 359.0);
+            out[k] = (out[k - 1] + (b[k] - b[k - 1]).rem_euclid(360.0)).min(out[0] + 359.0);
         }
         let centre = (out[1] + out[2]) / 2.0;
         let shift = (centre + 30.0).rem_euclid(360.0) - 30.0 - centre;
-        out.map(|v| v + shift)
+        out.map(|v| (v + shift) as f32)
     }
 
     pub fn is_neutral(&self) -> bool {
@@ -534,6 +537,21 @@ mod tests {
         assert!(odd.weight(10.0).is_finite() && odd.weight(200.0).is_finite());
         let nan = HueRange { bounds: [f32::NAN; 4], ..HueRange::neutral(0) };
         assert!(nan.weight(10.0).is_finite());
+    }
+
+    #[test]
+    fn coincident_fractional_hue_sliders_do_not_wrap_by_a_turn() {
+        for start in [-45.0, 315.0] {
+            let bounds = HueRange::canonical_bounds([start, 15.2, 15.2, 45.0]);
+            let range = HueRange { bounds, ..HueRange::neutral(0) };
+            assert_eq!(range.weight(180.0), 0.0, "cyan is outside {bounds:?}");
+            assert_eq!(range.weight(15.2), 1.0);
+            assert_eq!(bounds[1], bounds[2]);
+        }
+        // A genuine backward step still wraps and is limited to a single turn.
+        let bounds = HueRange::canonical_bounds([-45.0, 15.2, 15.1, 45.0]);
+        assert_eq!(bounds[2] - bounds[0], 359.0);
+        assert_eq!(bounds[3], bounds[2]);
     }
 
     #[test]
