@@ -149,7 +149,8 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress, file_size))
 }
 
-/// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
+/// The version of the toolbar's footer: the colour chips and the Default Colors icon, the active document's Quick Mask
+/// state and the screen mode.
 /// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
 /// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
 /// greyed, which the active document and the file service decide (#16880): a document closed or a service released
@@ -160,7 +161,9 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
     // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
     let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
-    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place, super::toolbar::shown(app)))
+    // The Default Colors icon follows the channel targeted as well, also where the chips draw the same (black and white).
+    let default_icon = super::toolbar::default_icon_colors(app).map(|c| c.map(f32::to_bits));
+    chrome(app, (colours(app), chips, default_icon, quick_mask, app.ui.view.screen_mode, place, super::toolbar::shown(app)))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
