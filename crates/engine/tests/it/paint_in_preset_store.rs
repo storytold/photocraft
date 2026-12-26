@@ -455,6 +455,9 @@ fn user_patterns_survive_a_restart() {
     assert!(w.is_empty(), "{w:?}");
     s.execute("file.new", json!({"width": 12, "height": 10})).unwrap();
     s.execute("edit.fill", json!({"color": "#1ea05a"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
     let id = s.execute("edit.definePattern", json!({"name": "Green Tile"})).unwrap()["pattern"].as_str().unwrap().to_string();
     s.sync_preset_store();
     assert!(dir.files().contains(&PATTERNS_FILE.to_string()), "{:?}", dir.files());

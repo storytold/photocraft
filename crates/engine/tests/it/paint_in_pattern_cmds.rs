@@ -21,6 +21,8 @@ fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
 fn define_rename_delete_and_pat_round_trip() {
     let mut s = session(8);
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 3, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 3, "width": 5, "height": 4})).unwrap();
     let r = s.execute("edit.definePattern", json!({"name": "Red"})).unwrap();
     let id = r["pattern"].as_str().unwrap().to_string();
@@ -66,6 +68,9 @@ fn defined_patterns_over_4096_squared_paint_or_are_refused() {
     let depth = 8;
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": depth, "background": "#336699"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
     s.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
     assert!(s.patterns.items.iter().any(|p| p.name == "Big" && p.is_paintable()), "depth {depth}");
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();

@@ -38,6 +38,9 @@ fn elliptical_feathered_and_multi_part_selections_disable_and_reject_define() {
 #[test]
 fn single_sharp_rectangle_and_clipped_selection_and_explicit_rect_succeed() {
     let mut s = new_filled_doc(120, 80);
+    for (x, y) in [(60, 30), (100, 60), (5, 5)] {
+        crate::tests::fill_active(&mut s, Some(Rect::new(x, y, x + 1, y + 1)), "#ffffff");
+    }
 
     assert!(s.is_enabled("edit.definePattern"));
     let whole = s.execute("edit.definePattern", json!({"name": "Whole"})).unwrap();
@@ -87,6 +90,7 @@ fn oversized_sharp_selections_report_the_pattern_size_limit() {
 fn odd_selection_masks_never_panic() {
     let mut s = new_filled_doc(64, 64);
 
+    crate::tests::fill_active(&mut s, Some(Rect::new(0, 0, 1, 1)), "#ffffff");
     // Empty mask
     std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(MASK_FORMAT));
     assert!(!s.is_enabled("edit.definePattern"));

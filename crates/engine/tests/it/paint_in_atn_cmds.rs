@@ -422,6 +422,8 @@ mod selection_tests {
     #[test]
     fn define_pattern_action_uses_the_selected_region() {
         let mut s = image(8);
+        s.execute("select.rect", json!({"x":1,"y":2,"width":1,"height":1})).unwrap();
+        s.execute("edit.fill", json!({"contents":"color","color":"#ffffff"})).unwrap();
         s.execute("select.rect", json!({"x":1,"y":2,"width":3,"height":2})).unwrap();
         let before = s.execute("document.pixel", json!({"x":3,"y":3})).unwrap();
         let count = s.patterns.items.len();
