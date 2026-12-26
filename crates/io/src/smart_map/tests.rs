@@ -1284,7 +1284,7 @@ fn blur_family_matches_photoshop_shapes() {
     let fltr = |c: &str, p: J| item_for_filter(&sf(c, p)).unwrap().get("Fltr").cloned();
     assert_eq!(fltr("filter.blur.surfaceBlur", json!({})), Some(Value::Descriptor(surface_blur(5.0, 15))));
     assert_eq!(fltr("filter.blur.smartBlur", json!({})), Some(Value::Descriptor(smart_blur(3.0, 25.0, "SBQH", "SBMN"))));
-    assert_eq!(fltr("filter.blur.radialBlur", json!({"centerX": 0.5, "centerY": 0.5})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
+    assert_eq!(fltr("filter.blur.radialBlur", json!({})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
 }
 
 /// `d` with `key` set to `v` (replacing the measured value).
@@ -1361,8 +1361,6 @@ fn blur_family_malformed_is_kept_verbatim() {
         ("filter.blur.smartBlur", json!({"mode": 3})),
         ("filter.blur.radialBlur", json!({"method": "twirl"})),
         ("filter.blur.radialBlur", json!({"quality": ["best"]})),
-        ("filter.blur.radialBlur", json!({"centerX": 0.25})),
-        ("filter.blur.radialBlur", json!({"centerY": 1.0})),
         // A centre, or a value, that is there but can't be written as Photoshop would open it.
         ("filter.blur.radialBlur", json!({"centerX": "middle"})),
         ("filter.blur.radialBlur", json!({"centerY": true})),

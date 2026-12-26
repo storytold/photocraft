@@ -219,9 +219,8 @@ fn int_in(f: &Descriptor, key: &str, lo: i32, hi: i32) -> Option<i32> {
     int(f, key).filter(|v| (lo..=hi).contains(v))
 }
 
-/// True when `f` holds only the given keys, each at most once. A filter with a setting we don't
-/// know about (Radial Blur's off-centre centre, for one) or a repeated one is kept verbatim rather
-/// than losing that setting.
+/// True when `f` holds only the given keys, each at most once. A filter with an unknown or
+/// repeated setting is kept verbatim rather than losing that setting.
 fn only_keys(f: &Descriptor, keys: &[&str]) -> bool {
     f.items.iter().all(|(k, _)| keys.iter().any(|x| k.is(x))) && keys.iter().all(|key| f.items.iter().filter(|(k, _)| k.is(key)).count() <= 1)
 }
@@ -574,11 +573,23 @@ fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             "quality": enum_name(f, "SmBQ", "SmBQ", &SMART_BLUR_QUALITY)?,
             "mode": enum_name(f, "SmBM", "SmBM", &SMART_BLUR_MODE)?,
         }),
-        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ"]) => json!({
-            "amount": int_in(f, "Amnt", 1, 100)?,
-            "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
-            "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
-        }),
+        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ", "Cntr"]) => {
+            let mut params = json!({
+                "amount": int_in(f, "Amnt", 1, 100)?,
+                "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
+                "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
+            });
+            if let Some(value) = f.get("Cntr") {
+                let Value::Descriptor(centre) = value else { return None };
+                if !centre.class_id.is("Pnt ") || !centre.name.to_string_lossy().is_empty() || !exact_keys(centre, &["Hrzn", "Vrtc"]) {
+                    return None;
+                }
+                // A centre beyond the edge blurs from the nearest point inside.
+                params["centerX"] = json!(double(centre, "Hrzn")?.clamp(0.0, 1.0));
+                params["centerY"] = json!(double(centre, "Vrtc")?.clamp(0.0, 1.0));
+            }
+            params
+        }
         _ => return None,
     })
 }
