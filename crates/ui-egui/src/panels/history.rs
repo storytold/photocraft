@@ -195,7 +195,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
                 return;
             }
             match selected {
-                Some(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
+                // The snapshot above it becomes current (#30344).
+                Some(id) => ("history.deleteSnapshot", json!({"snapshot": id, "selected": true})),
                 // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
                 None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
@@ -206,7 +207,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
                 return;
             }
             match key {
-                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
+                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", json!({"snapshot": id, "selected": selected == Some(id)})),
                 HistoryKey::State(id) => {
                     let Some(row) = st.history.row_of(id) else { return };
                     ("history.deleteState", json!({"state": row}))
@@ -254,11 +255,22 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             app.ui.status_error = true;
         }
         // The snapshot stays selected while the document is the state the click made.
-        Ok(_) => {
+        Ok(out) => {
             if let Some(id) = snapshot_picked {
                 select_snapshot(app, id);
             }
+            if cmd == "history.deleteSnapshot" {
+                after_delete_snapshot(app, &out);
+            }
         }
+    }
+}
+
+/// After `history.deleteSnapshot` with `selected`: the snapshot above the deleted one is the selected row,
+/// at the state its return made (#30344). Deleting the topmost snapshot selects none.
+pub(crate) fn after_delete_snapshot(app: &mut PhotocraftApp, out: &serde_json::Value) {
+    if let Some(id) = out.get("selected").and_then(serde_json::Value::as_u64) {
+        select_snapshot(app, id);
     }
 }
 
