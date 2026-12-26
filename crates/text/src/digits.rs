@@ -66,9 +66,8 @@ fn letter_block(ch: char) -> Option<Option<u32>> {
 /// Whether the first strong character of `text` is right-to-left, as the bidi algorithm finds a
 /// paragraph's direction in the typed text: a right-to-left mark or Arabic letter mark, or a
 /// letter of a right-to-left script (Hebrew, Arabic and their neighbours), before any
-/// left-to-right mark or other letter. Text inside directional isolates does not count. Digits
-/// drawn in an Indic script are left-to-right letters to it, so a paragraph that opens with them
-/// takes its direction from the typed text instead.
+/// left-to-right mark, typed Indic digit or other letter. Text inside directional isolates
+/// does not count. Use the typed text so styling a Western digit as Indic leaves the direction alone.
 pub(crate) fn starts_rtl(text: &str) -> bool {
     let mut isolates = 0u32;
     for ch in text.chars() {
@@ -79,6 +78,8 @@ pub(crate) fn starts_rtl(text: &str) -> bool {
             _ if isolates > 0 => {}
             '\u{200E}' => return false,
             '\u{200F}' | '\u{061C}' => return true,
+            // Indic digits are strong L. Western and Arabic-script digits are weak EN or AN.
+            c if (INDIC_FIRST..INDIC_END).contains(&(c as u32)) && digit_value(c).is_some() => return false,
             // Right-to-left punctuation and signs (Hebrew maqaf, Arabic question mark, …) are
             // strong right-to-left characters although they are no letters.
             '\u{5BE}'
