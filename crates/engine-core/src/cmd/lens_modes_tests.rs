@@ -8,15 +8,17 @@ use serde_json::json;
 use super::{LENS, WIDE};
 use crate::{EngineError, Session};
 
-/// A document of `mode` and `depth` with a pixel layer, opaque on the left half, above its Background.
+/// A document of `mode` and `depth` with a pixel layer, a gradient on the left half, above its Background.
 fn session(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 40, "mode": mode, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.edit("paint", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        let px = from_rgba(&surf.format(), [0.5, 0.5, 0.5, 1.0]);
-        (0..40).flat_map(|y| (0..30).map(move |x| (x, y))).for_each(|(x, y)| surf.write_pixel(x, y, &px));
+        for (x, y) in (0..40).flat_map(|y| (0..30).map(move |x| (x, y))) {
+            let px = from_rgba(&surf.format(), [x as f32 / 30.0, y as f32 / 40.0, 0.5, 1.0]);
+            surf.write_pixel(x, y, &px);
+        }
         Ok(())
     })
     .unwrap();
@@ -59,31 +61,36 @@ fn deeper_cmyk_and_lab_documents_are_refused_too() {
 /// The menu offers to rasterize a type layer when the reason is the layer's kind. Here that would not help.
 #[test]
 fn a_type_layer_in_a_refused_mode_gets_the_mode_reason() {
-    for (case, mut s, word) in [("RGB 32-bit", session("rgb", 32), "32-bit"), ("CMYK 8-bit", session("cmyk", 8), "CMYK")] {
+    for (case, mut s, word) in
+        [("RGB 32-bit", session("rgb", 32), "32-bit"), ("CMYK 8-bit", session("cmyk", 8), "CMYK"), ("Lab 8-bit", session("lab", 8), "Lab")]
+    {
         s.execute("type.create", json!({"x": 10, "y": 20, "text": "Hi", "size": 12})).unwrap();
         assert_refused(&mut s, case, word);
     }
 }
 
+fn assert_runs(s: &mut Session, case: &str) {
+    assert_eq!(s.disabled_reason(LENS), None, "{case}");
+    let before = s.active().unwrap().doc.clone();
+    s.execute(LENS, json!({"distortion": 40})).unwrap_or_else(|e| panic!("{case}: {e}"));
+    assert_ne!(s.active().unwrap().doc, before, "{case}: the filter runs");
+}
+
 #[test]
 fn measured_live_documents_keep_lens_correction_and_it_runs() {
     for (mode, depth) in [("rgb", 8), ("rgb", 16), ("gray", 8), ("gray", 16)] {
-        let mut s = session(mode, depth);
-        assert_eq!(s.disabled_reason(LENS), None, "{mode} {depth}-bit");
-        let before = s.active().unwrap().doc.clone();
-        s.execute(LENS, json!({"distortion": 40})).unwrap_or_else(|e| panic!("{mode} {depth}-bit: {e}"));
-        assert_ne!(s.active().unwrap().doc, before, "{mode} {depth}-bit: the filter runs");
+        assert_runs(&mut session(mode, depth), &format!("{mode} {depth}-bit"));
     }
 }
 
 /// Not measured in the reference application: today's behaviour is kept.
 #[test]
 fn unmeasured_documents_keep_their_behaviour() {
-    assert_eq!(session("gray", 32).disabled_reason(LENS), None, "Grayscale 32-bit");
+    assert_runs(&mut session("gray", 32), "Grayscale 32-bit");
     let mut s = session("rgb", 8);
     s.execute("image.mode.grayscale", json!({})).unwrap();
     s.execute("image.mode.duotone", json!({})).unwrap();
-    assert_eq!(s.disabled_reason(LENS), None, "Duotone");
+    assert_runs(&mut s, "Duotone");
 }
 
 #[test]
@@ -113,7 +120,8 @@ fn adaptive_wide_angle_is_not_changed() {
 }
 
 /// Not measured in the reference application: a Lens Correction smart filter that is already in such a document keeps
-/// rendering. Rendering goes through `apply_to_surface`, not the command's `enabled`, and so does re-editing the filter.
+/// rendering. Neither its rendering (`apply_to_surface`) nor an edit (`layer.smartFilter.setParams`) asks this command's
+/// `enabled`. Multichannel is left out.
 #[test]
 fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
     use photocraft_doc::LayerContent;
@@ -128,23 +136,33 @@ fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
         let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart object") };
         sm.smart_filters[0].params.clone()
     }
-    for (case, convert) in [("RGB 32-bit", "image.mode.bits32"), ("CMYK", "image.mode.cmyk"), ("Lab", "image.mode.lab")] {
+    fn rendered(s: &Session) -> photocraft_raster::Surface {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+    }
+    let distortion = json!({"distortion": 60});
+    let profile = json!({"profileXml": r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#});
+    for (case, convert, settings) in [
+        ("RGB 32-bit", "image.mode.bits32", &distortion),
+        ("RGB 32-bit with a lens profile", "image.mode.bits32", &profile),
+        ("CMYK", "image.mode.cmyk", &distortion),
+        ("Lab", "image.mode.lab", &distortion),
+    ] {
         // The filter is added where the command is live, then the document changes mode.
         let mut s = session("rgb", if convert == "image.mode.bits32" { 16 } else { 8 });
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        s.execute(LENS, json!({"distortion": 60})).unwrap();
+        s.execute(LENS, settings.clone()).unwrap();
         assert_eq!(filters(&s), 1, "{case}");
         s.execute(convert, json!({})).unwrap();
         assert_eq!(filters(&s), 1, "{case}: the smart filter stays");
 
-        let st = s.active().unwrap();
-        let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
-        let p = params(&s);
-        let out = super::apply_to_surface(LENS, &p, src, st.doc.bounds()).unwrap_or_else(|| panic!("{case}: no render"));
-        assert!(out != *src, "{case}: the filter still changes the pixels");
+        let before = rendered(&s);
+        let out = super::apply_to_surface(LENS, &params(&s), &before, s.active().unwrap().doc.bounds()).unwrap_or_else(|| panic!("{case}: no render"));
+        assert!(out != before, "{case}: the filter still changes the pixels");
 
-        // Re-editing the existing filter's parameters still works.
+        // Editing the existing filter still works, and the layer renders with the new settings.
         s.execute("layer.smartFilter.setParams", json!({"params": {"distortion": -30}})).unwrap_or_else(|e| panic!("{case}: {e}"));
         assert_eq!(params(&s)["distortion"], json!(-30), "{case}");
+        assert!(rendered(&s) != before, "{case}: the layer renders the edited filter");
     }
 }
