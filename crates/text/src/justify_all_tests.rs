@@ -173,3 +173,31 @@ fn zero_width_clusters_take_no_share_of_the_spread() {
         assert!((end.x + end.advance - LENGTH).abs() < 0.01, "{text:?}: the last letter ends at {}", end.x + end.advance);
     }
 }
+
+/// A final field with one visible letter or ligature, or none, has nothing to spread: it stays on
+/// its tab stop, the line ends short of the box edge and nothing before it moves. A field of only
+/// zero-width characters is still a field of its own, not part of the tab before it.
+#[test]
+fn a_final_field_that_cannot_spread_moves_nothing() {
+    let zwsp = '\u{200B}';
+    let run = |len: usize, horizontal_scale: f32| TextRun {
+        len,
+        style: CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() },
+    };
+    let mut layers: Vec<TextLayer> = ["X", "Name\tX", "A B\tX", "A B\t->"].into_iter().map(boxed).collect();
+    layers.push(boxed(&format!("A B\tX{zwsp}")));
+    layers.push(boxed(&format!("A B\t{zwsp}")));
+    // A letter at 0 % horizontal scale has no width, like a zero-width space.
+    layers.push(TextLayer { runs: vec![run(4, 1.0), run(1, 0.0)], ..boxed("A B\tX") });
+    for layer in layers {
+        for fractional_widths in [true, false] {
+            let layer = TextLayer { fractional_widths, ..layer.clone() };
+            let (natural, all) = (lay(&layer, TextAlign::JustifyLeft), lay(&layer, TextAlign::JustifyAll));
+            let tolerance = if fractional_widths { 0.01 } else { 1.01 };
+            for (was, is) in natural.clusters.iter().zip(&all.clusters) {
+                assert!((is.x - was.x).abs() < tolerance && (is.advance - was.advance).abs() < tolerance, "{:?}: {was:?} became {is:?}", layer.text);
+            }
+            assert!(all.lines[0].x1 < LENGTH - 1.0, "{:?}: {:?}", layer.text, all.lines[0]);
+        }
+    }
+}

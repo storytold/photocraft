@@ -459,6 +459,8 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
 
 /// Justify All on the final line. Only the field after the last non-hanging tab can
 /// expand. Use the same hanging whitespace as the line measure, even on an RTL line.
+/// A field with no space and at most one visible letter or ligature has nothing to spread:
+/// nothing moves, and the line ends short of the edge.
 fn justify_last(
     out: &mut TextLayout,
     (c0, g0, d0): (usize, usize, usize),
@@ -475,15 +477,16 @@ fn justify_last(
     let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
     // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
     // which follows its owner in visual order in both directions, and a zero-width one (a
-    // zero-width space) is no letter of its own, so it follows the cluster before it.
+    // zero-width space) is no letter of its own, so it follows the cluster before it. None
+    // follows across the start of the final field: that would make it part of the tab.
+    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     let zero_width = |i: usize| slots[i].advance <= 0.0;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
         let follows = slots[i].ink && (slots[i].first.is_none() || zero_width(i));
-        head.push(if j > 0 && follows { head[j - 1] } else { j });
+        head.push(if j > 0 && j != start && follows { head[j - 1] } else { j });
     }
     let last = head[last_ink];
-    let start = ids[..last].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     // Leading spaces share the slack with interior spaces, including no-break spaces.
     let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
     if space.contains(&true) {
