@@ -1,8 +1,11 @@
 //! The Glyphs panel body: the framework's `GlyphsPanel` over PhotoCraft's text engine.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
+use craft::font_catalog::FaceInfo;
+use craft::font_manager::glyphs::{CATEGORIES, FontType, GlyphCell, GlyphSource, GlyphsPanel};
 use craft::ui::contract::Bind;
 use serde_json::json;
 
@@ -100,15 +103,55 @@ fn can_insert(app: &PhotocraftApp) -> bool {
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
+/// The font type of each of `families`: online for one the host serves, else by its `faces`. `None`, which shows no
+/// icon, for a family with both variable and static faces.
+fn types_of(families: &[String], served: &[String], faces: &[FaceInfo]) -> Vec<Option<FontType>> {
+    // Whether the family has a static and a variable face, by its name as the catalog groups families.
+    let mut has: HashMap<String, (bool, bool)> = HashMap::new();
+    for face in faces {
+        let (fixed, variable) = has.entry(face.family.to_ascii_lowercase()).or_default();
+        *(if face.variable { variable } else { fixed }) = true;
+    }
+    families
+        .iter()
+        .map(|family| match has.get(&family.to_ascii_lowercase()) {
+            _ if served.contains(family) => Some(FontType::Online),
+            Some((true, false)) => Some(FontType::OpenType),
+            Some((false, true)) => Some(FontType::Variable),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`types_of`] the font list, kept until the list is a new one: the panel draws every frame.
+fn family_types(families: &Arc<Vec<String>>) -> Arc<Vec<Option<FontType>>> {
+    type Cached = Option<(Arc<Vec<String>>, Arc<Vec<Option<FontType>>>)>;
+    static TYPES: Mutex<Cached> = Mutex::new(None);
+    if families.is_empty() {
+        return Arc::default();
+    }
+    let mut cached = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((of, types)) = cached.as_ref()
+        && Arc::ptr_eq(of, families)
+    {
+        return Arc::clone(types);
+    }
+    let types = Arc::new(types_of(families, &photocraft_text::served::families(), &photocraft_text::fonts::catalog().faces()));
+    *cached = Some((Arc::clone(families), Arc::clone(&types)));
+    types
+}
+
 /// The `glyphs` registry body.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut family, mut style) = face(app);
     let can = can_insert(app);
     let families = type_tool::families_unless_scanning();
+    let family_types = family_types(&families);
     let styles = type_tool::styles_unless_scanning(&family);
     let out =
         GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
             .families(&families)
+            .family_types(&family_types)
             .styles(&styles)
             .can_insert(can)
             .show(ui);
@@ -141,6 +184,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_font_icons_tests.rs"]
+mod glyphs_font_icons_tests;
 
 #[cfg(test)]
 mod tests {
