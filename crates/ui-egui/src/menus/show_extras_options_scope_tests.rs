@@ -61,11 +61,12 @@ fn an_item_left_out_stays_as_it_is_when_extras_goes_off_and_on() {
     // The dash says that Extras hides the item, so the ants' entry keeps its check.
     assert_eq!(mark(&app, "view.show.selectionEdges"), Some(ItemKind::Check(true)));
     assert_eq!(mark(&app, "view.show.canvasGuides"), Some(ItemKind::Mixed));
-    let enabled = |app: &PhotocraftApp| crate::view_cmds::is_enabled(app, "view.snapTo.guides");
-    assert_eq!(enabled(&app), Some(false));
-    app.ui.view.in_extras.canvas_guides = false;
-    assert_eq!((shown(&app), enabled(&app)), ((true, true), Some(true)), "a guide that shows can be snapped to");
-    app.ui.view.in_extras.canvas_guides = true;
+    app.ui.view.show.slices = true;
+    let enabled = |app: &PhotocraftApp| ["guides", "slices"].map(|k| crate::view_cmds::is_enabled(app, &format!("view.snapTo.{k}")).unwrap());
+    assert_eq!(enabled(&app), [false; 2]);
+    (app.ui.view.in_extras.canvas_guides, app.ui.view.in_extras.slices) = (false, false);
+    assert_eq!((shown(&app), enabled(&app)), ((true, true), [true; 2]), "what shows can be snapped to");
+    (app.ui.view.in_extras.canvas_guides, app.ui.view.show.slices) = (true, show.slices);
     menu(&mut app, "view.extras");
     assert_eq!((app.ui.view.show, shown(&app)), (show, (true, true)), "Extras on brings the guide back");
 

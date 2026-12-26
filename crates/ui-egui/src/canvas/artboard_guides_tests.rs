@@ -212,6 +212,10 @@ fn artboard_guides_left_out_of_extras_show_with_extras_off() {
     assert_eq!(guide_select::selected(&app), None, "a hidden guide does not stay selected");
     assert_eq!(click_on(&mut app, a, 140.0, 150.0), Some((true, 140.0)), "left out of Extras, the board's guide stays");
     assert_eq!(click_on(&mut app, a, 230.0, 150.0), None, "Extras hides the canvas guide");
+    // A new guide does not turn on the Show item of a kind Extras hides.
+    set_shown(&mut app, CANVAS, false);
+    crate::canvas::rulers::run_adding_guides(&mut app, "view.newGuide", json!({"orientation": "vertical", "position": 235})).unwrap();
+    assert!(!app.ui.view.show.canvas_guides);
 }
 
 /// The entries keep their guides while no board is active, though every guide then looks like a canvas guide.
