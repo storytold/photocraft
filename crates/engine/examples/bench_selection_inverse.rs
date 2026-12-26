@@ -57,7 +57,8 @@ fn diagnostics(s: &Session) -> Result<(usize, usize), Box<dyn std::error::Error>
         return Err("no active document after select.inverse".into());
     };
     let Some(sel) = state.doc.selection.as_ref() else {
-        return Err("no selection after select.inverse".into());
+        // Inverting `select.all` leaves nothing selected: no surface, so no storage.
+        return Ok((0, 0));
     };
     let mut payloads: HashSet<usize> = HashSet::new();
     let mut count = 0usize;
@@ -75,7 +76,10 @@ fn sample(s: &mut Session, w: i32, h: i32, ellipse: Option<bool>) -> Result<(f64
     s.execute("select.inverse", json!({}))?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let (payloads, tiles) = diagnostics(s)?;
-    s.execute("select.deselect", json!({}))?;
+    // Refused when nothing is selected, as after inverting `select.all`.
+    if s.is_enabled("select.deselect") {
+        s.execute("select.deselect", json!({}))?;
+    }
     Ok((ms, payloads, tiles))
 }
 

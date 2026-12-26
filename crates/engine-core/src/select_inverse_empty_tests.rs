@@ -80,4 +80,16 @@ fn inverse_of_a_soft_selection_stays_a_selection() {
     selection.read_pixel(0, 0, &mut value);
     assert_eq!(value[0], 1.0, "far from the feathered square the inverse is fully selected");
     assert!(session.is_enabled("select.deselect"));
+
+    // A whole-canvas selection that is only partly selected leaves a faint inverse, which is kept.
+    session
+        .edit("Soft selection", |doc, _| {
+            let mut mask = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            mask.fill_rect(doc.bounds(), &[0.9]);
+            doc.selection = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    session.execute("select.inverse", json!({})).unwrap();
+    assert_eq!(selection_bounds(&mut session), json!([0, 0, 20, 20]));
 }
