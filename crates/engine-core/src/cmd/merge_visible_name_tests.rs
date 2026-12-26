@@ -63,3 +63,43 @@ fn merge_uses_the_target_name_and_position_and_keeps_hidden_layers() {
         assert_eq!(d.history.past_len(), steps + 1);
     }
 }
+
+#[test]
+fn merge_does_not_turn_target_locks_into_a_background() {
+    // The top layer is locked for transparency and position over an unlocked bottom layer; the
+    // merged layer ends up at the bottom, where those two locks would make it the Background.
+    for grouped in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+        let mut target = None;
+        s.edit("stack", |doc, active| {
+            let raster = |name| Layer::raster(name, PixelFormat::RGBA8);
+            let mut bottom = raster("Bottom");
+            bottom.locks = Default::default();
+            let mut top = raster("Top");
+            top.locks.transparency = true;
+            top.locks.position = true;
+            target = Some(top.id);
+            *active = Some(top.id);
+            doc.layers = if grouped {
+                let mut group = Layer::group("Grp", vec![top]);
+                group.locks.transparency = true;
+                group.locks.position = true;
+                vec![bottom, group]
+            } else {
+                vec![bottom, top]
+            }
+            .into();
+            Ok(())
+        })
+        .unwrap();
+        let id = target;
+        crate::layer_multi_cmds::reselect(&mut s, id.into_iter().collect(), id);
+        s.execute("layer.mergeVisible", json!({})).unwrap();
+        let d = s.active().unwrap();
+        let merged = d.doc.layer(d.active_layer.unwrap()).unwrap();
+        assert!(!d.doc.is_background(merged.id), "grouped: {grouped}");
+        assert!(d.doc.background().is_none(), "grouped: {grouped}");
+        assert!(!(merged.locks.transparency && merged.locks.position), "grouped: {grouped}");
+    }
+}

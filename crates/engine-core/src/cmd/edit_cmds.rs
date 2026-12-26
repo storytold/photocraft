@@ -1081,6 +1081,14 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
                 name = layer.name.clone();
                 locks = doc.locks_at(&path);
             }
+            // Transparency and position locks on an unclipped pixel layer at the bottom of the
+            // stack make it the Background (`Layer::has_background_traits`). A target's locks must
+            // not create one where there was none, so then the lowest visible layer's locks stay (both locks
+            // cannot be kept without the identity, as the Background is identified by them).
+            let first = !doc.layers[..position].iter().any(|l| !l.visible);
+            if first && locks.transparency && locks.position {
+                locks = base.locks;
+            }
         }
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
