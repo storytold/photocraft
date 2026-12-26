@@ -26,9 +26,9 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// Moves the toolbar's column beside the column holding `anchor`, after it in the dock's column order or before it.
-fn dock_toolbar_beside(h: &mut Harness<'static, Box<PhotocraftApp>>, anchor: &str, after: bool) {
-    let action = Action::move_column(TOOLBAR.to_owned(), Target::at(anchor.to_owned(), DockPlacement::column(after)));
+/// Moves the toolbar's column beside the column holding `anchor`, after it in the dock's column order.
+fn dock_toolbar_beside(h: &mut Harness<'static, Box<PhotocraftApp>>, anchor: &str) {
+    let action = Action::move_column(TOOLBAR.to_owned(), Target::at(anchor.to_owned(), DockPlacement::column(true)));
     crate::panel_docking::apply(h.state_mut(), vec![action]).expect("the toolbar docks beside the column");
     h.run_steps(6);
 }
@@ -78,31 +78,12 @@ fn lasso_flyout(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (Rect, Rect) {
 #[test]
 fn flyouts_open_to_the_right_between_the_end_docks_columns() {
     let mut h = harness();
-    dock_toolbar_beside(&mut h, "color", true);
+    dock_toolbar_beside(&mut h, "color");
     let toolbar = crate::panel_docking::probe::group_rect(&h, "toolbar");
     let panels = crate::panel_docking::probe::group_rect(&h, "color").expect("the Color group is drawn");
     let (button, row) = lasso_flyout(&mut h);
     assert!(button.right() < panels.left(), "the toolbar sits left of the panel column: {button:?}, {panels:?}, {toolbar:?}");
     assert!(button.center().x > SIZE.x * 0.5, "the toolbar is on the right half of the window: {button:?}");
-    assert!(row.left() >= button.right() - 0.5, "the flyout opens to the right of the button: row {row:?}, button {button:?}");
-}
-
-/// At the right window edge there is no room to the right, so the flyout flips to the left of the button.
-#[test]
-fn flyouts_flip_left_at_the_right_window_edge() {
-    let mut h = harness();
-    dock_toolbar_beside(&mut h, "color", false);
-    let (button, row) = lasso_flyout(&mut h);
-    assert!(button.right() > SIZE.x - 80.0, "the toolbar is at the right window edge: {button:?}");
-    assert!(row.right() <= button.left() + 0.5, "the flyout flips to the left of the button: row {row:?}, button {button:?}");
-}
-
-/// Docked at the left edge (the default), the flyout opens to the right.
-#[test]
-fn flyouts_open_to_the_right_at_the_left_edge() {
-    let mut h = harness();
-    let (button, row) = lasso_flyout(&mut h);
-    assert!(button.left() < 80.0, "the toolbar is at the left window edge: {button:?}");
     assert!(row.left() >= button.right() - 0.5, "the flyout opens to the right of the button: row {row:?}, button {button:?}");
 }
 

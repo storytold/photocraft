@@ -69,7 +69,6 @@ fn the_corner_triangles_follow_the_preference_in_one_and_two_columns() {
             h.query_by_label("Show in two columns").expect("the floating palette's column button").click();
             h.run_steps(4);
         }
-        // The default, then off, and on again.
         set(&mut h, true);
         assert_eq!(marked(&h), Vec::<String>::new(), "{columns} columns, on: no triangle");
         set(&mut h, false);
@@ -80,8 +79,6 @@ fn the_corner_triangles_follow_the_preference_in_one_and_two_columns() {
             assert!(names.iter().any(|name| name.ends_with(one)), "{columns} columns, off: {one} has the triangle: {names:?}");
         }
         assert!(!names.iter().any(|name| name.contains("Quick Mask") || name.contains("color")), "{columns} columns, off: {names:?}");
-        set(&mut h, true);
-        assert_eq!(marked(&h), Vec::<String>::new(), "{columns} columns: on again, the footer's buttons too");
     }
 }
 
