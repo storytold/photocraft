@@ -1001,3 +1001,79 @@ fn a_version_another_program_writes_during_a_save_is_kept() {
     assert_conflict(&sidecar, &backups, &record, "theirs");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Another program renames or deletes the claim of a save under way. Windows refuses that. Elsewhere another window of
+/// the app can then claim the sidecar anew and store its own record, which the first save must not remove or replace.
+#[test]
+fn a_save_whose_claim_is_taken_away_leaves_the_record_of_another() {
+    for deleted in [false, true] {
+        for at in [Step::Compare, Step::Write, Step::Written, Step::Recorded] {
+            // Another program has written to the sidecar as well, so the save takes its record back.
+            for refused in [false, true] {
+                if refused && at != Step::Compare {
+                    continue;
+                }
+                let name = format!("{at:?}, deleted {deleted}, refused {refused}");
+                let (dir, sidecar, backups) = folder("claim-taken");
+                let destination = Destination::new(&sidecar, &backups);
+                let theirs = destination.pending([1, 2, 3], NEW, OTHER);
+                let mut taken = false;
+                let saved = update_at(&sidecar, OLD, NEW, &backups, |step, bytes| {
+                    if step == at {
+                        let away = dir.join("away");
+                        taken = if deleted { fs::remove_file(&destination.claim) } else { fs::rename(&destination.claim, away) }.is_ok();
+                        if taken {
+                            let _another = destination.claim()?;
+                            fs::write(&destination.backup, &theirs)?;
+                        }
+                        if refused {
+                            bytes.clear();
+                        }
+                    }
+                    Ok(())
+                });
+                assert!(!(cfg!(windows) && taken), "{name}: the claim could be taken away");
+                assert_eq!(fs::read(&sidecar).unwrap(), if refused { OLD } else { NEW }, "{name}");
+                if taken {
+                    assert!(saved.is_err(), "{name}");
+                    assert_eq!(fs::read(&destination.backup).unwrap(), theirs, "{name}: the other record is gone");
+                } else {
+                    assert_eq!(saved.is_err(), refused, "{name}: {saved:?}");
+                    assert!(files(&backups, ".xmpbak").is_empty(), "{name}");
+                }
+                fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+}
+
+/// A recovery that is slow to act on what it read must not remove, replace or move the record of a save that has
+/// claimed the sidecar since.
+#[test]
+fn a_claim_that_was_taken_away_no_longer_changes_the_record() {
+    let (dir, sidecar, backups) = folder("claim-lost");
+    let destination = Destination::new(&sidecar, &backups);
+    for deleted in [false, true] {
+        let late = destination.claim().unwrap();
+        fs::write(&destination.backup, destination.committed()).unwrap();
+        let taken = if deleted { fs::remove_file(&destination.claim) } else { fs::rename(&destination.claim, dir.join("away")) };
+        assert_eq!(taken.is_ok(), !cfg!(windows), "deleted {deleted}: {taken:?}");
+        if taken.is_ok() {
+            // Without a file under the name, and with another save's.
+            assert!(settle_record(&late, &mut None).is_err());
+            let another = destination.claim().unwrap();
+            assert!(settle_record(&late, &mut None).is_err());
+            let theirs = pending(&sidecar, &backups, OLD, NEW);
+            for changed in [late.remove(), late.store(b"late"), late.set_aside(&dir.join("aside"))] {
+                assert_ne!(changed.unwrap_err().kind(), io::ErrorKind::WouldBlock, "it is not taken for a save under way");
+            }
+            assert_eq!(fs::read(&destination.backup).unwrap(), theirs);
+            another.remove().unwrap();
+            assert!(late.remove().is_ok(), "there is none any more");
+        } else {
+            settle_record(&late, &mut None).unwrap();
+        }
+        assert!(!destination.backup.exists());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
