@@ -1171,6 +1171,89 @@ fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey
 #[path = "fade_reset_tests.rs"]
 mod fade_reset_tests;
 
+/// What a range alert asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asks {
+    Integer,
+    Value,
+    /// A number with one decimal.
+    Number,
+}
+
+/// The number rows of the filters whose range alerts carry the filter's name and plain limits, as in the reference
+/// application (#27234, #29854, #30717, #31157, #31639, #32306, #32364): the limits, and what the sentence asks for.
+/// `None` keeps the form's own sentence.
+fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)] {
+    match command {
+        "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
+        "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
+        "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
+        "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
+        "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
+        "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
+        "filter.sharpen.unsharpMask" => {
+            &[("amount", [1.0, 500.0], Some(Asks::Integer)), ("radius", [0.1, 1000.0], Some(Asks::Number)), ("threshold", [0.0, 255.0], Some(Asks::Integer))]
+        }
+        _ => &[],
+    }
+}
+
+/// Whether `command`'s dialog words its range alerts with [`range_alert`].
+pub(crate) fn words_range_alerts(command: &str) -> bool {
+    !range_rows(command).is_empty()
+}
+
+/// The rows that a range alert in this pass can be about: the `edited` ones, else those that changed while the field that
+/// has the keyboard had it, or the one it has just left. A typed value reaches its row while it is typed, and the alert
+/// comes when the field is left.
+pub(crate) fn rows_in_hand(ctx: &egui::Context, dialog: DialogId, edited: Vec<String>) -> Vec<String> {
+    #[derive(Clone, Default)]
+    struct Hand {
+        field: Option<egui::Id>,
+        rows: Vec<String>,
+        /// The keyboard left the field of `rows` in the last pass.
+        left: bool,
+    }
+    let id = egui::Id::unique(("filter range rows", dialog));
+    let field = ctx.memory(|m| m.focused());
+    let mut hand = ctx.data(|d| d.get_temp::<Hand>(id)).unwrap_or_default();
+    if !edited.is_empty() {
+        hand.rows = edited;
+    } else if hand.left {
+        hand.rows.clear();
+    }
+    hand.left = field != hand.field;
+    hand.field = field;
+    let rows = hand.rows.clone();
+    ctx.data_mut(|d| d.insert_temp(id, hand));
+    rows
+}
+
+/// The range alert of a dialog of [`range_rows`] about one of the rows `edited` ([`rows_in_hand`]). When the closest value
+/// was there already no row changed, and the one at a limit is meant. `None` keeps the form's alert, also when two rows
+/// could be meant.
+pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
+    let number = |key: &str| fields.number(key).or_else(|| fields.int(key).map(|n| n as f64));
+    let meant = |key: &str, [low, high]: [f64; 2]| {
+        if edited.is_empty() { number(key).is_some_and(|n| n <= low || n >= high) } else { edited.iter().any(|row| row == key) }
+    };
+    let mut rows = range_rows(command).iter().filter(|(key, limits, _)| meant(key, *limits)).map(|(_, limits, asks)| (*limits, *asks));
+    let (limits, asks) = rows.next()?;
+    if rows.any(|row| row != (limits, asks)) {
+        return None;
+    }
+    let words = env.words::<craft::ui::text::TextWords>();
+    let (sentence, decimals) = match asks? {
+        Asks::Integer => (&words.range_integer, 0),
+        Asks::Value => (&words.range_value, 0),
+        Asks::Number => (&words.range_number, 1),
+    };
+    let [low, high] = limits.map(|end| env.units().number_ungrouped(end, decimals..=decimals));
+    let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
+    let title = title_of(photocraft_engine::commands::find(command)?.label);
+    Some(craft::ui::dialog::Alert::new(title, message))
+}
+
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
@@ -1250,7 +1333,7 @@ fn builder(
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
-            .alert_title(tl!("PhotoCraft"));
+            .alert_title(if words_range_alerts(&key) { title.clone() } else { Label::from(tl!("PhotoCraft")) });
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
