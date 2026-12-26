@@ -4,7 +4,6 @@
 //! The control channel reads the list and picks a plug-in through the `plugins` and `selected` fields.
 
 use std::borrow::Cow;
-use std::path::Path;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::ui::buttons::Button;
@@ -27,23 +26,25 @@ const LIST_ROWS: u16 = 8;
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct Entry {
     id: String,
+    /// Its name, with the id after it when another plug-in has the same name.
     name: String,
-    /// Its file is in the Additional Plug-ins Folder, which PhotoCraft reads again at the next start.
-    in_folder: bool,
+    /// The Additional Plug-ins Folder keeps its file, which PhotoCraft reads again at the next start.
+    returns: bool,
 }
 
 /// The installed plug-ins by name.
 fn entries(app: &PhotocraftApp) -> Vec<Entry> {
-    let prefs = &app.session.prefs().plug_ins;
-    let folder = Some(prefs.additional_plugins_folder.trim()).filter(|folder| prefs.use_additional_plugins_folder && !folder.is_empty()).map(Path::new);
-    crate::plugin_ui::by_name()
-        .iter()
-        .map(|plugin| Entry {
-            id: plugin.id().to_owned(),
-            name: plugin.manifest().name.clone(),
-            in_folder: folder.is_some() && plugin.source().and_then(|source| Path::new(source).parent()) == folder,
-        })
-        .collect()
+    let plugins = crate::plugin_ui::by_name();
+    let entry = |plugin: &std::sync::Arc<photocraft_plugins::Plugin>| {
+        let (id, name) = (plugin.id(), &plugin.manifest().name);
+        let shared = plugins.iter().any(|other| other.id() != id && other.manifest().name == *name);
+        Entry {
+            id: id.to_owned(),
+            name: if shared { format!("{name} ({id})") } else { name.clone() },
+            returns: photocraft_engine::plugin_cmds::returns_after_removal(&app.session, id),
+        }
+    };
+    plugins.iter().map(entry).collect()
 }
 
 /// The entries as the list's item source, keyed by the plug-in id.
@@ -116,11 +117,13 @@ impl StackDialog for ManagePlugins {
                     }
                 });
             });
-            if picked.as_ref().is_some_and(|entry| entry.in_folder) {
-                Text::new(tl!(
-                    "This plug-in is in the Additional Plug-ins Folder. Removing it keeps its file there, so it is back the next time PhotoCraft starts."
-                ))
-                .show(ui);
+            if let Some(entry) = &picked {
+                let note = if entry.returns {
+                    tl!("The Additional Plug-ins Folder has this plug-in too. Its file there is kept, so it is back the next time PhotoCraft starts.")
+                } else {
+                    tl!("Remove deletes this plug-in's file from PhotoCraft's plug-in folder.")
+                };
+                Text::new(note).show(ui);
             }
         });
         shown.output.closed.map(|_| DialogResult::Ok(()))
@@ -148,10 +151,11 @@ impl StackDialog for ManagePlugins {
     }
 }
 
-/// Opens the window with nothing selected.
+/// Opens the window with nothing selected; an open one stays as it is.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let entries = entries(app);
-    app.framework.dialogs.open(ManagePlugins { entries, selected: Selection::default(), remove: None, open: true })
+    let window = ManagePlugins { entries, selected: Selection::default(), remove: None, open: true };
+    app.framework.dialogs.open_unless_open(window).unwrap_or_else(|unopened| unopened.id())
 }
 
 /// The window's pump (a `TAKERS` row): removes the plug-in Remove was pressed for, and keeps the list on what is

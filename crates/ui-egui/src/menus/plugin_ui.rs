@@ -20,6 +20,11 @@ pub(crate) fn command_id(id: &str) -> String {
     format!("{PREFIX}{id}")
 }
 
+/// The engine command behind menu id `id`: `plugin.run` for an installed plug-in's entry, else `id` itself.
+pub(crate) fn engine_id(id: &str) -> &str {
+    if id.starts_with(PREFIX) { photocraft_engine::plugin_cmds::RUN } else { id }
+}
+
 /// A plug-in's entry: its name, with an ellipsis when it asks for parameters.
 pub(crate) fn entry_label(manifest: &photocraft_plugins::Manifest) -> String {
     let dots = if manifest.params.is_empty() || manifest.name.ends_with('…') { "" } else { "…" };
@@ -44,6 +49,16 @@ pub(crate) fn registry_guard() -> std::sync::MutexGuard<'static, ()> {
 /// The mutex [`registry_guard`] holds.
 #[cfg(test)]
 pub(crate) static REGISTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`registry_guard`] with no plug-in installed.
+#[cfg(test)]
+pub(crate) fn empty_registry_guard() -> std::sync::MutexGuard<'static, ()> {
+    let guard = registry_guard();
+    for plugin in photocraft_plugins::registry::list() {
+        photocraft_plugins::registry::remove(plugin.id());
+    }
+    guard
+}
 
 /// The example plug-in, "Invert (WebAssembly)", which takes no parameters.
 #[cfg(test)]
@@ -139,12 +154,12 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, recorded: &Value, target: Valu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Installs a plug-in with one number parameter `param` (default 50) that sets every sample from the length of
     /// the parameters it is given, so amounts written with different digit counts render differently.
-    fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
+    pub(crate) fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
         let manifest = format!(
             r#"{{"id":"{id}","name":"Amount","version":"1","kind":"filter","params":{{"{param}":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
         );

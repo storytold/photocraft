@@ -209,7 +209,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::actions::menu::run_fired,
         ..panel("actions", || tl!("Actions").to_string(), "play", LEAST, super::actions::panel)
     },
-    // The reference's menu has only its manage entry and the closing rows here (#30805).
+    // The reference's menu has only Tab Group, its manage entry and the closing rows (#30805).
     PanelEntry {
         rows: super::plugins_panel::panel_rows,
         closing_rows_only: true,
@@ -457,7 +457,7 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
 /// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
-const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
+pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
 
 /// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group without joining the
 /// legacy visibility settings.

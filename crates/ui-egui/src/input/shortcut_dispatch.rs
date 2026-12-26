@@ -915,16 +915,18 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::crop_ui::blocks(app, id) {
         return crate::crop_ui::COMMIT_FIRST.into();
     }
-    photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
-        || match id {
+    // The engine knows an installed plug-in's entry as `plugin.run`.
+    let command = crate::plugin_ui::engine_id(id);
+    photocraft_engine::commands::find(command)
+        .and_then(|_| app.session.disabled_reason_with(command, &app.with_mask_target(command, serde_json::Value::Null)))
+        .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
             _ => "not available in the current state".into(),
-        },
-    )
+        })
 }
 
 /// The reason a filter greyed on a locked layer gives; the status bar shows it translated

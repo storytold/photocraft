@@ -4,19 +4,18 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::PhotocraftApp;
-use super::plugin_ui::{MANAGE, command_id, invert_wasm_path, registry_guard};
+use super::plugin_ui::{MANAGE, command_id, empty_registry_guard, invert_wasm_path};
 use crate::input::shortcut_dispatch::tests::app_harness;
 
 #[test]
 fn remove_uninstalls_the_selected_plugin_and_its_filter_entry_goes_away() {
-    let _registry = registry_guard();
+    let _registry = empty_registry_guard();
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    for plugin in photocraft_plugins::registry::list() {
-        photocraft_plugins::registry::remove(plugin.id());
-    }
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let installed = app.run("plugin.install", json!({"path": invert_wasm_path()})).unwrap();
     let entry = command_id(installed["id"].as_str().unwrap());
+    // It sorts first by name, so removing the first plug-in instead of the selected one shows.
+    super::plugin_ui::tests::install_amount_plugin(&mut app, "test.ui.manage.other", "amount");
     let listed = |app: &PhotocraftApp| super::row(&super::menu_rows(app), &entry).is_some();
     assert!(listed(&app));
 
@@ -31,5 +30,9 @@ fn remove_uninstalls_the_selected_plugin_and_its_filter_entry_goes_away() {
     h.run_steps(8);
     assert!(!listed(h.state()), "Filter › Plug-ins no longer has it");
     assert!(h.query_by_label("Invert (WebAssembly)").is_none(), "nor has the window");
+    h.get_by_label("Amount").click();
+    h.run_steps(4);
+    h.get_by_label("Remove").click();
+    h.run_steps(8);
     assert!(h.query_by_label("No plug-ins are installed.").is_some());
 }
