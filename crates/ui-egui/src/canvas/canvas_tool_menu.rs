@@ -1422,7 +1422,8 @@ fn is_whole_path(app: &PhotocraftApp, menu: &CanvasToolMenu, subpaths: &[usize])
 
 /// #13210 was measured on a targeted saved path over an unlocked, shown RGB8 pixel layer,
 /// with no anchors selected or anchors of just one subpath selected. Other targets and selections
-/// retain their existing whole-path menu. Borrow the path rather than cloning it for each row.
+/// retain their existing whole-path menu; only the active shape layer's own path still gets a point entry
+/// ([`direct_shape_target`]). Borrow the path rather than cloning it for each row.
 fn direct_menu_selection(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<(PathRef, Option<usize>)> {
     if menu.tool != Tool::DirectSelection || app.ui.tool != Tool::DirectSelection || pen_pending(app) {
         return None;
@@ -1482,14 +1483,44 @@ fn direct_selected_subpath(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option
     (params.get("subpath").and_then(Value::as_u64) == Some(expected)).then_some(subpath)
 }
 
+/// The active shape layer's own path, when Direct Selection's menu is about it (#33497): no saved or
+/// work path is targeted instead. Its menu heads with the point entry too; the other rows stay as they are.
+fn direct_shape_target(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<PathRef> {
+    if menu.tool != Tool::DirectSelection
+        || app.ui.tool != Tool::DirectSelection
+        || pen_pending(app)
+        || app.ui.direct_selection.editing.is_some()
+        || menu.path_name.as_deref() != Some("layer")
+        || menu.path_saved
+    {
+        return None;
+    }
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    matches!(layer.content, LayerContent::Shape(_)).then_some(PathRef::Layer(layer.id.0))
+}
+
+/// The path Direct Selection's point entry acts on, and its subpaths that have a selected, shown anchor.
+fn direct_point_target(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<(PathRef, Vec<usize>)> {
+    let Some(target) = direct_shape_target(app, menu) else {
+        return direct_menu_selection(app, menu).map(|(target, subpath)| (target, subpath.into_iter().collect()));
+    };
+    let ds = &app.ui.direct_selection;
+    if ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) {
+        return Some((target, Vec::new()));
+    }
+    let shown = |subpath: &usize| ds.shown.as_ref().is_none_or(|shown| shown.contains(subpath));
+    Some((target, ds.anchors.iter().map(|&[subpath, _]| subpath).filter(shown).collect()))
+}
+
 fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], target: PathRef, hit: BezierHit) -> Option<(String, Value, (u64, u64))> {
-    let (expected, selected) = direct_menu_selection(app, menu)?;
+    let (expected, selected) = direct_point_target(app, menu)?;
     if target != expected {
         return None;
     }
     let mut point = point_at(app, target, hit)?;
     if let BezierHit::Anchor { knot, .. } = hit
-        && selected != Some(knot.subpath)
+        && !selected.contains(&knot.subpath)
     {
         // A right-click on a hidden anchor counts as one on the segment beside it (#25563): Add,
         // at the clicked point, half a screen point off the anchor when the click is right on it.
@@ -1780,14 +1811,31 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     }
 }
 
-/// Runs the open menu's top point entry. Direct Selection's Add selects the anchor it added, as
-/// measured (#25563).
+/// Runs the open menu's top point entry. Direct Selection asks first on a live shape, as its other
+/// edits do (#33497).
 fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), String> {
+    use crate::dialogs::live_shape_prompt as question;
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
-    let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
-    let result = app.run(command, params.clone())?;
+    let adds = command == POINT_ADD;
+    // The layer the entry was read from, whatever has become the target since the menu opened.
+    let shape = params.get("layer").and_then(Value::as_u64).filter(|_| menu.tool == Tool::DirectSelection).map(PathRef::Layer);
+    if let Some(shape) = shape
+        && (if adds { question::ask_edit(app, shape, POINT_ADD, params) } else { question::ask(app, shape, params) })
+    {
+        return Ok(());
+    }
+    match shape.or_else(|| direct_menu_selection(app, menu).map(|(target, _)| target)) {
+        Some(target) if adds => add_anchor(app, target, params.clone()),
+        _ => app.run(command, params.clone()).map(|_| ()),
+    }
+}
+
+/// Direct Selection's Add Anchor Point row on `target`: it selects the anchor it added, as measured
+/// (#25563). The live-shape question's Yes runs it too.
+pub(crate) fn add_anchor(app: &mut PhotocraftApp, target: PathRef, params: Value) -> Result<(), String> {
+    let result = app.run(POINT_ADD, params)?;
     let index = |key: &str| result.get("anchor")?.get(key)?.as_u64().and_then(|i| usize::try_from(i).ok());
-    if let (Some((target, _)), Some(subpath), Some(knot)) = (adds_to, index("subpath"), index("knot")) {
+    if let (Some(subpath), Some(knot)) = (index("subpath"), index("knot")) {
         select_right_clicked_anchor(app, target, [subpath, knot]);
     }
     Ok(())
