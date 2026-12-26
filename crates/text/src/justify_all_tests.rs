@@ -112,3 +112,33 @@ fn leading_and_no_break_spaces_share_the_slack_without_spreading_letters() {
         }
     }
 }
+
+/// A ligature that ends the final field moves as one piece to the box edge, and each spread
+/// letter's caret span grows with the gap behind it.
+#[test]
+fn a_final_ligature_reaches_the_box_edge_and_spread_letters_grow_their_advance() {
+    for text in ["A->", "HILL->", "H T\tLN->"] {
+        for fractional_widths in [true, false] {
+            let layer = TextLayer { fractional_widths, ..boxed(text) };
+            let natural = lay(&layer, TextAlign::JustifyLeft);
+            let all = lay(&layer, TextAlign::JustifyAll);
+            assert!(all.glyphs.len() < all.clusters.len(), "{text:?}: the arrow is one ligature glyph");
+            let (owner, part) = (all.clusters.len() - 2, all.clusters.len() - 1);
+            let arrow = all.glyphs.len() - 1;
+            // The arrow's glyph keeps its place against its owner cluster, which sits at the edge
+            // the box line reaches, so the drawn edge follows the reported extent.
+            let (was, is) = (natural.glyphs[arrow].x - natural.clusters[owner].x, all.glyphs[arrow].x - all.clusters[owner].x);
+            assert!((was - is).abs() < 0.01, "{text:?}: the arrow is {is} from its owner, was {was}");
+            assert!(all.clusters[part].x - natural.clusters[part].x > 1.0, "{text:?}");
+            let (was, is) = (natural.clusters[part].x - natural.clusters[owner].x, all.clusters[part].x - all.clusters[owner].x);
+            assert!((was - is).abs() < if fractional_widths { 0.01 } else { 1.01 }, "{text:?}: the ligature's parts are {is} apart, were {was}");
+            let end = &all.clusters[part];
+            assert!((end.x + end.advance - LENGTH).abs() < 0.01, "{text:?}: {end:?}");
+            // Each cluster's span reaches the next one's start, so a selection has no holes.
+            for pair in all.clusters.windows(2).filter(|p| p[0].range.end == p[1].range.start) {
+                let tolerance = if fractional_widths { 0.01 } else { 1.01 };
+                assert!(pair[0].x + pair[0].advance + tolerance >= pair[1].x, "{text:?}: a gap after {:?}", pair[0]);
+            }
+        }
+    }
+}

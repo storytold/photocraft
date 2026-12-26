@@ -472,7 +472,14 @@ fn justify_last(
         return 0.0;
     }
     let ids = &owners.clusters;
-    let Some(last) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    // The cluster that owns each cluster's glyph: a glyphless drawn cluster is a ligature
+    // component, which follows its owner in visual order in both directions.
+    let mut head: Vec<usize> = Vec::with_capacity(ids.len());
+    for (j, &i) in ids.iter().enumerate() {
+        head.push(if j > 0 && slots[i].ink && slots[i].first.is_none() { head[j - 1] } else { j });
+    }
+    let last = head[last_ink];
     let start = ids[..last].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     // Leading spaces share the slack with interior spaces, including no-break spaces.
     let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
@@ -482,23 +489,33 @@ fn justify_last(
 
     // Spread letters only from the first ink in this field to its last. Keep shifts
     // indexed by the entire line so glyphs and decorations follow their owners.
+    // A ligature's components move with their owner, so its glyph and the box edge agree.
     let first = start + ids[start..=last].iter().position(|&i| slots[i].ink).unwrap_or(0);
     if first == last {
         return 0.0;
     }
-    let step = slack / (last - first) as f32;
+    let mut gaps = 0usize;
+    let mut rank = vec![0usize; ids.len()];
+    for j in first..=last {
+        if head[j] == j && j > first {
+            gaps += 1;
+        }
+        rank[j] = gaps;
+    }
+    let step = slack / gaps as f32;
     let shift: Vec<f32> = (0..ids.len())
-        .map(|i| {
-            if i >= last {
+        .map(|j| {
+            if head[j] >= last {
                 return slack;
             }
-            let dx = step * i.saturating_sub(first) as f32;
+            let dx = if j < first { 0.0 } else { step * rank[j] as f32 };
             px.map_or(dx, |px| round_to(dx, px).min(slack))
         })
         .collect();
     let grow: Vec<f32> = shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect();
-    for (c, dx) in out.clusters[c0..].iter_mut().zip(&shift) {
+    for ((c, dx), g) in out.clusters[c0..].iter_mut().zip(&shift).zip(&grow) {
         c.x += dx;
+        c.advance += g;
     }
     Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
     slack
