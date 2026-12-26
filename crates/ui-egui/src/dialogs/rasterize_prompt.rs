@@ -571,13 +571,11 @@ fn take_back_rasterize(app: &mut PhotocraftApp, (at, command): (usize, &str)) {
     if !app.session.rollback() || app.session.journal.get(at).is_none_or(|(id, _)| id != command) {
         return;
     }
-    // Only this entry: other steps can follow it by the time a background job ends, and a recording started since
-    // then begins one entry earlier.
-    app.session.journal.remove(at);
-    if let Some((start, _)) = app.session.recording.target.as_mut()
-        && *start > at
-    {
-        *start -= 1;
+    // Only this entry: other steps can follow it by the time a background job ends, another document's waiting move
+    // among them.
+    app.session.remove_journal_entry(at);
+    for waiting in app.jobs.cam_rasterized.iter_mut().filter(|c| c.step.0 > at) {
+        waiting.step.0 -= 1;
     }
 }
 

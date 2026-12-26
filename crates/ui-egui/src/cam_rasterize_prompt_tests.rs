@@ -5,12 +5,16 @@ use serde_json::json;
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
-fn type_app_with_selection() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.background_jobs = false;
+fn new_type_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
     app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
     app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30})).unwrap();
+}
+
+fn type_app_with_selection() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    new_type_document(&mut app);
     app.ui.tool = Tool::ContentAwareMove;
     app.ui.tool_options.sample_all.content_aware_move = false;
     app.ui.tool_options.cam_transform_on_drop = false;
@@ -316,9 +320,8 @@ fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
         let steps: Vec<_> = app.session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(steps.contains(&Kind::SmartObject.command()), !refused, "only a move that landed records it: {steps:?}");
         assert_eq!(steps.contains(&"file.new"), other_in_front, "other steps stay: {steps:?}");
-        if let Some((start, _)) = app.session.recording.target {
-            assert_eq!(start, app.session.journal.len(), "a recording started meanwhile misses no step");
-        }
+        let recorded_from = app.session.recording.target.map(|(start, _)| start);
+        assert_eq!(recorded_from, other_in_front.then_some(app.session.journal.len()), "a recording started meanwhile misses no step");
     }
 }
 
@@ -354,5 +357,37 @@ fn a_refused_move_in_non_linear_history_keeps_the_smart_object_and_the_later_sta
         assert_eq!((active_content(&app), past(&app)), ("Smart Object", before), "refused in a job: {in_job}");
         assert!(app.session.active().unwrap().history.can_redo(), "the later state stays later: {in_job}");
         assert_eq!(app.session.journal, journal, "a recorded action keeps no rasterize step: {in_job}");
+    }
+}
+
+/// #33348: the first refusal takes its rasterize step out of the journal in front of the second document's.
+#[test]
+fn moves_refused_in_two_documents_leave_no_rasterize_step() {
+    let mut app = type_app_with_selection();
+    let journal = app.session.journal.len();
+    for document in 0..2 {
+        app.background_jobs = false;
+        if document > 0 {
+            new_type_document(&mut app);
+        }
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true})).unwrap();
+        app.background_jobs = true;
+        drag(&mut app, [20.0, 30.0], [30.0, 35.0]);
+        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
+        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = [-47, -45];
+        confirm(&mut app, id);
+    }
+    assert_eq!(app.jobs.cam_rasterized.len(), 2, "both moves wait for their jobs");
+    let ctx = app.ctx().clone();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let steps: Vec<_> = app.session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+    assert!(!steps.contains(&Kind::SmartObject.command()), "{steps:?}");
+    for document in 0..2 {
+        app.session.set_active(document);
+        assert_eq!(active_content(&app), "Smart Object", "document {document}");
     }
 }

@@ -140,6 +140,23 @@ fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
     }
 }
 
+impl Session {
+    /// Take the journal entry at `at` out for good: the recording's start, the script files run in it and every
+    /// document's folded entry keep pointing at the entries they did.
+    pub fn remove_journal_entry(&mut self, at: usize) {
+        if at >= self.journal.len() {
+            return;
+        }
+        self.journal.remove(at);
+        shift_folded(self, at, false);
+        let start = self.recording.target.as_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(from, to)| std::iter::once(from).chain(to.as_mut()));
+        for index in start.into_iter().chain(files).filter(|index| **index > at) {
+            *index -= 1;
+        }
+    }
+}
+
 /// Take session `key`'s last journal entry out, with where it was: entries journaled after it
 /// outside history (a new swatch) stay, in order. Nothing when the new text's own entry comes
 /// first (its keystrokes fold into it) or the entry was journaled before the recording started.
