@@ -920,7 +920,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
-        FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
+        FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius, None),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
@@ -1665,6 +1665,7 @@ fn apply_tiled_with_impl(
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
+                FilterParams::HighPass { radius } => Some(sharpen::high_pass(src, *t, &ctx, radius, Some(fmt))),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
@@ -1803,7 +1804,7 @@ fn apply_box_blur(
                 if high_pass || selection.is_some() {
                     let original = Image::read(surface, *t);
                     if high_pass {
-                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha);
+                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha, Some(fmt));
                     }
                     if let Some(sel) = selection {
                         mix_selection(data, *t, sel, &original, fmt.alpha);
@@ -2027,3 +2028,6 @@ mod paint_bucket_transparent_seed_tests;
 
 #[cfg(test)]
 mod deinterlace_interpolation_tests;
+
+#[cfg(test)]
+mod high_pass_even_areas_tests;
