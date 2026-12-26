@@ -455,3 +455,5 @@ mod tests;
 mod type_box_tests;
 #[cfg(test)]
 mod vertical_tests;
+#[cfg(test)]
+mod warp_text_box_tests;

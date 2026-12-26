@@ -8,7 +8,7 @@ use photocraft_doc::text::{CharStyle, FontBaseline, TextRun};
 use crate::TextEngine;
 
 /// The bundled face with another font's cap height and bounding-box bottom (2048 units per em).
-fn face(cap_height: i16, y_min: i16) -> Vec<u8> {
+pub(crate) fn face(cap_height: i16, y_min: i16) -> Vec<u8> {
     let mut bytes = crate::fonts::INTER_REGULAR.to_vec();
     let count = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
     let mut put = |tag: &[u8; 4], at: usize, v: i16| {
