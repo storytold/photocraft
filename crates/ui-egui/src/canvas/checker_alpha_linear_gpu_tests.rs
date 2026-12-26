@@ -158,7 +158,7 @@ fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {
     h.run_steps(8);
     let current = blue(&mut h);
     assert!(current[2] < plain[2], "the exposure darkens the current image: {plain:?}, {current:?}");
-    crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"on": true, "view": "single"})).unwrap();
     h.run_steps(8);
     let opened = blue(&mut h);
     assert!(current.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "current {current:?}, opened {opened:?}");
