@@ -160,7 +160,7 @@ pub struct ShapeDynamics {
     pub flip_x_jitter: bool,
     pub flip_y_jitter: bool,
     /// Brush Projection: the pen's tilt and barrel rotation are applied to the tip as a
-    /// projection (the tip is foreshortened along the tilt direction and turns with the pen).
+    /// projection (a round tip lengthens along the tilt direction, any other is foreshortened, and it turns with the pen).
     pub brush_projection: bool,
 }
 

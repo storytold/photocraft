@@ -202,7 +202,7 @@ impl MixerState {
 pub fn load_at(load: &[[f32; 4]], dab: &crate::Dab, x: f32, y: f32) -> [f32; 4] {
     let mut dx = x - dab.center.x as f32;
     let mut dy = y - dab.center.y as f32;
-    if dab.proj_scale < 0.999 {
+    if !(0.999..=1.0).contains(&dab.proj_scale) {
         let (sin, cos) = dab.proj_angle.sin_cos();
         let along = (dx * cos - dy * sin) * (1.0 / dab.proj_scale.max(0.05) - 1.0);
         dx += along * cos;
