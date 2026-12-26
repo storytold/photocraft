@@ -144,4 +144,15 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Work)));
     drag(&mut app, corners[1], [140.0, 70.0], Modifiers::NONE);
     assert_eq!(steps(&app), n + 1);
+
+    // And so does selecting a saved path, also one called like the layer's own path.
+    app.run("path.set", json!({"name": "layer", "saved": true, "path": square(100, 400)})).unwrap();
+    app.ui.selected_path = None;
+    escape(&mut app);
+    escape(&mut app);
+    assert!(!crate::vector_ui::work_path_shown(&app));
+    let index = app.session.active().unwrap().doc.paths.iter().position(|p| p.name == "layer").unwrap();
+    crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Saved(index))));
+    assert_eq!(crate::vector_ui::selected_saved_path_index(&app).map(|(i, _)| i), Some(index));
+    assert!(crate::vector_ui::work_path_shown(&app));
 }

@@ -25,10 +25,10 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
 
 /// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
 /// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+/// It must not ask [`active_path_name`]: that asks [`work_path_shown`], which comes back here (#12745).
 pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
     app.ui.selected_path_saved
         && app.ui.selected_path.as_deref() == Some("layer")
-        && active_path_name(app).as_deref() == Some("layer")
         && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
 }
 
