@@ -99,8 +99,15 @@ pub fn capture_states(doc: &Document) -> Vec<CompLayerState> {
 /// A fresh comp id, unique among `doc`'s comps (never 0).
 pub fn next_comp_id(doc: &Document) -> u32 {
     // Photoshop uses large pseudo-random ids; any unique non-zero value round-trips.
-    let mut id = doc.layer_comps.iter().map(|c| c.id).max().unwrap_or(0).wrapping_add(1).max(1);
-    while doc.layer_comps.iter().any(|c| c.id == id) {
+    let highest = doc.layer_comps.iter().map(|c| c.id).max().unwrap_or(0);
+    if let Some(id) = highest.checked_add(1) {
+        return id;
+    }
+    // A PSD compID of -1 wraps to u32::MAX. Index the ids once instead of rescanning
+    // all comps for each occupied id starting at 1.
+    let used: std::collections::HashSet<_> = doc.layer_comps.iter().map(|c| c.id).collect();
+    let mut id = 1u32;
+    while used.contains(&id) {
         id = id.wrapping_add(1).max(1);
     }
     id
@@ -281,6 +288,27 @@ mod tests {
         let gone = d.layers[1].id;
         d.layers.pop();
         assert_eq!(d.layer_comps[0].missing_layers(&d), vec![gone]);
+    }
+
+    #[test]
+    fn next_comp_id_reuses_gaps_only_after_wrap() {
+        let mut d = doc();
+        let comp = |id| LayerComp {
+            id,
+            name: String::new(),
+            comment: String::new(),
+            apply_visibility: true,
+            apply_position: false,
+            apply_appearance: false,
+            states: vec![],
+        };
+        d.layer_comps = vec![comp(4), comp(1), comp(2), comp(4)];
+        assert_eq!(next_comp_id(&d), 5);
+
+        d.layer_comps.push(comp(u32::MAX));
+        assert_eq!(next_comp_id(&d), 3);
+        d.layer_comps.push(comp(3));
+        assert_eq!(next_comp_id(&d), 5);
     }
 
     #[test]
