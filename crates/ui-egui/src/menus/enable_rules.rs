@@ -474,6 +474,33 @@ pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
 }
 
+/// Layer › Arrange is greyed while the Background is among the selected layers, whichever is active (#30465). Bring
+/// Forward is also greyed as soon as the top layer of the document is among them, and Send to Back as soon as the lowest
+/// is; Bring to Front and Send Backward only when that layer is the one selected layer, as measured. The end of a group
+/// greys nothing. The ends of a document with artboards were not measured, so they grey nothing.
+fn arrange_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    let Some(entry) = id.strip_prefix("layer.arrange.") else { return false };
+    let Some(st) = app.session.active() else { return false };
+    let selected = st.selected_layers();
+    let layers = &st.doc.layers;
+    if selected.iter().any(|l| st.doc.is_background(*l)) {
+        return true;
+    }
+    if st.doc.has_artboards() {
+        return false;
+    }
+    let among = |end: Option<&Layer>| end.is_some_and(|l| selected.contains(&l.id));
+    let top = || among(layers.last());
+    let lowest = || among(layers.iter().find(|l| !st.doc.is_background(l.id)));
+    match entry {
+        "bringToFront" => selected.len() == 1 && top(),
+        "bringForward" => top(),
+        "sendBackward" => selected.len() == 1 && lowest(),
+        "sendToBack" => lowest(),
+        _ => false,
+    }
+}
+
 /// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
 /// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
 /// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
@@ -542,7 +569,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || arrange_blocks(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1078,6 +1105,10 @@ mod transform_items_locked_hidden_tests;
 #[cfg(test)]
 #[path = "transform_position_locked_pixel_layer_tests.rs"]
 mod transform_position_locked_pixel_layer_tests;
+
+#[cfg(test)]
+#[path = "layer_arrange_enabled_tests.rs"]
+mod layer_arrange_enabled_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
