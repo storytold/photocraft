@@ -42,6 +42,34 @@ pub(super) const PREFERRED: [(&str, char); 26] = [
     ("edit.defineBrushPreset", 'B'),
 ];
 
+/// The letters of Layer > New Adjustment Layer in English, all the reference application's (#28268): Light and Levels
+/// share L, which moves between them until Enter runs one (it runs the only enabled one at once), and Color Lookup has
+/// none. Brightness/Contrast, which has no row there, takes the first letter these leave free.
+const NEW_ADJUSTMENT_LAYER: [(&str, Option<char>); 18] = [
+    ("layer.newAdjustmentLayer.light", Some('L')),
+    ("layer.newAdjustmentLayer.vibrance", Some('R')),
+    ("layer.newAdjustmentLayer.clarityDehaze", Some('C')),
+    ("layer.newAdjustmentLayer.grain", Some('G')),
+    ("layer.newAdjustmentLayer.levels", Some('L')),
+    ("layer.newAdjustmentLayer.curves", Some('V')),
+    ("layer.newAdjustmentLayer.exposure", Some('E')),
+    ("layer.newAdjustmentLayer.hueSaturation", Some('H')),
+    ("layer.newAdjustmentLayer.colorBalance", Some('B')),
+    ("layer.newAdjustmentLayer.blackWhite", Some('K')),
+    ("layer.newAdjustmentLayer.photoFilter", Some('F')),
+    ("layer.newAdjustmentLayer.channelMixer", Some('X')),
+    ("layer.newAdjustmentLayer.colorLookup", None),
+    ("layer.newAdjustmentLayer.selectiveColor", Some('S')),
+    ("layer.newAdjustmentLayer.invert", Some('I')),
+    ("layer.newAdjustmentLayer.posterize", Some('P')),
+    ("layer.newAdjustmentLayer.threshold", Some('T')),
+    ("layer.newAdjustmentLayer.gradientMap", Some('M')),
+];
+
+fn fixed_letters(language: &str) -> &'static [(&'static str, Option<char>)] {
+    if language == "en" { &NEW_ADJUSTMENT_LAYER } else { &[] }
+}
+
 fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
     // Keep English Background B (#20023) and Group from Layers A (#18189). Translated menus keep their own letters.
     if language == "en" { &PREFERRED } else { &PREFERRED[..super::TOP_MENUS.len()] }
@@ -67,6 +95,7 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let english = |menu: &craft::menu::Menu| menu.english.clone().unwrap_or_else(|| menu.title.clone());
     let mut bar = MenuBarUi::new(&model.bar)
         .mnemonics(mnemonic_letters(crate::i18n::current().code()))
+        .fixed_mnemonics(fixed_letters(crate::i18n::current().code()))
         .help_search(true)
         .keyboard(!(gate.modal || gate.recording_shortcut))
         .right_aligned(right_aligned);
@@ -153,3 +182,7 @@ mod group_from_layers_access_key_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "submenu_access_key_runs_entry_tests.rs"]
 mod submenu_access_key_runs_entry_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "new_adjustment_layer_access_keys_tests.rs"]
+mod new_adjustment_layer_access_keys_tests;
