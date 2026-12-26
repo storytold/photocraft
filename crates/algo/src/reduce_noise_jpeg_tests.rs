@@ -176,6 +176,25 @@ fn an_edge_beside_the_border_of_a_block_gets_no_halo() {
 }
 
 #[test]
+fn a_small_step_on_the_border_of_a_block_does_not_spread_past_an_edge_beside_it() {
+    // 130 up to x = 86, 100 at 87 and 112 from the border of a block at 88 on: the edge between 86 and 87 stops the spreading.
+    for turned in [false, true] {
+        let level = |at: i32| match at {
+            ..87 => 130.0,
+            87 => 100.0,
+            _ => 112.0,
+        };
+        let before = surface(|x, y| [level(if turned { y } else { x }) / 255.0; 3]);
+        let after = run(&before);
+        for at in 84..=86 {
+            let (x, y) = if turned { (100, at) } else { (at, 77) };
+            let is = values(&after, Rect::new(x, y, x + 1, y + 1), brightness)[0];
+            assert!((is - 130.0).abs() < 0.5, "turned {turned}: 130 becomes {is} at {at}");
+        }
+    }
+}
+
+#[test]
 fn a_soft_edge_on_the_border_of_a_block_gets_no_softer() {
     // The levels at x = 85 to 90, with the border of a block in the middle, and flat on either side.
     for levels in [[30.0, 37.0, 61.0, 99.0, 123.0, 130.0], [32.0, 32.0, 74.0, 126.0, 168.0, 168.0]] {

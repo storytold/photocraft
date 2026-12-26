@@ -44,22 +44,28 @@ pub(crate) fn reach() -> f32 {
 /// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
 /// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays, and never more than the step
 /// itself: an edge one pixel further on is steep too, but there is nothing to spread. The [`BLOCK_STEP`] limits go by the
-/// whole step, so a soft edge with steep sides is not taken for a small one.
+/// whole step, so a soft edge with steep sides is not taken for a small one. On each side the spreading stops at the first
+/// pair of neighbours that differ by twice [`BLOCK_STEP`] or more, so the pixels beyond an edge beside the border stay.
 fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
     if before < 2 || after < 2 {
         return;
     }
     let ahead = |i: usize| behind - (i + 1) * stride;
+    let from = |i: usize| behind + i * stride;
     let [p0, p1, q0, q1] = [ahead(0), ahead(1), behind, behind + stride].map(|at| luma[at]);
     let whole = q0 - p0;
     let extra = (whole - ((p0 - p1) + (q1 - q0)) / 2.0).clamp(whole.min(0.0), whole.max(0.0));
     let step = extra.signum() * extra.abs().min((2.0 * BLOCK_STEP - whole.abs()).max(0.0));
+    let up_to_edge = |count: usize, at: &dyn Fn(usize) -> usize| {
+        (1..count.min(BLOCK_SPREAD.len())).find(|&i| (luma[at(i)] - luma[at(i - 1)]).abs() >= 2.0 * BLOCK_STEP).unwrap_or(count)
+    };
+    let (before, after) = (up_to_edge(before, &ahead), up_to_edge(after, &from));
     for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
         if i < before {
             luma[ahead(i)] += step * share;
         }
         if i < after {
-            luma[behind + i * stride] -= step * share;
+            luma[from(i)] -= step * share;
         }
     }
 }
