@@ -1,7 +1,7 @@
 //! #13343: the Rectangle tool's gear: Unconstrained / Square / Fixed Size / Proportional and From
 //! Center, as the reference application measures them on an 800 × 600 document. The gear's popup is the
-//! framework's. ⇧ during a drag
-//! turns an active Square off and ⌥ an active From Center, instead of adding to them.
+//! framework's, and so is the constraint maths (craft-draw's `shape_drag` tests, with ⇧ and ⌥ turning Square and From
+//! Center off); these tests are about the options reaching it.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -44,28 +44,6 @@ fn layer_count(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().doc.layers.len()
 }
 
-/// The Rectangle tool with the gear's `constraint`.
-fn constraint(c: &'static str) -> impl FnOnce(&mut ToolOptions) {
-    move |o| o.rect_constraint = c.into()
-}
-
-#[test]
-fn square_takes_the_shorter_side_of_the_drag() {
-    // D1 and D1b.
-    assert_eq!(drawn(Tool::Rectangle, constraint("square"), [400.0, 300.0], [600.0, 400.0], Modifiers::NONE), [400.0, 300.0, 500.0, 400.0]);
-    assert_eq!(drawn(Tool::Rectangle, constraint("square"), [400.0, 300.0], [450.0, 500.0], Modifiers::NONE), [400.0, 300.0, 450.0, 350.0]);
-    // Towards the top left, the square still grows from the press point.
-    assert_eq!(drawn(Tool::Rectangle, constraint("square"), [400.0, 300.0], [200.0, 250.0], Modifiers::NONE), [350.0, 250.0, 400.0, 300.0]);
-}
-
-#[test]
-fn shift_during_the_drag_turns_square_off_and_still_squares_an_unconstrained_one() {
-    // D6.
-    assert_eq!(drawn(Tool::Rectangle, constraint("square"), [400.0, 300.0], [600.0, 400.0], Modifiers::SHIFT), [400.0, 300.0, 600.0, 400.0]);
-    assert_eq!(drawn(Tool::Rectangle, constraint("unconstrained"), [400.0, 300.0], [600.0, 400.0], Modifiers::SHIFT), [400.0, 300.0, 500.0, 400.0]);
-    assert_eq!(drawn(Tool::Rectangle, constraint("unconstrained"), [400.0, 300.0], [600.0, 400.0], Modifiers::NONE), [400.0, 300.0, 600.0, 400.0]);
-}
-
 /// Fixed Size `w` × `h`.
 fn fixed(w: f32, h: f32) -> impl FnOnce(&mut ToolOptions) {
     move |o| (o.rect_constraint, o.rect_fixed_width, o.rect_fixed_height) = ("fixedSize".into(), w, h)
@@ -73,9 +51,8 @@ fn fixed(w: f32, h: f32) -> impl FnOnce(&mut ToolOptions) {
 
 #[test]
 fn fixed_size_puts_its_top_left_corner_at_the_release_point() {
-    // D2, and the same from a drag the other way: the corner follows the pointer, not the press.
+    // D2.
     assert_eq!(drawn(Tool::Rectangle, fixed(120.0, 60.0), [400.0, 300.0], [600.0, 400.0], Modifiers::NONE), [600.0, 400.0, 720.0, 460.0]);
-    assert_eq!(drawn(Tool::Rectangle, fixed(120.0, 60.0), [600.0, 400.0], [400.0, 300.0], Modifiers::NONE), [400.0, 300.0, 520.0, 360.0]);
     // A field left empty (as both start) draws the drag as Unconstrained; not measured.
     assert_eq!(drawn(Tool::Rectangle, fixed(120.0, 0.0), [400.0, 300.0], [600.0, 400.0], Modifiers::NONE), [400.0, 300.0, 600.0, 400.0]);
 }
@@ -99,24 +76,13 @@ fn ratio(w: f32, h: f32) -> impl FnOnce(&mut ToolOptions) {
 
 #[test]
 fn proportional_draws_the_largest_box_of_its_ratio_inside_the_drag() {
-    // D3 and D3b.
-    assert_eq!(drawn(Tool::Rectangle, ratio(2.0, 1.0), [400.0, 300.0], [600.0, 500.0], Modifiers::NONE), [400.0, 300.0, 600.0, 400.0]);
-    assert_eq!(drawn(Tool::Rectangle, ratio(2.0, 1.0), [400.0, 300.0], [450.0, 400.0], Modifiers::NONE), [400.0, 300.0, 450.0, 325.0]);
-    // From the press point towards the top left, and a ratio that is not whole.
-    assert_eq!(drawn(Tool::Rectangle, ratio(2.0, 1.0), [400.0, 300.0], [200.0, 100.0], Modifiers::NONE), [200.0, 200.0, 400.0, 300.0]);
-    assert_eq!(drawn(Tool::Rectangle, ratio(1.5, 2.5), [100.0, 100.0], [400.0, 600.0], Modifiers::NONE), [100.0, 100.0, 400.0, 600.0]);
+    // D3b. Neither side is the 1 the ratio fields start at, so both have to reach the drag.
     assert_eq!(drawn(Tool::Rectangle, ratio(1.5, 2.5), [100.0, 100.0], [400.0, 400.0], Modifiers::NONE), [100.0, 100.0, 280.0, 400.0]);
 }
 
 #[test]
-fn from_center_draws_from_the_press_point_and_alt_turns_it_off() {
-    let from_center = |o: &mut ToolOptions| o.rect_from_center = true;
-    // D4 and D5.
-    assert_eq!(drawn(Tool::Rectangle, from_center, [400.0, 300.0], [500.0, 350.0], Modifiers::NONE), [300.0, 250.0, 500.0, 350.0]);
-    assert_eq!(drawn(Tool::Rectangle, from_center, [400.0, 300.0], [500.0, 350.0], Modifiers::ALT), [400.0, 300.0, 500.0, 350.0]);
-    // Off, ⌥ still draws from the centre.
-    assert_eq!(drawn(Tool::Rectangle, |_| {}, [400.0, 300.0], [500.0, 350.0], Modifiers::ALT), [300.0, 250.0, 500.0, 350.0]);
-    // From Center with a constraint: the constrained box about the press point.
+fn from_center_draws_from_the_press_point() {
+    // D4, and with a constraint: the constrained box about the press point.
     let square_from_center = |o: &mut ToolOptions| (o.rect_constraint, o.rect_from_center) = ("square".into(), true);
     assert_eq!(drawn(Tool::Rectangle, square_from_center, [400.0, 300.0], [500.0, 350.0], Modifiers::NONE), [350.0, 250.0, 450.0, 350.0]);
 }

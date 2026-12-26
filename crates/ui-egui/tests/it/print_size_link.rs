@@ -57,7 +57,7 @@ fn number(fields: &Map<String, Value>, key: &str) -> f64 {
 
 /// Types `text` into the field `label` and leaves it with Tab, with the decimal mark the system writes.
 fn type_into(h: &mut H, label: &str, text: &str) {
-    let text = text.replace('.', &photocraft_ui_egui::i18n::decimal_separator().unwrap_or('.').to_string());
+    let text = text.replace('.', &craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.').to_string());
     let pos = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).rect().center();
     h.event(Event::PointerMoved(pos));
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });

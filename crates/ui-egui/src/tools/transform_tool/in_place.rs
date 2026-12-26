@@ -1,25 +1,26 @@
 //! Moving content previewed in its place in the layer stack (#17296).
 //!
 //! Most boxes draw the moving pixels as one texture over the document without them, which is what
-//! the commit shows as long as those pixels are drawn over whatever is under them. Two boxes need
+//! the commit shows as long as those pixels are drawn over whatever is under them. Four boxes need
 //! more. A Pass Through group whose children blend with (or adjust) the layers under the group is
-//! no single picture: flattened, it previews isolated. And Content-Aware Scale's result keeps the
-//! layer's blend mode, masks, style and the layers over it. A layer under one that blends with it
-//! (#27067) would hide that one, drawn over the document. For those the document itself is
+//! no single picture: flattened, it previews isolated. A layer in a masked group with effects
+//! (#27058) changes the shape those effects are built from. Content-Aware Scale's result keeps the
+//! layer's blend mode, masks, style and the layers over it. And a layer under one that blends with it
+//! (#27067) would hide that one, drawn over the document. In a clipping group a blend mode meets the
+//! base, or the layers under the group (#27073). For those the document itself is
 //! composited with the content moved, by the compositor that draws the canvas, and drawn over the
 //! canvas through the framework's styled preview, which keeps it until the box or the document
 //! changes and lowers its resolution to stay within the time a drag allows.
 //!
 //! The composite is drawn over the document under the box with Normal blending. Where that
-//! document is partly transparent, a change of its colours alone (an adjustment in the group) can't
-//! be drawn that way and shows after the commit only. The scaled pixels are the preview's 8-bit
+//! document is partly transparent, a change of its colours alone (an adjustment in the group, a layer
+//! clipped to a see-through base) shows a little more solid than after the commit ([`over_under`]). The scaled pixels are the preview's 8-bit
 //! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit; so are the
 //! pixels of a layer under one that blends with it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::kurbo::Point;
-use craft::draw::ui::transform::Interpolation;
 use craft::imaging::ui::transform_preview::{PreviewMap, PreviewMesh, PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource, resample};
 use craft::ui::canvas::PixelRect;
 use egui::ColorImage;
@@ -30,8 +31,9 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
-use super::preview::{SourcePixels, composite_at, hide_ids, over_under, par_rows, plain};
+use super::preview::{SourcePixels, composite_at, has_rendered_smart_filters, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
+use crate::state::FreeTransform;
 use crate::state::SessionWarp;
 
 /// The rows [`write_scaled`] samples before it writes them.
@@ -132,7 +134,8 @@ struct StackKind {
 
 /// How the box changes its content.
 enum Change<'a> {
-    /// A Pass Through group moved whole from the box's rectangle to its quad.
+    /// A Pass Through group, or a layer in a masked group with effects, moved whole from the box's
+    /// rectangle to its quad.
     Group { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
     /// Content-Aware Scale's result (`textures`) written over `to`.
     Scaled { textures: &'a PreviewTextures, to: Rect },
@@ -197,7 +200,8 @@ impl<'a> InPlaceSource<'a> {
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let id = LayerId(t.layer);
         let layer = st.doc.layer(id).filter(|l| l.visible)?;
-        let mut quad = t.quad_array();
+        let map = box_map(t);
+        let (rect, mut quad) = map.unwrap_or_else(|| (t.rect_array(), t.quad_array()));
         let (mut x0, mut y0, mut x1, mut y1) =
             quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), [x, y]| (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)));
         if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
@@ -208,6 +212,12 @@ impl<'a> InPlaceSource<'a> {
         let vacated = pv.vacated.as_ref().map_or(0, |v| v.changes);
         (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
         let mut unfiltered = pv.unfiltered.as_slice();
+        let in_place = needed(&st.doc, id);
+        // A held warp and the selected part of a layer are not moved by the box's map alone, and a Smart Object's box
+        // shows it without its Smart Filters. Where it needs its place in the stack, the moving texels are composited.
+        let filtered = matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
+        let in_styled_group =
+            map.is_some() && !in_place && pv.moves_whole() && pv.held.is_none() && !filtered && crate::transform_fx::in_styled_masked_group(&st.doc, id);
         let (change, everywhere) = if let Some(live) = &pv.content_aware {
             if scaled_pixels_draw_alone(&st.doc, id) {
                 return None;
@@ -217,12 +227,15 @@ impl<'a> InPlaceSource<'a> {
             let scaled = live.shown(t).map(|(textures, _)| textures);
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
-        } else if t.session.warp().is_some() || !blends_through(layer, st.doc.mode) || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped) {
-            if !super::has_uncovered_over(&st.doc, id) {
+        } else if t.session.warp().is_some()
+            || !(blends_through(layer, st.doc.mode) || in_styled_group)
+            || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped)
+        {
+            if !in_place {
                 return None;
             }
             unfiltered = &[];
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let nearest = super::draw::preview_nearest(app, t);
             let mesh = |w: &SessionWarp, frame| Place::Mesh(PreviewMap::mesh(&w.mesh, frame).build(1.0, [1.0, 1.0]));
             // As the box draws the texels on their own (`draw::show_preview`).
             let (place, textures, warped) = if let Some(w) = t.session.warp() {
@@ -248,9 +261,8 @@ impl<'a> InPlaceSource<'a> {
             let masked = warped && !matches!(layer.content, LayerContent::Raster(_));
             (Change::Moved { textures, place, nearest, masked, columns }, false)
         } else {
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let nearest = super::draw::preview_nearest(app, t);
             nearest.hash(&mut hasher);
-            let rect = t.rect_array();
             let mut key = hasher.clone();
             quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
             // What the commit refuses stays where it is.
@@ -266,8 +278,8 @@ impl<'a> InPlaceSource<'a> {
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
             // Smart objects without their filters can reach past the box, where they are and where it puts them,
-            // those shown since it opened too.
-            let sources = super::preview::unfiltered_bounds(layer, unfiltered);
+            // those shown since it opened too. So can a paragraph's letters past its text box.
+            let sources = super::preview::unfiltered_bounds(layer, unfiltered).union(&pv.texture_rect.unwrap_or(Rect::EMPTY));
             if !sources.is_empty() {
                 let still = corners([sources.x0, sources.y0, sources.x1, sources.y1].map(f64::from));
                 let map = t.session.homography();
@@ -382,9 +394,14 @@ impl<'a> InPlaceSource<'a> {
             Change::Group { rect, quad, nearest } => {
                 let still = *quad == corners(*rect);
                 if let Some(h) = Homography::rect_to_quad(*rect, *quad).filter(|_| !still) {
+                    // Where the commit puts it, asked before the box is reduced.
+                    let (h, affine) = match photocraft_engine::transform_cmds::landing_move(self.doc, self.layer, &h) {
+                        Some((h, affine)) => (h, Some(affine)),
+                        None => (h, rect_to_quad_affine(*rect, *quad)),
+                    };
                     let [a, b, c, d, e, f, g, i, w] = h.0;
                     let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
-                    let affine = rect_to_quad_affine(*rect, *quad).map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
+                    let affine = affine.map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
                     // What the commit refuses (a frame in perspective) stays where it is.
                     if photocraft_engine::transform_cmds::preview_transform(&mut doc, self.layer, &h, affine, *nearest).is_err() {
                         doc = stack.doc.clone();
@@ -434,6 +451,25 @@ impl StyledSource for InPlaceSource<'_> {
         let out = if full.px.iter().all(|p| p[3] >= 1.0) { full } else { over_under(full, &composite_at(&stack.under, r, size, scale)?) };
         Some(crate::transform_fx::image(&out))
     }
+}
+
+/// The document rect the box moves and the quad it takes it to, as the commit maps them: a Smart
+/// Object's box is over its source, so its pixels move by what the box did since it opened. `None`
+/// when that box is degenerate.
+fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
+    let Some(p) = t.placed else { return Some((t.rect_array(), t.quad_array())) };
+    let rect = [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1];
+    if t.untouched() {
+        return Some((rect, corners(rect)));
+    }
+    let map = t.doc_map()?;
+    Some((rect, corners(rect).map(|[x, y]| map.apply(Point::new(x, y))).map(|p| [p.x, p.y])))
+}
+
+/// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
+/// blends with them (#27067), or in a clipping group that blends (#27073).
+pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
+    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
 }
 
 /// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.

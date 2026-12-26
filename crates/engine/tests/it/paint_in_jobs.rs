@@ -57,18 +57,18 @@ fn job(r: Started) -> JobId {
 
 #[test]
 fn content_aware_move_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
+    let mut inline = session(64, 48);
+    let mut s = session(64, 48);
     for t in [&mut inline, &mut s] {
-        t.execute("select.rect", json!({"x": 20, "y": 40, "width": 30, "height": 30})).unwrap();
+        t.execute("select.rect", json!({"x": 8, "y": 16, "width": 12, "height": 12})).unwrap();
     }
-    let p = json!({"offset": [90, 10], "structure": 3, "color": 4});
+    let p = json!({"offset": [36, 4], "structure": 3, "color": 4});
     inline.execute("paint.contentAwareMove", p.clone()).unwrap();
     let before = s.active().unwrap().doc.clone();
     let id = job(s.start("paint.contentAwareMove", p.clone()).unwrap());
     let e = wait_event(&mut s, id);
     let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert_eq!(v["offset"], json!([90, 10]));
+    assert_eq!(v["offset"], json!([36, 4]));
     assert_eq!(pixels(&s), pixels(&inline), "same result as the synchronous command");
     let sel = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().read_region(s.active().unwrap().doc.bounds());
     assert_eq!(sel(&s), sel(&inline), "the selection moved the same way");
@@ -83,9 +83,9 @@ fn content_aware_move_runs_as_a_job() {
 
 #[test]
 fn remove_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
-    let p = json!({"points": [[60, 50], [100, 70]], "size": 24});
+    let mut inline = session(64, 48);
+    let mut s = session(64, 48);
+    let p = json!({"points": [[24, 20], [40, 28]], "size": 10});
     inline.execute("paint.remove", p.clone()).unwrap();
     let before = pixels(&s);
     let id = job(s.start("paint.remove", p.clone()).unwrap());
@@ -104,10 +104,10 @@ fn remove_runs_as_a_job() {
 
 #[test]
 fn fill_with_content_aware_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
+    let mut inline = session(64, 48);
+    let mut s = session(64, 48);
     for t in [&mut inline, &mut s] {
-        t.execute("select.rect", json!({"x": 60, "y": 40, "width": 30, "height": 30})).unwrap();
+        t.execute("select.rect", json!({"x": 24, "y": 16, "width": 12, "height": 12})).unwrap();
     }
     inline.execute("edit.fill", json!({"contents": "contentAware"})).unwrap();
     let steps = s.active().unwrap().history.past_len();
