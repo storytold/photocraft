@@ -1016,9 +1016,16 @@ fn gallery_admission_counts_the_working_copies() {
 
     let alone = stack(&[&glow]);
     let Halo::Radius(reach) = alone.halo_for(canvas) else { panic!("Diffuse Glow has a radius halo") };
-    let window = (auto_tile(&alone, canvas) as u64 + 2 * reach as u64).pow(2);
-    // Source and working copy: 4 and 12 samples of f32 per pixel of each worker's window.
-    assert!(bytes(&alone) >= window * (4 + 12) * 4 * 4, "{}", bytes(&alone));
+    let tile = auto_tile(&alone, canvas) as u64;
+    let window = (tile + 2 * reach as u64).pow(2);
+    // The whole estimate, as for the other radius filters above: the result buffers (alone more
+    // than the workers' windows, so a lower bound would not notice a missing working copy), then
+    // per worker the source window and three tile buffers (4 samples of f32 per pixel) and the
+    // working copy (12 samples of f32 per pixel of the window).
+    let workers = 4.min(canvas.size().area().div_ceil(tile * tile));
+    let results = (canvas.size().area() * 16).min(RESULT_BUDGET as u64) * 3;
+    let worker = (window + 3 * tile * tile) * 16 + window * 12 * 4;
+    assert_eq!(bytes(&alone), results + worker * workers);
 
     let lone = bytes(&stack(&[&cutout]));
     assert!(bytes(&stack(&[&glow, &cutout])) >= lone + canvas.size().area() * 12 * 4);
