@@ -187,8 +187,8 @@ impl Manifest {
             .map(|(k, spec)| match spec {
                 // Defaults are clamped as `resolve_params` clamps them, so the dialog opens on the
                 // value a run with no params uses, never outside the declared range.
-                ParamSpec::Number { min, max, default, .. } => format!("\"{k}\":{min}..{max}={}", default.clamp(*min, *max)),
-                ParamSpec::Int { min, max, default, .. } => format!("\"{k}\":int={}", (*default).clamp(*min, *max)),
+                ParamSpec::Number { min, max, default, .. } => format!("\"{k}\":{min}..{max}={}", if min <= max { default.clamp(*min, *max) } else { *default }),
+                ParamSpec::Int { min, max, default, .. } => format!("\"{k}\":int={}", if min <= max { (*default).clamp(*min, *max) } else { *default }),
                 ParamSpec::Bool { default } => format!("\"{k}\":bool={default}"),
                 ParamSpec::Choice { options, default } => {
                     // The dialog's default is the first option, so list the default first.
