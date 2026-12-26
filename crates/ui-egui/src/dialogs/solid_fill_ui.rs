@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::theme::Srgba;
+use craft::ui::contract::Tracked;
 use craft::ui::dialog::DialogId;
 use photocraft_color::Color;
 use photocraft_doc::{DocId, Document, Fill, LayerContent, LayerId};
+use photocraft_engine::DocState;
 use photocraft_engine::solid_fill_cmds as cmds;
 use serde_json::{Value, json};
 
@@ -16,6 +18,14 @@ use crate::color_picker_ui::{PickTarget, PickerDomain, inks_model, inks_of, same
 use crate::{PhotocraftApp, color_picker_ui};
 
 pub(crate) struct Preview {
+    /// The colour the canvas shows, while the picker shows one to preview.
+    shown: Option<Shown>,
+    /// The new layer of a creation picker, while one is open (#26629).
+    creation: Option<Creation>,
+}
+
+/// The canvas copy of one picked colour.
+struct Shown {
     document: DocId,
     revision: u64,
     dialog: DialogId,
@@ -25,6 +35,23 @@ pub(crate) struct Preview {
     color: Color,
     shown: Arc<Document>,
     key: u64,
+}
+
+/// A new Solid Color fill's picker adds its layer at once (#26629): a copy of the document holds the layer OK adds,
+/// in the picker's opening colour. The canvas shows the copy in the picked colour and the Layers panel lists it; the
+/// session's document and history stay as they are, so Cancel just drops the copy and OK still adds the layer in one
+/// step.
+struct Creation {
+    document: DocId,
+    revision: u64,
+    dialog: DialogId,
+    open: u64,
+    /// The new layer, in the copy.
+    layer: LayerId,
+    /// Its fill in the picker's opening colour: the thumbnail keeps it until OK.
+    start: Color,
+    /// The document state the Layers panel lists: the copy, with the new layer active and selected.
+    listed: Tracked<DocState>,
 }
 
 pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
@@ -53,7 +80,8 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, layer: LayerId) -> Option<D
     Some(crate::dialogs::alerts::alert(app, why.to_string()))
 }
 
-/// Creating a Solid Color fill is transactional: the document is unchanged until OK.
+/// Creating a Solid Color fill is transactional: the document is unchanged until OK. While the picker is open, the
+/// canvas and the Layers panel show the new layer in a copy of it ([`display_doc`], [`listed`]).
 /// The picker is seeded with the foreground colour, matching the engine's default.
 pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
@@ -166,26 +194,134 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, 
 
 /// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
-    let (dialog, _) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. }))?;
+    let (dialog, _) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. }))
+        .or_else(|| color_picker_ui::find(app, |t| matches!(t, PickTarget::NewSolidFill { .. })))?;
     color_picker_ui::shown_key(app, dialog)
 }
 
-pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    let Some((dialog, PickTarget::SolidFill { document, layer, domain })) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. })) else {
-        app.solid_fill_preview = None;
-        return None;
+/// The open creation picker, its document and its domain.
+fn creation_picker(app: &PhotocraftApp) -> Option<(DialogId, DocId, PickerDomain)> {
+    match color_picker_ui::find(app, |t| matches!(t, PickTarget::NewSolidFill { .. }))? {
+        (dialog, PickTarget::NewSolidFill { document, domain }) => Some((dialog, document, domain)),
+        _ => None,
+    }
+}
+
+/// What the Layers panel lists of a creation picker, for its version (`region_versions::panel`): the picker and its
+/// open, while the picker is open on the active document.
+pub(crate) fn listed_key(app: &PhotocraftApp) -> Option<(DialogId, u64)> {
+    let (dialog, document, _) = creation_picker(app)?;
+    (app.session.active()?.doc.id == document).then_some(())?;
+    Some((dialog, app.framework.dialogs.open_serial(dialog)?))
+}
+
+/// Build the copy with the new layer for the open creation picker, or drop it once the picker is gone. The Layers panel
+/// and the canvas call this before they read it.
+pub(crate) fn prepare_creation(app: &mut PhotocraftApp) {
+    let Some((dialog, document, domain)) = creation_picker(app) else {
+        if let Some(p) = app.solid_fill_preview.as_mut() {
+            p.creation = None;
+        }
+        return;
     };
-    let st = app.session.documents().get(idx)?;
-    if document != st.doc.id {
+    if creation(app).is_some() {
+        return;
+    }
+    let made = build_creation(app, dialog, document, domain);
+    match app.solid_fill_preview.as_mut() {
+        Some(p) => p.creation = made,
+        None if made.is_some() => app.solid_fill_preview = Some(Preview { shown: None, creation: made }),
+        None => {}
+    }
+}
+
+/// The copy with the new layer, when it belongs to the open creation picker and the active document as it is now.
+fn creation(app: &PhotocraftApp) -> Option<&Creation> {
+    let (dialog, document, _) = creation_picker(app)?;
+    let st = app.session.active()?;
+    let open = app.framework.dialogs.open_serial(dialog)?;
+    let c = app.solid_fill_preview.as_ref()?.creation.as_ref()?;
+    (c.document == document && st.doc.id == document && c.revision == st.revision && c.dialog == dialog && c.open == open).then_some(c)
+}
+
+/// The document state the Layers panel lists: with a creation picker open, the copy with the new layer
+/// ([`prepare_creation`] builds it); else the active document's.
+pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Tracked<DocState>> {
+    creation(app).map(|c| &c.listed).or_else(|| app.session.active_tracked())
+}
+
+/// The new layer as OK would add it with the picker's opening colour: the real command, run on a copy of the active
+/// document in a throwaway session, with the panel options it reads (the default mask on fill layers).
+fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain: PickerDomain) -> Option<Creation> {
+    let st = app.session.active_tracked()?;
+    if st.doc.id != document {
         return None;
     }
-    let LayerContent::Fill(Fill::Solid(original)) = st.doc.layer(layer)?.content else { return None };
+    let open = app.framework.dialogs.open_serial(dialog)?;
+    let picker = app.framework.dialogs.get_by_id::<ColorPickerDialog>(dialog)?;
+    let opening = picker.opening().or_else(|| picker.current())?;
+    let mut s = photocraft_engine::Session::new();
+    if let Some(options) = app.session.prefs().dialogs.get(LAYERS_PANEL_OPTIONS).cloned() {
+        s.edit_prefs(|p| p.dialogs.insert(LAYERS_PANEL_OPTIONS.into(), options));
+    }
+    s.add_document((*st.doc).clone(), None);
+    s.set_active_layer(st.active_layer);
+    // The params `confirm_new` runs with the picker unchanged.
+    let params = json!({"color": domain.color_value(opening.color), "cmyk": inks_of(&opening)});
+    let layer = LayerId(s.execute("layer.newFillLayer.solidColor", params).ok()?.get("layer")?.as_u64()?);
+    let made = s.active()?;
+    let LayerContent::Fill(Fill::Solid(start)) = made.doc.layer(layer)?.content else { return None };
+    let mut listed = DocState::clone(&**st);
+    *listed.doc_mut() = made.doc.clone();
+    listed.set_active_layer(made.active_layer);
+    *listed.selection_mut() = made.selection().to_vec();
+    Some(Creation { document, revision: st.revision, dialog, open, layer, start, listed: Tracked::new(listed) })
+}
+
+/// Where the Layers panel's options are kept in the preferences (`layer_panel_option` in the engine).
+const LAYERS_PANEL_OPTIONS: &str = "ui.layersPanelOptions";
+
+/// The document the canvas draws while a Solid Color picker is open: the edited fill in the picked colour, or for a new
+/// fill the copy with the new layer in the picked colour.
+pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
+    prepare_creation(app);
+    let found = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. }));
+    let (dialog, base, layer, original, domain) = match found {
+        Some((dialog, PickTarget::SolidFill { document, layer, domain })) => {
+            let st = app.session.documents().get(idx)?;
+            if document != st.doc.id {
+                return None;
+            }
+            let LayerContent::Fill(Fill::Solid(original)) = st.doc.layer(layer)?.content else { return None };
+            (dialog, st.doc.clone(), layer, original, domain)
+        }
+        _ => {
+            let Some((dialog, _, domain)) = creation_picker(app) else {
+                app.solid_fill_preview = None;
+                return None;
+            };
+            if app.session.active_index() != Some(idx) {
+                return None;
+            }
+            let c = creation(app)?;
+            (dialog, c.listed.doc.clone(), c.layer, c.start, domain)
+        }
+    };
+    let st = app.session.documents().get(idx)?;
+    let (document, revision) = (st.doc.id, st.revision);
     let current = app.framework.dialogs.get_by_id::<ColorPickerDialog>(dialog)?.current()?;
     let open = app.framework.dialogs.open_serial(dialog)?;
-    let color = picked_color(&current, original, &st.doc, domain)?;
-    if let Some(p) = &app.solid_fill_preview
-        && p.document == st.doc.id
-        && p.revision == st.revision
+    let creating = !Arc::ptr_eq(&base, &st.doc);
+    // A new fill shows its layer in the opening colour too; an edited one shows the document itself until the colour
+    // changes.
+    let color = match picked_color(&current, original, &base, domain) {
+        Some(color) => color,
+        None if creating => original,
+        None => return None,
+    };
+    if let Some(p) = app.solid_fill_preview.as_ref().and_then(|p| p.shown.as_ref())
+        && p.document == document
+        && p.revision == revision
         && p.dialog == dialog
         && p.open == open
         && p.layer == layer
@@ -193,19 +329,23 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     {
         return Some((p.shown.clone(), p.key));
     }
-    let mut doc = (*st.doc).clone();
+    let mut doc = (*base).clone();
     doc.layer_mut(layer)?.content = LayerContent::Fill(Fill::Solid(color));
     // Include the dialog identity and the open it belongs to: cancelling and reopening at the same document revision
     // must not reuse an old preview's pixels in the canvas caches.
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (st.doc.id.0, st.revision, dialog, open, layer.0).hash(&mut hash);
+    (document.0, revision, dialog, open, layer.0).hash(&mut hash);
     color.mode.hash(&mut hash);
     for component in color.c.into_iter().chain([color.alpha]) {
         component.to_bits().hash(&mut hash);
     }
     let key = (1 << 36) | (hash.finish() & ((1 << 36) - 1));
     let shown = Arc::new(photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc));
-    app.solid_fill_preview = Some(Preview { document: st.doc.id, revision: st.revision, dialog, open, layer, color, shown: shown.clone(), key });
+    let preview = Shown { document, revision, dialog, open, layer, color, shown: shown.clone(), key };
+    match app.solid_fill_preview.as_mut() {
+        Some(p) => p.shown = Some(preview),
+        None => app.solid_fill_preview = Some(Preview { shown: Some(preview), creation: None }),
+    }
     Some((shown, key))
 }
 
@@ -214,3 +354,7 @@ mod tests;
 
 #[cfg(test)]
 mod locked_tests;
+
+#[cfg(test)]
+#[path = "solid_fill_create_preview_tests.rs"]
+mod create_preview_tests;

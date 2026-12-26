@@ -54,7 +54,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
-    let Some(st) = app.session.active_tracked() else {
+    // A new Solid Color fill's open picker lists its layer already (#26629).
+    crate::solid_fill_ui::prepare_creation(app);
+    let Some(st) = crate::solid_fill_ui::listed(app) else {
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
         with_env(

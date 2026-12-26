@@ -262,7 +262,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold, refusals(app)))
+            // A new Solid Color fill's picker lists its layer while it is open (#26629).
+            let creation = crate::solid_fill_ui::listed_key(app);
+            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold, refusals(app), creation))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
