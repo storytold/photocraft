@@ -1259,6 +1259,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let fmt = sheet.pixel_format();
         // Thumbnails go into the profile the sheet is read in (#13703).
+        s.color().await_untagged(sheet);
         let to = s.color().document_profile(sheet);
         let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
@@ -1326,6 +1327,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
                     .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
                 let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                s.color().await_working(None, src.mode);
                 let working = s.color().working(src.mode);
                 match own {
                     // Off discards a profile other than the working one; 32-bit linear files keep theirs.

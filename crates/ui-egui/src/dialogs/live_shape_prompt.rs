@@ -215,6 +215,9 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
         return Ok(());
     }
     let r = PathRef::Layer(ask.layer);
+    if ask.command == crate::path_components::CUT {
+        return crate::path_components::run_cut(app, r, ask.params).map(|_| ()).map_err(|e| e.to_string());
+    }
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.
