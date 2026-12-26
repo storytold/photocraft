@@ -10,6 +10,9 @@
 //! or saved settings changed since the record was made gets nothing back, and the user is told. A delete mark goes back
 //! only on the very file that was marked ([`FileId`]): a copy in its place, however alike, gets the rest without it.
 //!
+//! A path is not a photo. When another photo is recorded at the path of one still waiting for the answer, both records
+//! are kept ([`merged`]), and Reopen gives the file that is there its own; the other stays on offer.
+//!
 //! The record is a file like any other: it may be cut short or damaged. One that can't be read is renamed where it
 //! is, never removed or written over, and a notice names the file; the review that is open is then recorded as usual.
 //! Settings read from a record are held to the limits a sidecar's are ([`photocraft_io::camera_raw_xmp::conform`]).
@@ -93,6 +96,16 @@ pub(crate) struct Photo {
     pub(super) label: Option<String>,
     /// Marked for deletion.
     pub(super) delete: bool,
+    /// Another record has the same path and content: this one goes back only to the file `file_id` names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) only_that_file: bool,
+}
+
+impl Photo {
+    /// Whether both records are known to be of one photo. The content alone doesn't say so: a copy has the same.
+    fn same_photo(&self, other: &Photo) -> bool {
+        self.content.is_some() && self.content == other.content && self.file_id.is_some() && self.file_id == other.file_id
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,8 +140,8 @@ pub(crate) struct Recovery {
     pub(super) offered: Vec<Photo>,
     /// The user chose Reopen: an offered photo that joins the dialog gets its changes back.
     restoring: bool,
-    /// The offered photos that got theirs back and are not yet in a newer record or acted on.
-    applied: Vec<String>,
+    /// The offered records that were put back and are not yet in a newer record or acted on.
+    applied: Vec<Photo>,
     /// The open review's record as last written; `None` while there is no such file.
     written: Option<Vec<Photo>>,
     /// When the record was last compared.
@@ -220,6 +233,23 @@ fn write(path: &Path, photos: &[Photo]) -> Result<(), String> {
     photocraft_format::atomic_write(path, &bytes).map_err(|e| e.to_string())
 }
 
+/// The records of an earlier review with those of a `later` one. The later record of a photo is the one kept; two records
+/// of one path that are not known to be the same photo's are both kept, and with the same content each goes back only to
+/// the file it names. A later record that names none can still go back to what holds its content.
+fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> Vec<Photo> {
+    for new in &mut later {
+        // The same record again: an earlier start was cut off between writing this one and removing the review's.
+        offered
+            .retain(|old| !(same_path(&old.path, &new.path) && (old.same_photo(new) || *old == Photo { only_that_file: old.only_that_file, ..new.clone() })));
+        for old in offered.iter_mut().filter(|old| same_path(&old.path, &new.path) && old.content == new.content) {
+            old.only_that_file = true;
+            new.only_that_file = new.file_id.is_some();
+        }
+    }
+    offered.extend(later);
+    offered
+}
+
 /// The private folder, once what an earlier run left there has joined the offered record: the open review's record is
 /// then free to be written. A record of an earlier run that can't be read is set aside first, so it is in nobody's
 /// way and nothing of it is lost. `None` where nothing is kept, or when such a record could not be set aside.
@@ -237,9 +267,7 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
         let mut offered = read_or_set_aside(&dir, OFFERED, &mut said)?;
         let left = read_or_set_aside(&dir, LIVE, &mut said)?;
         if !left.is_empty() {
-            // The later record of a photo is the one kept.
-            offered.retain(|old| !left.iter().any(|new| same_path(&new.path, &old.path)));
-            offered.extend(left);
+            offered = merged(offered, left);
             write(&dir.join(OFFERED), &offered)?;
             write(&dir.join(LIVE), &[])?;
         }
@@ -304,6 +332,7 @@ fn photo(
         rating: marks.rating,
         label: marks.label,
         delete,
+        only_that_file: false,
     })
 }
 
@@ -379,7 +408,7 @@ pub(super) fn save(app: &mut PhotocraftApp) {
     settle_applied(app, &dir);
 }
 
-/// Takes out of the offered record the photos that got their changes back and are now in the open review's record, or
+/// Takes out of the offered record what was put back on photos and are now in the open review's record, or
 /// are no longer waiting for the dialog (Done, Open or Cancel acted on them).
 fn settle_applied(app: &mut PhotocraftApp, dir: &Path) {
     if app.raw_recovery.applied.is_empty() {
@@ -388,22 +417,22 @@ fn settle_applied(app: &mut PhotocraftApp, dir: &Path) {
     let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).and_then(|raw| raw.path.clone());
     let waiting: Vec<&str> = app.raw_shelf.iter().filter_map(|held| held.raw.path.as_deref()).chain(shown.as_deref()).collect();
     let written = app.raw_recovery.written.as_deref().unwrap_or_default();
-    let settled: Vec<String> = app
+    let settled: Vec<Photo> = app
         .raw_recovery
         .applied
         .iter()
-        .filter(|path| written.iter().any(|photo| same_path(&photo.path, path)) || !waiting.iter().any(|at| same_path(at, path)))
+        .filter(|given| written.iter().any(|photo| same_path(&photo.path, &given.path)) || !waiting.iter().any(|at| same_path(at, &given.path)))
         .cloned()
         .collect();
     if settled.is_empty() {
         return;
     }
     let mut offered = app.raw_recovery.offered.clone();
-    offered.retain(|photo| !settled.iter().any(|path| same_path(&photo.path, path)));
+    offered.retain(|photo| !settled.contains(photo));
     match write(&dir.join(OFFERED), &offered) {
         Ok(()) => {
             app.raw_recovery.offered = offered;
-            app.raw_recovery.applied.retain(|path| !settled.contains(path));
+            app.raw_recovery.applied.retain(|given| !settled.contains(given));
         }
         // Still offered at the next start: nothing is lost.
         Err(error) => log::warn!("{}: the record of unsaved RAW Develop changes could not be updated: {error}", dir.display()),
@@ -462,8 +491,18 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 pub(super) fn reopen(app: &mut PhotocraftApp) {
     app.raw_recovery.restoring = true;
     let (found, missing): (Vec<&Photo>, Vec<&Photo>) = app.raw_recovery.offered.iter().partition(|photo| Path::new(&photo.path).is_file());
-    let paths: Vec<String> = found.iter().map(|photo| photo.path.clone()).collect();
-    let mut lines: Vec<String> = missing.iter().take(10).map(|photo| photo.path.clone()).collect();
+    // Two records can have one path.
+    let distinct = |photos: Vec<&Photo>| {
+        let mut paths: Vec<String> = Vec::new();
+        for photo in photos {
+            if !paths.iter().any(|path| same_path(path, &photo.path)) {
+                paths.push(photo.path.clone());
+            }
+        }
+        paths
+    };
+    let (paths, missing) = (distinct(found), distinct(missing));
+    let mut lines: Vec<String> = missing.iter().take(10).cloned().collect();
     if missing.len() > lines.len() {
         lines.push("…".to_owned());
     }
@@ -491,31 +530,47 @@ pub(super) fn discard(app: &mut PhotocraftApp) {
 }
 
 /// The waiting raw `index` has just joined the dialog's queue: after Reopen, it gets back the changes the offered record
-/// holds for it, as unsaved changes. When its file or what its changes started from is no longer as recorded, it gets
-/// nothing, its record stays and a notice says so. A notice also says when it got them without its delete mark.
+/// holds for it, as unsaved changes. Of several records with its path it gets the one of its own file, else the latest that
+/// fits. When its file or what its changes started from is no longer as recorded, it gets nothing. What was not put back
+/// stays on offer and a notice says so. A notice also says when it got them without its delete mark.
 pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
     if !app.raw_recovery.restoring {
         return;
     }
-    let Some(path) = app.raw_shelf.get(index).and_then(|held| held.raw.path.clone()) else { return };
-    if app.raw_recovery.applied.iter().any(|applied| same_path(applied, &path)) {
+    let Some(raw) = app.raw_shelf.get(index).map(|held| &held.raw) else { return };
+    let Some(path) = raw.path.clone() else { return };
+    if app.raw_recovery.applied.iter().any(|applied| same_path(&applied.path, &path)) {
         return;
     }
-    let Some(photo) = app.raw_recovery.offered.iter().find(|photo| same_path(&photo.path, &path)).cloned() else { return };
-    let given = give_back(app, index, &photo);
-    if given != Given::Nothing {
-        app.raw_recovery.applied.push(photo.path);
-        // Its record is taken out of the offered one as soon as the dialog's own holds it.
-        app.raw_recovery.at = None;
+    let (file, content) = (raw.file.as_ref().and_then(FileId::of), raw.content);
+    let mut photos: Vec<Photo> = app.raw_recovery.offered.iter().rev().filter(|photo| same_path(&photo.path, &path)).cloned().collect();
+    let Some(name) = photos.first().map(|photo| photo.name.clone()) else { return };
+    let others = photos.len() > 1;
+    // Its own record is the only one it can get, also when that no longer fits.
+    if let Some(own) = photos.iter().position(|photo| file.is_some() && photo.file_id == file && photo.content == content) {
+        photos = vec![photos.swap_remove(own)];
     }
-    let refused = match given {
-        Given::All => return,
-        Given::NoDeleteMark => {
-            tl!("{name} could not be confirmed to be the file that was marked for deletion: its delete mark was not put back. Mark it again to delete it")
+    let mut given = Given::Nothing;
+    for photo in photos {
+        given = give_back(app, index, &photo);
+        if given != Given::Nothing {
+            app.raw_recovery.applied.push(photo);
+            // Its record is taken out of the offered one as soon as the dialog's own holds it.
+            app.raw_recovery.at = None;
+            break;
         }
-        Given::Nothing => tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back"),
-    };
-    crate::notices::error(app, crate::i18n::fmt(refused, &[("name", &photo.name)]));
+    }
+    let mut say = |message: &str| crate::notices::error(app, crate::i18n::fmt(message, &[("name", &name)]));
+    match given {
+        Given::All => {}
+        Given::NoDeleteMark => {
+            say(tl!("{name} could not be confirmed to be the file that was marked for deletion: its delete mark was not put back. Mark it again to delete it"));
+        }
+        Given::Nothing => say(tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back")),
+    }
+    if others && given != Given::Nothing {
+        say(tl!("{name}: unsaved changes recorded for another file in the same place were not put back. They are kept and offered again at the next start"));
+    }
 }
 
 /// What [`give_back`] put on a raw.
@@ -543,6 +598,9 @@ fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> Given {
         return Given::Nothing;
     }
     let marked_file = photo.file_id.is_some() && raw.file.as_ref().and_then(FileId::of) == photo.file_id;
+    if photo.only_that_file && !marked_file {
+        return Given::Nothing;
+    }
     // Edits alone are checked against the settings they were made from. Marks have none, with an edit beside them or
     // not: they are given back only to the sidecar they were made over.
     let marks = photo.delete || super::filmstrip::marks_differ(&Marks { rating: photo.rating, label: photo.label.clone() }, &read);

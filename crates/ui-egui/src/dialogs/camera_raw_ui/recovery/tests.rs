@@ -805,6 +805,170 @@ fn a_file_without_a_number_is_not_identified() {
     assert_eq!(super::FileId::of(&photocraft_io::FileIdentity { windows_file_id: None, ..file }), None);
 }
 
+/// What is at a photo's path after the photo itself was moved away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Next {
+    /// Another photograph, of the same length and modification time.
+    Other,
+    /// A file with the same bytes and modification time.
+    Copy,
+}
+
+/// Exposure +0.75 and a delete mark on the first of two raws and three stars on the second are interrupted and not
+/// answered. The first raw is then moved to the returned path, `next` takes its place, gets four stars, and that review
+/// is interrupted too.
+fn interrupted_twice_at_one_path(tag: &str, next: Next) -> (Shoot, PathBuf) {
+    let (shoot, mut app, ctx) = Shoot::new(tag, 2);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.75}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rating": 3}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    let away = shoot.dir.join("first.away");
+    swap_for_a_copy(&shoot.raws[0], &away);
+    if next == Next::Other {
+        let mut bytes = shoot.dng.clone();
+        // The last byte is the mosaic's: a photograph that differs by one value.
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&shoot.raws[0], &bytes).unwrap();
+        set_modified(&shoot.raws[0], 1_000_000_000);
+    }
+    assert_eq!(app.open_paths(&shoot.raws[..1]), 1);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert!(shown(&app).exposure == 0.0 && !app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().trash);
+    ui(&mut app, &ctx, json!({"set": {"rating": 4}})).unwrap();
+    super::save(&mut app);
+    assert_eq!((shoot.record(OFFERED).len(), shoot.record(LIVE).len()), (2, 1));
+    (shoot, away)
+}
+
+/// The photos of a record as (path, exposure of an edit, rating, delete mark), in order.
+fn told(photos: &[Photo]) -> Vec<(String, Option<f32>, u8, bool)> {
+    let mut told: Vec<_> =
+        photos.iter().map(|photo| (photo.path.clone(), photo.settings.as_ref().map(|edited| edited.to.exposure), photo.rating, photo.delete)).collect();
+    told.sort_by(|a, b| (&a.0, a.2).cmp(&(&b.0, b.2)));
+    told
+}
+
+/// Another photograph recorded at the path of one that waits for its answer takes nothing from it: both records are
+/// offered, each goes back only to its own file, and the first is still there after the second is settled.
+#[test]
+fn a_photo_that_took_the_path_of_an_offered_one_leaves_its_record() {
+    for next in [Next::Other, Next::Copy] {
+        let (shoot, away) = interrupted_twice_at_one_path(&format!("path-{next:?}"), next);
+        let (path, other) = (shoot.raws[0].clone(), shoot.raws[1].clone());
+        let first = (path.clone(), Some(0.75), 0, true);
+        let all = vec![first.clone(), (path.clone(), None, 4, false), (other, None, 3, false)];
+        let live = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(told(&app.raw_recovery.offered), all, "{next:?}: both records of the path wait");
+        assert_eq!(told(&shoot.record(OFFERED)), all, "{next:?}");
+        drop(app);
+        // A start cut off after the offered record was written and before the review's was removed takes it in again.
+        std::fs::write(shoot.folder().join(LIVE), live).unwrap();
+        let (mut app, ctx) = shoot.start();
+        let trashed = listing_trash(&mut app);
+        super::offer(&mut app);
+        assert_eq!(told(&shoot.record(OFFERED)), all, "{next:?}: nothing is lost or doubled");
+        assert!(!shoot.folder().join(LIVE).exists());
+
+        super::reopen(&mut app);
+        assert_eq!(app.session.documents().len(), 2, "{next:?}: the file at the path opens once");
+        assert_eq!(app.raw_shelf[0].raw.marks.rating, 4, "{next:?}: it gets its own rating");
+        assert!(kept(&app, 0).is_none() && !app.raw_shelf[0].raw.trash, "{next:?}: and nothing of the first photo's");
+        assert_eq!(app.raw_shelf[1].raw.marks.rating, 3, "{next:?}");
+        let said = app.ui.notices.iter().filter(|notice| notice.title.contains("IMG_0000.nef")).count();
+        assert_eq!(said, 1, "{next:?}: the user is told of the other record: {:?}", app.ui.notices);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        super::save(&mut app);
+        assert_eq!(told(&shoot.record(OFFERED)), std::slice::from_ref(&first), "{next:?}: only what was put back is settled");
+        // Cancel leaves the file at the path as the first photo's changes would find it.
+        ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+        frames(&mut app, 2);
+        drop(app);
+
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(asked(&app), "{next:?}: the first photo's changes are offered again");
+        super::reopen(&mut app);
+        assert!(kept(&app, 0).is_none() && !app.raw_shelf[0].raw.trash && app.raw_shelf[0].raw.marks.is_empty(), "{next:?}");
+        super::save(&mut app);
+        assert_eq!(told(&shoot.record(OFFERED)), [first], "{next:?}");
+        drop(app);
+
+        // Back at its path, the first photo gets its changes. On Unix a renamed file is not known by its identity.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        let known = cfg!(windows);
+        assert_eq!(kept(&app, 0).is_some(), known || next == Next::Other, "{next:?}: {:?}", app.ui.notices);
+        assert_eq!(app.raw_shelf[0].raw.trash, known, "{next:?}");
+        assert!(trashed.lock().unwrap().is_empty());
+    }
+}
+
+/// With both records of a path waiting, the first photo put back there gets its own, not the later one.
+#[cfg(windows)]
+#[test]
+fn a_photo_put_back_at_its_path_gets_its_own_record_of_the_two() {
+    for next in [Next::Other, Next::Copy] {
+        let (shoot, away) = interrupted_twice_at_one_path(&format!("put-back-{next:?}"), next);
+        let path = shoot.raws[0].clone();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        for run in 0..2 {
+            let (mut app, ctx) = shoot.start();
+            super::offer(&mut app);
+            super::reopen(&mut app);
+            assert_eq!(app.raw_shelf[0].raw.marks.rating, 0, "{next:?}, {run}: the later photo's rating stays with it");
+            assert_eq!((kept(&app, 0).is_some(), app.raw_shelf[0].raw.trash), (run == 0, run == 0), "{next:?}, {run}");
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+            super::save(&mut app);
+            ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+            frames(&mut app, 2);
+            assert!(told(&shoot.record(OFFERED)).contains(&(path.clone(), None, 4, false)), "{next:?}, {run}: and waits for it");
+        }
+    }
+}
+
+/// The same content at the same path is not known to be the same photo when a record doesn't say which file it was
+/// (an earlier version's): both stay, the later one is put back, and a second start takes in nothing twice.
+#[test]
+fn records_that_do_not_identify_their_file_do_not_replace_each_other() {
+    for (first_named, later_named) in [(false, true), (true, false), (false, false)] {
+        let case = format!("first named: {first_named}, later: {later_named}");
+        let (shoot, _away) = interrupted_twice_at_one_path(&format!("unnamed-{first_named}-{later_named}"), Next::Copy);
+        for (file, named) in [(OFFERED, first_named), (LIVE, later_named)] {
+            if !named {
+                rewrite(&shoot, file, |record| {
+                    record["photos"][0].as_object_mut().unwrap().remove("file_id");
+                });
+            }
+        }
+        let live = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+        for _ in 0..2 {
+            let (mut app, _) = shoot.start();
+            super::offer(&mut app);
+            assert_eq!(app.raw_recovery.offered.len(), 3, "{case}");
+            drop(app);
+            std::fs::write(shoot.folder().join(LIVE), &live).unwrap();
+        }
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        assert_eq!(app.raw_shelf[0].raw.marks.rating, 4, "{case}");
+        assert!(kept(&app, 0).is_none() && !app.raw_shelf[0].raw.trash, "{case}");
+    }
+}
+
 /// A record that can't be written is said once, until one has been written again: the next failure is said too.
 #[test]
 fn each_time_the_record_stops_being_kept_is_said_once() {
