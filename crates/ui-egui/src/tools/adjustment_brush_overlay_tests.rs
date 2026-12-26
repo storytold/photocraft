@@ -119,7 +119,7 @@ fn the_tint_shows_over_a_channel_view_and_ticking_it_redraws_that_view() {
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
     let untinted = prep(&mut app).expect("the Quick Mask view").revision;
     let ruby = over(&mut app, 150, 60).unwrap();
-    // #31903: the default rubylith is mixed with the gray picture in linear light, so it adds red and no blue.
+    // #31903: the default rubylith is mixed with the gray picture in linear light, so it adds red over the gray picture (r > g, g == b).
     assert!(ruby.r() > ruby.g() && ruby.g() == ruby.b(), "the rubylith alone: {ruby:?}");
     // The rubylith is mixed with the picture, which the adjustment changes where the mask reveals it.
     let ruby_hidden = over(&mut app, 150, 180).unwrap();
