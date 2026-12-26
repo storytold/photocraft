@@ -52,7 +52,7 @@ fn a_double_click_inserts_only_during_a_text_edit() {
         double_click(&mut h, glyph);
         assert_eq!(text(&h), "ab", "{glyph}: the text stays");
         assert_eq!(entries(&h), before, "{glyph}: no history state");
-        assert_eq!(h.state().ui.type_panels.glyph_settings.recent.first(), Some(&glyph.to_string()), "{glyph} is the most recent");
+        assert_eq!(h.state().ui.type_panels.glyph_settings.recent.first().map(|r| r.glyph.clone()), Some(glyph.to_string()), "{glyph} is the most recent");
         assert_eq!(h.query_all_by_label(&name(glyph)).count(), 2, "{glyph} shows in the grid and in the recent row");
     }
 
