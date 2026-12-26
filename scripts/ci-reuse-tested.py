@@ -8,7 +8,9 @@ A run counts when all of this holds:
 
 - its commit has the same tree as the pushed commit, so every file is the same;
 - its commit contains main as it was before the push. A pull request's CI tests the merge of its
-  commit with main; when main is already contained, that merge is the commit itself;
+  commit with main; when main is already contained, that merge is the commit itself. A car of the
+  merge train is built on the car before it, not on the merge commit that landed that car, so
+  containing a car counts as containing its merge commit when both have the same files;
 - its `tested / CI passed` check succeeded;
 - the push changes nothing under `.github/` or `scripts/`: such a change could change what the run
   tested, and main's run takes paths no pull request takes.
@@ -22,6 +24,8 @@ import subprocess
 
 PASSED = 'tested / CI passed'
 CI_FILES = ('.github', 'scripts')
+# How many landed cars below a car are followed; a longer train runs main's tests.
+MAX_CARS = 10
 
 
 def gh(path):
@@ -34,6 +38,18 @@ def gh(path):
 def ci_files(api, sha):
     tree = api(f'git/trees/{sha}')['tree']
     return {entry['path']: entry['sha'] for entry in tree if entry['path'] in CI_FILES}
+
+
+def contains(api, head, main, cars=MAX_CARS):
+    """Whether merging `main` into `head` changes nothing because `head` is already built on it."""
+    if api(f'compare/{main}...{head}?per_page=1')['status'] in ('ahead', 'identical'):
+        return True
+    commit = api(f'git/commits/{main}')
+    if cars == 0 or len(commit['parents']) != 2:
+        return False
+    older, car = (parent['sha'] for parent in commit['parents'])
+    return (api(f'git/commits/{car}')['tree']['sha'] == commit['tree']['sha']
+            and contains(api, head, car, 0) and contains(api, car, older, cars - 1))
 
 
 def find(api, sha, before):
@@ -51,7 +67,7 @@ def find(api, sha, before):
     for head in dict.fromkeys(heads):
         if head != sha and api(f'git/commits/{head}')['tree']['sha'] != tree:
             continue
-        if api(f'compare/{before}...{head}?per_page=1')['status'] != 'ahead':
+        if not contains(api, head, before):
             continue
         runs = api(f'actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=50')
         for run in runs['workflow_runs']:
