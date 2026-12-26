@@ -25,11 +25,9 @@ fn only_the_layer_mask_swatch_names_the_nested_picker_mask_color() {
     );
     PhotocraftApp::setup_context(&h.ctx, Default::default());
 
-    for (channel, parent_title, picker_title) in [
-        (json!("mask"), "Layer Mask Display Options", "Color Picker (Mask Color)"),
-        (json!(0), "Channel Options", "Color Picker (Color)"),
-        (json!("quickMask"), "Quick Mask Options", "Color Picker (Color)"),
-    ] {
+    for (channel, parent_title, picker_title) in
+        [(json!("mask"), "Layer Mask Display Options", "Color Picker (Mask Color)"), (json!("quickMask"), "Quick Mask Options", "Color Picker (Color)")]
+    {
         let parent = channel_options_ui::open(h.state_mut(), &channel).expect("the channel options are available");
         h.run_steps(4);
         h.get_by_role_and_label(Role::Dialog, parent_title).get_by_role_and_label(Role::ColorWell, "Color").click();

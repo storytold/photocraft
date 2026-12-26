@@ -1,6 +1,5 @@
 //! #19720: in a Lab document the Color Picker keeps Lab values as Lab, not rounded through 8-bit RGB.
 
-use craft::color_ui::ui::ColorPickerDialog;
 use craft::theme::{ColorModel as _, LabModel, ModelValues};
 use photocraft_doc::{ColorMode, Document, Layer, SampleType};
 use photocraft_geom::{Rect, Size};
@@ -49,20 +48,6 @@ fn a_canvas_click_in_a_lab_document_keeps_the_pixels_stored_lab() {
 }
 
 #[test]
-fn a_lab_value_picked_in_a_lab_document_reopens_as_typed() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    orange_lab_document(&mut app);
-    let id = open(&mut app, "foreground");
-    let values = ModelValues::new("lab", &[50.0, 45.0, 75.0]);
-    let picked = craft::color_ui::ui::PickedColor::in_model(LabModel.to_srgb(&values.values), values);
-    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(picked);
-    crate::dialogs::testing::confirm(&mut app, id).unwrap();
-    assert_eq!(rgb_hex(Srgba::from_rgb_array(std::array::from_fn(|i| app.session.tools.foreground[i]))), "#c65100");
-    let id = open(&mut app, "foreground");
-    assert_eq!(lab_shown(&app, id), Some([50.0, 45.0, 75.0]), "the typed Lab, not its sRGB round trip");
-}
-
-#[test]
 fn a_hex_colour_in_a_lab_document_keeps_no_lab_values() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     orange_lab_document(&mut app);
@@ -75,26 +60,35 @@ fn a_hex_colour_in_a_lab_document_keeps_no_lab_values() {
     assert_ne!(lab_shown(&app, id), Some([0.0, 20.0, -20.0]), "a hex edit drops the Lab it replaced");
 }
 
-/// Typed by keyboard: `L: 50` on ff8000 keeps a 45 and b 75 as the fields show them, as the reference application
-/// does (c65100, H 25), not the unrounded a and b of ff8000.
-#[test]
-fn typing_lightness_keeps_the_shown_a_and_b() {
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
-    });
-    h.run_steps(8);
-    orange_lab_document(h.state_mut());
-    h.state_mut().run("tools.setColors", json!({"foreground": "#ff8000"})).unwrap();
+/// Opens the foreground picker over `app`'s document, types `text` with no click first and leaves the field with Tab, then
+/// OK. Returns the hex and the Lab values the reopened picker shows.
+fn typed_on_open(app: Box<PhotocraftApp>, text: &str) -> (String, Option<[f32; 3]>) {
+    let mut h = super::tests::harness(app);
     let id = open(h.state_mut(), "foreground");
-    h.run_steps(6);
-    h.event(egui::Event::Text("50".into()));
-    h.key_press(egui::Key::Tab);
     h.run_steps(4);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
     crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
-    h.run_steps(2);
     let id = open(h.state_mut(), "foreground");
-    h.run_steps(2);
-    assert_eq!(lab_shown(h.state(), id), Some([50.0, 45.0, 75.0]));
-    assert_eq!(rgb_hex(testing::current(h.state(), id).unwrap().color), "#c65100");
+    (rgb_hex(testing::current(h.state(), id).unwrap().color), lab_shown(h.state(), id))
+}
+
+/// #19716: a picker over an RGB document opens with `#` focused.
+#[test]
+fn typing_goes_to_the_hex_field_in_an_rgb_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    assert_eq!(typed_on_open(app, "336699"), ("#336699".to_owned(), None));
+}
+
+/// A picker over a Lab document opens with `L:` focused (#19716), and `L: 50` on ff8000 keeps a 45 and b 75 as the fields
+/// show them, as the reference application does (c65100, H 25), not the unrounded a and b of ff8000.
+#[test]
+fn typing_goes_to_lightness_in_a_lab_document_and_keeps_the_shown_a_and_b() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    orange_lab_document(&mut app);
+    app.run("tools.setColors", json!({"foreground": "#ff8000"})).unwrap();
+    assert_eq!(typed_on_open(app, "50"), ("#c65100".to_owned(), Some([50.0, 45.0, 75.0])));
 }

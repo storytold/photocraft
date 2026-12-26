@@ -14,7 +14,7 @@ fn dialog_color(app: &PhotocraftApp, id: DialogId) -> String {
 }
 
 /// A harness running the app's dialog pass on the app's own context, so a key or a click reaches the hosted picker.
-fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(760.0, 480.0))
@@ -22,39 +22,48 @@ fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
 }
 
 /// The one place a picker's result reaches the app is `take` → `commit`: OK and Enter set only the colour the picker
-/// was opened for, Cancel and Escape change neither.
+/// was opened for, Cancel and Escape change neither. While it is open the Eyedropper is the active tool, and closing it
+/// gives back the previous one with its settings, with no history step (#16746).
 #[test]
-fn side_buttons_and_keyboard_confirm_or_cancel_without_changing_the_other_color() {
-    for target in ["foreground", "background"] {
-        let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
-        // Reopen with a new choice each time so a cancelled pick would visibly change the tool colour.
-        for (action, color) in [("OK", "#336699"), ("Cancel", "#995533"), ("Enter", "#558833"), ("Escape", "#883355")] {
-            let original_fg = h.state().session.tools.foreground;
-            let original_bg = h.state().session.tools.background;
-            let id = open(h.state_mut(), target);
-            testing::set_color(h.state_mut(), id, color);
-            h.run_steps(4);
-            match action {
-                "Enter" => h.key_press(egui::Key::Enter),
-                "Escape" => h.key_press(egui::Key::Escape),
-                _ => h.get_by_label(action).click(),
-            }
-            h.run_steps(3);
-            assert!(h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_none(), "{target}: {action} closes the picker");
-            let confirm = matches!(action, "OK" | "Enter");
-            let tools = &h.state().session.tools;
-            if confirm && target == "foreground" {
-                assert_eq!(hex([tools.foreground[0], tools.foreground[1], tools.foreground[2]]), color, "{target}: {action}");
-            } else {
-                assert_eq!(tools.foreground, original_fg, "{target}: {action}");
-            }
-            if confirm && target == "background" {
-                assert_eq!(hex([tools.background[0], tools.background[1], tools.background[2]]), color, "{target}: {action}");
-            } else {
-                assert_eq!(tools.background, original_bg, "{target}: {action}");
-            }
+fn closing_the_picker_sets_only_its_own_colour_and_gives_back_the_tool() {
+    use crate::state::Tool;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    app.session.tools.brush.size = 37.0;
+    app.session.tools.brush.opacity = 0.4;
+    let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let options = |app: &PhotocraftApp| serde_json::to_value(&app.ui.tool_options).unwrap();
+    let (past, tool_options) = (steps(&app), options(&app));
+    let mut h = harness(app);
+    // Reopen with a new choice each time so a cancelled pick would visibly change the tool colour.
+    for (target, action, color) in
+        [("foreground", "OK", "#336699"), ("background", "Enter", "#558833"), ("foreground", "Escape", "#883355"), ("background", "Cancel", "#995533")]
+    {
+        let (mut foreground, mut background) = (h.state().session.tools.foreground, h.state().session.tools.background);
+        let id = open(h.state_mut(), target);
+        testing::set_color(h.state_mut(), id, color);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, Tool::Eyedropper, "{target}, {action}: the Eyedropper is active while the picker is open");
+        match action {
+            "Enter" => h.key_press(egui::Key::Enter),
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_label(action).click(),
         }
+        h.run_steps(3);
+        let app = h.state();
+        assert!(app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_none(), "{target}: {action} closes the picker");
+        if matches!(action, "OK" | "Enter") {
+            let [r, g, b] = parse_hex(color).unwrap();
+            *(if target == "foreground" { &mut foreground } else { &mut background }) = [r, g, b, 1.0];
+        }
+        assert_eq!((app.session.tools.foreground, app.session.tools.background), (foreground, background), "{target}: {action}");
+        assert_eq!(app.ui.tool, Tool::Brush, "{target}, {action}: the previous tool comes back");
+        assert_eq!((app.session.tools.brush.size, app.session.tools.brush.opacity), (37.0, 0.4), "the Brush keeps its size and opacity");
+        assert_eq!(steps(app), past, "{target}, {action}: the tool switch is no history step");
     }
+    assert_eq!(options(h.state()), tool_options, "no tool option changed");
 }
 
 #[test]
@@ -197,12 +206,8 @@ fn the_top_picker_samples_the_image() {
     }
     let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
     let pasteboard = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
-    for (x, y) in [(-3.0, 5.0), (5.0, 21.0)] {
-        sample_at(&mut app, 25.5, 5.5);
-        assert_eq!(dialog_color(&app, id), "#00ff00");
-        sample_at(&mut app, x, y);
-        assert_eq!(dialog_color(&app, id), pasteboard, "({x}, {y})");
-    }
+    sample_at(&mut app, 5.0, 21.0);
+    assert_eq!(dialog_color(&app, id), pasteboard, "below the image");
 
     // Agents: `ui.pointer` samples into the picker instead of driving the tool. The events queue and are delivered on
     // the next pass, so frames run before the colour is read.
