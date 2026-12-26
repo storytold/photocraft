@@ -99,13 +99,13 @@ fn drop_ink(h: &App) -> Color32 {
 }
 
 /// Whether the last frame painted a band of the drop mark colour along the level or upright line from `from` to `to`.
-/// A band may be moved in from an edge and reach past the ends by its own width.
+/// A band has some thickness, and may be moved in from an edge and reach past the ends by its own width.
 fn banded(h: &App, [from, to]: [Pos2; 2]) -> bool {
     let (ink, line) = (drop_ink(h), Rect::from_two_pos(from, to));
     let along = |rect: Rect| {
         let (long, short, due) =
             if line.width() > line.height() { (rect.width(), rect.height(), line.width()) } else { (rect.height(), rect.width(), line.height()) };
-        short < BAND && (long - due).abs() <= BAND && (rect.center() - line.center()).length() <= BAND
+        short > 0.0 && short < BAND && (long - due).abs() <= BAND && (rect.center() - line.center()).length() <= BAND
     };
     painted_rects(h).into_iter().any(|(rect, fill)| fill == ink && along(rect))
 }
