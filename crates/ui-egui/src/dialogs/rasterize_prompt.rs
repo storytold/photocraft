@@ -622,23 +622,17 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
             }
         }
     }
-    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
     let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
     let session = match crate::menus::invoke(app, ctx, PUPPET, params) {
         Ok(session) => session,
         Err(err) => {
             // A refusal the re-check above cannot see (an automation policy, say) must not leave the text rasterized
-            // with no session: the rasterize step is taken back, so the layer stays editable text.
+            // with no session. The rasterize step is rolled back, not undone: the list reads as before it, with the
+            // redo states and the states the History States limit dropped for it back, and Toggle Last State as it was.
             if app.distort.puppet.is_none() {
                 let before = app.ui.status.clone();
                 let before_error = app.ui.status_error;
-                // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
-                if app.session.step_back()
-                    && toggle_greyed
-                    && let Some(st) = app.session.active_mut()
-                {
-                    st.history.note_undo_or_redo();
-                }
+                app.session.rollback();
                 app.ui.status = before;
                 app.ui.status_error = before_error;
             }

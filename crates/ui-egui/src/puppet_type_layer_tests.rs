@@ -135,19 +135,66 @@ fn ok_with_remove_strokes_waiting_rasterizes_nothing() {
     assert!(!listed(&mut app), "greyed");
 }
 
+/// The open question is answered with OK while an automation policy refuses the pin warp: returns once it is answered.
+fn answer_with_the_session_refused(app: &mut PhotocraftApp) {
+    menu(app, PUPPET).unwrap();
+    let id = prompt(app).expect("the question opens");
+    app.automation_input = true;
+    app.services.automation_command =
+        Some(Box::new(|command, _| if command == PUPPET { Err(photocraft_engine::EngineError::Other("denied pin warp".into())) } else { Ok(()) }));
+    answer(app, id);
+}
+
+/// What the history holds: the past steps, the last one's name, the redo names and the document.
+fn history_of(app: &PhotocraftApp) -> (usize, Option<String>, Vec<String>, std::sync::Arc<photocraft_doc::Document>) {
+    let st = app.session.active().unwrap();
+    (st.history.past_len(), st.history.undo_label().map(str::to_owned), st.history.redo_labels().map(str::to_owned).collect(), st.doc.clone())
+}
+
 /// A refusal only the invoke sees (an automation policy that came in while the question was open) takes the rasterize
 /// step back: the layer stays editable text and no session opens.
 #[test]
 fn a_late_refusal_of_the_session_takes_the_rasterize_step_back() {
     let mut app = app_with(Kind::Type);
-    menu(&mut app, PUPPET).unwrap();
-    let id = prompt(&app).expect("the question opens");
-    app.automation_input = true;
-    app.services.automation_command =
-        Some(Box::new(|command, _| if command == PUPPET { Err(photocraft_engine::EngineError::Other("denied pin warp".into())) } else { Ok(()) }));
-    let before = past(&app);
-    answer(&mut app, id);
-    assert_eq!((active_content(&app), past(&app)), ("Type", before), "the rasterize step is taken back");
+    let before = history_of(&app);
+    answer_with_the_session_refused(&mut app);
+    assert_eq!(active_content(&app), "Type", "the rasterize step is taken back");
+    let after = history_of(&app);
+    assert_eq!((&after.0, &after.1, &after.2), (&before.0, &before.1, &before.2));
+    assert!(std::sync::Arc::ptr_eq(&after.3, &before.3), "the document is the one before the question");
     assert!(app.ui.status_error && app.distort.puppet.is_none(), "{}", app.ui.status);
     assert!(app.ui.status.contains("denied pin warp"), "{}", app.ui.status);
+}
+
+/// In non-linear history the rasterize step moved a state that had been undone to the past side: the rollback puts it
+/// back on the redo side, where an undo would have left the one before it.
+#[test]
+fn a_late_refusal_keeps_the_redo_states_of_non_linear_history() {
+    let mut app = app_with(Kind::Type);
+    app.run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = history_of(&app);
+    assert!(!before.2.is_empty(), "a state waits to be redone");
+    answer_with_the_session_refused(&mut app);
+    assert_eq!(active_content(&app), "Type");
+    let after = history_of(&app);
+    assert_eq!((&after.0, &after.1, &after.2), (&before.0, &before.1, &before.2), "{}", app.ui.status);
+    assert!(std::sync::Arc::ptr_eq(&after.3, &before.3));
+    assert!(app.distort.puppet.is_none());
+}
+
+/// With History States at 1 the rasterize step dropped the state before it: the rollback brings it back.
+#[test]
+fn a_late_refusal_brings_back_the_state_the_history_limit_dropped() {
+    let mut app = app_with(Kind::Type);
+    app.session.active_mut().unwrap().history.max_states = 1;
+    let before = history_of(&app);
+    answer_with_the_session_refused(&mut app);
+    assert_eq!(active_content(&app), "Type", "{}", app.ui.status);
+    let after = history_of(&app);
+    assert_eq!((&after.0, &after.1, &after.2), (&before.0, &before.1, &before.2));
+    assert!(std::sync::Arc::ptr_eq(&after.3, &before.3));
+    assert!(app.distort.puppet.is_none());
 }
