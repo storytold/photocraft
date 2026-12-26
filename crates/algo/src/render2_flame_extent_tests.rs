@@ -1,0 +1,40 @@
+use super::render2::*;
+use photocraft_color::PixelFormat;
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+fn draw(angle: f32, alignment: f32) -> Surface {
+    let spec = FlameSpec {
+        flame_type: FlameType::MultipleFlamesOneDirection,
+        length: 100.0,
+        width: 70.0,
+        interval: 30.0,
+        angle,
+        turbulent: 15.0,
+        jag: 0.0,
+        opacity: 25.0,
+        flame_lines: 10.0,
+        flame_bottom_alignment: alignment,
+        ..Default::default()
+    };
+    let path = vec![(50.0, 250.0), (350.0, 250.0)];
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    composite(&mut surface, &flame(&spec, &[path]), Rect::new(-100, 0, 500, 400), None);
+    surface
+}
+
+#[test]
+fn the_glow_stays_near_the_base_in_either_direction() {
+    let up = draw(0.0, 30.0);
+    let bounds = up.content_bounds();
+    assert!(bounds.y1 <= 258 && bounds.y0 < 200, "{bounds:?}");
+    assert!(bounds.x0 < 50 && bounds.x1 > 350, "{bounds:?}");
+    let right = draw(90.0, 30.0).content_bounds();
+    assert!(right.x0 >= 42 && right.x1 > 400, "{right:?}");
+}
+
+#[test]
+fn bottom_alignment_still_changes_the_lower_edge() {
+    let edge = Rect::new(0, 235, 400, 260);
+    assert_ne!(draw(0.0, 0.0).read_region(edge), draw(0.0, 100.0).read_region(edge));
+}

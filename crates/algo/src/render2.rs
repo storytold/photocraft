@@ -538,9 +538,12 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
         let o = sway(u);
         let c = flame_colour(u, spec.color);
         let r = half * (1.25 - u) + 2.0;
+        // Limit the glow along the tangent near the base. The soft edge can
+        // reach another half radius, while the sideways spread stays wide.
+        let axial = r.min(u * len / 2.0);
         out.push(
-            Prim::ellipse((px - dy * o, py + dx * o), r, r * 1.2, dy.atan2(dx), [c[0], c[1], c[2], 0.16 * opacity], [c[0], c[1] * 0.6, c[2] * 0.3, 0.0])
-                .with_soft(r.max(2.0))
+            Prim::ellipse((px - dy * o, py + dx * o), axial, r * 1.2, dy.atan2(dx), [c[0], c[1], c[2], 0.16 * opacity], [c[0], c[1] * 0.6, c[2] * 0.3, 0.0])
+                .with_soft(axial.max(2.0))
                 .additive(),
         );
     }
@@ -569,7 +572,7 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
             let flick = turb * half * 0.5 * fbm1(s / (len * 0.2 + 6.0) + li as f32 * 0.37, lseed) * u + jag * half * 0.25 * noise1(s / 5.0, lseed ^ 0x77) * u;
             let off = lane * half * spread + sway(u) + flick;
             let p = (px + nx * off, py + ny * off);
-            let r = lr * (1.0 - u * 0.75);
+            let r = (lr * (1.0 - u * 0.75)).min(s + 3.0);
             // Lines fade out towards their own tip.
             let fade_t = ((u - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
             if let Some((q, rq, uq)) = prev {
