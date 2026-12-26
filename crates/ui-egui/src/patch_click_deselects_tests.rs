@@ -63,3 +63,17 @@ fn a_shift_click_or_a_click_inside_keeps_the_selection() {
         assert_eq!(steps(&app), before, "{tool:?}: no History state");
     }
 }
+
+/// The options bar's Add, Subtract and Intersect keep today's behaviour: a click outside leaves the Content-Aware Move
+/// tool's selection and History alone (#33335).
+#[test]
+fn a_click_outside_keeps_the_selection_in_add_subtract_and_intersect_modes() {
+    for mode in 1..=3 {
+        let mut app = app(Tool::ContentAwareMove);
+        app.ui.set_selection_mode(mode);
+        let before = steps(&app);
+        click(&mut app, 150.0, 100.0, Modifiers::NONE);
+        assert!(selected(&app), "mode {mode}: the click outside keeps the selection");
+        assert_eq!(steps(&app), before, "mode {mode}: no History state");
+    }
+}

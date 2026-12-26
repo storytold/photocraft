@@ -122,10 +122,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut RetouchTools, _response
         // deselect events do not arise here.
         let tool = app.ui.tool;
         // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: both tools
-        // deselect, as the Lasso does (#21822). With no selection the Content-Aware Move tool shows its alert instead.
+        // deselect, as the Lasso does (#21822). With no selection the Content-Aware Move tool shows its alert instead,
+        // in every mode; with one it deselects only in New mode, as Add, Subtract and Intersect keep the selection.
+        // (The retouch lasso is never given the options bar's mode, so it reports `Deselect` in any of them.)
         if matches!(event, SelectEvent::Deselect) {
             match tool {
                 Tool::ContentAwareMove if retouch_ui::content_aware_move_no_pixels(app, &[]) => {}
+                Tool::ContentAwareMove if app.ui.tool_options.selection_mode(tool) != 0 => {}
                 Tool::Patch | Tool::ContentAwareMove => super::selection::deselect(app),
                 _ => {}
             }
