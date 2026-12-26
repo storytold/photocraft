@@ -14,6 +14,9 @@ use crate::{PhotocraftApp, theme::AppTheme};
 /// How far two laid-out edges may differ by rounding.
 const SLACK: f32 = 1.0;
 
+/// More than a painted mark's band is wide.
+const BAND: f32 = 8.0;
+
 type App = Harness<'static, Box<PhotocraftApp>>;
 
 /// The app with a document open and the stock dock.
@@ -56,27 +59,55 @@ fn hold_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
     drag::mark(&h.ctx)
 }
 
+/// Releases the held drag at `to`.
+fn release(h: &mut App, to: Pos2) {
+    button(h, to, false);
+    h.run_steps(6);
+}
+
 /// Drags the Channels tab to `to` and releases it there. Gives the mark shown while it was held.
 fn drop_channels(h: &mut App, to: Pos2) -> Option<DropMark> {
     let mark = hold_channels(h, to);
-    button(h, to, false);
-    h.run_steps(6);
+    release(h, to);
     mark
 }
 
-/// The fills of the rects the last frame painted at `at`.
-fn fills(h: &App, at: Rect) -> Vec<Color32> {
-    fn walk(shape: &Shape, at: Rect, out: &mut Vec<Color32>) {
+/// The rects the last frame painted, with their fills.
+fn painted_rects(h: &App) -> Vec<(Rect, Color32)> {
+    fn walk(shape: &Shape, out: &mut Vec<(Rect, Color32)>) {
         match shape {
-            Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
-            Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| walk(&clipped.shape, at, out)),
-            Shape::Rect(rect) if (rect.rect.min - at.min).length() <= SLACK && (rect.rect.max - at.max).length() <= SLACK => out.push(rect.fill),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+            Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| walk(&clipped.shape, out)),
+            Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, at, &mut out));
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
     out
+}
+
+/// The fills of the rects the last frame painted at `at`.
+fn fills(h: &App, at: Rect) -> Vec<Color32> {
+    let same = |rect: Rect| (rect.min - at.min).length() <= SLACK && (rect.max - at.max).length() <= SLACK;
+    painted_rects(h).into_iter().filter(|&(rect, _)| same(rect)).map(|(_, fill)| fill).collect()
+}
+
+/// The theme's drop mark colour.
+fn drop_ink(h: &App) -> Color32 {
+    StyleCx::with_root(&h.ctx, |cx| cx.color(cx.tokens.color.accent.indicator).egui())
+}
+
+/// Whether the last frame painted a band of the drop mark colour along the level or upright line from `from` to `to`.
+/// A band may be moved in from an edge and reach past the ends by its own width.
+fn banded(h: &App, [from, to]: [Pos2; 2]) -> bool {
+    let (ink, line) = (drop_ink(h), Rect::from_two_pos(from, to));
+    let along = |rect: Rect| {
+        let (long, short, due) =
+            if line.width() > line.height() { (rect.width(), rect.height(), line.width()) } else { (rect.height(), rect.width(), line.height()) };
+        short < BAND && (long - due).abs() <= BAND && (rect.center() - line.center()).length() <= BAND
+    };
+    painted_rects(h).into_iter().any(|(rect, fill)| fill == ink && along(rect))
 }
 
 /// Whether `fill` is a see-through tint of `ink`.
@@ -95,7 +126,10 @@ fn line(mark: Option<DropMark>) -> [Pos2; 2] {
 fn a_drop_under_the_documents_is_marked_with_a_line_as_wide_as_the_new_row() {
     let mut h = harness();
     let (documents, foot) = (h.state().last_canvas_rect, group(&h, "channels").bottom());
-    let [from, to] = line(drop_channels(&mut h, Pos2::new(documents.center().x, foot - 3.0)));
+    let at = Pos2::new(documents.center().x, foot - 3.0);
+    let [from, to] = line(hold_channels(&mut h, at));
+    assert!(banded(&h, [from, to]), "the line is painted in the theme's drop mark: {from:?} {to:?}");
+    release(&mut h, at);
     let row = group(&h, "channels");
     assert!(row.top() > documents.center().y, "a row under the documents: {row:?}");
     assert!((from.y - row.bottom()).abs() <= SLACK && from.y == to.y, "along the bottom edge of {row:?}: {from:?} {to:?}");
@@ -107,7 +141,10 @@ fn a_drop_beside_a_dock_column_is_marked_with_a_line_as_tall_as_the_new_column()
     let mut h = harness();
     let before = group(&h, "channels");
     let edge = before.right();
-    let [from, to] = line(drop_channels(&mut h, Pos2::new(edge - 3.0, before.center().y)));
+    let at = Pos2::new(edge - 3.0, before.center().y);
+    let [from, to] = line(hold_channels(&mut h, at));
+    assert!(banded(&h, [from, to]), "the line is painted in the theme's drop mark: {from:?} {to:?}");
+    release(&mut h, at);
     let shown = group(&h, "channels");
     assert_eq!(probe::group_of(h.state(), "channels"), ["channels"], "a column of its own");
     let columns = probe::dock_columns(&h.ctx);
@@ -122,11 +159,18 @@ fn a_drop_into_a_group_is_marked_with_its_frame_and_tab_strip() {
     let (joined, tab) = (group(&h, "properties"), tab(&h, "Properties"));
     let mark = hold_channels(&mut h, tab.center());
     let Some(DropMark::Tabs { area, strip, .. }) = mark else { panic!("a tab drop marks the group: {mark:?}") };
-    let ink = StyleCx::with_root(&h.ctx, |cx| cx.color(cx.tokens.color.accent.indicator).egui());
+    let sides = [
+        [area.left_top(), area.right_top()],
+        [area.right_top(), area.right_bottom()],
+        [area.left_bottom(), area.right_bottom()],
+        [area.left_top(), area.left_bottom()],
+    ];
+    assert!(sides.into_iter().all(|side| banded(&h, side)), "the frame of {area:?} is painted in the theme's drop mark");
+    let ink = drop_ink(&h);
     let painted = fills(&h, strip);
     assert!(painted.iter().any(|&fill| tint_of(fill, ink)), "the strip is tinted with the theme's drop mark {ink:?}: {painted:?}");
-    button(&mut h, tab.center(), false);
-    h.run_steps(6);
+    release(&mut h, tab.center());
+    assert!(!sides.into_iter().any(|side| banded(&h, side)), "the frame goes with the mark");
     assert!(!fills(&h, strip).iter().any(|&fill| tint_of(fill, ink)), "the tint goes with the mark");
     assert!(probe::group_of(h.state(), "channels").contains(&"properties".to_owned()), "a tab of the group");
     assert!((area.min - joined.min).length() <= SLACK && (area.max - joined.max).length() <= SLACK, "the frame {area:?} is the group {joined:?}");
