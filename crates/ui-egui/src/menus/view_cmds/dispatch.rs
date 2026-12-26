@@ -588,14 +588,15 @@ fn defer_opentype() {
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
 /// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
-/// `formatting_params`): the face of any run must offer the row's feature for the script of its text and its language
-/// (#18314), or list it at all for a run with no language, as in an opened PSD (#32343). A selection that mixes
-/// languages keeps a row that any of its runs has the feature for, as the command formats all of them. A face that
-/// offers no feature any row sets for those runs greys every row, and with them the submenu
-/// (`opentype_submenu_availability` in the menu model); Numerals › Default stays available otherwise. `None` leaves the
-/// row to the engine: other ids, Kana and Roman Italics, no type layer, a missing font, text a fallback font draws,
-/// while the font scan still runs, or while a background job holds the font engine (the menu is built again once it is
-/// free, see [`opentype_deferral`]).
+/// `formatting_params`, except that with several layers selected only the one selected first is asked (see
+/// [`first_selected_type_layer`]), though the command formats all of them (#32342)): the face of any run must offer
+/// the row's feature for the script of its text and its language (#18314), or list it at all for a run with no
+/// language, as in an opened PSD (#32343). A selection that mixes languages keeps a row that any of its runs has the
+/// feature for, as the command formats all of them. A face that offers no feature any row sets for those runs greys
+/// every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals › Default stays
+/// available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type layer, a
+/// missing font, text a fallback font draws, while the font scan still runs, or while a background job holds the font
+/// engine (the menu is built again once it is free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -608,20 +609,14 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
         None => opentype_tag(key).map(|_| None),
     }?;
-    let targets = crate::type_tool::formatting_targets(app);
+    let targets = match first_selected_type_layer(app) {
+        Some(first) => vec![(first, None)],
+        None => crate::type_tool::formatting_targets(app),
+    };
     if targets.is_empty() {
         return None;
     }
-    let engine = photocraft_text::try_shared()?;
-    // Never wait for the engine on the UI thread: a job that lays out type holds it for seconds.
-    let mut held = match engine.try_lock() {
-        Ok(held) => held,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            defer_opentype();
-            return None;
-        }
-    };
+    let mut held = free_font_engine()?;
     let mut offered: Option<photocraft_text::opentype_features::AvailableFeatures> = None;
     for (layer, range) in targets {
         let found = held.fonts.opentype_features_over(layer, range)?;
@@ -641,6 +636,23 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(any_row && row)
 }
 
+/// The layer that was selected first, when it is a type layer. `None` while text is edited, and for a range (Shift-click
+/// or the keyboard), which has no click order: its anchor is another layer than the active one.
+fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::TextLayer> {
+    if app.ui.text_edit.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let active = st.active_layer?;
+    if st.layer_anchor.is_some_and(|anchor| anchor != active) || !st.selection().contains(&active) {
+        return None;
+    }
+    match &st.doc.layer(*st.selection().first()?)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
 /// A pixel layer selected beside the type layers greys every row of Type › OpenType, and with them the submenu, as in
 /// the reference application (#32344). The Background, a video layer and other kinds of layers beside a type layer were
 /// not measured and keep the rows, as does an open text edit, whose layer the rows format whatever is selected. Only
@@ -658,17 +670,36 @@ pub(crate) fn opentype_greyed_by_pixel_layer(app: &PhotocraftApp, id: &str) -> b
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
-/// menu reads (the selection start while editing a range, else the layer's first run) has the
-/// form's feature and that run's language is Japanese, as in the reference application. `None` for
-/// other ids.
+/// menu reads (the selection start while editing a range, else the first run of the layer selected first, or of the
+/// layer the Type controls show where [`first_selected_type_layer`] has none) has the
+/// form's feature and that run's language is Japanese, as in the reference application. `None` leaves
+/// the row to the engine: other ids, and a Japanese run while the font scan still runs or a background
+/// job holds the font engine (the menu is built again once it is free, see [`opentype_deferral`]).
 fn japanese_form_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let form = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id)?;
-    let Some(t) = crate::type_tool::target_text(app) else { return Some(false) };
+    let Some(t) = first_selected_type_layer(app).or_else(|| crate::type_tool::target_text(app)) else { return Some(false) };
     let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
     let Some(st) = photocraft_engine::type_extra_cmds::style_at(t, start) else { return Some(false) };
-    Some(photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
-        photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(st, tag)
-    }))
+    let mut unknown = false;
+    let available = photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
+        let has = free_font_engine().map(|mut held| held.fonts.style_has_feature(st, tag));
+        unknown = has.is_none();
+        has.unwrap_or(false)
+    });
+    (!unknown).then_some(available)
+}
+
+/// The shared font engine, never waited for on the UI thread: a job that lays out type holds it for seconds. `None`
+/// while the font scan still runs, or while another holds the engine, which marks the menu to be built again.
+fn free_font_engine() -> Option<std::sync::MutexGuard<'static, photocraft_text::TextEngine>> {
+    match photocraft_text::try_shared()?.try_lock() {
+        Ok(held) => Some(held),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            defer_opentype();
+            None
+        }
+    }
 }
 
 /// `ss01`..`ss20` for the digits of a Stylistic Sets item id (`1`..`20`, no leading zeros).
