@@ -1,5 +1,6 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
-//! (#25851): for a Photo Filter layer, Auto-Select Parameter and Reset Photo Filters, before the dock's own rows.
+//! before the dock's own rows: Auto-Select Parameter, then Reset Photo Filters for a Photo Filter layer (#25851) or Reset
+//! Posterize for a Posterize layer (#25890).
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::style::GlyphRole;
-use photocraft_doc::{Adjustment, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -43,16 +44,20 @@ fn command(kind: AdjustmentKind) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "properties")]
 pub(crate) enum PropertiesCommand {
-    /// A check item that keeps its state. What it does for a Photo Filter layer beyond that was not measured.
+    /// A check item that keeps its state. What it does for these layers beyond that was not measured.
     #[command(label = "Auto-Select Parameter")]
     AutoSelectParameter,
     /// A Photo Filter layer's colour, density and Preserve Luminosity back to the values it had when it became the
     /// panel's target, through `layer.setAdjustment` (one "Modify Photo Filter Layer" state).
     #[command(label = "Reset Photo Filters")]
     ResetPhotoFilters,
+    /// A Posterize layer's Levels back to the default, through `layer.setAdjustment` (one "Modify Posterize Layer"
+    /// state).
+    #[command(label = "Reset Posterize")]
+    ResetPosterize,
 }
 
-/// The engine command Reset Photo Filters runs.
+/// The engine command both Reset entries run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
 
 /// Where Auto-Select Parameter is kept across sessions (off until turned on).
@@ -63,54 +68,83 @@ pub(crate) fn auto_select(ctx: &egui::Context) -> bool {
     saved_value::<bool>(ctx, &AUTO_SELECT)
 }
 
-/// The Photo Filter layer whose controls the Properties panel shows: the active layer, with neither of its masks
-/// targeted. The entries are measured for Photo Filter here; other kinds keep the dock's rows alone.
-fn photo_filter_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+/// The adjustment layer whose controls the Properties panel shows: the active layer, with neither of its masks targeted.
+fn shown_adjustment(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     let state = app.session.active()?;
     let layer = state.doc.layer(state.active_layer?)?;
     if crate::mask_props_ui::targeted(app, layer) || crate::mask_props_ui::vector_targeted(app, layer) {
         return None;
     }
     match &layer.content {
-        LayerContent::Adjustment(adj @ Adjustment::PhotoFilter { .. }) => Some((layer.id, adj)),
+        LayerContent::Adjustment(adj) => Some((layer.id, adj)),
         _ => None,
     }
 }
 
-/// The menu's rows for a Photo Filter layer: Auto-Select Parameter, a separator, Reset Photo Filters (the dock adds
-/// Close and Close Tab Group after them); none for another target.
-pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    if photo_filter_layer(app).is_none() {
-        return Vec::new();
+/// The Photo Filter layer whose controls the panel shows.
+fn photo_filter_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::PhotoFilter { .. }))
+}
+
+/// The Posterize layer whose controls the panel shows. The menu is not measured in CMYK, Lab or Indexed documents:
+/// there it keeps the dock's rows alone.
+fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    if matches!(app.session.active()?.doc.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return None;
     }
-    vec![
-        PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)),
-        PanelRow::Separator,
-        PanelRow::Command(CommandRef::from(PropertiesCommand::ResetPhotoFilters)),
-    ]
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
+}
+
+/// Whether Levels differs from the default for the document's mode, so that Reset Posterize has something to do.
+fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
+    let Some(state) = app.session.active() else { return false };
+    photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
+}
+
+/// The menu's rows for a Photo Filter or a Posterize layer: Auto-Select Parameter, a separator, the kind's Reset (the
+/// dock adds Close and Close Tab Group after them); none for another target, as other kinds are not measured here.
+pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let reset = if photo_filter_layer(app).is_some() {
+        PropertiesCommand::ResetPhotoFilters
+    } else if posterize_layer(app).is_some() {
+        PropertiesCommand::ResetPosterize
+    } else {
+        return Vec::new();
+    };
+    vec![PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)), PanelRow::Separator, PanelRow::Command(CommandRef::from(reset))]
 }
 
 /// The menu's entries for the shortcut list, labelled, whatever the panel shows.
 pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
-    [(PropertiesCommand::AutoSelectParameter, tl!("Auto-Select Parameter")), (PropertiesCommand::ResetPhotoFilters, tl!("Reset Photo Filters"))]
-        .into_iter()
-        .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_string()), CommandRef::from(command)))
-        .collect()
+    [
+        (PropertiesCommand::AutoSelectParameter, tl!("Auto-Select Parameter")),
+        (PropertiesCommand::ResetPhotoFilters, tl!("Reset Photo Filters")),
+        (PropertiesCommand::ResetPosterize, tl!("Reset Posterize")),
+    ]
+    .into_iter()
+    .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_string()), CommandRef::from(command)))
+    .collect()
 }
 
-/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Photo Filter layer shows:
-/// Auto-Select Parameter is checked while on; Reset Photo Filters is never greyed. Derived under the panel's `name`
-/// from what they read.
+/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Photo Filter or a Posterize layer
+/// shows: Auto-Select Parameter is checked while on; Reset Photo Filters is never greyed; Reset Posterize is greyed at
+/// the default Levels. Derived under the panel's `name` from what they read.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
     let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
-    let shown = photo_filter_layer(app).is_some();
+    let photo_filter = photo_filter_layer(app).is_some();
+    let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, shown, auto, crate::i18n::current().code());
+    let facts = (mask, photo_filter, posterize, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
-        if shown {
+        if photo_filter || posterize.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
+        }
+        if photo_filter {
             states.push((CommandRef::from(PropertiesCommand::ResetPhotoFilters), CommandState::new().enabled(true).title(tl!("Reset Photo Filters"))));
+        }
+        if let Some(changed) = posterize {
+            states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
         }
         states
     })
@@ -162,6 +196,32 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                 if let Err(err) = app.run(SET_ADJUSTMENT, params) {
                     app.ui.status = err;
                     app.ui.status_error = true;
+                }
+                app.live_adjust = None;
+            }
+            true
+        }
+        Some(PropertiesCommand::ResetPosterize) => {
+            let target = posterize_layer(app).filter(|(_, current)| posterize_changed(app, current)).map(|(id, current)| (id, current.clone()));
+            if let Some((id, current)) = target {
+                // The panel's Reset as a state of its own: no `coalesce` with the layer's pending edit, and no
+                // `historyName`, so the state is "Modify Posterize Layer", as measured.
+                let mut params = crate::adjust_editors::layer_reset(app, id, &current);
+                if let Some(object) = params.as_object_mut() {
+                    object.remove("coalesce");
+                    object.remove("historyName");
+                }
+                let doc = app.session.active().map(|s| s.doc.id);
+                match app.run(SET_ADJUSTMENT, params) {
+                    Ok(_) => {
+                        if let Some(doc) = doc {
+                            crate::panels::adjustment_bottom_row::reset_done(app, doc, id);
+                        }
+                    }
+                    Err(err) => {
+                        app.ui.status = err;
+                        app.ui.status_error = true;
+                    }
                 }
                 app.live_adjust = None;
             }

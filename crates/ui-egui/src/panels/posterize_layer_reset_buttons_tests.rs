@@ -85,3 +85,25 @@ fn reset_greys_previous_state_and_reset_again() {
         assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after the next change");
     }
 }
+
+/// Reset Posterize in the Properties menu leaves the footer as the footer's own Reset does: both buttons greyed, the
+/// opening settings kept, and the next change lights them again.
+#[test]
+fn the_menu_reset_greys_previous_state_and_reset() {
+    let mut h = harness(Some(8));
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 6})).unwrap();
+    h.run_steps(4);
+    assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after a change");
+
+    let ctx = h.ctx.clone();
+    let reset = craft::ui::runtime::commands::CommandRef::from(crate::panels::properties::adjustments::PropertiesCommand::ResetPosterize);
+    assert!(crate::panels::registry::run_fired(h.state_mut(), &ctx, &reset));
+    h.run_steps(4);
+    assert!(disabled(&h, "View previous state") && disabled(&h, "Reset to defaults"), "greyed after the menu's Reset");
+    assert_eq!(h.state().adjust_previous.as_ref().unwrap().found, Adjustment::Posterize { levels: 8 }, "the opening settings are kept");
+
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "levels": 8})).unwrap();
+    h.run_steps(4);
+    assert!(!disabled(&h, "View previous state") && !disabled(&h, "Reset to defaults"), "live after the next change");
+}
