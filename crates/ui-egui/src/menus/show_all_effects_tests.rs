@@ -3,6 +3,9 @@
 //! Effects eye does not change it.
 
 use super::*;
+use crate::panels::layers_tree::{PhotoLayers, row_menu};
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::LayerRowKey;
 use serde_json::json;
 
 const HIDE: &str = "layer.layerStyle.hideAllEffects";
@@ -25,10 +28,14 @@ fn entry(app: &crate::PhotocraftApp) -> (String, String, bool) {
     (row.command.id.clone(), row.label.clone(), row.enabled)
 }
 
-fn panel_entry(all_hidden: bool) -> (String, String) {
-    let all = crate::layer_menu_ui::effects_entries(true, all_hidden);
-    let pair = all.into_iter().flatten().find(|(_, id)| id.ends_with("AllEffects")).expect("the fx menu entry");
-    (pair.1.to_string(), pair.0.to_string())
+/// The Hide / Show All Effects entry of the active layer's fx menu, as the Layers panel builds it: (command id, label).
+fn panel_entry(app: &crate::PhotocraftApp) -> (String, String) {
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(app, st, &Default::default(), false, None);
+    let target = MenuTarget::new(Some(LayerRowKey::Effects(st.active_layer.unwrap(), None)));
+    let menu = row_menu(app, &tree, &target);
+    let item = menu.iter().find(|e| e.value().is_some_and(|v| v == HIDE || v == SHOW)).expect("the fx menu entry");
+    (item.value().unwrap().clone(), item.label().as_str().to_string())
 }
 
 #[test]
@@ -101,6 +108,11 @@ fn the_entry_is_enabled_without_effects_on_the_background_and_on_a_locked_layer(
 
 #[test]
 fn the_layers_panel_menu_follows_the_document() {
-    assert_eq!(panel_entry(false), (HIDE.into(), "Hide All Effects".into()));
-    assert_eq!(panel_entry(true), (SHOW.into(), "Show All Effects".into()));
+    let mut app = app();
+    for (step, id, label) in [(HIDE, SHOW, "Show All Effects"), (SHOW, HIDE, "Hide All Effects"), ("edit.undo", SHOW, "Show All Effects")] {
+        app.run(step, json!({})).unwrap();
+        let bar = entry(&app);
+        assert_eq!((bar.0.as_str(), bar.1.as_str()), (id, label), "the menu bar after {step}");
+        assert_eq!(panel_entry(&app), (bar.0, bar.1), "the panel after {step}");
+    }
 }
