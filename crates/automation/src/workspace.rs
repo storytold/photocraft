@@ -263,9 +263,10 @@ impl AuthorizedWorkspace {
     ///
     /// Replacing a file carries its extended attributes — macOS Finder tags, Linux `user.*` —
     /// onto the file that takes its place (#7095), through the two open descriptors rather than
-    /// their paths. The rest of what [`photocraft_format::atomic_write`] preserves does not
-    /// follow: its permission step is tracked in #4963, and the Windows `ReplaceFileW` swap is
-    /// path-based, which this path may not use.
+    /// their paths. On Unix its group and permission bits follow the same way (#4963), and the
+    /// temporary file is owner-only until then. The rest of what
+    /// [`photocraft_format::atomic_write`] preserves does not follow: the Windows `ReplaceFileW`
+    /// swap is path-based, which this path may not use.
     ///
     /// Nothing here reaches outside the write root. Below a Windows UNC root
     /// (`\\wsl.localhost\...`, any network share) the capability's own rename and remove cannot
@@ -308,6 +309,14 @@ impl AuthorizedWorkspace {
         let tmp = parent.join(photocraft_format::atomic::temp_name(&leaf));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
+        // Replacing a file: create the temporary file owner-only, so a refused chmod below never
+        // leaves the copy more open than the file it replaces.
+        #[cfg(unix)]
+        {
+            if root.dir.metadata(&relative).is_ok() {
+                cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            }
+        }
         let opened = root.dir.open_with(&tmp, &options);
         // Removes the temporary file on every way out but a rename, a panicking writer included
         // (unwinding closes the handle inside the closure first), and only one this call made.
@@ -318,6 +327,24 @@ impl AuthorizedWorkspace {
             #[cfg(unix)]
             {
                 use std::os::fd::AsFd;
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                // A missing target, or a link that cannot be followed (it leads outside the root, or
+                // loops), has no group or permissions to carry over. Any other lookup failure fails
+                // the write rather than replacing a file without them.
+                // The group before the attributes, as in `meta::copy_metadata`: `chown` drops
+                // `security.capability` on Linux.
+                let mode = match root.dir.metadata(&relative) {
+                    Ok(old) => {
+                        let gid = cap_std::fs::MetadataExt::gid(&old);
+                        let group_kept = file.metadata()?.gid() == gid || std::os::unix::fs::fchown(&file, None, Some(gid)).is_ok();
+                        let mode = cap_std::fs::MetadataExt::mode(&old) & 0o7777;
+                        // Group bits are access for the original's group, never for another one.
+                        Some(if group_kept { mode } else { mode & !0o070 })
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) if root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) => None,
+                    Err(e) => return Err(e),
+                };
                 // Best effort, and only when there is a file being replaced: a save still
                 // succeeds for a document whose Finder tag could not come along.
                 if let Ok(old) = root.dir.open(&relative) {
@@ -325,6 +352,11 @@ impl AuthorizedWorkspace {
                     let _ = photocraft_format::atomic::meta::copy_xattrs(old.as_fd(), file.as_fd());
                     // The creation time too (#9388), through the same handles.
                     let _ = photocraft_format::atomic::meta::copy_created_file(&old, &file);
+                }
+                // The permission bits last: a read-only (0444) mode would refuse the attributes.
+                // A file system that refuses chmod (vfat/exFAT, SMB/NTFS mounts) still saves.
+                if let Some(mode) = mode {
+                    photocraft_format::atomic::tolerate_chmod_refusal(file.set_permissions(std::fs::Permissions::from_mode(mode)))?;
                 }
             }
             // Falls back to a plain fsync on shares that refuse a full flush (#1336).

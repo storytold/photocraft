@@ -2266,6 +2266,56 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
     assert_eq!(result["group"], "Inline Set", "{result}");
 }
 
+#[cfg(unix)]
+#[test]
+fn write_keeps_the_mode_of_the_file_it_replaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let (inside, _, workspace) = roots("keep-mode");
+    // A file kind the workspace may replace (see `written_kind`), so the write reaches the permission step.
+    let target = inside.join("secret.png");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    workspace.write("secret.png", b"new").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// The replaced file's group comes along, so its group bits never give another group access.
+#[cfg(unix)]
+#[test]
+fn write_keeps_the_group_of_the_file_it_replaces() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (inside, _, workspace) = roots("keep-group");
+    let target = inside.join("shared.png");
+    std::fs::write(&target, b"old").unwrap();
+    // Another group this process belongs to; without one there is nothing to test.
+    let own = std::fs::metadata(&target).unwrap().gid();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:")).unwrap_or_default();
+    let Some(other) = groups.split_whitespace().filter_map(|g| g.parse::<u32>().ok()).find(|g| *g != own) else { return };
+    if std::os::unix::fs::chown(&target, None, Some(other)).is_err() {
+        return; // a group this user namespace does not map
+    }
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    workspace.write("shared.png", b"new").unwrap();
+    let after = std::fs::metadata(&target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!((after.gid(), after.permissions().mode() & 0o777), (other, 0o640));
+}
+
+/// A link that leads outside the root has no attributes to carry over: the write replaces the link
+/// as it always did, and never touches the file it points at.
+#[cfg(unix)]
+#[test]
+fn write_replaces_a_link_that_leads_outside_the_root() {
+    let (inside, outside, workspace) = roots("keep-mode-link");
+    std::fs::write(outside.join("target.png"), b"outside").unwrap();
+    std::os::unix::fs::symlink(outside.join("target.png"), inside.join("linked.png")).unwrap();
+    workspace.write("linked.png", b"new").unwrap();
+    assert_eq!(std::fs::read(inside.join("linked.png")).unwrap(), b"new");
+    assert_eq!(std::fs::read(outside.join("target.png")).unwrap(), b"outside");
+}
+
 // LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still
 // pass through the workspace's file capability, including a bare relative file name.
 #[test]
