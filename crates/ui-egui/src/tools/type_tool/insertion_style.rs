@@ -102,6 +102,28 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
     })
 }
 
+/// A size entered in the options bar, Character panel or task bar at a bare caret in non-empty text (#34075) is for
+/// the characters typed next there. `metricsAsShown` sizes are in the points those fields show, so a scaled layer
+/// stores its own. `false` when the size is not the caret's, or is one the layer cannot store.
+pub(super) fn set_size(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
+    let Some(mut size) = props.get("size").and_then(serde_json::Value::as_f64) else { return false };
+    if props.get("metricsAsShown").and_then(serde_json::Value::as_bool) == Some(true) {
+        size /= f64::from(super::defaults::shown_scale(app));
+    }
+    // A size the layer refuses would refuse the next letters with it.
+    if photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_err() {
+        return false;
+    }
+    let set = update_caret_style(app, |next, _| {
+        next.style.size_pt = size as f32;
+        next.size_explicit = true;
+    });
+    if set {
+        drop_if_inherited(app);
+    }
+    set
+}
+
 /// ⇧⌘> / ⇧⌘< (with or without ⌥) at a bare caret in non-empty text (#17903): steps only the pending
 /// typing size in layer-shown points, leaving existing characters untouched.
 pub(super) fn step_size(app: &mut PhotocraftApp, by: f32) -> bool {
@@ -132,12 +154,23 @@ pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_d
             apply_toggles(&mut next.style, &next.toggles);
         }
     });
-    // Flipped back to what the caret inherits, nothing is pending: typing joins the run it is in.
-    if let Some(next) = app.ui.type_insertion_style.take()
-        && styles_at(app).is_none_or(|(inherited, _)| inherited != next.style)
-    {
-        app.ui.type_insertion_style = Some(next);
+    drop_if_inherited(app);
+}
+
+/// Set back to what the caret inherits, nothing is pending: typing joins the run it is in. A size that went through
+/// the fields' unit and the layer's scale comes back with a rounding error, which is no change either.
+fn drop_if_inherited(app: &mut PhotocraftApp) {
+    let Some(mut next) = app.ui.type_insertion_style.take() else { return };
+    if let Some((inherited, _)) = styles_at(app) {
+        if (next.style.size_pt - inherited.size_pt).abs() <= (inherited.size_pt * 1e-5).min(1e-3) {
+            next.style.size_pt = inherited.size_pt;
+            next.size_explicit = false;
+        }
+        if next.style == inherited {
+            return;
+        }
     }
+    app.ui.type_insertion_style = Some(next);
 }
 
 fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &photocraft_doc::text::CharStyle) {
