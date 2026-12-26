@@ -21,6 +21,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.stylize.extrude", "size"),
     ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
+    // Scripted High Pass uses the closest allowed radius (#30327).
+    ("filter.other.highPass", "radius"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
@@ -31,6 +33,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
+    ("filter.other.maximum", "radius"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -55,6 +59,11 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::param_schema::of(spec) else { return Ok(()) };
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
+            // Reduce Noise clamps Strength at both ends, but only accepts extra values
+            // above the Preserve Details range and below the Reduce Color Noise range (#31758).
+            (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
+            (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
+            (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
             (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
             (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
                 let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);

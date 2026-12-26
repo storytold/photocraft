@@ -27,6 +27,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::GroupBox;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
+use craft::ui::value_drag::Slider;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -127,7 +128,8 @@ pub(super) struct PrefsCustom {
     gpu_name: String,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
-    installed_ram: Option<u64>,
+    /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
+    reachable_ram: Option<u64>,
     /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
     scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
@@ -192,7 +194,7 @@ impl PrefsCustom {
             gpu_name: app.perf.gpu_info.adapter.clone(),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
-            installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            reachable_ram: photocraft_engine::memory::reachable_memory(),
             scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
@@ -226,8 +228,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             MEMORY_MB => {
                 GroupBox::new(tl!("Memory Usage"), None).show(ui, |ui, _| {
-                    self.memory_mb_row(ui, draft);
-                    memory_percent_row(ui, draft);
+                    memory_usage_rows(ui, draft, self.reachable_ram);
                 });
             }
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
@@ -319,6 +320,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
+    }
+
+    fn reset_page(&mut self, page: &str) {
+        if page == "performance" {
+            forget_memory_amount(&self.ctx);
+        }
     }
 
     fn nested(&mut self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -1461,69 +1468,144 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
     }
 }
 
-/// A checkbox enabling a 1–95 % field; off stores no value.
-fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let stored: Option<u32> = draft.get(MEMORY_PERCENT);
-    let mut on = stored.is_some();
-    let mut percent = Some(f64::from(stored.unwrap_or(70)));
-    let (was_on, was) = (on, percent);
+/// The smallest amount Performance › Let PhotoCraft Use takes, in MB.
+const MEMORY_LEAST_MB: f64 = 96.0;
+
+/// The amount in Let PhotoCraft Use between passes. The setting is a whole percent, so an amount between two percents
+/// is only kept here, for as long as `percent` is the draft's.
+#[derive(Clone, Copy, Default)]
+struct MemoryAmount {
+    percent: u32,
+    mb: f64,
+}
+
+fn memory_amount_id() -> egui::Id {
+    egui::Id::unique("photocraft.preferences.memory-amount")
+}
+
+/// Forgets the typed amount of Let PhotoCraft Use: a newly opened window, or a reset page, shows the amount of its
+/// percent.
+pub(super) fn forget_memory_amount(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<MemoryAmount>(memory_amount_id()));
+}
+
+/// The whole MB of an amount. A step of a hundredth is no exact binary fraction, so a hair under a whole number is it.
+fn whole_mb(mb: f64) -> f64 {
+    (mb + 1e-6).floor()
+}
+
+/// The whole percent stored for `mb` of `available` MB: the highest whose own amount is not above it, at least 1.
+fn memory_percent_of(mb: f64, available: f64) -> u32 {
+    let reached = |percent: &u32| whole_mb(available * f64::from(*percent) / 100.0) <= whole_mb(mb);
+    (1..=100).rev().find(reached).unwrap_or(1)
+}
+
+/// Performance › Memory Usage where the reachable memory is known (#25957): Available RAM, Ideal Range (55 % to 72 % of
+/// it), then the one limit as an amount in MB with its percent, - and + buttons of 1 % and a bar over the whole range.
+fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f64) {
+    let percent = draft.get::<u32>(MEMORY_PERCENT).unwrap_or_else(|| prefs::DEFAULT_MEMORY_USAGE_PERCENT.into()).clamp(1, 100);
+    let kept = ui.data(|data| data.get_temp::<MemoryAmount>(memory_amount_id())).filter(|kept| kept.percent == percent);
+    let stored = kept.map_or(available * f64::from(percent) / 100.0, |kept| kept.mb).clamp(MEMORY_LEAST_MB, available);
+    let whole = |mb: f64| format!("{mb:.0}");
+    Text::new(crate::i18n::fmt(tl!("Available RAM: {ram} MB"), &[("ram", &whole(available))])).show(ui);
+    let (low, high) = (whole((available * 55.0 / 100.0).floor()), whole((available * 72.0 / 100.0).floor()));
+    Text::new(crate::i18n::fmt(tl!("Ideal Range: {low}-{high} MB"), &[("low", &low), ("high", &high)])).show(ui);
+
+    let label = tl!("Let PhotoCraft Use:");
     let tip = tl!(
-        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+        "The most memory PhotoCraft may use for open documents, their History and its caches. The oldest History states go when a document needs more. Applies at once; the memory is not reserved in advance."
     );
+    let mut mb = stored;
+    Text::new(label).show(ui);
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
-        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
+        let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+        let shown = NumberField::new(label, Bind::given(Some(whole_mb(stored))))
+            .range(MEMORY_LEAST_MB..=available)
+            .step(1.0)
+            .codec(codec)
+            .whole_only(true)
+            .tooltip(tip)
+            .show(ui);
+        if let Some(next) = shown.edit.events.landed().copied().flatten()
+            && next != whole_mb(stored)
+        {
+            mb = next.clamp(MEMORY_LEAST_MB, available);
+        }
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, MEMORY_LEAST_MB, available);
+        }
+        Text::new(crate::i18n::fmt(tl!("MB ({percent}%)"), &[("percent", &percent.to_string())])).show(ui);
     });
-    if (on, percent) == (was_on, was) {
-        return;
-    }
-    if on {
-        draft.set(MEMORY_PERCENT, &(percent.unwrap_or(70.0).clamp(1.0, 95.0).round() as u32));
-    } else {
-        // A TOML table holds no null: off removes the key.
-        draft.remove(MEMORY_PERCENT);
+    Row::new().show(ui, |ui, _| {
+        let step = available / 100.0;
+        let mut button = |ui: &mut egui::Ui, icon, name: &'static str, tip: &'static str, on: bool, by: f64| {
+            if IconButton::new(IconId::new(icon)).label(name).tooltip(tip).enabled(on).show(ui).clicked() {
+                mb = (stored + by).clamp(MEMORY_LEAST_MB, available);
+                // The amount changes away from the focus.
+                let now = [("mb", whole(whole_mb(mb))), ("percent", memory_percent_of(mb, available).to_string())];
+                let text = crate::i18n::fmt(tl!("{mb} MB ({percent}%)"), &now.each_ref().map(|(key, value)| (*key, value.as_str())));
+                craft::ui::runtime::access::announce(ui.ctx(), text, craft::ui::runtime::access::Politeness::Polite);
+            }
+        };
+        button(ui, "minus", tl!("Use Less Memory"), tl!("Lowers the amount by 1% of the available RAM."), stored > MEMORY_LEAST_MB, -step);
+        // The bar works in whole percents, so a key or wheel step moves the setting by exactly one, also from a typed
+        // amount between two. The least amount is the stop before the first percent above it, or any further left.
+        let first = (1..=100_u32).find(|p| available * f64::from(*p) / 100.0 > MEMORY_LEAST_MB).unwrap_or(100);
+        let thumb = f64::from(if stored <= MEMORY_LEAST_MB { first - 1 } else { percent });
+        let mut at = thumb;
+        Slider::new(Bind::bound(&mut at), 0.0..=100.0).label(label).step(1.0).value_text(format!("{} MB", whole(whole_mb(stored)))).tooltip(tip).show(ui);
+        button(ui, "plus", tl!("Use More Memory"), tl!("Raises the amount by 1% of the available RAM."), stored < available, step);
+        let at = at.round();
+        if at != thumb {
+            mb = (available * at / 100.0).clamp(MEMORY_LEAST_MB, available);
+        }
+    });
+    if mb != stored {
+        let next = memory_percent_of(mb, available);
+        ui.data_mut(|data| data.insert_temp(memory_amount_id(), MemoryAmount { percent: next, mb }));
+        if next != percent {
+            draft.set(MEMORY_PERCENT, &next);
+        }
     }
 }
 
-impl PrefsCustom {
-    /// The per-document RAM limit with the installed-RAM line and its help.
-    fn memory_mb_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
-        let mut mb = Some(stored as f64);
-        let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
-        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
-            .range(lo..=hi)
-            .unit(" MB")
-            .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
-            .show(ui);
-        if let Some(alert) = &shown.out_of_range {
-            whole_range_alert(ui, alert.typed, lo, hi);
-        }
-        let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
-        if mb != stored {
-            draft.set(MEMORY_MB, &mb);
-        }
-        if let Some(ram) = self.installed_ram {
-            let installed = ram / (1 << 20);
-            let percent = mb as f64 * 100.0 / installed as f64;
-            help(
-                ui,
-                &crate::i18n::fmt(
-                    tl!("Installed RAM: {ram} MB; this limit: {percent}%"),
-                    &[("ram", &installed.to_string()), ("percent", &format!("{percent:.1}"))],
-                ),
-            );
-        }
-        help(ui, tl!("Limits each open document's pixels plus History. Oldest undo states are discarded when the limit is exceeded."));
-        help(ui, tl!("Applies immediately when saved. Memory is not reserved in advance."));
-        help(
-            ui,
-            tl!(
-                "With GPU Memory set to Automatic, this also limits the GPU layer budget. That budget is capped at one quarter of installed RAM and, when known, three eighths of the graphics card's memory, with a 512 MB minimum. Raising this limit beyond those caps does not increase the GPU budget."
-            ),
-        );
+/// Performance › Memory Usage's rows where PhotoCraft can reach `ram` bytes of memory. Where that is unknown, as in the
+/// browser, the limit is an amount in MB.
+fn memory_usage_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, ram: Option<u64>) {
+    match ram.map(|ram| (ram >> 20) as f64).filter(|available| *available > MEMORY_LEAST_MB) {
+        Some(available) => memory_share_rows(ui, draft, available),
+        None => memory_mb_row(ui, draft),
     }
+}
 
+/// The per-document RAM limit in MB and its help.
+fn memory_mb_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
+    let mut mb = Some(stored as f64);
+    let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
+    let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
+        .range(lo..=hi)
+        .unit(" MB")
+        .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
+        .show(ui);
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    }
+    let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
+    if mb != stored {
+        draft.set(MEMORY_MB, &mb);
+    }
+    help(ui, tl!("Limits each open document's pixels plus History. Oldest undo states are discarded when the limit is exceeded."));
+    help(ui, tl!("Applies immediately when saved. Memory is not reserved in advance."));
+    help(
+        ui,
+        tl!(
+            "With GPU Memory set to Automatic, this also limits the GPU layer budget. That budget is capped at one quarter of installed RAM and, when known, three eighths of the graphics card's memory, with a 512 MB minimum. Raising this limit beyond those caps does not increase the GPU budget."
+        ),
+    );
+}
+
+impl PrefsCustom {
     /// Performance › Graphics Processor Settings (#25956): the graphics card's name, Use Graphics Processor and the
     /// button of the advanced settings. Off is Rendering Mode's CPU / Compatibility and on its Automatic; a stored `gpu`
     /// shows as on and stays until the box is clicked. A change also writes `useGpu`, which older builds read.
@@ -2512,6 +2594,10 @@ mod transparency_gamut_page_tests;
 #[cfg(test)]
 #[path = "performance_page_tests.rs"]
 mod performance_page_tests;
+
+#[cfg(test)]
+#[path = "performance_memory_usage_tests.rs"]
+mod performance_memory_usage_tests;
 
 #[cfg(test)]
 #[path = "history_log_page_tests.rs"]

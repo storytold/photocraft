@@ -43,7 +43,8 @@ pub(crate) mod bar;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtboardToolUi {
-    /// Add New Artboard's placing mode: a click on empty canvas puts a board there (#11386).
+    /// Add New Artboard's placing mode: a click on empty canvas puts one board there and ends
+    /// the mode (#11386, #33160).
     pub adding: bool,
     /// The size of the next board, with no board selected.
     pub width: u32,
@@ -215,21 +216,25 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
 
 /// Takes the tool's events after the host ran. A press on an empty part of a board selects the Move tool and hands it
 /// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the
-/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take.
+/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take. The events go in the order
+/// they came: those before a hand-off are applied before the Move tool is selected, which ends Add New Artboard's mode
+/// (a click that placed a board in a slow pass still counts).
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, response: &ToolHostResponse) {
-    let mut events = state.take_events();
     let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
-    events.retain(|event| match event {
-        ArtboardEvent::HandOff { at, mods, .. } => {
-            crate::tool_memory::select(app, Tool::Move);
-            if !ended {
-                mover.take_over([at.x, at.y], *mods);
+    let mut before = Vec::new();
+    for event in state.take_events() {
+        match event {
+            ArtboardEvent::HandOff { at, mods, .. } => {
+                apply(app, std::mem::take(&mut before));
+                crate::tool_memory::select(app, Tool::Move);
+                if !ended {
+                    mover.take_over([at.x, at.y], mods);
+                }
             }
-            false
+            other => before.push(other),
         }
-        _ => true,
-    });
-    apply(app, events);
+    }
+    apply(app, before);
 }
 
 /// The overlay over the boards and the "+" buttons over the selected one, shown in the Canvas body before the tool
@@ -404,6 +409,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
+                // A slow pass can bring a double click's two clicks at once; the first one ended the mode.
+                if !app.ui.artboard_tool.adding {
+                    continue;
+                }
                 let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
                 let mut params = json!({"rect": r, "exactFit": true});
@@ -418,7 +427,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 if !preset.is_empty() && active_board(app).is_none() {
                     params["preset"] = json!(preset);
                 }
-                app.run("layer.new.artboard", bar::with_background(app, params))
+                let placed = app.run("layer.new.artboard", bar::with_background(app, params));
+                if placed.is_ok() {
+                    app.ui.artboard_tool.adding = false;
+                }
+                placed
             }
             ArtboardEvent::Move { indices, event, copy, .. } => {
                 let Some(by) = finished(&event) else { continue };

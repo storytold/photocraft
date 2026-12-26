@@ -708,7 +708,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
+    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {

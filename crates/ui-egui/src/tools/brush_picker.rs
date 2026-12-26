@@ -340,6 +340,8 @@ struct BeforePick {
     foreground_model: Option<(RoleModel, [f32; 3])>,
     /// The Pattern Stamp's own pattern, which a preset saved with Include Pattern replaces (#28230).
     stamp_pattern: Option<String>,
+    /// The Eraser's mode, which a preset made with that tool replaces (#28241).
+    eraser_mode: String,
     /// The Tool Presets highlight, which a pick of another preset clears (#25428).
     tool_preset: Option<String>,
 }
@@ -359,6 +361,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
         stamp_pattern: app.ui.tool_options.pattern_stamp_pattern.clone(),
+        eraser_mode: app.ui.tool_options.eraser_mode.clone(),
         tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
@@ -387,6 +390,7 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     let shown = app.ui.presets_ui.selected.remove("toolPresets");
     if let Err(e) = app.run("tools.setBrush", params) {
         app.ui.status = e;
+        restore_tool_choices(app, &before);
         if let Some(name) = shown {
             app.ui.presets_ui.selected.insert("toolPresets".into(), name);
         }
@@ -407,9 +411,10 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         && let Err(e) = app.run("tools.setBrush", json!({ "brush": patch, "allowZeroOpacity": true }))
     {
         app.ui.status = e;
+        restore_tool_choices(app, &before);
         return;
     }
-    app.ui.tool_options.pattern_stamp_pattern = before.stamp_pattern;
+    restore_tool_choices(app, &before);
     // A preset saved with Include Color brings its colour as the foreground: the one the picker opened with comes back.
     if app.session.tools.foreground != before.foreground {
         let mut colors = json!({ "foreground": before.foreground });
@@ -429,6 +434,13 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     if let Some(name) = before.tool_preset {
         app.ui.presets_ui.selected.insert("toolPresets".into(), name);
     }
+}
+
+/// The tools' own choices that a pick replaces, put back whether or not the brush could be: a preset can be current
+/// with a dual tip or texture that does not load. Runs after the restoring pick, which hands over its preset's own.
+fn restore_tool_choices(app: &mut PhotocraftApp, before: &BeforePick) {
+    app.ui.tool_options.pattern_stamp_pattern.clone_from(&before.stamp_pattern);
+    crate::canvas::strokes::set_eraser_mode(app, &before.eraser_mode);
 }
 
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
