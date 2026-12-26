@@ -47,12 +47,37 @@ fn has_raster(s: &Session) -> Enabled {
 
 fn can_mask_from_transparency(s: &Session) -> Enabled {
     has_raster(s)?;
-    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    unlocked_for_transparency_mask(&d.doc, active_layer(s)?)
+}
+
+/// From Transparency's lock rule: the layer's own locks, not a group's.
+fn unlocked_for_transparency_mask(doc: &Document, layer: &Layer) -> Enabled {
     // The Background's built-in transparency lock goes away when this command converts it.
-    if layer.locks.pixels || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
+    if layer.locks.pixels || layer.locks.all || (layer.locks.transparency && !doc.is_background(layer.id)) {
         return Err("the layer's pixels or transparency are locked".into());
     }
     Ok(())
+}
+
+/// From Transparency naming its layer is judged on that layer, not on the active one, as the run
+/// is. `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_mask_from_transparency_enabled(s: &Session, id: &str, p: &Value) -> Option<Enabled> {
+    if id != "layer.layerMask.fromTransparency" {
+        return None;
+    }
+    let target = match explicit_layer(s, p) {
+        Ok(target) => target?,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let doc = &s.active()?.doc;
+    let Some(layer) = doc.layer(target) else {
+        return Some(Err(format!("no layer with id {}", target.0)));
+    };
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return Some(Err(format!("the layer is {} {} layer, not a pixel layer", layer.content.article(), layer.content.kind_name())));
+    }
+    Some(unlocked_for_transparency_mask(doc, layer))
 }
 
 fn has_raster_with_mask(s: &Session) -> Enabled {

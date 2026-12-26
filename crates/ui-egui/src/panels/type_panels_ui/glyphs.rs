@@ -158,7 +158,8 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)
     let Some(ed) = app.ui.text_edit.clone() else { return false };
     let font = font.filter(|font| brings_font(app, *font, recent));
     let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
-    let mut p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session });
+    // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
+    let mut p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" });
     if let Some((family, style)) = font {
         p["font"] = json!(family);
         p["fontStyle"] = json!(style);
@@ -219,3 +220,7 @@ mod outside_edit_tests;
 #[cfg(test)]
 #[path = "glyphs_recent_font_tests.rs"]
 mod recent_font_tests;
+
+#[cfg(test)]
+#[path = "glyphs_history_tests.rs"]
+mod history_tests;
