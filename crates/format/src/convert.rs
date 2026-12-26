@@ -670,6 +670,7 @@ impl Loader<'_> {
                     }),
                     None => None,
                 },
+                filter_mask_deleted: false,
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,

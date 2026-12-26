@@ -880,11 +880,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = background {
             a.background = b;
         }
-        match preset {
-            Some(pr) => a.preset = pr,
-            // A hand-edited size no longer matches the preset.
-            None if rect.width() != old.rect.width() || rect.height() != old.rect.height() => a.preset.clear(),
-            None => {}
+        // The size list follows the current dimensions. Only an explicit preset changes the stored name.
+        if let Some(pr) = preset {
+            a.preset = pr;
         }
         Ok(fit_canvas(doc))
     })?;
@@ -2093,6 +2091,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod export_options;
 
 #[cfg(test)]
+#[path = "artboard_cmds/delete_history_name_tests.rs"]
+mod delete_history_name_tests;
+#[cfg(test)]
 #[path = "artboard_cmds/export_options_tests.rs"]
 mod export_options_tests;
 #[cfg(test)]
@@ -2182,6 +2183,9 @@ mod pdf_reverse_page_order_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_zip_encoding_tests.rs"]
 mod pdf_zip_encoding_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/preset_name_kept_tests.rs"]
+mod preset_name_kept_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
