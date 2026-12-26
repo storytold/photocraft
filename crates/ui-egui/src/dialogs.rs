@@ -408,8 +408,9 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms keep their opening document. Other families retain their own targeting
-    /// policies: File Info, for example, can edit an inactive document.
+    /// Frame forms, New Channel from a selection and a Warp Text that removes Faux Bold keep their opening document,
+    /// captured as `frameDocument`. Other families retain their own targeting policies: File Info, for example, can
+    /// edit an inactive document.
     fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);
         if let Some(document) = captured.get("frameDocument")
@@ -420,7 +421,7 @@ pub(crate) mod params {
         Ok(())
     }
 
-    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+    pub(crate) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
         key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
     }
 
@@ -702,6 +703,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     full_screen_notice::answer,
     video_transform_prompt::answer,
     warp_grid_prompt::answer,
+    warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
@@ -1316,6 +1318,7 @@ mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub(crate) mod warp_grid_prompt;
+pub(crate) mod warp_text_faux_bold_prompt;
 pub mod wide_angle_ui;
 #[cfg(test)]
 mod workspace_undo_keys_tests;

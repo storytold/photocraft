@@ -131,6 +131,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         };
         (id, cmd, params)
     };
+    // A dialog that keeps its opening document (a Warp Text that removes Faux Bold) previews nowhere else: its OK is
+    // refused there, so the canvas must not show what it would do (#32432).
+    crate::dialogs::params::check_frame_dialog(app, id).ok()?;
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.

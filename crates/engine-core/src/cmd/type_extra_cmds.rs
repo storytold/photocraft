@@ -949,8 +949,14 @@ fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
         horizontal: p.get("orientation").and_then(Value::as_str) != Some("vertical"),
     });
     let out = json!({"warp": warp});
+    let remove_faux_bold = p.get("removeFauxBold").and_then(Value::as_bool) == Some(true);
     with_text_targets(s, p, "Warp Text", |t, _| {
         t.warp = warp.clone();
+        if remove_faux_bold {
+            for run in &mut t.runs {
+                run.style.faux_bold = false;
+            }
+        }
         Ok(())
     })?;
     Ok(out)
@@ -2105,7 +2111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.warpText",
             "Warp Text…",
             &["Type"],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0,"removeFauxBold":bool=false (also turns Faux Bold off for the whole text, in the same step)}"##,
             has_format_target,
             warp_text
         ),
@@ -2186,6 +2192,10 @@ mod type_work_path_selection_tests;
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "warp_text_faux_bold_tests.rs"]
+mod warp_text_faux_bold_tests;
 
 #[cfg(test)]
 #[path = "type_convert_locked_layer_tests.rs"]
