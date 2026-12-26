@@ -50,6 +50,29 @@ fn keypad_enter_as_commit(ctx: &egui::Context, raw: &mut egui::RawInput) {
     }
 }
 
+/// Takes the presses of Ctrl+Shift+Backspace and Ctrl+Shift+Delete out of `raw`, off the Mac: while text is edited they
+/// change nothing in the reference application (#28596). Left in, one press both deletes in the editor and runs the
+/// fill shortcut on the whole layer. On Windows egui-winit reports the Delete chord as a Cut, which it sends with Shift
+/// held for no other key.
+pub(crate) fn drop_ctrl_shift_deletes(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if craft::keymap::egui::platform(ctx).is_mac() {
+        return;
+    }
+    let ctrl_shift = |m: egui::Modifiers| m.command && m.shift && !m.alt;
+    // The modifiers held at each event: last frame's, updated as the events report changes.
+    let mut held = ctx.input_for(raw.viewport_id, |i| i.modifiers);
+    raw.events.retain(|event| {
+        if let egui::Event::ModifiersChanged(m) | egui::Event::Key { modifiers: m, .. } = event {
+            held = *m;
+        }
+        !match event {
+            egui::Event::Key { key: egui::Key::Backspace | egui::Key::Delete, pressed: true, .. } => ctrl_shift(held),
+            egui::Event::Cut => cfg!(target_os = "windows") && ctrl_shift(held),
+            _ => false,
+        }
+    });
+}
+
 fn editor_keyboard_key() -> egui::Id {
     egui::Id::unique("photocraft.type-editor-keyboard")
 }
@@ -70,13 +93,39 @@ pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
     });
 }
 
+fn text_edit_open_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-edit-open")
+}
+
+/// Notes whether a type edit is open with no dialog in front, for [`WindowKeypadEnter`]'s [`drop_ctrl_shift_deletes`]:
+/// the main window's hook reads the app's state, the plugin of the other windows has only the context. The edit and the
+/// dialogs are the app's, not a window's, so one record serves every window, the editor's and the others alike. A
+/// document window or a floating panel's window is an immediate viewport: its input hook runs as its pass begins, inside
+/// the main window's pass, after whatever that pass has done to the edit or the dialogs so far. So the state is noted as
+/// the pass goes: `PhotocraftApp::ui_frame` as it starts (after the logic tick), `panel_docking::show` before the dock and
+/// `panel_docking::body` after each panel, and `canvas::extra_windows` right before it shows each document window.
+pub(crate) fn note_text_edit_open(app: &PhotocraftApp, ctx: &egui::Context) {
+    record_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
+}
+
+pub(crate) fn record_text_edit_open(ctx: &egui::Context, open: bool) {
+    ctx.data_mut(|d| d.insert_temp(text_edit_open_key(), open));
+}
+
+/// What [`note_text_edit_open`] last noted.
+pub(crate) fn text_edit_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(text_edit_open_key())) == Some(true)
+}
+
 /// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
 pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
 }
 
-/// [`keypad_enter_commits`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
-/// It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
+/// [`keypad_enter_commits`] (while the editor has the keyboard) and [`drop_ctrl_shift_deletes`] (while a type edit is
+/// open and no dialog is in front, [`note_text_edit_open`]) for the document windows and the floating panels' windows: the
+/// app's `raw_input_hook` runs for the main window only (#16897). It must be added ahead of the runtime's plugin
+/// (`app::framework::install`), whose input hook routes the keys.
 pub(crate) struct WindowKeypadEnter;
 
 impl egui::Plugin for WindowKeypadEnter {
@@ -86,8 +135,14 @@ impl egui::Plugin for WindowKeypadEnter {
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let viewport = input.viewport_id;
-        if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
+        if viewport == egui::ViewportId::ROOT {
+            return;
+        }
+        if ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
             keypad_enter_as_commit(ctx, input);
+        }
+        if text_edit_open(ctx) {
+            drop_ctrl_shift_deletes(ctx, input);
         }
     }
 }

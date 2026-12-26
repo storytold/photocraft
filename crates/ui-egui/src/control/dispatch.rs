@@ -1524,6 +1524,11 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
         return Some(ok(json!({"text": true, "pending": true})));
     }
+    // Ctrl+Shift+Backspace and Ctrl+Shift+Delete do nothing while text is edited, as the real keys (#28596): injected keys
+    // join the pass after `raw_input_hook` has dropped those.
+    if req.method == "ui.key" && app.ui.text_edit.is_some() && !app.dialog_open() && is_ctrl_shift_delete(&req.params) {
+        return Some(ok(json!({"ignored": true})));
+    }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {
         Some(Ok(params)) => params,
@@ -1595,6 +1600,15 @@ fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -
     let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
     let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
     press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
+}
+
+/// Whether `ui.key` `params` is Ctrl+Shift+Backspace or Ctrl+Shift+Delete, without Alt, off the Mac
+/// (`type_tool::drop_ctrl_shift_deletes` for the window's keys).
+fn is_ctrl_shift_delete(params: &Value) -> bool {
+    craft::automation::synthetic::KeyPress::from_params(params).is_ok_and(|press| {
+        let ctrl = press.mods.cmd || press.mods.ctrl;
+        !cfg!(target_os = "macos") && matches!(press.key, Key::Backspace | Key::Delete) && ctrl && press.mods.shift && !press.mods.alt
+    })
 }
 
 /// What one `ui.pointer` event does.
