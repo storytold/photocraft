@@ -75,10 +75,27 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = selected(s);
     let keys = ["transparency", "pixels", "position", "artboard", "all"];
     let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, p.get(*k)?.as_bool()?))).collect();
-    s.edit("Lock Layers", |doc, _| {
-        // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
-        let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
-        let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+    let toggle = if given.is_empty() { Some(lock_toggle(&s.active().ok_or(EngineError::NoDocument)?.doc, &sel)) } else { None };
+    let label = match toggle {
+        Some(Toggle::Replace { lock, several }) => match (lock, several) {
+            (true, false) => "Lock Layer",
+            (true, true) => "Lock Layers",
+            (false, false) => "Unlock Layer",
+            (false, true) => "Unlock Layers",
+        },
+        _ => "Lock Layers",
+    };
+    s.edit(label, |doc, _| {
+        let mut given: Vec<(&str, bool)> = match toggle {
+            // Ctrl+/ with a group and a layer selected: switch only the All lock, unless every layer has it.
+            Some(Toggle::AllOnly) => {
+                let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+                vec![("all", !all_locked)]
+            }
+            // Ctrl+/ otherwise: the locks become All alone, or none, as the topmost layer says.
+            Some(Toggle::Replace { lock, .. }) => ["transparency", "pixels", "position", "artboard", "all"].map(|key| (key, lock && key == "all")).to_vec(),
+            None => given.clone(),
+        };
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         for id in &sel {
@@ -90,6 +107,26 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"layers": sel.len()}))
+}
+
+/// What Ctrl+/ does to the selection (#30765).
+#[derive(Clone, Copy)]
+enum Toggle {
+    /// Replace every lock with All (`lock`), or clear them all, like the topmost selected layer's All lock says.
+    Replace { lock: bool, several: bool },
+    /// A single group, or a group and a layer (not measured): only the All lock switches, as before.
+    AllOnly,
+}
+
+fn lock_toggle(doc: &Document, sel: &[LayerId]) -> Toggle {
+    let roots = top_level(doc, sel);
+    let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
+    // A single group (#30765: "as today") and a group with a layer (not measured) keep the All-only toggle.
+    if roots.iter().any(is_group) && (roots.len() == 1 || roots.iter().any(|id| !is_group(id))) {
+        return Toggle::AllOnly;
+    }
+    let topmost_all = layers_top_down(doc, sel).first().and_then(|id| doc.layer(*id)).is_some_and(|l| l.locks.all);
+    Toggle::Replace { lock: !topmost_all, several: sel.len() > 1 }
 }
 
 /// The given layers in Layers panel order: top sibling first, with a group above its children.
