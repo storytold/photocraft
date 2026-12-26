@@ -31,7 +31,8 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
         .with("enab", Value::Boolean(true))
         .with("hasoptions", Value::Integer(1))
         .with("filterID", Value::Integer(FILTER_ID));
-    for item in [with_settings, item, unreadable_flag] {
+    let extra = item_for_filter(&filter).unwrap().with("futureOption", Value::Integer(7));
+    for item in [with_settings, item, unreadable_flag, extra] {
         let kept = filter_from_item(&item);
         assert_eq!(kept.command, UNSUPPORTED_FILTER);
         assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), item.to_bytes());
