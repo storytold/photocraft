@@ -681,7 +681,7 @@ impl PhotocraftApp {
     pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, location: Option<&str>, merged: bool, copy: bool, automation: bool) {
         use photocraft_engine::file_cmds::{holds_at, same_file};
         // `None`: a scripted save whose file has no recordable location.
-        let file = location.or_else(|| (!automation || self.services.automation_write_location.is_none()).then_some(path));
+        let file = if automation { location } else { Some(path) };
         let confirmed = automation || !self.services.write_unconfirmed;
         let Some(st) = self.session.document_mut(doc) else { return };
         let replaced = file.is_some_and(|file| st.path.as_deref().is_some_and(|own| same_file(own, file)));
@@ -861,35 +861,31 @@ impl PhotocraftApp {
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    /// `path` is the request path and `location` the file it wrote below the write root
-    /// ([`crate::Services::automation_write_location`]), which the document records (#21863). Without a
-    /// write-location service the request path is the file. With one that names no location (the
-    /// file's path isn't lossless text), the document records no file and keeps none it held: the
-    /// request path could name another file to a later File › Save, so that Save asks where to save.
-    /// The request path names no file then either, so the save is reported without matching it to
-    /// other tabs, stamps or thumbnails.
+    /// `path` is the request path and `location` the file it wrote, which the document records
+    /// (#21863), as resolved when the save started: below the write root
+    /// ([`crate::Services::automation_write_location`]), or the request path without that service.
+    /// `None`: the service named no location (the file's path isn't lossless text), so the document
+    /// records no file and keeps none it held: the request path could name another file to a later
+    /// File › Save, so that Save asks where to save. The request path names no file then either, so
+    /// the save is reported without matching it to other tabs, stamps or thumbnails.
     pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
-        let file = match location {
-            Some(location) => location,
-            None if self.services.automation_write_location.is_none() => path,
-            None => {
-                self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
-                self.ui.status_error = false;
-                let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
-                notices::io_warnings(self, &what, warnings);
-                if !copy {
-                    let _ = self.with_document(doc, |app| {
-                        let st = app.session.active_mut().ok_or("no document")?;
-                        if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
-                            st.path = None;
-                        }
-                        Ok(())
-                    });
-                    self.disk_stamps.remove(&doc);
-                }
-                self.sync_views();
-                return;
+        let Some(file) = location else {
+            self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+            self.ui.status_error = false;
+            let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+            notices::io_warnings(self, &what, warnings);
+            if !copy {
+                let _ = self.with_document(doc, |app| {
+                    let st = app.session.active_mut().ok_or("no document")?;
+                    if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+                        st.path = None;
+                    }
+                    Ok(())
+                });
+                self.disk_stamps.remove(&doc);
             }
+            self.sync_views();
+            return;
         };
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
@@ -1150,8 +1146,12 @@ impl PhotocraftApp {
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
-        // Read now, so a write root changed while a background save runs doesn't move it.
-        let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
+        // Read now, so a write root changed or removed while a background save runs doesn't move it.
+        // Without the service the request path is the file; `None`: the service can't name it.
+        let location = match &self.services.automation_write_location {
+            Some(locate) => locate(&target),
+            None => Some(target.clone()),
+        };
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
@@ -1396,6 +1396,8 @@ mod tests {
             app.session.saved_to("/write-root/old.psd".to_string());
             app.session.execute("layer.new.layer", json!({})).unwrap();
             app.save_automation(Some("t.psd".into())).unwrap();
+            // As when the agent link stops while a background save runs.
+            app.services.set_automation(Default::default());
             for _ in 0..200 {
                 if !app.saving() {
                     break;
@@ -1730,7 +1732,7 @@ mod tests {
         // Notes a save to `path` and returns the document's choice after it.
         let note = |app: &mut PhotocraftApp, path: &str, merged: bool, copy: bool, automation: bool| {
             let doc = app.session.active().unwrap().doc.id;
-            app.note_merged_image(doc, path, None, merged, copy, automation);
+            app.note_merged_image(doc, path, automation.then_some(path), merged, copy, automation);
             app.session.active().unwrap().doc.file_encoding.psd_merged_image
         };
         assert_eq!(note(&mut app, "a.psd", false, false, false), Some(false));
@@ -1757,7 +1759,6 @@ mod tests {
         };
         assert_eq!(scripted(&mut app, "other.psd", Some("a.psd"), true), Some(true), "written over the document's file");
         assert_eq!(scripted(&mut app, "a.psd", Some("/write-root/a.psd"), false), Some(true), "another file of the request's name");
-        app.services.automation_write_location = Some(Box::new(|_: &str| None));
         assert_eq!(scripted(&mut app, "a.psd", None, false), Some(true), "a file with no recordable location");
     }
 

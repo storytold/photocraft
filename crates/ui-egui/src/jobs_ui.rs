@@ -194,7 +194,8 @@ pub struct SaveJob {
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
-    /// relative to the write root as it was when the save started; #21863).
+    /// relative to the write root as it was when the save started; #21863). Resolved then
+    /// ([`PhotocraftApp::saved_automation`]): `None` for a user's save, or a file with no location.
     pub location: Option<String>,
     /// The file the save writes, resolved when it started ([`file_written`]): a later save is
     /// compared with this, not with `location` resolved again, which a retargeted link in the write
