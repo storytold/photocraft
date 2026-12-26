@@ -204,6 +204,29 @@ fn create_owner_only(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+const MAX_SIDECAR_BYTES: usize = 1 << 20;
+
+/// Only the listing's label can be shortened. The bundle retains the full document name,
+/// and a path or file claim must never be truncated.
+fn sidecar_bytes(info: &RecoveryInfo) -> Result<Vec<u8>> {
+    if info.document_name.len() <= MAX_SIDECAR_BYTES {
+        let bytes = serde_json::to_vec_pretty(info)?;
+        if bytes.len() <= MAX_SIDECAR_BYTES {
+            return Ok(bytes);
+        }
+    }
+    let mut display = info.clone();
+    display.document_name.clear();
+    let fixed = serde_json::to_vec_pretty(&display)?.len();
+    let Some(room) = MAX_SIDECAR_BYTES.checked_sub(fixed) else {
+        return Err(FormatError::LimitExceeded("recovery metadata exceeds 1 MiB without the document name".into()));
+    };
+    // Each input byte needs at most six bytes in a JSON string (an escaped control).
+    let end = info.document_name.floor_char_boundary(room / 6);
+    display.document_name.push_str(&info.document_name[..end]);
+    Ok(serde_json::to_vec_pretty(&display)?)
+}
+
 fn worker(
     rx: Receiver<Job>,
     bundle: PathBuf,
@@ -219,9 +242,11 @@ fn worker(
             job = newer;
         }
         let r = (|| {
+            // An unreadable sidecar would also block recovery from the manifest alone.
+            let bytes = sidecar_bytes(&job.info)?;
             create_owner_only(&bundle)?;
             let stats = writer.save_recovery_dir(&job.snapshot, &bundle, &job.opts, committed_metadata.then_some(&job.info))?;
-            write_sidecar(&sidecar, &serde_json::to_vec_pretty(&job.info)?)?;
+            write_sidecar(&sidecar, &bytes)?;
             Ok(stats)
         })();
         if let Ok(mut results) = completed.lock() {
@@ -396,7 +421,7 @@ fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntr
 }
 
 fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<RecoveryEntry> {
-    let bytes = read_sidecar_bounded(&recovery_dir.join(format!("{key}.json")), 1 << 20)?;
+    let bytes = read_sidecar_bounded(&recovery_dir.join(format!("{key}.json")), MAX_SIDECAR_BYTES)?;
     let info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok()?;
     (sanitize(&info.key) == info.key && info.key == key && bundle.join(crate::store::MANIFEST).is_file()).then(|| RecoveryEntry {
         info,
@@ -746,6 +771,39 @@ mod tests {
         assert!(own.iter().all(|p| p.is_file()), "this process's temp files are kept");
         assert!(others.iter().all(|p| p.is_file()), "anything else is left alone");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_escaped_name_cannot_hide_a_successful_autosave() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-sidecar-size-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let make = |name| {
+            Arc::new(Document::new(name, photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8))
+        };
+        // Under 1 MiB in UTF-8 but over the sidecar limit once JSON escapes the controls.
+        let doc = make("画\u{1}".repeat(120_000));
+        let save = |snapshot, revision, path| {
+            let saver = Autosaver::new(&dir, "work");
+            saver.request_checked(snapshot, revision, Some(path), SaveOptions::default()).unwrap();
+            saver.flush().unwrap()
+        };
+        save(doc.clone(), 1, "original.pcraft".into()).unwrap();
+        let entries = list_recovery(&dir);
+        let [entry] = entries.as_slice() else { panic!("the successful autosave must be listed") };
+        assert!(!entry.info.document_name.is_empty() && doc.name.starts_with(&entry.info.document_name));
+        assert_eq!(entry.info.original_path.as_deref(), Some("original.pcraft"));
+        assert_eq!(recover(entry).unwrap().name, doc.name);
+
+        // A path cannot be shortened safely. Reject it before replacing the previous bundle.
+        assert!(save(make("New".into()), 2, "x".repeat(1 << 20)).is_err());
+        let entries = list_recovery(&dir);
+        assert_eq!(entries[0].info.revision, 1);
+        assert_eq!(recover(&entries[0]).unwrap().name, doc.name);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
