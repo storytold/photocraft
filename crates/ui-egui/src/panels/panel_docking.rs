@@ -1143,9 +1143,6 @@ pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Opti
         "window.panel.minimize" => minimize_command(app, params),
         "window.panel.iconic" => iconic_command(app, params),
         "window.panel.window" => window_command(app, params),
-        // Opening the Character or Paragraph panel from the type tool never hides it (`view_cmds/dispatch.rs:303`).
-        "type.panels.character" => toggled(app, "character", Some(true)),
-        "type.panels.paragraph" => toggled(app, "paragraph", Some(true)),
         _ => {
             let panel = toggle_panel(id)?;
             show_param(params).and_then(|show| toggled(app, panel, show))
@@ -1154,13 +1151,16 @@ pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Opti
     Some(result)
 }
 
-/// The panel a toggle id names: `window.panel.<panel>`, `window.toggle.<panel>`, or `type.panels.<panel>` for the type
-/// panels that have no command of their own.
+/// The panels of Type > Panels, as their `type.panels.*` ids name them.
+const TYPE_PANELS: &[&str] = &["character", "paragraph", "glyphs", "characterStyles", "paragraphStyles"];
+
+/// The panel a toggle id names: `window.panel.<panel>`, `window.toggle.<panel>`, or `type.panels.<panel>` for the
+/// panels of Type > Panels.
 pub(crate) fn toggle_panel(id: &str) -> Option<&'static str> {
     let name = id
         .strip_prefix("window.panel.")
         .or_else(|| id.strip_prefix("window.toggle."))
-        .or_else(|| id.strip_prefix("type.panels.").filter(|name| matches!(*name, "characterStyles" | "paragraphStyles" | "glyphs")))?;
+        .or_else(|| id.strip_prefix("type.panels.").filter(|name| TYPE_PANELS.contains(name)))?;
     registry::normalize(name)
 }
 
