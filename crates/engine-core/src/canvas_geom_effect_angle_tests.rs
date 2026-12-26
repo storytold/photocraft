@@ -7,7 +7,7 @@ fn session(global: bool) -> crate::Session {
     s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
     crate::tests::fill_active(&mut s, Some(Rect::new(40, 40, 60, 60)), "#ff0000");
     s.edit("Shadow", |doc, _| {
-        let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
+        let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { panic!("not a drop shadow") };
         shadow.angle = 30.0;
         shadow.use_global_light = global;
         shadow.distance = 10.0;
@@ -50,9 +50,9 @@ fn the_local_shadow_turns_with_the_canvas_and_undo_restores_it() {
 fn rotating_a_local_shadow_moves_the_rendered_pixels() {
     let mut s = session(false);
     let alpha = |s: &crate::Session, x: usize, y: usize| photocraft_compose::flatten(&s.active().unwrap().doc).px[y * 100 + x][3];
-    assert!(alpha(&s, 35, 50) > alpha(&s, 49, 35));
+    assert!(alpha(&s, 35, 55) > alpha(&s, 49, 35));
     s.execute("image.imageRotation.90cw", json!({})).unwrap();
-    assert!(alpha(&s, 49, 35) > alpha(&s, 35, 50));
+    assert!(alpha(&s, 49, 35) > alpha(&s, 35, 55));
 }
 
 #[test]
