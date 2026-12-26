@@ -377,7 +377,7 @@ fn clone_closed_source_cannot_be_revived_by_reopening_a_saved_copy() {
     let target = s.active().unwrap().active_layer.unwrap();
     s.close(0).unwrap();
     let reopened = s.add_document(saved_copy.clone(), None);
-    assert_ne!(s.documents()[reopened].doc.id, saved_copy.id, "a new tab must not revive a closed clone source's identity");
+    assert_eq!(s.presets().clone.active().document, None, "a new tab must not revive a closed clone source's identity");
     assert!(s.set_active(0));
     let before = s.active().unwrap().doc.clone();
     let p = params(false);
@@ -752,7 +752,7 @@ fn clone_offsets_null_optional_coordinates_keep_the_picked_source_document() {
         s.execute("paint.cloneStamp", json!({"points": [[40,30]], "size": 8, "hardness": 100, "source": null, "offset": null, "anchor": null})).unwrap();
         assert_eq!(pixel(&s, target, 40, 30), want, "null optional coordinates must not silently switch sampling to the destination document");
         assert_eq!(s.execute("cloneSource.list", json!({})).unwrap()["sources"][0]["offset"], json!([-24.0, -14.0]));
-        s.execute("cloneSource.set", json!({"width": 200, "rotation": 90})).unwrap();
+        s.execute("cloneSource.set", json!({"width": 200, "height": 100, "rotation": 90})).unwrap();
         let (map, _) =
             crate::presets::clone_source::resolve(&s, &json!({"scale": null, "rotation": null, "flipH": null}), (40.0, 30.0), "paint.cloneStamp").unwrap();
         assert_eq!(map.m, crate::presets::clone_source::transform_matrix([200.0, 100.0], 90.0, false, false));

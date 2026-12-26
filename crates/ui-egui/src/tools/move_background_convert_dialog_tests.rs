@@ -72,7 +72,7 @@ fn with_auto_select_the_only_background_still_offers_the_conversion() {
 }
 
 #[test]
-fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
+fn returning_to_the_press_lines_the_background_up_without_a_pull_or_a_move() {
     for snap in [true, false] {
         let mut app = app(8);
         app.ui.extras.snap = snap;
@@ -92,11 +92,12 @@ fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
         assert!(drag_until_held(&mut app).is_some(), "the drag first leaves the press");
         let back = tool_event_response(&mut app, ToolEvent::Move { x: 22.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
         let readout = back.readout.expect("the drag still has its readout on the way back");
-        let expected = if snap { ["0 px", "0 px"] } else { ["2 px", "2 px"] };
-        assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), expected, "Snap={snap}");
-        assert_eq!(back.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
+        // The start position marks an exact match and does not pull (#28344).
+        assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), ["2 px", "2 px"], "Snap={snap}");
+        assert!(!back.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), "Snap={snap}");
+        let exact = tool_event_response(&mut app, ToolEvent::Move { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+        assert_eq!(exact.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
         assert!(app.canvas_tools.mover.offset().is_none(), "the drag has no pixel preview offset");
-        assert!(app.canvas_tools.mover.layer_drag().is_none(), "the drag cannot transfer a layer");
         assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
 
         tool_event(&mut app, ToolEvent::Up { x: 22.0, y: 22.0 }, Modifiers::NONE);

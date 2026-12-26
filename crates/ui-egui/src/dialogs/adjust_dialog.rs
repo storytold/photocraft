@@ -39,17 +39,20 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The shared adjustment host, with a side-button form for Exposure.
+/// The shared adjustment host, with a side-button form for Exposure and Posterize.
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
-    exposure: Option<ExposureForm>,
+    side: Option<SideForm>,
     /// Session memory for an ordinary Selective Color opening.
     preview_key: Option<egui::Id>,
     /// Alt+P toggles the shared form's Preview, announced as Exposure's (#25745): Levels.
     alt_p_preview: bool,
 }
 
-struct ExposureForm {
+struct SideForm {
+    kind: &'static str,
+    title: String,
+    rows: fn(&mut egui::Ui, &mut AdjustValue) -> bool,
     open: bool,
     held: HeldAnswer<DialogValue>,
     comparing: bool,
@@ -82,18 +85,18 @@ impl HostedAdjustDialog {
     }
 
     pub(crate) fn is_comparing(&self) -> bool {
-        self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+        self.side.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
     }
 
     fn take_ok(&mut self) -> Option<DialogValue> {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => form.held.take(),
             None => self.inner.take_ok(),
         }
     }
 
     fn answer_ok(&mut self, answer: Result<(), Label>) {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => {
                 form.held.answer(answer);
             }
@@ -114,7 +117,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
-        let Some(form) = &mut self.exposure else { return self.inner.confirm(ctx) };
+        let Some(form) = &mut self.side else { return self.inner.confirm(ctx) };
         if form.held.is_accepted() {
             return form.held.finish();
         }
@@ -125,7 +128,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn held_state(&self) -> Option<HeldOk> {
-        match &self.exposure {
+        match &self.side {
             Some(form) => form.held.state(),
             None => self.inner.held_state(),
         }
@@ -153,7 +156,7 @@ impl StackDialog for HostedAdjustDialog {
             let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
             announce(ui.ctx(), announcement, Politeness::Polite);
         }
-        let Some(form) = &mut self.exposure else {
+        let Some(form) = &mut self.side else {
             let before = self.inner.is_previewing();
             let result = self.inner.show(ui, stack);
             self.remember_preview(ui.ctx(), before);
@@ -169,9 +172,10 @@ impl StackDialog for HostedAdjustDialog {
         let before = self.inner.value();
         let mut value = before.clone();
         let mut comparing = false;
-        let reset = reset_target("exposure".into(), None);
+        let reset = reset_target(form.kind.into(), None);
+        let (title, rows) = (form.title.clone(), form.rows);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
-        let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
+        let shown = FormDialog::new(title, Bind::bound(&mut value))
             .opened(Bind::bound(&mut form.open))
             .button_place(ButtonPlace::Side)
             .shaped(|dialog| dialog.initial_focus(Initial::FirstField))
@@ -187,7 +191,7 @@ impl StackDialog for HostedAdjustDialog {
                 }
                 if stale {
                     ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
-                } else if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
+                } else if rows(ui, &mut value.value) {
                     cx.accept();
                 }
                 true
@@ -348,12 +352,22 @@ fn curve_mode(app: &PhotocraftApp, kind: &str, target: &ToneTarget) -> ColorMode
     if matches!(kind, "levels" | "curves") && target.channel.as_ref().is_some_and(|c| c.gray.is_some()) { ColorMode::Grayscale } else { mode }
 }
 
+/// Whether `picker` works for the dialog of `kind` in a document (or plane) of `mode`: all three in RGB, Black and
+/// White in Grayscale. Levels also takes all three in CMYK, and Black and White in Lab (#25748, measured).
+fn picker_supported(kind: &str, picker: TonePicker, mode: ColorMode) -> bool {
+    match mode {
+        ColorMode::Cmyk if kind == "levels" => true,
+        ColorMode::Lab if kind == "levels" => picker != TonePicker::Gray,
+        _ => picker.supported(mode == ColorMode::Rgb, adjust_editors::is_gray(mode)),
+    }
+}
+
 /// Whether the armed `picker` can sample for the open dialog now: a resolved target in a mode the picker works in.
 pub(crate) fn picker_applies(app: &PhotocraftApp, open: &OpenAdjust, picker: TonePicker) -> bool {
     matches!(open.kind.as_str(), "levels" | "curves")
         && app.session.active().is_some()
         && hosted(app, open.id).is_some_and(|dialog| target_context(app, open.smart_filter.as_ref(), &dialog.value().cx.base).is_ok())
-        && picker.supported(open.mode == ColorMode::Rgb, adjust_editors::is_gray(open.mode))
+        && picker_supported(&open.kind, picker, open.mode)
 }
 
 /// The Curves eyedropper of the engine for a tone picker.
@@ -460,10 +474,15 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     let Some((eyedropper, point)) = eyedropper_of(picker) else { return true };
-    if !picker.supported(mode == ColorMode::Rgb, adjust_editors::is_gray(mode)) {
+    if !picker_supported(&kind, picker, mode) {
         return true;
     }
     let adjustment = if gray {
+        // Off the image nothing changes, as for the colour composite; a gray plane has no transparency to miss.
+        let inside = |v: f64, end: u32| v >= 0.0 && v < f64::from(end);
+        if !app.session.active().is_some_and(|s| inside(at[0], s.doc.size.width) && inside(at[1], s.doc.size.height)) {
+            return true;
+        }
         let mut params = app.with_mask_target(&format!("{PREFIX}{kind}"), base.clone());
         let Some(object) = params.as_object_mut() else {
             app.ui.status = "Invalid eyedropper parameters".into();
@@ -471,6 +490,29 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         };
         object.insert("eyedropper".into(), json!({"point": point, "at": at, "size": app.ui.tool_options.eyedropper.size.pixels()}));
         photocraft_engine::adjust_params::destructive_eyedropper(&app.session, &kind, &params)
+            .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
+    } else if kind == "levels" && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) {
+        // The ink and Lab rows take the document's own channel values at the click, which the command's `at` reads
+        // (#25748); a display colour only approximates them. Off the image or on transparency nothing changes, as in RGB.
+        if crate::canvas::composite_color(app, at[0], at[1]).is_none() {
+            return true;
+        }
+        // The Lab points move Lightness alone, the CMYK ones the colour inks: on a colour set without them nothing changes either.
+        let addressed = hosted(app, id).map_or(Value::Null, |dialog| dialog.value().cx.base.clone());
+        let colors = photocraft_engine::color_channels::target(&app.session, &addressed).ok().flatten();
+        if mode == ColorMode::Lab && colors.is_some_and(|colors| !colors.indices().any(|k| k == 0)) {
+            return true;
+        }
+        // The CMYK points set the cyan, magenta and yellow rows only: with just the black ink targeted nothing changes.
+        if mode == ColorMode::Cmyk && colors.is_some_and(|colors| photocraft_engine::adjust_params::check_cmyk_pick_target(colors).is_err()) {
+            return true;
+        }
+        let mut params = if base.is_object() { base.clone() } else { json!({}) };
+        if let Some(object) = params.as_object_mut() {
+            let size = app.ui.tool_options.eyedropper.size.pixels();
+            object.insert("eyedropper".into(), json!({"point": point, "at": at, "size": size, "zoom": f64::from(app.current_zoom())}));
+        }
+        photocraft_engine::adjust_params::eyedropper_from_params(&app.session, &kind, &params)
             .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
     } else {
         let Some(sample) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
@@ -489,6 +531,21 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         if gray { photocraft_engine::adjust_params::to_dialog_params(&adjustment) } else { photocraft_engine::adjust_params::to_params(&adjustment) };
     if let (Value::Object(object), Some(dialog)) = (&mut params, hosted(app, id)) {
         object.extend(addressing(&dialog.value().cx.base));
+    }
+    // A Lab colour set keeps its combined record apart from Lightness, which the picked rows' root aliases: carry the
+    // dialog's combined record over the pick (#25748).
+    if !gray
+        && mode == ColorMode::Lab
+        && base.get("__combinedLab").and_then(Value::as_bool) == Some(true)
+        && let Value::Object(object) = &mut params
+    {
+        for key in ["inBlack", "gamma", "inWhite", "outBlack", "outWhite"] {
+            match base.get(key) {
+                Some(value) => object.insert(key.into(), value.clone()),
+                None => object.remove(key),
+            };
+        }
+        object.insert("__combinedLab".into(), json!(true));
     }
     if !apply_params(app, id, &params) {
         return true;
@@ -559,7 +616,7 @@ pub(crate) fn add_point(app: &mut PhotocraftApp, at: [f64; 2], every_channel: bo
 /// the reference application's Photo Filter reopens at Warming Filter (85) and 25 % every time,
 /// but with Preserve Luminosity as last confirmed (measured 2026-11-08, #9879). ⌥ still reopens
 /// at all the last settings ([`open_last`]).
-const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity"), ("colorBalance", "preserveLuminosity")];
+const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity")];
 const COLOR_BALANCE_PREVIEW: &str = "ui.colorBalancePreview";
 
 // Selective Color keeps these two choices only for this session (#26546). The full saved settings still serve Open Last.
@@ -581,12 +638,22 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
     saved_value::<Option<Value>>(app.ctx(), &last_key(kind))
 }
 
-/// Opens the dialog for `command` at the kind's neutral settings, except the [`KEEPS_LAST`] ones,
-/// which keep their last confirmed value.
+/// A normal Color Balance dialog shares just Preserve Luminosity with the engine's layer commands.
+fn dialog_start_params(app: &PhotocraftApp, command: &str) -> Value {
+    if command == "image.adjustments.colorBalance" {
+        json!({"preserveLuminosity": app.session.edit_state.color_balance_preserve_luminosity.unwrap_or(true)})
+    } else {
+        json!({})
+    }
+}
+
+/// Opens the dialog for `command` at the kind's neutral settings, except the settings the dialog
+/// remembers and the shared Color Balance choice.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let remember_choices = matches!(kind, "colorBalance" | "selectiveColor");
-    let id = open_on_target(app, command, &json!({}), remember_choices).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    let id =
+        open_on_target(app, command, &dialog_start_params(app, command), remember_choices).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let last = last_confirmed(app, kind);
     let mut kept: Map<String, Value> = KEEPS_LAST
         .iter()
@@ -795,9 +862,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         }
         _ => Vec::new(),
     };
-    let rgb = mode == ColorMode::Rgb;
-    let pickers_unavailable =
-        ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker.supported(rgb, adjust_editors::is_gray(mode)));
+    let pickers_unavailable = ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker_supported(kind, *picker, mode));
     EditorSetup {
         // An unresolved Action target has no channels to show: the panel draws no Channel select.
         channels: if unresolved && matches!(kind, "levels" | "curves") {
@@ -807,6 +872,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         },
         histograms,
         pickers_unavailable,
+        gray_picker_unavailable: !pickers_unavailable && !picker_supported(kind, TonePicker::Gray, mode),
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
         swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
         tone: None,
@@ -815,6 +881,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
+        depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
     }
 }
 
@@ -951,8 +1018,13 @@ fn open_hosted(
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
-    let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, preview_key, alt_p_preview: kind == "levels" });
+    let side = match kind.as_str() {
+        "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        "posterize" => Some(("posterize", tl!("Posterize").to_string(), adjust_editors::posterize_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        _ => None,
+    }
+    .map(|(kind, title, rows)| SideForm { kind, title, rows, open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, side, preview_key, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -980,11 +1052,25 @@ pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
     }
 }
 
+/// Sync the document depth an open Levels dialog's Auto follows (#25741), before the host renders the dialog: a
+/// conversion under the open dialog (the control channel, the CLI) changes the rule the next Auto uses, even when
+/// that Auto comes in the pass right after the conversion.
+pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "levels")
+        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
+        && let Ok(mut shared) = open.setup.lock()
+        && shared.depth != depth
+    {
+        shared.depth = depth;
+    }
+}
+
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the
 /// adjustment's shortcut, ⌥⌘L / ⌥⌘M, #8900), or at the neutral ones when there are none or they
 /// don't fit the current colour mode.
 pub fn open_last(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    let params = dialog_start_params(app, command);
+    let id = open_with_params_checked(app, command, &params).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let Some(open) = app.adjust_open.as_ref().filter(|open| open.id == id) else { return Ok(id) };
     if matches!(kind, "levels" | "curves") && open.unresolved {
@@ -992,6 +1078,12 @@ pub fn open_last(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, Str
     }
     let mode = open.mode;
     let Some(mut last) = last_confirmed(app, kind) else { return Ok(id) };
+    // Last-settings recall still uses the shared Color Balance checkbox rather than its older dialog value.
+    if kind == "colorBalance"
+        && let Some(object) = last.as_object_mut()
+    {
+        object.insert("preserveLuminosity".into(), params["preserveLuminosity"].clone());
+    }
     // Recall settings in the current plane's space, independently of the target they came from.
     if matches!(kind, "levels" | "curves") && mode == ColorMode::Grayscale {
         last = photocraft_engine::adjust_params::gray_tone_params(&last);
