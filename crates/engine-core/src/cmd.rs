@@ -139,6 +139,8 @@ pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
+#[cfg(test)]
+mod lock_layers_group_and_layer_tests;
 pub mod magnetic_cmds;
 #[cfg(test)]
 mod mask_view_backslash_from_gray_tests;
