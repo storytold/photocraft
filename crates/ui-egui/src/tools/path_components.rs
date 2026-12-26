@@ -139,7 +139,7 @@ fn run_selected_command(app: &mut PhotocraftApp, id: &str, params: serde_json::V
 
 /// Runs `run`, a command on the selected components' path, and keeps the selection on the
 /// revision it made.
-fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
+pub(crate) fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
     let selection = std::mem::take(&mut app.ui.direct_selection);
     let result = run(app);
     if result.is_ok() || crate::direct_select::still_valid(app, &selection) {

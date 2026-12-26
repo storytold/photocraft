@@ -398,13 +398,11 @@ fn size_field(
         .unwrap_or_default()
 }
 
-/// The box of a shape layer's path, `[x0, y0, x1, y1]`: its anchors and handles, as Path Selection's Transform reads
-/// selected components (`path_components::selected_bounds`). A live shape's handles lie on its outline's box.
+/// The box of a shape layer's outline, `[x0, y0, x1, y1]`: a curve counts, a handle that reaches past it does not.
 fn shape_box(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<[f64; 4]> {
     let st = app.session.active()?;
     let LayerContent::Shape(sh) = &st.doc.layer(layer)?.content else { return None };
-    let (x0, y0, x1, y1) = sh.path.control_bounds()?;
-    [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then_some([x0, y0, x1, y1])
+    crate::dialogs::shape_dialog::outline_box(&sh.path).map(|b| [b.x0, b.y0, b.x1, b.y1])
 }
 
 /// Whether `layer` is locked against shape edits: Lock All or Lock Image Pixels, its own or a group's.
@@ -441,32 +439,33 @@ fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
 }
 
 /// The Path Selection and Direct Selection bars' W, link and H for the selected live shape (#22745): the size of the
-/// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit {transform}`, one step per
+/// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit`, one step per
 /// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
 /// nothing, as the Line tool's. Each takes 1 to 300000 px; a value past that becomes the closest end and the range
 /// alert shows. On Path Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W
 /// and H, as before). Direct Selection keeps the cells there: moving one anchor turns a live shape into a plain path
 /// (#33507).
-pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
-    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some() || tool == Tool::DirectSelection) else { return };
-    let Some(bb) = shape_box(app, target.layer) else { return };
+/// Returns whether the cells were drawn.
+pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bool {
+    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some() || tool == Tool::DirectSelection) else { return false };
+    let Some(bb) = shape_box(app, target.layer) else { return false };
     let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
     Divider::vertical().show(ui);
     // A locked shape can't be scaled (`shape.edit` refuses it): greyed, as the appearance controls before them. Nor can a
     // diagonal arrow without losing its arrow settings: W or H alone scales it unevenly, which skews its head, so
     // `shape.edit` would leave a plain path. Greyed too, still showing its size.
     let locked = shape_locked(app, target.layer);
-    let sizable = [("w", w), ("h", h)]
-        .into_iter()
-        .all(|(axis, extent)| box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m))));
+    // Each side by itself: a flat path has a width to scale and no height.
+    let sizable = |axis: &str, extent: f64| {
+        !locked && box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m)))
+    };
+    let (w_on, h_on) = (sizable("w", w), sizable("h", h));
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
-    let ((w_events, w_range, w_invalid), (h_events, h_range, h_invalid)) = ui
-        .add_enabled_ui(!locked && sizable, |ui| {
-            let w_field = size_field(ui, "path-selection-w", tl!("W:"), w, ppi);
-            let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-            (w_field, size_field(ui, "path-selection-h", tl!("H:"), h, ppi))
-        })
-        .inner;
+    let (w_events, w_range, w_invalid) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", tl!("W:"), w, ppi)).inner;
+    ui.add_enabled_ui(w_on || h_on, |ui| {
+        let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
+    });
+    let (h_events, h_range, h_invalid) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", tl!("H:"), h, ppi)).inner;
     if let Some(entry) = w_invalid.or(h_invalid) {
         crate::option_cells::invalid_entry_alert(app, ui, &entry);
     }
@@ -478,7 +477,21 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
             let Some(value) = number_proposal(event) else { continue };
             let Some(m) = box_axis_scale(bb, axis, value) else { continue };
             let key = crate::history_keys::coalesce(&format!("path-selection-size-{:?}-{}-{axis}", target.doc, target.layer.0), event);
-            if let Err(e) = app.run("shape.edit", json!({"layer": target.layer.0, "transform": m, "coalesce": key})) {
+            // A live rectangle takes its new box, as from Properties: a transform would stretch its round corners.
+            let edit = match &target.live {
+                Some(photocraft_doc::LiveShape::Rect { rect, .. }) => {
+                    let (rw, rh) = if axis == "w" { (value, rect[3]) } else { (rect[2], value) };
+                    json!({"layer": target.layer.0, "rect": [rect[0], rect[1], rw, rh], "coalesce": key})
+                }
+                _ => json!({"layer": target.layer.0, "transform": m, "coalesce": key}),
+            };
+            // The anchors picked with Direct Selection stay picked.
+            let applied = if tool == Tool::DirectSelection {
+                crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", edit))
+            } else {
+                app.run("shape.edit", edit).map(|_| ())
+            };
+            if let Err(e) = applied {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
@@ -486,6 +499,7 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
             break 'axes;
         }
     }
+    true
 }
 
 /// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).

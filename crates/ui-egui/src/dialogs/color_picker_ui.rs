@@ -142,7 +142,7 @@ pub(crate) enum PickTarget {
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
-    /// The Path Options gear's colour (the Pen's and Path Selection's): the line the path overlay draws.
+    /// The Path Options gear's colour (the Pen's, Path Selection's and Direct Selection's): the line the path overlay draws.
     PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window {

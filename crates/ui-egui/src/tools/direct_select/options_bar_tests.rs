@@ -79,7 +79,7 @@ fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
 /// With a saved path targeted both bars show Select: (#13272, #33164) first, at the same place, and Path operations after
 /// the greyed H (#33507).
 #[test]
-fn the_bar_matches_path_selection_without_a_shape_layer() {
+fn select_leads_both_bars_and_path_operations_follows_h() {
     let bar_of = |tool: Tool| {
         let mut app = app();
         app.ui.tool = tool;

@@ -103,11 +103,16 @@ fn polygon_size(app: &PhotocraftApp) -> Option<(f64, f64)> {
 
 /// The exact strokeless bounds of the stored cubic segments, not their control hull.
 fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
-    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
-
     if path.inverted {
         return None;
     }
+    outline_box(path).map(|rect| (rect.width(), rect.height()))
+}
+
+/// The box of the path's cubic segments, not of their control points; `None` with no segment or one that is not finite.
+pub(crate) fn outline_box(path: &photocraft_doc::Path) -> Option<craft::behavior::kurbo::Rect> {
+    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
+
     let mut bounds: Option<Rect> = None;
     for [a, b, c, d] in path.subpaths.iter().flat_map(photocraft_doc::Subpath::segments) {
         if [a, b, c, d].iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
@@ -120,7 +125,7 @@ fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
         }
         bounds = Some(bounds.map_or(segment, |bounds| bounds.union(segment)));
     }
-    bounds.map(|rect| (rect.width(), rect.height()))
+    bounds
 }
 
 /// Create Triangle opens on the active triangle's outline dimensions or the standard size (#13357).

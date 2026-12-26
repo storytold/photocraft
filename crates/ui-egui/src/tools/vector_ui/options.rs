@@ -116,11 +116,6 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
             Divider::vertical().show(ui);
             make_buttons(app, ui);
         }
-    } else {
-        // Path Selection and Direct Selection edit the selected shape layer: the Shape tools'
-        // Path mode isn't theirs to show or change.
-        let mut mode = VectorMode::Shape;
-        VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
     }
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
@@ -181,9 +176,9 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 }
 
 /// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
-/// width, stroke type), then the Path operations button, then Align Edges, the gear and Constrain Path Dragging. With
-/// no shape layer selected, or with a saved or work path targeted, stroke width and stroke type show greyed and empty in
-/// place of the shape's cells.
+/// width, stroke type, W, link and H), then the Path operations button, then Align Edges, the gear and Constrain Path
+/// Dragging. With no shape layer selected, or with a saved or work path targeted, stroke width, stroke type, W and H show
+/// greyed and empty in place of the shape's cells.
 ///
 /// Direct Selection draws the same bar (#13219) with the cells measured for it (#33507): no mode list, Path alignment and
 /// Path arrangement after Path operations, and every cell there with no shape too, greyed. It has no hint, and Constrain
@@ -202,12 +197,16 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
         }
         crate::shape_options::options_bar(app, ui, tool, true);
         // W, link and H after the shape's cells, before the Path operations button (#22745).
-        crate::shape_options::path_selection_size_fields(app, ui, tool);
+        if !crate::shape_options::path_selection_size_fields(app, ui, tool) && direct {
+            // A shape layer whose path is empty has no size.
+            greyed_size_cells(ui, direct);
+        }
     } else {
         if direct {
             Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui));
         }
-        greyed_stroke_cells(ui, direct);
+        greyed_stroke_cells(ui);
+        greyed_size_cells(ui, direct);
     }
     // Direct Selection's anchors may be on a layer that is not active: the menu acts on those too.
     let has_path = !crate::direct_select::active_paths(app).is_empty() || (direct && crate::path_components::operated(app).is_some());
@@ -227,10 +226,8 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
     }
 }
 
-/// Stroke width, stroke type, W and H with no shape to show: greyed, the width, W and H empty and the type showing no
-/// stroke (#13808, #22745). `link` draws the link between W and H: measured for Direct Selection (#33507), not for Path
-/// Selection.
-fn greyed_stroke_cells(ui: &mut egui::Ui, link: bool) {
+/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke (#13808).
+fn greyed_stroke_cells(ui: &mut egui::Ui) {
     let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
     Row::new().enabled(false).show(ui, |ui, _| {
         let side = SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
@@ -240,7 +237,14 @@ fn greyed_stroke_cells(ui: &mut egui::Ui, link: bool) {
         let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
             .stroked(false)
             .show(ui);
-        Divider::vertical().show(ui);
+    });
+}
+
+/// W and H with no shape to show: greyed and empty (#22745). `link` draws the link between them: measured for Direct
+/// Selection (#33507), not for Path Selection.
+fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
+    Divider::vertical().show(ui);
+    Row::new().enabled(false).show(ui, |ui, _| {
         for (key, caption) in [("path-selection-w-greyed", tl!("W:")), ("path-selection-h-greyed", tl!("H:"))] {
             let _ = Field::new(label(caption)).id_salt(key).side(SideLabel::new().scrub(false)).show(ui, |ui, _| {
                 let _ = NumberField::new(label(caption), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
