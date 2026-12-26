@@ -22,7 +22,7 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
-/// Passes of Sharpen Details; each reads one pixel further.
+/// Passes of Sharpen Details; each reads one pixel further. `reach` counts two for each, which covers the JPEG step too.
 const SHARPEN_PASSES: usize = 3;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
@@ -32,19 +32,20 @@ pub(crate) fn reach() -> f32 {
 
 /// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
 /// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
-/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one.
-fn sharpen_luma(luma: &mut [f32], w: usize, h: usize, amount: f32) {
+/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one until black or white
+/// cuts it off. A neighbour counts by its `alpha`, so the hidden colour of transparent pixels draws no rim.
+fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amount: f32) {
     let share = 0.95 * amount.powf(2.2);
     let mut before = vec![0.0f32; luma.len()];
     for _ in 0..SHARPEN_PASSES {
         before.copy_from_slice(luma);
         for (y, row) in luma.chunks_exact_mut(w).enumerate() {
-            let here = &before[y * w..][..w];
-            let above = &before[y.saturating_sub(1) * w..][..w];
-            let below = &before[(y + 1).min(h - 1) * w..][..w];
+            let (here, above, below) = (y * w, y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
             for (x, v) in row.iter_mut().enumerate() {
-                let around = above[x] + below[x] + here[x.saturating_sub(1)] + here[(x + 1).min(w - 1)];
-                *v += share * (here[x] - around / 4.0);
+                let middle = before[here + x];
+                let difference = |at: usize| (middle - before[at]) * alpha.map_or(1.0, |a| a[at]);
+                let sum = difference(above + x) + difference(below + x) + difference(here + x.saturating_sub(1)) + difference(here + (x + 1).min(w - 1));
+                *v += share * sum / 4.0;
             }
         }
     }
@@ -189,7 +190,8 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
     if sh > 0.0 {
-        sharpen_luma(&mut yv, ww, wh, sh);
+        let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
+        sharpen_luma(&mut yv, alpha.as_deref(), ww, wh, sh);
     }
     let mut res = src.crop(out);
     for (i, p) in res.chunks_exact_mut(n).enumerate() {

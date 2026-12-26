@@ -107,25 +107,48 @@ fn a_stronger_line_is_sharpened_more() {
             s.write_pixel(x, y, &[level / 255.0; 3]);
         }
     }
-    let after = apply(&s, &filter(25.0), area, area, None);
-    for (i, (before, measured)) in lines.into_iter().enumerate() {
-        let level = brightness(&after, Rect::new(line_x(i), 6, line_x(i) + 1, 7))[0];
+    let levels = |sharpen: f32| {
+        let after = apply(&s, &filter(sharpen), area, area, None);
+        [0, 1, 2, 3].map(|i| brightness(&after, Rect::new(line_x(i), 6, line_x(i) + 1, 7))[0])
+    };
+    let gentle = levels(25.0);
+    for ((before, measured), level) in lines.into_iter().zip(gentle) {
         assert!((level - measured).abs() < 4.0, "the line of {before} becomes {level}, not {measured}");
     }
+    let drops = [0, 1, 2, 3].map(|i| lines[i].0 - gentle[i]);
+    assert!(drops.windows(2).all(|pair| pair[0] < pair[1]), "a stronger line changes more: {drops:?}");
+    let full = levels(100.0);
+    assert!(full[0] < gentle[0] && full[1..].iter().all(|&level| level < 1.0), "100 % makes the strong lines black: {full:?}");
+}
+
+/// The hidden colour of transparent pixels (black here) must not draw a rim around a flat shape.
+#[test]
+fn transparent_neighbours_draw_no_rim() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    let shape = Rect::new(20, 20, 40, 40);
+    s.fill_rect(shape, &[0.5, 0.5, 0.5, 1.0]);
+    let area = Rect::new(0, 0, 60, 60);
+    let after = apply(&s, &filter(100.0), area, area, None);
+    assert_eq!(after.read_region(shape), s.read_region(shape));
 }
 
 #[test]
-fn the_effect_grows_steadily_from_nothing() {
+fn the_effect_grows_from_nothing_as_measured() {
     let before = picture();
-    // The reference application changes nothing yet at 5 %.
-    let noises: Vec<f32> = [0.0, 10.0, 25.0, 50.0, 75.0, 100.0].map(|sharpen| noise(&run(&before, &filter(sharpen)))).into();
-    assert_eq!(noises[0], noise(&before), "0 % changes nothing");
-    assert!(noises.windows(2).all(|pair| pair[0] < pair[1]), "{noises:?}");
+    assert_eq!(noise(&run(&before, &filter(0.0))), noise(&before), "0 % changes nothing");
+    // The noise in the reference application, which changes nothing yet at 5 %.
+    for (sharpen, measured) in [(10.0, 17.8), (25.0, 20.1), (50.0, 32.2), (75.0, 65.7)] {
+        let after = noise(&run(&before, &filter(sharpen)));
+        assert!((after / measured - 1.0).abs() < 0.07, "{sharpen} %: {after}, not {measured}");
+    }
 }
 
 #[test]
 fn the_size_of_the_tiles_does_not_show() {
     let before = picture();
-    let tiled = |tile: i32| apply_tiled(&before, &defaults(100.0), AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
+    // The settings that read furthest.
+    let widest =
+        FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 100.0, remove_jpeg_artifact: true };
+    let tiled = |tile: i32| apply_tiled(&before, &widest, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
     assert!(tiled(64).iter().zip(tiled(256)).all(|(a, b)| (a - b).abs() < 1.5 / 255.0));
 }
