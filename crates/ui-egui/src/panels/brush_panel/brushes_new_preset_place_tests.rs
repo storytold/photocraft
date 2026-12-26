@@ -99,6 +99,8 @@ fn a_new_preset_that_keeps_the_current_key_takes_the_outline_and_the_next_one_go
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 150})).expect("a document");
     *app.session.tools.presets = std::sync::Arc::new(vec![row("Bee", "Kit"), row("Ay", "Kit"), row("Last", "Kit")]);
+    // New needs a tool with a brush preset, and a right-click picks no tool.
+    app.ui.tool = Tool::Brush;
     app.run("tools.setBrush", json!({"preset": "Ay"})).expect("Ay is current");
     app.ui.brushes_panel.view = PresetView::List;
     app.run("window.panel.brushes", json!({})).expect("the Brushes panel shows");

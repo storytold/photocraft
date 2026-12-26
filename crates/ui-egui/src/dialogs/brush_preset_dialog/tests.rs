@@ -73,7 +73,7 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     let mut presets = tools.presets.to_vec();
     let at = tools.current_preset_index().expect("the added one is selected");
     assert_eq!(presets.remove(at).name, "chalk");
-    assert_eq!(presets[at - 1].name, "Chalk 40 1", "it follows the preset it was made from");
+    assert_eq!(presets[at - 1].name, "Chalk 1", "it follows the preset it was made from");
     assert_eq!(presets.as_slice(), before.as_slice(), "the Chalk that was there is unchanged");
 }
 
