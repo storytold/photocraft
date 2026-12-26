@@ -178,7 +178,13 @@ pub(super) fn show(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
         NumberEnter::DefaultAction => NumberEnter::EndsEdit,
         apps => apps,
     };
-    with_env(ui, |env| { env.values.set(enter); }, |ui| rows(ui, style))
+    with_env(
+        ui,
+        |env| {
+            env.values.set(enter);
+        },
+        |ui| rows(ui, style),
+    )
 }
 
 fn rows(ui: &mut egui::Ui, style: &ParagraphStyle) -> Output {
