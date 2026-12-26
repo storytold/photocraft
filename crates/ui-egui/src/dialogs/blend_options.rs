@@ -2,7 +2,6 @@
 //! Layers panel's, so a mode has one key and one shortcut everywhere. Fill, Stroke and Fade grey the modes the active
 //! document's colour mode and depth can't use (#13806, #14647); Fill's adds the painting modes Behind and Clear.
 
-use craft::ui::patterns::blend_keys::BlendKeyEntry;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
@@ -11,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-const PRESERVE: &str = "preserveTransparency";
+pub(crate) const PRESERVE: &str = "preserveTransparency";
 
 /// A blend-mode row `key` over the Layers panel's mode list (`group` adds Pass Through), opening on `current`.
 pub(crate) fn blend_param(key: &str, label: impl Into<Label>, group: bool, current: BlendMode) -> Param {
@@ -56,7 +55,10 @@ pub(crate) fn with_painting_modes(mut row: Param, transparency: bool) -> Param {
         let after_dissolve = modes.iter().position(|(entry, _)| entry.key == BlendMode::Dissolve.key()).map_or(modes.len(), |i| i + 1);
         modes.splice(
             after_dissolve..after_dissolve,
-            [(BlendKeyEntry::behind(BEHIND.to_string()), Label::from(tl!("Behind"))), (BlendKeyEntry::clear(CLEAR.to_string()), Label::from(tl!("Clear")))],
+            [
+                (crate::panels::painting_mode_entry(BEHIND.to_string(), true), Label::from(tl!("Behind"))),
+                (crate::panels::painting_mode_entry(CLEAR.to_string(), false), Label::from(tl!("Clear"))),
+            ],
         );
     }
     if !transparency {
@@ -82,11 +84,6 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
     // The typed-character filter of `numeric_only` reads the reader's decimal symbol, so the reader takes the app's too.
     let opacity_codec = craft::behavior::NumberCodec::new(reader.decimal(decimal), 0).parse_with(move |text| opacity_typed(text, decimal));
-    let mut preserve = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
-    if forced.is_some() {
-        // No value enables it, so neither the user nor automation can change the target's state.
-        preserve = preserve.enabled_when_in(PRESERVE, Vec::<FieldValue>::new()).not_remembered();
-    }
     vec![
         Param::section(tl!("Blending")),
         document_mode_param(app, tl!("Mode:"), threshold),
@@ -101,8 +98,19 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
             .numeric_only()
             .codec(opacity_codec)
             .alert_without_unit(),
-        preserve,
+        preserve_row(forced),
     ]
+}
+
+/// The Preserve Transparency row of Fill, Stroke and Fill Path. `forced` ([`forced_preserve_transparency`]) shows it
+/// greyed at that state.
+pub(crate) fn preserve_row(forced: Option<bool>) -> Param {
+    let row = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
+    if forced.is_none() {
+        return row;
+    }
+    // No value enables it, so neither the user nor automation can change the target's state.
+    row.enabled_when_in(PRESERVE, Vec::<FieldValue>::new()).not_remembered()
 }
 
 /// The Preserve Transparency that Fill's or Stroke's `target` (as `edit.fill` takes it) forces: off on the Background
@@ -125,7 +133,7 @@ pub(crate) fn forced_preserve_transparency(app: &PhotocraftApp, target: &Value) 
 /// before is kept for the next open.
 pub(crate) fn remember_blending(ctx: &egui::Context, result: &ParamResult) {
     let key = SaveKey::named(super::params::memory_scope(&result.key));
-    let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get(PRESERVE).cloned());
+    let before = remembered_preserve(ctx, &key);
     result.remember(ctx);
     if let Some(before) = before
         && let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key)
@@ -134,6 +142,11 @@ pub(crate) fn remember_blending(ctx: &egui::Context, result: &ParamResult) {
         saved.set(PRESERVE, before);
         set_saved_value(ctx, &key, Some(saved));
     }
+}
+
+/// The Preserve Transparency remembered under `key`.
+pub(crate) fn remembered_preserve(ctx: &egui::Context, key: &SaveKey) -> Option<FieldValue> {
+    saved_value::<Option<DialogFields>>(ctx, key).and_then(|saved| saved.get(PRESERVE).cloned())
 }
 
 /// The opening fields of the dialog `key` (Fill or Stroke) over [`blending_rows`]: Opacity 1 when the remembered
