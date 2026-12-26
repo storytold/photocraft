@@ -68,6 +68,23 @@ fn a_collapsed_group_above_becomes_active_not_a_layer_inside_it() {
 }
 
 #[test]
+fn an_active_layer_in_a_collapsed_group_makes_the_collapsed_group_above_active() {
+    let (mut s, ids) = layers(&["A", "B"]);
+    let groups = [ids[0], ids[1]].map(|layer| {
+        select(&mut s, &[layer], layer);
+        s.execute("layer.groupLayers", json!({})).unwrap();
+        let group = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
+        group
+    });
+    let background = s.active().unwrap().doc.layers[0].id;
+    hide(&mut s, &[background, groups[0]]);
+    select(&mut s, &[ids[0]], ids[0]);
+    s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(groups[1]), "not B, which is inside it");
+}
+
+#[test]
 fn a_selected_layer_that_stays_becomes_active() {
     let (mut s, ids) = layers(&["A", "B", "C", "D"]);
     hide(&mut s, &[ids[2]]);

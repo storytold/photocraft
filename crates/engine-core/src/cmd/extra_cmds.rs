@@ -934,6 +934,7 @@ fn delete_hidden_layers(s: &mut Session) -> Result<Value> {
 
 /// The layer that becomes active when the active one goes with the layers `gone` (#30500): a selected layer that
 /// stays, else any layer that stays; of several, the nearest one below it in the Layers panel, else above it.
+/// A layer that is not selected and is inside a collapsed group that did not hold the active one is passed over.
 fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
     let active = st.active_layer?;
     let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
@@ -942,7 +943,12 @@ fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId
     let selected = st.selected_layers();
     // A selected layer inside a collapsed group is not among the rows.
     let kept = rows.iter().find(|id| selected.contains(id)).or_else(|| selected.iter().find(|id| stays(id)));
-    kept.or(rows.first()).copied()
+    // With the active layer itself inside a collapsed group, the rows hold every collapsed group's layers.
+    let open = st.doc.path_of(active)?;
+    let is_open =
+        |group: &[usize]| open.starts_with(group) || st.doc.layer_at(group).is_some_and(|l| matches!(&l.content, LayerContent::Group(g) if g.expanded));
+    let shown = |id: &&LayerId| st.doc.path_of(**id).is_some_and(|path| (1..path.len()).filter_map(|depth| path.get(..depth)).all(is_open));
+    kept.or_else(|| rows.iter().find(shown)).copied()
 }
 
 /// `layer` and every layer inside it.
