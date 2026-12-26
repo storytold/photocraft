@@ -256,8 +256,10 @@ pub struct SaveParams {
     /// PSD/PSB: write the real merged image (Photoshop's Maximize Compatibility). false writes
     /// Photoshop's white placeholder instead: a smaller file and a faster save, but readers that
     /// show only the merged image see white. Bitmap, Indexed Color and Duotone documents still
-    /// write the real image. Unset: the real image (in bridge mode, the app's
-    /// Preferences › File Handling decides).
+    /// write the real image. Unset: the real image (in bridge mode, `doc_save` without `path`
+    /// keeps the merged image the document's PSD has or lacks, and the app's
+    /// Preferences › File Handling decides only for a save with a `path`, a PSB, or a PSD whose
+    /// state is unknown).
     #[serde(default, rename = "maximizeCompatibility")]
     pub maximize_compatibility: Option<bool>,
     #[serde(default)]

@@ -716,6 +716,13 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     if !alpha_channels {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
+    let merged = opts.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(&doc);
     let warnings = save_doc(&doc, &path, opts)?;
+    // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+    if let Some(st) = s.active_mut()
+        && st.path.as_deref().is_some_and(|own| same_file(&path, own))
+    {
+        st.note_merged_image(&path, merged);
+    }
     Ok(json!({"path": path, "warnings": warnings}))
 }

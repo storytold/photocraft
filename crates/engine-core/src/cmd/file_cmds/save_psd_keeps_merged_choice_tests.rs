@@ -88,6 +88,21 @@ fn a_saves_choice_outlives_undo_and_only_a_psd_makes_one() {
 }
 
 #[test]
+fn save_a_copy_over_the_documents_own_file_decides_its_choice() {
+    let dir = tmp();
+    for merged in [true, false] {
+        let path = layered(&dir, "own.psd", !merged);
+        let elsewhere = dir.path().join("copy.psd").to_string_lossy().into_owned();
+        let mut s = crate::session();
+        s.execute("file.openAs", json!({"path": path})).unwrap();
+        s.execute("file.saveACopy", json!({"path": elsewhere, "maximizeCompatibility": merged})).unwrap();
+        assert_eq!(choice(&s), Some(!merged), "a copy elsewhere");
+        s.execute("file.saveACopy", json!({"path": path, "overwrite": true, "maximizeCompatibility": merged})).unwrap();
+        assert_eq!(choice(&s), Some(merged), "a copy over the file");
+    }
+}
+
+#[test]
 fn batch_save_and_close_keeps_each_files_choice() {
     let dir = tmp();
     for (preference, explicit) in [(Ask::Never, None), (Ask::Ask, None), (Ask::Always, None), (Ask::Always, Some(false)), (Ask::Never, Some(true))] {
