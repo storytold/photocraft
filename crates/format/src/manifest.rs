@@ -192,6 +192,9 @@ pub struct VideoDataM {
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,
+    /// Timeline frame the clip starts at (missing in older files = 0).
+    #[serde(default)]
+    pub start: usize,
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

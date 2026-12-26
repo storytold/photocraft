@@ -18,7 +18,7 @@ pub enum VideoSource {
 }
 
 /// A video layer's frame stack (Layer › Video Layers). The layer's displayed content surface is a
-/// cache of `frames[timeline.current]`, which the engine keeps in sync as the playhead moves.
+/// cache of its frame at the playhead ([`VideoData::frame_at`]), which the engine keeps in sync as the playhead moves.
 ///
 /// Frames are full raster surfaces held in memory and saved in native documents. The
 /// optional original footage is kept separately from painted frames for comparison/restore.
@@ -32,17 +32,24 @@ pub struct VideoData {
     pub fps: f32,
     /// Show the altered (painted) frames rather than the original footage.
     pub show_altered: bool,
+    /// Timeline frame the clip starts at; the layer shows nothing before it.
+    pub start: usize,
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
     }
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+    /// How far into the clip the playhead is, which can be past its last frame. `None` before the clip starts. Without a
+    /// timeline the clip is at its first frame.
+    pub fn frame_at(&self, timeline: Option<&Timeline>) -> Option<usize> {
+        timeline.map_or(Some(0), |t| t.current.checked_sub(self.start))
     }
 }
 
@@ -55,6 +62,7 @@ impl PartialEq for VideoData {
             && self.source == o.source
             && self.fps == o.fps
             && self.show_altered == o.show_altered
+            && self.start == o.start
     }
 }
 
@@ -116,7 +124,7 @@ pub struct VideoTrack {
 }
 
 /// The video tracks of `doc`'s timeline, top of the stack first: one per layer except the
-/// Background, each with one clip from frame 0. A video layer's clip is as long as its footage, any
+/// Background, each with one clip. A video layer's clip has its own start and is as long as its footage, any
 /// other layer's spans the whole timeline. Empty without a timeline.
 ///
 /// The list is read from the layer stack rather than kept beside it, so every layer change, Undo
@@ -128,8 +136,13 @@ pub fn layer_tracks(doc: &Document) -> Vec<VideoTrack> {
             if let Some(children) = l.children() {
                 rec(children, duration, background, out);
             } else if Some(l.id) != background {
-                let clip_len = l.video.as_ref().map_or(duration, |v| v.len().clamp(1, duration));
-                out.push(VideoTrack { layer: l.id, name: l.name.clone(), clip_start: 0, clip_len });
+                // A clip starts past the end once the timeline was made shorter than its start.
+                let start = l.video.as_ref().map_or(0, |v| v.start);
+                let room = duration.saturating_sub(start).max(1);
+                let clip_len = l.video.as_ref().map_or(duration, |v| v.len().clamp(1, room));
+                // A damaged file can store any start: the clip's end stays a frame number.
+                let clip_start = start.min(usize::MAX - clip_len);
+                out.push(VideoTrack { layer: l.id, name: l.name.clone(), clip_start, clip_len });
             }
         }
     }
@@ -147,6 +160,8 @@ fn valid_fps(fps: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use photocraft_color::PixelFormat;
+
     use super::*;
 
     #[test]
@@ -189,5 +204,21 @@ mod tests {
         let t = Timeline::new(48, 25.0);
         let j = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Timeline>(&j).unwrap(), t);
+    }
+
+    /// Whatever start a file stores, the end of the clip can be counted.
+    #[test]
+    fn the_end_of_a_clip_with_any_stored_start_is_a_frame_number() {
+        for (stored, duration, listed) in [(3, 10, 3), (25, 10, 25), (usize::MAX - 1, 10, usize::MAX - 1), (usize::MAX, 10, usize::MAX - 1), (4, usize::MAX, 4)]
+        {
+            let mut doc = Document::new("video", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+            doc.timeline = Some(Timeline::new(duration, 24.0));
+            let mut layer = Layer::raster("clip", PixelFormat::RGBA8);
+            layer.video = Some(VideoData { start: stored, ..VideoData::new(vec![Surface::new(PixelFormat::RGBA8)], 24.0) });
+            doc.layers.push(layer);
+            let track = layer_tracks(&doc).pop().unwrap();
+            assert_eq!(track.clip_start, listed);
+            assert!(track.clip_start.checked_add(track.clip_len).is_some(), "stored start {stored}");
+        }
     }
 }

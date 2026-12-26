@@ -754,6 +754,13 @@ fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: b
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
 }
 
+/// The `paint.remove` params a press with the Remove tool leads to (without the strokes).
+pub(crate) fn remove_press_params(app: &PhotocraftApp) -> Value {
+    let mut params = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_on_smart_object(app));
+    params["target"] = remove_paint_target(app);
+    params
+}
+
 /// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
 /// layer's pixels are filled (#32972).
 pub(crate) fn remove_paint_target(app: &PhotocraftApp) -> Value {

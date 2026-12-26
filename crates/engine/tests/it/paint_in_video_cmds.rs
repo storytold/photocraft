@@ -306,3 +306,63 @@ fn a_recorded_reload_frame_step_reloads_only_the_current_frame() {
     assert_eq!(stack_px(&s, id, false), [YELLOW, MAGENTA]);
     assert_eq!(stack_px(&s, id, true), [RED, MAGENTA]);
 }
+
+/// Before the clip starts no frame would keep the paint. Its mask, another layer and the clip's own frames still take it.
+#[test]
+fn painting_a_clip_before_it_starts_is_refused() {
+    let mut s = session();
+    let path = format!("{}/still.png", tmpdir("before-start"));
+    write_png(&path, 16, 12, "#808080");
+    s.execute("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    let clip = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].clone();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[1, 1], [9, 1], [9, 9]]}]}})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 8, "height": 8})).unwrap();
+    let points = json!([[2, 2], [9, 2], [9, 9]]);
+    let plane = json!({"corners": [[1, 1], [12, 1], [12, 10], [1, 10]]});
+    let new_layer = json!({"newLayer": true});
+    // The third value makes the command paint a new layer instead.
+    let with_new_layer = [
+        ("paint.outlineFill", json!({"points": points}), &new_layer),
+        ("paint.remove", json!({"points": points, "sampleAllLayers": true}), &new_layer),
+        ("filter.render.flame", json!({"path": "work"}), &new_layer),
+        ("filter.render.pictureFrame", json!({"frame": 13}), &new_layer),
+        ("filter.render.tree", json!({}), &new_layer),
+        ("filter.vanishingPoint", json!({"planes": [plane], "paste": [{"plane": 0, "layer": background}]}), &new_layer),
+        ("edit.contentAwareFill", json!({"sampleAllLayers": true}), &json!({"output": "new"})),
+    ];
+    let in_place = [
+        ("paint.stroke", json!({"points": points, "color": "#ff0000"})),
+        ("edit.fill", json!({"color": "#ff0000"})),
+        ("edit.fillForeground", json!({})),
+        ("path.fill", json!({"color": "#ff0000"})),
+        ("filter.render.clouds", json!({})),
+        ("image.applyImage", json!({"source": {"layer": background}, "blending": "normal"})),
+        ("edit.deleteAndFillSelection", json!({})),
+    ];
+    let paints: Vec<_> = with_new_layer.iter().map(|(command, params, _)| (*command, params.clone())).chain(in_place).collect();
+
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    let states = s.active().unwrap().history.entries().len();
+    let stray_option = ("paint.stroke", json!({"points": points, "newLayer": true}));
+    for (command, params) in paints.iter().chain([&stray_option]) {
+        let error = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(error.contains(NOT_STARTED), "{command}: {error}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), states);
+    s.execute("edit.fill", json!({"color": "#000000", "target": "mask"})).unwrap();
+    for (command, mut params, option) in with_new_layer {
+        s.execute("layer.select", json!({"layer": clip})).unwrap();
+        params.as_object_mut().unwrap().extend(option.as_object().unwrap().clone());
+        s.execute(command, params).unwrap_or_else(|error| panic!("{command} on a new layer: {error}"));
+        assert_ne!(json!(s.active().unwrap().active_layer.unwrap().0), clip, "{command}");
+    }
+
+    s.execute("layer.select", json!({"layer": clip})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    for (command, params) in paints {
+        s.execute(command, params).unwrap_or_else(|error| panic!("{command}: {error}"));
+    }
+}

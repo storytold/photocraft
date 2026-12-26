@@ -49,3 +49,70 @@ pub(in crate::tools) fn refused(app: &mut PhotocraftApp, want: &str) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     assert!(alerts(app).is_empty(), "OK closes the alert");
 }
+
+/// [`app`] with a video layer active whose clip starts at frame 2, and the playhead at frame 0.
+fn app_before_clip(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = app(tool);
+    app.run("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    app.session
+        .edit("Move Clip", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().start = 2;
+            Ok(())
+        })
+        .unwrap();
+    app
+}
+
+/// Before a video layer's clip starts no frame would keep a stroke (#31263). Its mask still takes one.
+#[test]
+fn a_press_before_a_clip_starts_is_refused_in_the_status_bar() {
+    use photocraft_engine::video_cmds::NOT_STARTED;
+    let mut app = app_before_clip(Tool::Brush);
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!((app.ui.status.as_str(), steps(&app)), (NOT_STARTED, before));
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    stroke(&mut app);
+    assert_eq!(steps(&app), before + 2, "the mask and the stroke on it");
+
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!(steps(&app), before + 1, "painted once the clip has started");
+}
+
+/// Before the clip starts, a press that leaves the layer's pixels alone goes on: a Remove stroke into a new layer, and
+/// the Alt-click that picks a colour, a source or the Mixer Brush's paint.
+#[test]
+fn a_press_before_a_clip_starts_that_paints_no_frame_goes_on() {
+    let alt_tools = [Tool::Brush, Tool::MixerBrush, Tool::CloneStamp, Tool::Healing];
+    let presses = alt_tools.map(|tool| (tool, Modifiers::ALT, false)).into_iter().chain([(Tool::Remove, Modifiers::NONE, true)]);
+    for (tool, mods, new_layer) in presses {
+        let mut app = app_before_clip(tool);
+        app.ui.tool_options.remove_new_layer = new_layer;
+        app.ui.status.clear();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, mods);
+        tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 32.0 }, mods);
+        assert!(!app.ui.status_error, "{tool:?}: {}", app.ui.status);
+        assert!(alerts(&app).is_empty(), "{tool:?}: {:?}", alerts(&app));
+    }
+    let mut app = app_before_clip(Tool::Remove);
+    app.ui.tool_options.remove_new_layer = false;
+    stroke(&mut app);
+    assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
+}
+
+/// The Remove tool fills the layer's pixels although its mask is selected (#32972), so the press itself is refused.
+#[test]
+fn a_remove_press_with_the_mask_selected_is_refused_before_a_clip_starts() {
+    let mut app = app_before_clip(Tool::Remove);
+    app.ui.tool_options.remove_new_layer = false;
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.status.clear();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
+    assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
+}
