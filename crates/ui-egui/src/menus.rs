@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 mod bar;
+pub(crate) mod development;
+#[cfg(test)]
+mod development_record_notifications_tests;
 pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
@@ -20,6 +23,8 @@ pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_development_tests;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
@@ -192,8 +197,8 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     screen_modes.chain(colors).chain(zoom_out).chain(new_style).collect()
 }
 
-/// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+/// Top-level menus in Photoshop order. Plugins shows only while it has entries.
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the

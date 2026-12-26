@@ -199,6 +199,8 @@ fn a_translated_edit_menu_holds_no_letter_for_its_submenus() {
 #[test]
 fn every_preferred_row_is_in_the_menu() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    // Plugins shows only with its Development submenu.
+    app.session.edit_prefs(|p| p.plug_ins.enable_developer_mode = true);
     // The macOS layout has Preferences in the application menu.
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
     let bar = super::fresh_bar(&app);

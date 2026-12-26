@@ -1,0 +1,90 @@
+//! Plugins › Development's recording of the commands a person runs (#29389).
+
+use serde_json::{Value, json};
+
+use crate::development_record_cmds::{RECORD_COMMANDS, STOP};
+
+fn commands(text: &str) -> Vec<String> {
+    let lines: Vec<Value> = serde_json::from_str(text).unwrap();
+    lines.iter().map(|line| line["command"].as_str().unwrap().to_owned()).collect()
+}
+
+/// Starts with no document open, goes on over New and Close, and keeps only what a person ran, undo left out.
+#[test]
+fn records_a_persons_commands_across_documents_as_a_json_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    s.execute("layer.new.layerViaCopy", json!({})).unwrap();
+    s.authorize = Some(|_, _| Ok(()));
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    s.authorize = None;
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).is_err(), "one recording at a time");
+    s.execute("image.adjustments.levels", json!({"gamma": 1.5})).unwrap();
+    // Live: the lines are there before the array ends.
+    assert!(std::fs::read_to_string(&path).unwrap().contains("levels"));
+    s.execute("file.close", json!({"discard": true})).unwrap();
+    s.execute(STOP, json!({})).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(commands(&text), ["file.new", "image.adjustments.invert", "layer.new.layerViaCopy", "image.adjustments.levels", "file.close"]);
+    let lines: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert_eq!(lines[3]["params"]["gamma"], 1.5);
+}
+
+#[test]
+fn a_write_error_ends_the_recording_and_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    s.break_development_recording(std::fs::File::open(&path).unwrap());
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    assert_eq!(s.development.kind(), None);
+    assert!(s.development.take_failure().unwrap().contains("Action.json"));
+}
+
+/// A command that was taken back with the one that ran it is no step; a job of an earlier recording isn't one either.
+#[test]
+fn a_taken_back_step_and_an_earlier_recordings_job_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    let earlier = s.development.serial();
+    s.execute(STOP, json!({})).unwrap();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+
+    s.begin_recorded_command("outer");
+    let from = s.journal.len();
+    s.note_recorded_step("inner", &json!({}));
+    s.rewind_journal(from);
+    s.end_recorded_command("outer");
+    s.begin_recorded_job(earlier);
+    s.note_recorded_step("job", &json!({}));
+    s.end_recorded_command("job");
+    s.execute(STOP, json!({})).unwrap();
+    assert_eq!(commands(&std::fs::read_to_string(&path).unwrap()), Vec::<String>::new());
+}
+
+/// A filter that runs on every ink of a Multichannel document is the one step it is in an action (#27246).
+#[test]
+fn a_filter_on_every_ink_is_one_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("filter.blur.boxBlur", json!({"radius": 3})).unwrap();
+    s.execute(STOP, json!({})).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(commands(&text), ["filter.blur.boxBlur"]);
+    let lines: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(lines[0]["params"].get("target").is_none(), "played elsewhere it finds the inks there");
+}

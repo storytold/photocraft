@@ -680,6 +680,8 @@ pub struct PhotocraftApp {
     /// (`WindowHost::injected_pass`). It makes shortcut- and dialog-triggered commands pass the
     /// same policy as direct control calls.
     pub(crate) automation_input: bool,
+    /// Plugins › Development: the developer mode of this run and the alerts a recording has open.
+    pub(crate) development: menus::development::Development,
     /// Open dialogs a control request or synthetic input opened or edited: their live previews
     /// pass the automation policy as confirming them would (`automation_preview`). Each is the
     /// dialog's id with the host's open serial, so a later opening under the same id is not.

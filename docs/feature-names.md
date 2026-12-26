@@ -88,6 +88,13 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
 
+## Development recordings (plugin.development.*)
+
+Plugins › Development has **Record Events to File…**, **Record Commands to File…** and **Stop Recording**. The names are
+plain descriptions of what the entries write.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Performance Report (help.performanceReport)
 
 Help › Performance Report… times PhotoCraft on the user's computer and writes the result to a file. The name is a plain

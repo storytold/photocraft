@@ -27,11 +27,16 @@ const TITLE: &str = "PhotoCraft";
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
 /// is up adds nothing: the open alert's id comes back.
 pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
-    show_under(app, alert, None)
+    show_titled(app, alert, None, None)
 }
 
 /// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
 pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
+    show_titled(app, alert, None, parent)
+}
+
+/// [`show_under`]; `title` is the alert's, which it doesn't tell, for a recording of the events (#29391).
+pub(crate) fn show_titled(app: &mut PhotocraftApp, alert: Alert<'static>, title: Option<&str>, parent: Option<DialogId>) -> DialogId {
     let dialog = HostedAlert::new(alert);
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
@@ -40,15 +45,18 @@ pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent:
     {
         return open.id();
     }
-    match parent {
+    let text = message(&dialog).unwrap_or_default();
+    let id = match parent {
         Some(parent) => host.open_child(dialog, parent),
         None => host.open(dialog),
-    }
+    };
+    crate::menus::development::alert_opened(app, false, title, &text);
+    id
 }
 
 /// An alert titled "PhotoCraft" with `message` and OK; see [`show`] for the one-per-message rule.
 pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
-    show(app, Alert::new(TITLE, message.into()))
+    show_titled(app, Alert::new(TITLE, message.into()), Some(TITLE), None)
 }
 
 /// `message` with OK and "Don't show again", as the reference shows for warnings such as the
@@ -76,12 +84,13 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
+    let message = message.into();
+    let prompt = StandardPrompt::custom(message.clone())
         .title(title.to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
-    open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_once(app, prompt, title, &message, parent)
 }
 
 /// [`alert_once`] with Continue (the default, Enter) and Cancel (Escape) instead of OK, as the
@@ -92,13 +101,14 @@ pub fn alert_once_continue(app: &mut PhotocraftApp, message: impl Into<String>, 
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
+    let message = message.into();
+    let prompt = StandardPrompt::custom(message.clone())
         .title(TITLE)
         .button(PromptChoice::Proceed, tl!("Continue").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
-    open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_once(app, prompt, TITLE, &message, None)
 }
 
 /// Whether "Don't show again" was ticked on the question remembered as `pref`.
@@ -196,13 +206,14 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
+    let message = message.into();
+    let prompt = StandardPrompt::custom(message.clone())
         .title(TITLE)
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
-    open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_once(app, prompt, TITLE, &message, None)
 }
 
 /// [`alert_once_in`] titled "Preferences" with the warning icon, for a warning a Preferences row opens over the window
@@ -211,13 +222,22 @@ pub(crate) fn preferences_warning_once(app: &mut PhotocraftApp, message: impl In
     if dismissed(app, pref) {
         return None;
     }
-    let prompt = StandardPrompt::custom(message.into())
-        .title(tl!("Preferences").to_owned())
+    let message = message.into();
+    let title = tl!("Preferences");
+    let prompt = StandardPrompt::custom(message.clone())
+        .title(title.to_owned())
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
-    open_prompt_under(app, prompt, Some(parent)).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_once(app, prompt, title, &message, Some(parent))
+}
+
+/// Opens the [`AlertOnce`] `prompt`, or gives the id of the one that is open; a recording of the events has it (#29391).
+fn open_once(app: &mut PhotocraftApp, prompt: StandardPrompt, title: &str, message: &str, parent: Option<DialogId>) -> Option<DialogId> {
+    let Ok(id) = open_prompt_under(app, prompt, parent) else { return prompt_tagged::<AlertOnce>(app) };
+    crate::menus::development::alert_opened(app, true, Some(title), message);
+    Some(id)
 }
 
 /// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the

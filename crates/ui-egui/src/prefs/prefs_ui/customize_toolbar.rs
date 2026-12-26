@@ -55,7 +55,7 @@ use craft::ui::contract::{
     Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, Gap, ListDrag, Props as _, ReorderRule, RowPreview, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _,
 };
-use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -1154,7 +1154,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         && let Some(message) = dialog.alert.take()
     {
         let parent = dialog.id();
-        app.framework.dialogs.open_child(HostedAlert::new(Alert::new(tl!(TITLE), message)), parent);
+        crate::dialogs::alerts::show_titled(app, Alert::new(tl!(TITLE), message), Some(tl!(TITLE)), Some(parent));
     }
     let ask = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).and_then(|dialog| dialog.ask.take());
     let asked = match ask {

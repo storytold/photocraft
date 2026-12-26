@@ -839,12 +839,16 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
-/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
+/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976), then
+/// Enable Developer Mode (#30807).
 fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
+    tweak(rules, "plugIns.enableDeveloperMode", |r| {
+        r.help("Adds the Development submenu to the Plugins menu, after a restart.").group(PLUGINS_DEVELOPER_GROUP)
+    });
 }
 
 /// Preferences › Workspace (#26014): the panel, tab and menu alignment settings in Options, the narrow options bar in More Options, as in
@@ -1225,6 +1229,8 @@ fn interface_group(key: &str) -> &'static str {
 const PLUGINS_GENERATOR_GROUP: &str = "Generator";
 /// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
 const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
+/// Preferences › Plugins: the group of Enable Developer Mode, the last one.
+const PLUGINS_DEVELOPER_GROUP: &str = "Development";
 
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
@@ -1280,6 +1286,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
+        "enableDeveloperMode" => "Enable Developer Mode",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",

@@ -397,7 +397,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             // The group couldn't be framed: take the grouping back, leaving nothing to redo and
             // no grouping step to record.
             s.rollback();
-            s.journal.truncate(journal);
+            s.rewind_journal(journal);
             Err(e)
         }
     }

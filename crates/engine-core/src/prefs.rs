@@ -1691,6 +1691,8 @@ impl GuidesGridAndSlices {
 pub struct PlugIns {
     /// Enable Generator Plug-Ins. First, so the page lists it before the folder rows (the page follows the field order).
     pub generator_enabled: bool,
+    /// Plugins › Development is in the menu bar, from the next start (#30807).
+    pub enable_developer_mode: bool,
     /// Load the WebAssembly plug-ins (`*.wasm`) in `additional_plugins_folder` (native only).
     pub use_additional_plugins_folder: bool,
     pub additional_plugins_folder: String,
@@ -1706,6 +1708,7 @@ impl Default for PlugIns {
             show_extension_panels: true,
             allow_scripts_to_connect: false,
             generator_enabled: false,
+            enable_developer_mode: false,
         }
     }
 }

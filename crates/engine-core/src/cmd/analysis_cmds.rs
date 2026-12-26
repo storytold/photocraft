@@ -232,7 +232,7 @@ impl Checkpoint {
 
     /// Puts the document back as [`Self::of`] found it.
     pub fn restore(self, s: &mut Session) -> Result<()> {
-        s.journal.truncate(self.journal);
+        s.rewind_journal(self.journal);
         let st = s.active_mut().ok_or(EngineError::NoDocument)?;
         self.history.restore(st);
         let failed = std::mem::replace(st.doc_mut(), self.before);

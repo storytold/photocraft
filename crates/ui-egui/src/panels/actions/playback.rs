@@ -88,6 +88,11 @@ pub(super) fn waiting(app: &PhotocraftApp) -> Option<u64> {
     app.paused_playbacks.timer.map(|t| t.token)
 }
 
+/// Whether a paused playback waits at a dialog, not for its next step's time.
+pub(crate) fn at_dialog(app: &PhotocraftApp) -> bool {
+    app.paused_playbacks.paused.keys().any(|token| waiting(app) != Some(*token))
+}
+
 /// Whether a paced playback is waiting for its next step.
 pub(crate) fn pending(app: &PhotocraftApp) -> bool {
     app.paused_playbacks.timer.is_some()

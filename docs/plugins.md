@@ -34,6 +34,28 @@ Plug-ins are installed **per process**, not per document. A smart filter recorde
 installed; if it is missing, the filter is skipped (the cached pixels stay as they were), like other
 filters PhotoCraft does not implement.
 
+## The Development submenu
+
+Edit › Preferences › Plugins › *Enable Developer Mode* adds **Plugins › Development** after a restart:
+
+- **Create a Plugin…** opens this page.
+- **Record Events to File…** (`plugin.development.recordEvents`) writes everything the app reports.
+- **Record Commands to File…** (`plugin.development.recordCommands`) writes only the commands you run.
+
+Both ask for a `.json` file and then write to it as things happen, across documents and with none open. One recording runs
+at a time, and its entry reads **Stop Recording** (`plugin.development.stopRecording`) meanwhile. The finished file is a
+JSON array with one object per line:
+
+| Object | When |
+|---|---|
+| `{"command": id, "params": {…}}` | A command finished; `photocraft-cli run` reads this shape. Undo and redo have none. Typing and dragged sliders write one per change. |
+| `{"event": "command", "command": id}` | You chose an entry of the menu bar or pressed its shortcut, also when the command then fails. Greyed entries, tool keys and right-click menus write none. |
+| `{"event": "history", "id", "name", "index", "document", "command"}` | The document moved to this history state. |
+| `{"event": "alert", "state": "open" or "close", "message", "title"}` | A message alert opened or closed. `title` is missing for some alerts. |
+
+The `event` objects are only in a recording of the events. What automation clients, scripts and playing actions run is in
+neither file, and a command that still works in the background when you stop is left out. The web version can't record.
+
 ## The sandbox
 
 The host is [`wasmi`](https://github.com/wasmi-labs/wasmi), a pure-Rust WebAssembly interpreter

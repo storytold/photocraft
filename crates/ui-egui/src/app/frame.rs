@@ -61,6 +61,7 @@ impl PhotocraftApp {
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
         self.automation_input = WindowHost::of(ctx).injected_pass();
+        crate::menus::development::frame_starts(self);
         // Those shortcuts can open or edit a dialog: compare against the dialogs open before
         // them, as the UI pass that follows does (`ui_body`).
         if self.automation_input && self.automation_pass_dialogs.is_none() {
@@ -184,6 +185,7 @@ impl PhotocraftApp {
         self.note_capture_pass(&ctx);
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
+        crate::menus::development::frame_starts(self);
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);
@@ -354,6 +356,7 @@ impl PhotocraftApp {
         // The Keyboard Shortcuts dialog draws while its session is open.
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
+        crate::menus::development::frame_ends(self);
         canvas::extra_windows(self, ui);
         crate::shortcut_dispatch::run_floating_screen_modes(self, &ctx);
         crate::layer_transfer::finish(self, &ctx);
@@ -392,6 +395,7 @@ impl PhotocraftApp {
             None => {}
         }
         self.automation_input = false;
+        self.session.development.client = false;
         native_menu::sync(self, &ctx);
     }
 }

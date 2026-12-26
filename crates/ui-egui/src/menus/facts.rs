@@ -89,6 +89,9 @@ struct SessionFacts {
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
+    /// The running recording of Plugins › Development.
+    #[memo_props(hash = "a fieldless enum of the engine")]
+    recording: Option<photocraft_engine::development_record_cmds::RecordKind>,
     /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
     /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314); and whether a
     /// row left to the engine waits for a job to release it, so the model is built again once it is free.
@@ -105,6 +108,7 @@ struct PrefFacts<'a> {
     quick_export: (&'static str, &'static str),
     font_preview: &'static str,
     generator: bool,
+    developer_mode: bool,
     appearance: &'static str,
     favorite_themes: &'a Vec<String>,
 }
@@ -215,6 +219,7 @@ impl<'a> MenuFacts<'a> {
                 quick_export: (prefs.export.quick_export_format.name(), prefs.export.quick_export_location.name()),
                 font_preview: prefs.type_.font_preview.name(),
                 generator: prefs.plug_ins.generator_enabled,
+                developer_mode: super::development::developer_mode(app),
                 appearance: prefs.interface.appearance_mode.name(),
                 favorite_themes: &prefs.interface.favorite_themes,
             },
@@ -287,6 +292,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
+                recording: s.development.kind(),
                 fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {

@@ -305,6 +305,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     crate::plugin_ui::rows(app, &mut rows);
+    super::development::rows(app, &mut rows);
     if let Some(mask) = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref())
         && let Some(item) = find(&mut rows, "layer.layerMask.enabled")
     {
@@ -738,6 +739,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
     // Window › Agent.
     crate::agent_panel::offered(app).hash(&mut hasher);
+    // Plugins › Development.
+    (super::development::developer_mode(app), app.session.development.kind()).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -768,6 +771,7 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    bar.menus.retain(|menu| menu.title != super::development::MENU || !menu.children.is_empty());
     // A coloured submenu's own row, while the titles are still the English ones its id names.
     let mut customization = menu_customization(app);
     // The Transform submenu's colour goes with it while it reads Transform Points (#16902).

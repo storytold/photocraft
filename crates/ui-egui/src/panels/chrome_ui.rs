@@ -3,7 +3,7 @@
 
 use craft::behavior::PixelSize;
 use craft::ui::bars::{StatusItem, StatusValues};
-use craft::ui::dialog::{Alert, HostedAlert};
+use craft::ui::dialog::Alert;
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{RecentSort, RecentView};
 use craft::ui::text::InvalidZoom;
@@ -162,7 +162,8 @@ fn measurement_scale(app: &PhotocraftApp, doc: &Document) -> String {
 pub(crate) fn zoom_alert(app: &mut PhotocraftApp, invalid: Option<InvalidZoom>) {
     let Some(invalid) = invalid else { return };
     let message = invalid.message(&Env::of_root(app.ctx()));
-    app.framework.dialogs.open(HostedAlert::new(Alert::new(tl!("Invalid Zoom"), message)));
+    let title = tl!("Invalid Zoom");
+    crate::dialogs::alerts::show_titled(app, Alert::new(title, message), Some(title), None);
 }
 
 /// Photoshop's compact byte format: "10.3M", "412.5K".

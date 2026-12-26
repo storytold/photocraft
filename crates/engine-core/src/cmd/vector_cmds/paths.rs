@@ -1066,7 +1066,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
         }
         Ok(())
     });
-    s.journal.truncate(journal);
+    s.rewind_journal(journal);
     r?;
     // One subpath keeps its command's damage; several are one span, which `Session::dispatch`
     // reports. The result says what changed either way.

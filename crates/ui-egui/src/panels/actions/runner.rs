@@ -346,10 +346,12 @@ fn play_owned(
     let kept = actions_cmds::playback_plan(&app.session, params).ok().and_then(|(_, action, _)| actions_cmds::kept_gate(&app.session, &action));
     if kept.is_some() {
         app.session.authorize = kept;
+        app.session.development.kept_gate = true;
     }
     let played = play_steps(app, params, suspended, inner, budget);
     if kept.is_some() {
         app.session.authorize = None;
+        app.session.development.kept_gate = false;
         // A pause under the kept gate records it as this action's own, not the set's.
         if let Ok(v) = &played
             && let Some(dialog) = v.get("paused").and_then(waiting_dialog)
@@ -361,7 +363,12 @@ fn play_owned(
     }
     // The call journaled into a recording while automation's gate is installed marks the recorded
     // action, as the engine's `actions.play` does (the kept gate is already removed).
-    actions_cmds::note_automation_step(&mut app.session, "actions.play", params);
+    if played.is_ok() {
+        actions_cmds::note_automation_step(&mut app.session, "actions.play", params);
+    } else {
+        // A refused Play is no command that ran.
+        crate::menus::development::without_steps(app, |app| actions_cmds::note_automation_step(&mut app.session, "actions.play", params));
+    }
     played
 }
 
@@ -1549,7 +1556,9 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     app.session.authorize = gate;
     let journal_from = app.session.journal.len();
     app.paused_playbacks.warning = paused.warning.clone();
-    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
+    // The Play it goes on with is a step of a development recording already.
+    let mut played = crate::menus::development::without_steps(app, |app| play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()))
+        .map_err(|error| error.to_string());
     let warning = app.paused_playbacks.warning.take();
     if let Ok(v) = &mut played {
         carry_warning(app, v, warning);

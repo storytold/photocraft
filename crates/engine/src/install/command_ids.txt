@@ -1099,6 +1099,9 @@ plugin.install
 plugin.remove
 plugin.reload
 plugin.run
+plugin.development.recordEvents
+plugin.development.recordCommands
+plugin.development.stopRecording
 layer.setExpanded
 layer.setEffectsExpanded
 layer.setEffectsVisible

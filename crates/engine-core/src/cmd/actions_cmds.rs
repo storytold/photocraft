@@ -57,6 +57,7 @@ pub(crate) fn note_automation_edit(s: &mut Session, idx: usize) {
 /// runs during the user's recording keeps automation's gate when the action plays.
 pub fn note_automation_step(s: &mut Session, id: &str, params: &Value) {
     note_step_origin(s, s.authorize.is_some(), id, params);
+    s.record_shell_step(id, params);
 }
 
 /// Mark the action being recorded as automation's when `id` (with `params`) becomes one of its
@@ -1016,6 +1017,7 @@ fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackF
         return Err(bad("actions.play", format!("the script ran more than {max} steps in all")));
     }
     if s.recording.playing == 0 {
+        s.begin_recorded_playback();
         crate::action_history::begin(s, &action.name);
         // A batch nested in a played action or another batch carries the shared count on.
         if !s.recording.budget_shared {
@@ -1038,6 +1040,7 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
     s.recording.playing = s.recording.playing.saturating_sub(1);
     if s.recording.playing == 0 {
         crate::action_history::finish_playback(s);
+        s.end_recorded_command("actions.play");
     }
     if let Some((_, idx)) = recording {
         restore_recording(s, idx, action, from);
