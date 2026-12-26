@@ -759,7 +759,8 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
         }
     }
     if let Some(entry) = entries.get(at) {
-        matches &= td_reopens_txt2_only(layer, entry);
+        // The key of a character direction in these entries is not known: the numbered object says it.
+        matches &= td_reopens_txt2_only(layer, entry) && layer.char_runs().iter().all(|r| direction_code(&r.style) == 0);
     }
     (changed, matches)
 }

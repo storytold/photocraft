@@ -57,7 +57,7 @@ fn a_psd_keeps_each_runs_direction() {
     let back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
     assert_eq!(directions(&back), runs);
     // Set back to the default, the saved file no longer holds the direction it had.
-    let reset = TextLayer { runs: layer("abcd", &[(4, Own)]).runs, ..back };
+    let reset = TextLayer { runs: layer("abcd", &[(4, Own)]).runs, psd_raw: Some(std::sync::Arc::new(tysh)), ..back };
     let tysh = crate::psd::build_tysh(&reset, 72.0, None).unwrap();
     assert_eq!(directions(&crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap()), [(4, Own)]);
     // The document's own text block, which the reference application reads first, says the same.
