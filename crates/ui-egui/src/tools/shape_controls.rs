@@ -283,8 +283,7 @@ fn work_ellipse(app: &PhotocraftApp) -> Option<(usize, [f64; 4])> {
     {
         return None;
     }
-    let doc = &app.session.active()?.doc;
-    let path = doc.work_path.as_ref()?;
+    let path = app.session.active()?.doc.work_path.as_ref()?;
     let index = path.subpaths.len().checked_sub(1)?;
     // A joined subpath is a hole or part of the component before it.
     if index > 0 && path.effective_op(index) == PathOp::Join {
@@ -295,8 +294,8 @@ fn work_ellipse(app: &PhotocraftApp) -> Option<(usize, [f64; 4])> {
     let [x, y, w, h] = normal_rect([x0, y0, x1 - x0, y1 - y0])?;
     let ellipse = shapes::ellipse(x, y, w, h);
     let knots = &ellipse.subpaths.first()?.knots;
-    // A saved path is rounded to 1/2^24 of the document's size, which passes 0.001 px in a very large document.
-    let reach = (f64::from(doc.size.width.max(doc.size.height)) / f64::from(1 << 23)).max(1e-3);
+    // A file rounds the points of a path, and a resize scales that error with the ellipse.
+    let reach = (w.max(h) * 1e-4).max(0.01);
     let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < reach && (a.y - b.y).abs() < reach;
     let same = sub.closed
         && sub.knots.len() == knots.len()
@@ -328,9 +327,19 @@ fn show_work_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, (
     let map = Affine { m: [scale[0], 0.0, 0.0, scale[1], about[0] * (1.0 - scale[0]), about[1] * (1.0 - scale[1])] };
     let Some(sub) = app.session.active().and_then(|st| st.doc.work_path.as_ref()?.subpaths.get(index)) else { return };
     if ended.is_some() {
-        // The map of this component's anchors, not the new path: a recorded drag leaves the other components alone.
+        // The scale of this component's anchors, not the new path: a recorded drag does not replace the whole path.
         let anchors: Vec<[usize; 2]> = (0..sub.knots.len()).map(|knot| [index, knot]).collect();
-        let params = json!({"name": "work", "anchors": anchors, "matrix": map.m, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH});
+        // The command scales about the anchors' centre.
+        let shift = |a: usize| (about[a] - (bounds[a] + bounds[a + 2]) / 2.0) * (1.0 - scale[a]);
+        let params = json!({
+            "name": "work",
+            "anchors": anchors,
+            "scaleX": scale[0],
+            "scaleY": scale[1],
+            "translateX": shift(0),
+            "translateY": shift(1),
+            "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH,
+        });
         run_or_report(app, "path.transform", params);
     } else {
         let outline = Path::new(vec![sub.clone()]).transform(&map);
