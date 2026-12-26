@@ -1,5 +1,5 @@
 //! #13335: Rectangle press modifiers choose path operations; live geometry still follows drag modifiers.
-//! History naming belongs to #13332; these operations retain Add Shape and record one undo step.
+//! #25591: press additions use Rectangle Tool; options-bar additions keep Add Shape.
 
 use craft::behavior::{PointerButton, kurbo::Rect};
 use craft::draw::{
@@ -109,7 +109,7 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
     assert_eq!(shape.path.subpaths[1].op, op);
     assert_box(bounds(&shape.path.subpaths[1]), expected);
     assert_eq!(app.session.tools.foreground, foreground, "Alt must not sample the foreground with a shape active");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rectangle Tool"));
     app
 }
 
@@ -215,6 +215,7 @@ fn operation_override_is_per_drag_and_undo_redo_restore_the_component() {
     assert_eq!(active(&app).1.path.subpaths[1].op, PathOp::Subtract);
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(active(&app).1.path.subpaths[2].op, PathOp::Exclude, "next plain drag returns to the options bar");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
 }
 
 /// The rule is one per kind (`press_path_op`, `ellipse_press_op`, `triangle_press_op`), so every kind is asked:
@@ -347,25 +348,36 @@ fn raw_rectangle_batch(app: &mut PhotocraftApp, pressed: Modifiers) -> Vec<Strin
 
 #[test]
 fn coalesced_native_batch_keeps_press_operation_geometry_and_one_history_step() {
-    let (press, op) = (Modifiers::ALT, Some(PathOp::Subtract));
-    let mut app = app();
-    let before = active(&app).1.path;
-    let (layers, history) = counts(&app);
-    let trace = raw_rectangle_batch(&mut app, press);
-    assert_eq!(counts(&app), (layers + usize::from(op.is_none()), history + 1), "{press:?}: {trace:#?}");
-    let (name, shape) = active(&app);
-    assert_eq!(name, if op.is_some() { "Rectangle 1" } else { "Rectangle 2" }, "{trace:#?}");
-    let index = usize::from(op.is_some());
-    assert_eq!(shape.path.subpaths.len(), index + 1, "{trace:#?}");
-    assert_eq!(shape.path.subpaths[index].op, op.unwrap_or(PathOp::Combine), "{trace:#?}");
-    // Live modifiers are off on the deferred move/release: this is the plain corner-to-corner box in every case.
-    assert_box(bounds(&shape.path.subpaths[index]), [450.0, 250.0, 550.0, 350.0]);
-    if op.is_none() {
-        assert!(shape.live.is_some());
-    } else {
-        assert_eq!(shape.path.subpaths[0], before.subpaths[0], "the existing component is preserved");
-        assert_eq!(alpha(&app, 500, 325), if op == Some(PathOp::Subtract) { 0.0 } else { 1.0 }, "rendered operation: {trace:#?}");
+    // Shift already checks the label in operation(). Exercise the other press labels
+    // and the ordinary new-layer control with modifiers released before the move.
+    for (press, op, label) in [
+        (Modifiers::ALT, Some(PathOp::Subtract), "Rectangle Tool"),
+        (Modifiers::SHIFT | Modifiers::ALT, Some(PathOp::Intersect), "Rectangle Tool"),
+        (Modifiers::NONE, None, "New Shape Layer"),
+    ] {
+        let mut app = app();
+        let before = active(&app).1.path;
+        let (layers, history) = counts(&app);
+        let trace = raw_rectangle_batch(&mut app, press);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some(label), "{press:?}: {trace:#?}");
+        assert_eq!(counts(&app), (layers + usize::from(op.is_none()), history + 1), "{press:?}: {trace:#?}");
+        let (name, shape) = active(&app);
+        assert_eq!(name, if op.is_some() { "Rectangle 1" } else { "Rectangle 2" }, "{trace:#?}");
+        let index = usize::from(op.is_some());
+        assert_eq!(shape.path.subpaths.len(), index + 1, "{trace:#?}");
+        assert_eq!(shape.path.subpaths[index].op, op.unwrap_or(PathOp::Combine), "{trace:#?}");
+        // Live modifiers are off on the deferred move/release: this is the plain corner-to-corner box in every case.
+        assert_box(bounds(&shape.path.subpaths[index]), [450.0, 250.0, 550.0, 350.0]);
+        if op.is_none() {
+            assert!(shape.live.is_some());
+        } else {
+            assert_eq!(shape.path.subpaths[0], before.subpaths[0], "the existing component is preserved");
+            assert_eq!(alpha(&app, 500, 325), if op == Some(PathOp::Subtract) { 0.0 } else { 1.0 }, "rendered operation: {trace:#?}");
+        }
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(active(&app).1.path, before, "one undo restores the original shape");
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(active(&app).1.path, shape.path, "one redo restores the whole operation");
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some(label), "after redo: {press:?}");
     }
-    app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(active(&app).1.path, before, "one undo restores the original shape");
 }

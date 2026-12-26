@@ -603,15 +603,15 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. The Polygon (#13320), Triangle (#16975) and Ellipse (#26360) tools can name
-/// their press-modifier additions "Polygon Tool", "Triangle Tool" and "Ellipse Tool", respectively.
+/// `addHistoryName`. A press-modifier addition takes the tool name; options-bar additions omit it.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
+        Some(v) if v.as_str() == Some("Rectangle Tool") => Ok("Rectangle Tool"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
         Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
         Some(v) if v.as_str() == Some("Ellipse Tool") => Ok("Ellipse Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Rectangle Tool\", \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
     }
 }
 
@@ -625,8 +625,8 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon, Triangle and Ellipse press-modifier additions take
-/// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Rectangle, Polygon, Triangle
+/// and Ellipse press additions use `addHistoryName` ([`addition_history_name`]). Other additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
