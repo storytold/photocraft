@@ -165,6 +165,27 @@ fn a_quick_mask_hidden_by_hand_over_an_alpha_channel_stays_hidden() {
     }
 }
 
+/// Undoing Exit Quick Mask, by Undo or by a jump in the History panel, shows the targeted alpha channel alone again.
+#[test]
+fn undoing_exit_quick_mask_shows_the_targeted_alpha_channel_alone_again() {
+    for jump in [false, true] {
+        let mut s = quick_mask();
+        click(&mut s, "Alpha 1");
+        let in_quick_mask = s.active().unwrap().history.past_len();
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        assert!(!s.active().unwrap().channel_view.quick_mask_hidden, "exit releases the hide");
+        if jump {
+            s.execute("history.selectState", json!({"state": in_quick_mask})).unwrap();
+        } else {
+            assert!(s.undo());
+        }
+        assert_eq!(target(&s), ChannelTarget::Alpha(0), "jump: {jump}");
+        assert_eq!(shown(&s), ["Alpha 1"], "jump: {jump}");
+        click(&mut s, "composite");
+        assert_eq!(shown(&s), QUICK_MASK_ROW, "jump: {jump}");
+    }
+}
+
 /// The target stays at the same index while the channel there becomes a spot channel, which does not hide the mask.
 #[test]
 fn a_targeted_channel_made_a_spot_channel_gives_the_quick_mask_eye_back() {

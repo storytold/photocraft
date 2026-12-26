@@ -639,10 +639,17 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 }
 
 /// After a step that ended Quick Mask: when the Quick Mask row was not the active one, undoing the step leaves it so (#28363).
+/// Likewise when a targeted alpha channel had turned the Quick Mask eye off: undo shows that channel alone again (#28367).
 pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
-    if before.as_ref().is_some_and(|(_, view)| view.quick_mask_inactive) {
+    if before.as_ref().is_some_and(|(_, view)| keeps_quick_mask_view(view)) {
         keep_view_for_undo_and_redo(s, before, RedoView::ExitQuickMask);
     }
+}
+
+/// The Quick Mask view `view` had before Quick Mask ended is one undo must bring back: its row was not the active one
+/// (#28363), or a targeted alpha channel had turned its eye off (#28367).
+fn keeps_quick_mask_view(view: &ChannelView) -> bool {
+    view.quick_mask_inactive || view.quick_mask_hidden_by_alpha
 }
 
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
@@ -659,7 +666,7 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
     let v = &mut st.channel_view;
     // A step kept without a view (`None`) leaves the view alone.
-    let was_inactive = before.as_ref().is_some_and(|view| view.quick_mask_inactive);
+    let was_inactive = before.as_ref().is_some_and(keeps_quick_mask_view);
     if undoing {
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
