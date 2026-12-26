@@ -1,6 +1,7 @@
-//! Free Transform on type layers (#2630): the Edit menu offers it, a selection doesn't narrow it
-//! (type can't be partly transformed, so the whole layer moves), and Distort / Perspective are
-//! greyed as in Photoshop until the type is rasterized.
+//! Free Transform on type layers (#2630): the Edit menu offers it without a selection (type can't
+//! be partly transformed, so the whole layer moves), greys it and the Transform submenu with one on
+//! point type in an RGB 8-bit document (#29669), and greys Distort / Perspective as in the reference
+//! until the type is rasterized.
 
 use serde_json::json;
 
@@ -34,8 +35,9 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
         if selection {
             select_left_half(&mut app);
         }
+        // With a selection the reference greys Free Transform and the whole Transform submenu over type (#29669).
         for id in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew"] {
-            assert!(crate::menus::is_enabled(&app, id), "{id} (selection: {selection})");
+            assert_eq!(crate::menus::is_enabled(&app, id), !selection, "{id} (selection: {selection})");
         }
         for id in ["edit.transform.distort", "edit.transform.perspective"] {
             assert!(!crate::menus::is_enabled(&app, id), "{id} is greyed for editable type (selection: {selection})");
@@ -57,7 +59,7 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
 }
 
 #[test]
-fn free_transform_with_a_selection_frames_and_moves_the_whole_type_layer() {
+fn free_transform_frames_and_moves_the_whole_type_layer() {
     let mut app = app();
     let whole = type_bounds(&app);
     // A point type layer's frame is its text box (#20036), which holds the whole ink.
@@ -66,7 +68,7 @@ fn free_transform_with_a_selection_frames_and_moves_the_whole_type_layer() {
         photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
     };
     assert!(text_box.contains_rect(&whole), "{text_box:?} holds {whole:?}");
-    select_left_half(&mut app);
+    // With a selection it is greyed (#29669, transform_type_selection_tests); without one it takes the whole layer.
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let r = app.ui.transform.as_ref().unwrap().session.rect();

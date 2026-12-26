@@ -227,7 +227,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            if waits {
+            // Held before its picker opens, not only when the picked state runs.
+            if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
                 return;
             }
             // Keep the existing recordable command while Actions is recording. A picker
@@ -243,6 +244,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
         }
         _ => return,
     };
+    // Waiting Remove strokes hold what would change the image under them; the status bar keeps their hint (#33029).
+    if crate::retouch_ui::wait::blocks(app, cmd) {
+        return;
+    }
     match app.run(cmd, params) {
         Err(e) => {
             app.ui.status = e;
@@ -260,6 +265,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 /// The icon of a History step, from its name.
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
+        // A smart-filter edit carries the filter's own name ("Selective Color", "Fill Light"…), which must not pick the icon.
+        s if s.starts_with("Edit Filter Effect") => "adjustments",
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
         // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
         "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
@@ -269,6 +276,8 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
+        // Select > Modify > Border's and Feather's steps are named without "Select" in them (#26943, #29826).
+        "Border" | "Feather" => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
         "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
