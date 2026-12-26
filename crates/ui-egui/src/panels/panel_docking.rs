@@ -84,8 +84,16 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
 }
 
-/// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
+/// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it, unless
+/// the workspace in use shows it by itself ([`workspace_shows_brush_settings`]).
 const TRANSIENT_PANEL: &str = "brushSettings";
+
+/// Whether the current workspace, built-in or saved, shows Brush Settings by itself, as Painting, Motion and a copy
+/// saved from them do (#28311): there it is a panel like any other and no window left open.
+fn workspace_shows_brush_settings(app: &PhotocraftApp) -> bool {
+    let set = &app.workspaces.set;
+    set.find(&set.current).is_some_and(|workspace| workspace.layout.layout().contains(&TRANSIENT_PANEL.to_owned()))
+}
 
 /// Focuses a rendered panel control. A flyout chooses its initial stop when its popup finishes opening,
 /// so the control's focus request goes after that step.
@@ -109,11 +117,13 @@ pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
-    // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
+    // Brush Settings is a transient window (#17659): it shares the Brushes tab group, whose place is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
     // The style panels start closed too, so their menu entries hide them the same way (#27594).
-    if show.is_none() && (panel == TRANSIENT_PANEL || registry::STYLE_GROUP.contains(&panel)) && is_front(app, panel) {
+    // Where the workspace itself shows Brush Settings (Painting), its toggle works as any panel's.
+    let starts_closed = (panel == TRANSIENT_PANEL && !workspace_shows_brush_settings(app)) || registry::STYLE_GROUP.contains(&panel);
+    if show.is_none() && starts_closed && is_front(app, panel) {
         // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
         let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
         if let Err(error) = apply(app, vec![Action::close(owned)])
@@ -1522,7 +1532,7 @@ fn newer(docking: &Value) -> bool {
 ///
 /// A readable `docking` workspace is fitted to the registry. One from a newer version, or one that does not read,
 /// shows the default; [`snapshot`] writes a newer one back unchanged until the arrangement changes. A save from
-/// before the workspace (`panels`, `dockTabs`, `dock`, `timelineOpen`) migrates once onto the default.
+/// before the workspace (`panels`, `dockTabs`, `dock`, `timelineOpen`) migrates once onto the default of its time.
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
     let workspace = loaded(app, saved);
     let before = app.ui.docking.clone();
@@ -1546,11 +1556,13 @@ pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
-/// closed (its place kept for when it opens). A workspace switch loads it as saved.
+/// closed (its place kept for when it opens), unless the workspace in use shows it by itself. A workspace switch
+/// loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
     let mut workspace = loaded(app, saved);
     let transient = TRANSIENT_PANEL.to_owned();
     if workspace.layout().contains(&transient)
+        && !workspace_shows_brush_settings(app)
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
     {
         app.ui.status = error.to_string();
@@ -1574,7 +1586,13 @@ fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
         },
         _ => {
             predates_toolbar = true;
-            migrated(saved, &default)
+            // A save with any of the old layout keys was made on the default workspace of its time; one without them, such
+            // as one that holds only the task bar's place, shows today's.
+            let names_groups = saved.get("dock").is_some()
+                || saved.get("dockTabs").is_some()
+                || saved.get("timelineOpen").is_some()
+                || LEGACY_GROUPS.iter().any(|(key, _)| saved.get("panels").is_some_and(|panels| panels.get(key).is_some()));
+            if names_groups { migrated(saved, &registry::legacy_workspace()) } else { default.clone() }
         }
     };
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);

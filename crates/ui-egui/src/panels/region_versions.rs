@@ -105,7 +105,7 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let panels = (
-        super::panel_docking::is_shown(app, "brushSettings"),
+        super::panel_docking::window_menu_checked(app, "brushSettings"),
         super::panel_docking::window_menu_checked(app, "cloneSource"),
         app.ui.tool == Tool::Note && super::panel_docking::is_checked(app, "notes"),
         app.ui.tool_preset_picker,

@@ -77,7 +77,7 @@ type Check = fn(&PhotocraftApp) -> bool;
 fn window_panel_ids_drive_the_workspace() {
     let mut app = app();
     assert!(!is_shown(&app, "character"), "Character starts closed in the default workspace");
-    assert!(is_shown(&app, "navigator") && iconic(&app, "navigator") && !is_front(&app, "navigator"), "Navigator starts as an icon");
+    assert!(is_shown(&app, "history") && iconic(&app, "history") && !is_front(&app, "history"), "History starts as an icon");
 
     // One row per request: id, params, and what holds afterwards. `row` makes each closure a `Check`.
     let row = |id: &'static str, params: Value, holds: Check| (id, params, holds);
@@ -92,8 +92,8 @@ fn window_panel_ids_drive_the_workspace() {
         row("window.toggle.character", json!({"show": true}), |a| is_front(a, "character")),
         row("window.toggle.character", json!({"show": false}), |a| !is_shown(a, "character")),
         // A panel in a column of icons opens its flyout and, toggled again, closes it; it stays in the layout.
-        row("window.panel.navigator", json!({}), |a| is_front(a, "navigator") && iconic(a, "navigator")),
-        row("window.panel.navigator", json!({}), |a| is_shown(a, "navigator") && !is_front(a, "navigator")),
+        row("window.panel.history", json!({}), |a| is_front(a, "history") && iconic(a, "history")),
+        row("window.panel.history", json!({}), |a| is_shown(a, "history") && !is_front(a, "history")),
         row("window.panel.brushes", json!({}), |a| is_front(a, "brushes")),
         row("window.panel.brushes", json!({"show": false}), |a| is_shown(a, "brushes") && !is_front(a, "brushes")),
         // A tab behind another one comes to the front.
@@ -161,7 +161,7 @@ fn window_panel_ids_drive_the_workspace() {
     assert!(!floating(&app, "paths") && !floating(&app, "history"), "{:?}", app.ui.docking.layout().floating);
     assert!(is_shown(&app, "paths") && is_shown(&app, "history"));
 
-    // A panel no workspace has placed opens in its own group, and the panels of that group meet there.
+    // Panels Essentials does not show open in the group they share.
     let mut app = self::app();
     for panel in ["navigator", "info", "histogram"] {
         invoke(&mut app, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
@@ -378,15 +378,15 @@ fn toolbar_edge(app: &PhotocraftApp) -> Option<DockEdge> {
     [DockEdge::Start, DockEdge::End].into_iter().find(|edge| layout.dock_path(*edge).as_ref() == Some(&path))
 }
 
-/// Essentials shows Color, Properties and Layers in front, and Navigator, History and Brushes as the icons of a collapsed
-/// column beside the canvas.
+/// Essentials shows Color, Properties and Layers in front, and Actions and History as the icons of a collapsed column
+/// beside the canvas.
 #[test]
-fn essentials_keeps_navigator_history_and_brushes_as_icons() {
+fn essentials_keeps_actions_and_history_as_icons() {
     let app = app();
     for panel in ["color", "properties", "layers"] {
         assert!(is_front(&app, panel) && !iconic(&app, panel), "{panel} shows in the expanded column");
     }
-    for panel in ["navigator", "history", "brushes"] {
+    for panel in ["actions", "history"] {
         assert!(iconic(&app, panel), "{panel} is an icon");
         assert_eq!(app.ui.docking.layout().panel_state(&panel.to_owned()), PanelState::Open, "{panel} is open but not showing");
     }
@@ -400,12 +400,12 @@ fn the_window_menu_opens_and_closes_the_flyout_of_an_icon_panel() {
     let mut app = app();
     let before = saved(&app);
     let checked =
-        |app: &PhotocraftApp| crate::menus::menu_rows(app).iter().find(|row| row.command.id == "window.panel.navigator").and_then(|row| row.kind.checked());
+        |app: &PhotocraftApp| crate::menus::menu_rows(app).iter().find(|row| row.command.id == "window.panel.history").and_then(|row| row.kind.checked());
     assert_eq!(checked(&app), Some(false));
-    invoke(&mut app, "window.panel.navigator", json!({})).unwrap();
+    invoke(&mut app, "window.panel.history", json!({})).unwrap();
     assert_eq!(checked(&app), Some(true), "the flyout is open");
-    assert_eq!(app.ui.flyout.as_deref(), Some("navigator"));
-    invoke(&mut app, "window.panel.navigator", json!({})).unwrap();
+    assert_eq!(app.ui.flyout.as_deref(), Some("history"));
+    invoke(&mut app, "window.panel.history", json!({})).unwrap();
     assert_eq!(checked(&app), Some(false), "the flyout is closed");
     assert_eq!(saved(&app), before, "the layout never changed");
 }

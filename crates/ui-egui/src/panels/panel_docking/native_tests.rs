@@ -576,6 +576,7 @@ fn main_monitor() -> Monitor {
 /// Info's window opens, and the size it had.
 fn reopened_at(left_on: Vec<Monitor>, at: Pos2, scale: f32, connected: Vec<Monitor>) -> (Rect, egui::Vec2) {
     let mut desktop = Desktop::with_monitors(app_with_document(), left_on);
+    show_panel(desktop.h.state_mut(), "info", Some(true)).unwrap();
     desktop.h.state_mut().run("window.panel.window", json!({"panel": "info"})).unwrap();
     desktop.steps(3);
     let viewport = desktop.window("info").expect("Info floats in its own OS window");

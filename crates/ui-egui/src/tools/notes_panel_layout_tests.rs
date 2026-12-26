@@ -138,9 +138,10 @@ fn making_a_note_opens_the_docked_panel_and_requests_the_caret() {
     let answer = control(&mut app, "ui.pointer", json!({ "events": [{ "kind": "down", "x": 80, "y": 60 }, { "kind": "up", "x": 80, "y": 60 }] }));
     assert_eq!(answer["ok"], true);
     assert!(is_front(&app, "notes"));
-    assert_grouped(&app);
     assert_eq!(app.ui.analysis.note_selected, Some(0));
     assert!(app.ui.analysis.focus_note_text, "the docked panel is asked to focus the new note");
+    invoke(&mut app, "window.panel.layerComps", json!({ "show": true }));
+    assert_grouped(&app);
 }
 
 #[test]

@@ -8,8 +8,11 @@ use crate::panels::panel_docking::{is_front, is_shown, legacy_view, probe, show_
 
 const ORDER: [&str; 2] = ["brushSettings", "brushes"];
 
+/// The app with Brushes opened, which Essentials does not show.
 fn app() -> Box<PhotocraftApp> {
-    PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    show_panel(&mut app, "brushes", Some(true)).unwrap();
+    app
 }
 
 fn invoke(app: &mut PhotocraftApp, id: &str) {

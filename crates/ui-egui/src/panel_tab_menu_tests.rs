@@ -22,7 +22,7 @@ const AUTO_SHOW: &str = "Auto-Show Hidden Panels";
 const AUTO_COLLAPSE: &str = "Auto-Collapse Iconic Panels";
 const INTERFACE_OPTIONS: &str = "Interface Options…";
 
-/// The app with a document, Layers docked in the expanded column and Navigator in the column of icons.
+/// The app with a document, Layers docked in the expanded column and History in the column of icons.
 fn harness() -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -150,7 +150,7 @@ fn a_bottom_dock_tab_right_click_shows_the_short_tab_menu_without_collapse_to_ic
 fn a_collapsed_dock_icon_right_click_shows_the_icon_menu_in_the_measured_order() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
-    right_click_icon(&mut h, "Navigator");
+    right_click_icon(&mut h, "History");
     let rows = menu_rows(&h, INTERFACE_OPTIONS);
     assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Expand Panels", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
 }
@@ -185,7 +185,7 @@ fn auto_show_hidden_panels_follows_and_sets_the_preference() {
     // Set elsewhere, as Preferences › Workspace sets it: the row follows.
     h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": true})).unwrap();
     h.run_steps(2);
-    right_click_icon(&mut h, "Navigator");
+    right_click_icon(&mut h, "History");
     assert!(checked(&h, AUTO_SHOW), "the icon menu's row is checked again");
     pick(&mut h, AUTO_SHOW);
     assert!(!pref(&h), "and the icon menu's row turns it off too");

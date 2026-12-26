@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -136,7 +136,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: color_run,
         ..panel("color", || tl!("Color").to_string(), "palette", LEAST, super::color::panel)
     },
+    // As high as Color where it leads its group without that panel (#28311).
     PanelEntry {
+        heights: Some(COLOR_HEIGHTS),
         rows: super::swatches_ui::panel_rows,
         states: super::swatches_ui::source_states,
         run: super::swatches_ui::run_fired,
@@ -159,7 +161,11 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         close_held: super::properties::masks_flyout::close_held,
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
-    panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    // As high as beside Properties where a workspace shows it alone (#28311).
+    PanelEntry {
+        heights: Some(PROPERTIES_HEIGHTS),
+        ..panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel))
+    },
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         rows: crate::type_tool::character_menu_ui::panel_rows,
@@ -183,7 +189,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     ),
     // The Navigator's preview grows with its group, as in Photoshop (#2726).
     PanelEntry { heights: Some(NAVIGATOR_HEIGHTS), ..panel("navigator", || tl!("Navigator").to_string(), "navigation", LEAST, super::navigator::navigator) },
+    // Its group is as high as beside the Navigator where a workspace shows it without that panel (#28311).
     PanelEntry {
+        heights: Some(NAVIGATOR_HEIGHTS),
         rows: super::histogram_panel::panel_rows,
         states: super::histogram_panel::source_states,
         run: super::histogram_panel::run_fired,
@@ -397,8 +405,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
 /// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
-/// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and
-/// Layers are the default expanded dock column from top to bottom; Navigator, History and Brushes the default column
+/// workspaces list the tabs in an order of their own, [`HOME_GROUPS`]). Color, Properties, Character and
+/// Layers were the default expanded dock column from top to bottom; Navigator, History and Brushes the default column
 /// of icons.
 pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("color", &["color", "swatches", "gradients", "patterns"]),
@@ -443,39 +451,149 @@ fn float_rect(id: &str, size: [f32; 2]) -> Rect {
     Rect::from_min_size(min, vec2(size[0], size[1]))
 }
 
-/// The old groups the default expanded column holds, top to bottom; the rest are the column of icons.
-const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"];
-
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
-
-/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
-fn workspace_group(key: &str) -> Group<String> {
-    let panels: &[&str] = match key {
-        // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
-        "brushes" => &["brushSettings", "brushes"],
-        _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
-    };
-    let notes = (key == "history").then_some(NOTES);
-    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
-}
 
 /// The style panels, one group at the foot of the column of icons (#27594). They floated in the layouts saved before,
 /// so they are not among [`LEGACY_GROUPS`].
 pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
+/// A tab group of a built-in workspace, its front tab first.
+type Tabs = &'static [&'static str];
+
+/// What a built-in workspace shows beside the toolbar and the documents.
+struct PanelSet {
+    /// The groups of the expanded column, top to bottom.
+    expanded: &'static [Tabs],
+    /// The groups of the column of icons beside it, top to bottom.
+    icons: &'static [Tabs],
+    /// The Timeline shows below the documents.
+    timeline: bool,
+}
+
+/// The default workspace of versions before the built-in workspaces had panels of their own (#28311). Their saves name
+/// only the groups they changed, so [`legacy_workspace`] still builds it.
+const LEGACY_SET: PanelSet = PanelSet {
+    expanded: &[&["color", "swatches", "gradients", "patterns"], &["properties", "adjustments"], &["layers", "channels", "paths"]],
+    icons: &[&["navigator", "histogram", "info"], &["history", "actions", "layerComps"], &["brushes"]],
+    timeline: false,
+};
+
+/// The panels of a built-in workspace, by name; any other name is Essentials (#28311).
+fn panel_set(name: &str) -> PanelSet {
+    match name {
+        "Photography" => PanelSet {
+            expanded: &[&["histogram", "navigator"], &["adjustments"], &["layers", "channels", "paths"]],
+            icons: &[&["history", "actions"], &["properties", "info"], &["cloneSource"]],
+            timeline: false,
+        },
+        "Painting" => PanelSet {
+            expanded: &[&["swatches", "navigator"], &["brushes"], &["layers", "channels", "paths"]],
+            icons: &[&["history"], &["brushSettings"], &["cloneSource"], &["toolPresets"]],
+            timeline: false,
+        },
+        "Graphic and Web" => PanelSet {
+            expanded: &[&["character", "paragraph", "glyphs"], &["properties", "layerComps"], &["layers"]],
+            icons: &[&["history", "color", "swatches"]],
+            timeline: false,
+        },
+        // Our own: Color includes Swatches; the Navigator keeps the pixel canvas easy to inspect.
+        "Pixel Art" => PanelSet {
+            expanded: &[&["color", "swatches", "gradients", "patterns"], &["layers", "channels", "paths"]],
+            icons: &[&["navigator", "histogram", "info"]],
+            timeline: false,
+        },
+        "Motion" => PanelSet {
+            expanded: &[&["histogram", "info"], &["adjustments"], &["layers", "channels"]],
+            icons: &[&["history", "actions"], &["properties"], &["brushSettings", "brushes"], &["cloneSource"], &["character", "paragraph"]],
+            timeline: true,
+        },
+        _ => PanelSet {
+            expanded: &[&["color", "swatches", "gradients", "patterns"], &["properties", "adjustments"], &["layers", "channels", "paths"]],
+            icons: &[&["actions", "history"]],
+            timeline: false,
+        },
+    }
+}
+
+/// The groups the panels belong to that a workspace does not show, in tab order, and whether such a group's place is in
+/// the column of icons. Brush Settings comes before Brushes (#27467) and Notes beside Layer Comps (#17929), unlike in
+/// [`LEGACY_GROUPS`], which keeps the order old saves count in.
+const HOME_GROUPS: &[(Tabs, bool)] = &[
+    (&["color", "swatches", "gradients", "patterns"], false),
+    (&["properties", "adjustments"], false),
+    (&["character", "paragraph"], false),
+    (&["layers", "channels", "paths"], false),
+    (&["navigator", "histogram", "info"], true),
+    (&["history", "actions", "layerComps", NOTES], true),
+    (&BRUSHES, true),
+];
+
+/// Brush Settings and Brushes, in tab order (#27467).
+const BRUSHES: [&str; 2] = ["brushSettings", "brushes"];
+
+/// The place of `panel` among `columns`: its column, group and tab.
+fn tab_place(columns: &[Vec<Vec<&'static str>>; 2], panel: &str) -> Option<(usize, usize, usize)> {
+    columns.iter().enumerate().find_map(|(column, groups)| {
+        groups.iter().enumerate().find_map(|(group, tabs)| tabs.iter().position(|tab| *tab == panel).map(|tab| (column, group, tab)))
+    })
+}
+
+/// The groups of the expanded column and of the column of icons, with a place for every panel `set` does not show: a tab
+/// beside a panel of its home group that `set` shows, else its whole home group, above Layers or below the icons.
+fn all_groups(set: &PanelSet) -> [Vec<Vec<&'static str>>; 2] {
+    let mut columns = [set.expanded, set.icons].map(|groups| groups.iter().map(|tabs| tabs.to_vec()).collect::<Vec<_>>());
+    for (home, iconic) in HOME_GROUPS {
+        if home.iter().all(|panel| tab_place(&columns, panel).is_none()) {
+            let [expanded, icons] = &mut columns;
+            if *iconic {
+                icons.push(home.to_vec());
+            } else {
+                let layers = expanded.iter().position(|tabs| tabs.contains(&"layers")).unwrap_or(expanded.len());
+                expanded.insert(layers, home.to_vec());
+            }
+            continue;
+        }
+        for (at, panel) in home.iter().enumerate() {
+            if tab_place(&columns, panel).is_some() {
+                continue;
+            }
+            let (before, after) = home.split_at(at);
+            // After the panels it follows at home, where the nearest of them is; else before the next one.
+            let place = match before.iter().rev().find_map(|panel| tab_place(&columns, panel)) {
+                Some((column, group, tab)) => {
+                    let last = before.iter().filter_map(|panel| tab_place(&columns, panel)).filter(|place| (place.0, place.1) == (column, group));
+                    Some((column, group, last.map(|place| place.2).fold(tab, usize::max) + 1))
+                }
+                None => after.iter().find_map(|panel| tab_place(&columns, panel)),
+            };
+            if let Some((column, group, tab)) = place
+                && let Some(tabs) = columns.get_mut(column).and_then(|groups| groups.get_mut(group))
+            {
+                tabs.insert(tab.min(tabs.len()), panel);
+            }
+        }
+    }
+    columns
+}
+
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
-/// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
-/// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
-/// so every closed panel keeps the place it comes back to.
-fn full_layout() -> Layout<String> {
+/// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons beside the
+/// canvas), and each floating panel in its own window. [`build`] closes what `set` does not show, so every closed panel
+/// keeps the place it comes back to.
+fn full_layout(set: &PanelSet) -> Layout<String> {
+    let group = |tabs: Vec<&'static str>| {
+        let shown = set.expanded.iter().chain(set.icons).find(|shown| shown.iter().any(|panel| tabs.contains(panel)));
+        let front = shown.and_then(|shown| shown.first()).and_then(|front| tabs.iter().position(|panel| panel == front));
+        Group::new(tabs.into_iter().map(str::to_owned).collect(), front.unwrap_or(0))
+    };
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
+    let [expanded, icons] = all_groups(set);
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
-    let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
-    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
-    let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
-    let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
-    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).collect()).with_iconic(true);
+    let agent = vec![crate::agent_panel::PANEL];
+    let expanded = Column::new(expanded.into_iter().chain([agent]).map(group).collect());
+    let icons = Column::new(icons.into_iter().chain([STYLE_GROUP.to_vec()]).map(group).collect()).with_iconic(true);
+    let docked: Vec<String> = expanded.panels().chain(icons.panels()).cloned().collect();
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -485,34 +603,10 @@ fn full_layout() -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
-        .filter(|((id, _), _)| !STYLE_GROUP.contains(id))
+        .filter(|((id, _), _)| !docked.iter().any(|panel| panel == id))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
-}
-
-/// The panels a built-in workspace shows, by name; any other name is Essentials.
-fn preset_panels(name: &str) -> Vec<&'static str> {
-    let groups: &[&str] = match name {
-        "Photography" => &["navigator", "history", "properties", "layers"],
-        "Painting" => &["color", "layers"],
-        // Room for typography beside Properties and Layers.
-        "Graphic and Web" => &["properties", "character", "layers"],
-        // Color includes Swatches; the Navigator keeps the pixel canvas easy to inspect.
-        "Pixel Art" => &["color", "navigator", "layers"],
-        "Motion" => &["properties", "layers"],
-        _ => &["color", "properties", "layers", "navigator", "history", "brushes"],
-    };
-    let mut shown: Vec<&'static str> = vec![TOOLBAR];
-    // Brush Settings shares the Brushes tab group but starts closed: `load_at_launch` still treats it as a
-    // transient panel and closes it on a fresh launch, and Window › Brush Settings (F5) opens it into that group.
-    shown.extend(
-        LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
-    );
-    if name == "Motion" {
-        shown.push("timeline");
-    }
-    shown
 }
 
 /// The built-in workspace `name` (Essentials for any other name): the full layout with the panels it does not show
@@ -520,24 +614,58 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 pub(crate) fn preset(name: &str) -> Workspace<String> {
     // Every app starts on this one and lists it among the built-in workspaces; it is the same each time.
     static DEFAULT: std::sync::OnceLock<Workspace<String>> = std::sync::OnceLock::new();
-    if name == DEFAULT_PRESET { DEFAULT.get_or_init(|| build_preset(name)).clone() } else { build_preset(name) }
+    if name == DEFAULT_PRESET { DEFAULT.get_or_init(|| build(&panel_set(name))).clone() } else { build(&panel_set(name)) }
 }
 
 /// The preset a first launch shows.
 const DEFAULT_PRESET: &str = "Essentials";
 
-fn build_preset(name: &str) -> Workspace<String> {
-    let shown = preset_panels(name);
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout());
-    // Close Notes separately so restoring a preset's History group leaves Notes closed until requested.
-    let notes = workspace.apply(Action::close(NOTES.to_owned()), false, |panel: &String| permissions(panel));
+/// The full layout with the panels `set` does not show closed.
+fn build(set: &PanelSet) -> Workspace<String> {
+    let layout = full_layout(set);
+    let shown = |id: &str| id == TOOLBAR || (id == "timeline" && set.timeline) || set.expanded.iter().chain(set.icons).any(|tabs| tabs.contains(&id));
+    // Panels closed in one step come back together (Window › Character brings Paragraph along). Notes, Brush Settings and
+    // Brushes, and the panels whose group shows others, close one by one, so each comes back alone: F5 twice leaves no
+    // Brushes icon behind.
+    let alone = |id: &str| {
+        let group = layout.place(&id.to_owned()).and_then(|place| layout.group(&place));
+        id == NOTES || BRUSHES.contains(&id) || group.is_some_and(|group| group.panels.iter().any(|panel| shown(panel)))
+    };
+    let (mut single, together): (Vec<_>, Vec<_>) = PANELS.iter().map(|panel| panel.id).filter(|id| !shown(id)).partition(|id| alone(id));
+    let close = |id: &'static str| Action::close(id.to_owned());
+    // Closed first, so no other closed panel's place hangs on them: one that did would open as a tab of Brushes.
+    single.sort_by_key(|id| !BRUSHES.contains(id));
+    let below = set.icons.last().and_then(|tabs| tabs.first()).filter(|_| !BRUSHES.iter().any(|id| shown(id)));
+    let mut workspace = Workspace::new(layout.clone());
+    let closed = single
+        .into_iter()
+        .try_for_each(|id| workspace.apply(close(id), false, |panel: &String| permissions(panel)).map(drop))
+        .and_then(|()| workspace.apply_all(together.into_iter().map(close), false, |panel: &String| permissions(panel)))
+        .and_then(|_| {
+            let (Some(icon), [settings, brushes]) = (below, BRUSHES) else { return Ok(()) };
+            // Their own place is below the icons that show.
+            workspace.forget_hidden(|panel| BRUSHES.contains(&panel.as_str()));
+            let group = DockPlacement::group(true, None);
+            [
+                Action::open_at(settings.to_owned(), (*icon).to_owned(), group),
+                Action::open_at(brushes.to_owned(), settings.to_owned(), DockPlacement::tab(None)),
+                close(brushes),
+                close(settings),
+            ]
+            .into_iter()
+            .try_for_each(|action| workspace.apply(action, false, |panel: &String| permissions(panel)).map(drop))
+        });
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
-    if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
-        workspace = Workspace::new(full_layout());
+    if closed.is_err() {
+        workspace = Workspace::new(layout);
     }
     workspace
+}
+
+/// The workspace that saves from before the dock was a workspace changed: they load onto it as they looked (#28311).
+pub(crate) fn legacy_workspace() -> Workspace<String> {
+    build(&LEGACY_SET)
 }
 
 /// The workspace a first launch and Reset show: Essentials.
@@ -548,3 +676,7 @@ pub(crate) fn default_workspace() -> Workspace<String> {
 #[cfg(test)]
 #[path = "brush_settings_tab_order_tests.rs"]
 mod brush_settings_tab_order_tests;
+
+#[cfg(test)]
+#[path = "workspace_panel_sets_tests.rs"]
+mod workspace_panel_sets_tests;
