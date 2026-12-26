@@ -141,7 +141,7 @@ fn shape(t: WaveType, phase: f32) -> f32 {
     }
 }
 
-/// Wave: displace `src` over `out` by the average of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
+/// Wave: displace `src` over `out` by the sum of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
@@ -159,7 +159,7 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
             dx += amp * shape(w.wave_type, std::f32::consts::TAU * ly / len + p1);
             dy += amp * shape(w.wave_type, std::f32::consts::TAU * lx / len + p2);
         }
-        (x + dx / n as f32, y + dy / n as f32)
+        (x + dx, y + dy)
     })
 }
 
