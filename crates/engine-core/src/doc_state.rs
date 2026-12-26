@@ -554,7 +554,8 @@ pub struct ToolState {
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
-    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here.
+    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here, and
+    /// so does a deletion that leaves no preset of its name, so a view's selection of it ends.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without

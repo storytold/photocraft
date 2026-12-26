@@ -103,6 +103,19 @@ fn a_followed_preset_that_was_deleted_does_not_become_another() {
     assert_eq!(now("Twin", 1), Some(("Twin".into(), 0)), "its namesake went");
 }
 
+/// A preset nobody followed that is deleted is reported gone, even when another preset takes its name before the shell
+/// reads the list: the shell must not hand its selection to the new one.
+#[test]
+fn a_deleted_preset_that_was_not_followed_is_reported_gone() {
+    let mut s = with_groups();
+    s.tools.followed_presets.clear();
+    s.execute("edit.presets.presetManager", json!({"kind": "brushes", "action": "delete", "name": "A1"})).unwrap();
+    s.execute("brush.presets.rename", json!({"name": "A2", "newName": "A1"})).unwrap();
+    let gone = |name: &str| s.tools.followed_presets.iter().filter(|f| f.noted == (name.to_string(), 0) && f.now.is_none()).count();
+    assert_eq!(gone("A1"), 1, "reported once");
+    assert_eq!(s.tools.followed_presets.iter().find(|f| f.noted.0 == "A2").and_then(|f| f.now.clone()), Some(("A1".into(), 0)), "the rename follows");
+}
+
 #[test]
 fn bad_params_fail_without_changes() {
     let mut s = with_groups();
