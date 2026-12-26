@@ -1,5 +1,5 @@
 use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
-use super::view::{color_names, composite_name};
+use super::view::{color_names, composite_name, duotone_channel_name};
 use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
 
 // ---------------------------------------------------------------------------------------------
@@ -24,6 +24,8 @@ pub enum ChanRef {
 pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
     let is_index = |name: &str| doc.mode == ColorMode::Indexed && name.eq_ignore_ascii_case(composite_name(doc.mode));
+    // A Duotone document's one channel goes by the name `channel.list` gives it too, Monotone or Duotone (#30456).
+    let is_duotone = |name: &str| duotone_channel_name(doc).is_some_and(|listed| listed.eq_ignore_ascii_case(name));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -33,7 +35,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
-                if is_index(name) {
+                if is_index(name) || is_duotone(name) {
                     return Some(ChanRef::Composite);
                 }
                 let names = color_names(mode);
@@ -56,7 +58,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 "vectormask" | "vector mask" => return Some(ChanRef::VectorMask),
                 _ => {}
             }
-            if l == composite_name(mode).to_ascii_lowercase() {
+            if l == composite_name(mode).to_ascii_lowercase() || is_duotone(&l) {
                 return Some(ChanRef::Composite);
             }
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {

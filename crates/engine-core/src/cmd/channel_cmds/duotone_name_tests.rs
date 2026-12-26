@@ -45,3 +45,17 @@ fn a_command_still_takes_the_channel_as_gray() {
     let list = s.execute("channel.list", json!({})).unwrap();
     assert_eq!(list["alpha"].as_array().map(Vec::len), Some(1), "the copy of `gray` is there: {list}");
 }
+
+#[test]
+fn the_listed_name_is_taken_back_by_name() {
+    for (kind, name) in [("monotone", "Monotone"), ("duotone", "Duotone")] {
+        let mut s = grayscale();
+        s.execute("image.mode.duotone", json!({"type": kind})).unwrap();
+        assert_eq!(names(&mut s).0, name);
+        for listed in [json!(name), json!(name.to_lowercase()), json!({"color": name})] {
+            s.execute("channel.duplicate", json!({"channel": listed.clone()})).unwrap_or_else(|e| panic!("{listed}: {e}"));
+        }
+        let list = s.execute("channel.list", json!({})).unwrap();
+        assert_eq!(list["alpha"].as_array().map(Vec::len), Some(3), "three copies of the listed channel: {list}");
+    }
+}
