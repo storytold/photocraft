@@ -47,8 +47,8 @@ fn none_is_a_catalog_row_seen_by_parity() {
         assert_eq!((got.1, got.2, got.3), (*label, None, *id));
     }
     let report = crate::menus::parity::compute();
-    // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), and three Dynamic
-    // Text layouts for the text engine (#6653).
+    // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), three Dynamic
+    // Text layouts for the text engine (#6653), and eight Language Options entries for their settings (#12039).
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.clarityDehaze"));
     let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();
@@ -58,7 +58,15 @@ fn none_is_a_catalog_row_seen_by_parity() {
             "AI Fill… (`edit.generativeFill`)",
             "Convert to Dynamic Text › Circle (`type.dynamicText.circle`)",
             "Convert to Dynamic Text › Arch (`type.dynamicText.arch`)",
-            "Convert to Dynamic Text › Bow (`type.dynamicText.bow`)"
+            "Convert to Dynamic Text › Bow (`type.dynamicText.bow`)",
+            "Language Options › Tate-chu-yoko (`type.languageOptions.tateChuYoko`)",
+            "Language Options › Top-to-Top Leading (`type.languageOptions.topToTopLeading`)",
+            "Language Options › Bottom-to-Bottom Leading (`type.languageOptions.bottomToBottomLeading`)",
+            "Language Options › RTL Arabic Digits - %123 (`type.languageOptions.rtlArabicDigits`)",
+            "Language Options › Kashidas (`type.languageOptions.kashidas`)",
+            "Language Options › Default Direction (`type.languageOptions.defaultDirection`)",
+            "Language Options › Left-to-Right Character Direction (`type.languageOptions.leftToRightCharacterDirection`)",
+            "Language Options › Right-to-Left Character Direction (`type.languageOptions.rightToLeftCharacterDirection`)",
         ],
         "no other missing catalog rows: {:?}",
         report.menus
