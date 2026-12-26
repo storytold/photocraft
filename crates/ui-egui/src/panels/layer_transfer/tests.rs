@@ -473,6 +473,7 @@ fn assert_landed(h: &Harness<'_, Box<PhotocraftApp>>, before: photocraft_geom::R
     let want = Rect::from_min_max(egui::pos2(want.x0 as f32, want.y0 as f32), egui::pos2(want.x1 as f32, want.y1 as f32));
     assert_eq!(copy(h), ("paint".to_owned(), want), "the source bounds moved by the way from the grab to the drop");
     assert_eq!(source_square(h, paint), before, "the source layer stays");
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 2, "exactly one copy arrived");
 }
 
 fn shown_view(h: &Harness<'_, Box<PhotocraftApp>>, d: usize) -> craft::behavior::CanvasView {
