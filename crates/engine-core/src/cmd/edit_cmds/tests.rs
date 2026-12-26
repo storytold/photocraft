@@ -4,6 +4,10 @@ use super::*;
 #[path = "../legacy_undo_state_change_tests.rs"]
 mod legacy_undo_state_change_tests;
 
+// Toggle Last State greyed after Undo and Redo (#29663).
+#[path = "../toggle_last_state_enabled_tests.rs"]
+mod toggle_last_state_enabled_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();

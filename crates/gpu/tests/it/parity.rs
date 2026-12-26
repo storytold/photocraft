@@ -986,6 +986,14 @@ fn adjustments() -> Vec<Adjustment> {
             source: None,
         },
         Adjustment::GradientMap { stops: vec![(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])], reverse: true, dither: true, source: None },
+        // 8-bit slope-scaled dither where the slope changes at a stop (on a LUT knot: 0.4 × 4095
+        // is whole), so the shader's knot curve and LUT slope are checked against the CPU (#14700).
+        Adjustment::GradientMap {
+            stops: vec![(0.0, [0.0, 0.0, 0.0]), (0.4, [0.9, 0.2, 0.1]), (1.0, [1.0, 1.0, 1.0])],
+            reverse: false,
+            dither: true,
+            source: None,
+        },
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -20.0], preserve_luminosity: true },
         Adjustment::ColorBalance { shadows: [10.0, 0.0, 0.0], midtones: [0.0, 0.0, 0.0], highlights: [0.0, 0.0, 10.0], preserve_luminosity: false },
         Adjustment::SelectiveColor { relative: true, adjustments: selective() },
@@ -1089,6 +1097,18 @@ fn adjustment_layers() {
         // Threshold: whole 16-bit samples against the level in 16 bits, or the float luminosity.
         d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 })));
         check(&mut g, &d, &format!("threshold {depth:?}"));
+        d.layers.pop();
+        // Gradient Map dither: the ordered dither, since the slope-scaled noise is 8-bit only
+        // (compose::adjust). A stop a third of the way in, so the slope varies across the ramp
+        // and a wrong dither mode would show.
+        let gm = Adjustment::GradientMap {
+            stops: vec![(0.0, [0.0, 0.0, 0.0]), (0.3, [0.9, 0.2, 0.1]), (1.0, [1.0, 1.0, 1.0])],
+            reverse: false,
+            dither: true,
+            source: None,
+        };
+        d.layers.push(Layer::new("gm", LayerContent::Adjustment(gm)));
+        check(&mut g, &d, &format!("gradient map dither {depth:?}"));
         d.layers.pop();
         // Grain: on a 2.2-power encoding and unclipped at 32 bits, placed by the document pixel.
         // The adjacent seeds must stay distinct even after passing through float uniforms.
