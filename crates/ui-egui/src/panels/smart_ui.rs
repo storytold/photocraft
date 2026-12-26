@@ -164,6 +164,14 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
         }
         return;
     }
+    // And Perspective Warp, which re-opens in Warp mode with the filter's planes (#31112).
+    if f.command == photocraft_engine::distort_cmds::PERSPECTIVE || f.command == photocraft_engine::distort_cmds::PERSPECTIVE_SMART {
+        if let Err(e) = crate::perspective_ui::open_smart_filter(app, photocraft_doc::LayerId(layer), index) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
     let target = match crate::smart_filter_dialog::target(app, photocraft_doc::LayerId(layer), index) {
         Ok(target) => target,
         Err(e) => {

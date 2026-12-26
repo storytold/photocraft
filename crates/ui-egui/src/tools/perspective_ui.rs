@@ -59,6 +59,9 @@ pub struct PerspSession {
     pub layer: LayerId,
     /// Command to commit with (`edit.perspectiveWarp` or `layer.smartObjects.perspectiveWarp`).
     command: String,
+    /// The smart filter this session edits (its index on the smart object), reopened from the Layers panel: commit
+    /// updates it instead of adding a filter (#31112).
+    smart_filter: Option<usize>,
     /// The document without the layer: what the canvas shows under the preview.
     pub preview_doc: Arc<Document>,
     /// The layer's opacity times its fill.
@@ -108,6 +111,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         document,
         layer,
         command: command.to_string(),
+        smart_filter: None,
         preview_doc,
         opacity,
         bounds,
@@ -123,7 +127,74 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.perspective.take() else { return };
     let Some(planes) = s.warp.result() else { return };
+    if let Some(index) = s.smart_filter {
+        return commit_smart_filter(app, &s, index, planes);
+    }
     let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+}
+
+/// Re-opens Perspective Warp smart filter `index` of smart object `layer` (#31112): in Warp mode with the filter's
+/// planes, previewing the picture below that filter so the warp is not applied twice. Commit updates that filter
+/// ([`commit_smart_filter`]); cancel changes nothing.
+pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<(), String> {
+    use photocraft_engine::distort_cmds::{PERSPECTIVE, PERSPECTIVE_SMART, perspective_params};
+    if app.ui.transform.is_some() {
+        return Err("finish Free Transform first".into());
+    }
+    let st = app.session.active().ok_or("no document")?;
+    let l = st.doc.layer(layer).ok_or("no layer")?;
+    let photocraft_doc::LayerContent::Smart(sm) = &l.content else {
+        return Err("the layer is not a smart object".into());
+    };
+    let filter = sm.smart_filters.get(index).ok_or("no such smart filter")?;
+    if filter.command != PERSPECTIVE && filter.command != PERSPECTIVE_SMART {
+        return Err("the smart filter is not a Perspective Warp filter".into());
+    }
+    // Adding the filter is refused while there is a selection; a reopen is too (not measured: nothing opens, as before).
+    if st.doc.selection.is_some() {
+        return Err("Perspective Warp can't be used on a smart object while there is a selection: deselect first".into());
+    }
+    let why = |e: &dyn std::fmt::Display| format!("Could not open the Perspective Warp filter: {e}");
+    // The planes as the filter renders them: a stored `straighten` is baked in.
+    let planes = perspective_params(&filter.command, &filter.params).map_err(|e| why(&e))?;
+    let surface = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, index)
+        .map_err(|e| why(&e))?
+        .ok_or_else(|| why(&"the smart object's contents are unavailable (missing linked file?)"))?;
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(why(&"the picture below it is empty"));
+    }
+    let opacity = l.opacity * l.fill_opacity;
+    let command = filter.command.clone();
+    let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
+    let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
+    let document = st.doc.id;
+    let key = app.ui.alloc_id();
+    let textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
+    let mut warp = PerspectiveSession::new(doc_rect(bounds));
+    warp.replace(from_algo(&planes));
+    warp.apply(PerspectiveEdit::Mode(PlaneMode::Warp));
+    app.distort.perspective = Some(PerspSession { key, document, layer, command, smart_filter: Some(index), preview_doc, opacity, bounds, warp, textures });
+    app.ui.status = tl!("Perspective Warp: move the pins, then commit to update the smart filter").into();
+    Ok(())
+}
+
+/// Commit of a reopened smart filter: `layer.smartFilter.setParams` with the new planes, one History step, keeping
+/// the filter's blending and its other parameters (a PSD filter's template too). The `straighten` already baked into
+/// the planes the session opened with is dropped, so it is not applied twice.
+fn commit_smart_filter(app: &mut PhotocraftApp, s: &PerspSession, index: usize, planes: &[Plane]) {
+    let stored = app.session.active().filter(|st| st.doc.id == s.document).and_then(|st| match st.doc.layer(s.layer).map(|l| &l.content) {
+        Some(photocraft_doc::LayerContent::Smart(sm)) => sm.smart_filters.get(index).filter(|f| f.command == s.command).map(|f| f.params.clone()),
+        _ => None,
+    });
+    let Some(Value::Object(mut params)) = stored else {
+        app.ui.status = tl!("Could not update the Perspective Warp filter: it is no longer there").into();
+        app.ui.status_error = true;
+        return;
+    };
+    params.remove("straighten");
+    params.insert("planes".into(), json!(to_algo(planes)));
+    let _ = app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true}));
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
@@ -272,3 +343,7 @@ mod tests {
         assert_eq!(past_len(&app), past);
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_smart_filter_reopen_tests.rs"]
+mod perspective_warp_smart_filter_reopen_tests;
