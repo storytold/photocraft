@@ -82,6 +82,16 @@ fn box_shows(app: &PhotocraftApp) -> bool {
         )
 }
 
+/// Does a shape tool draw a new shape over the handles of layer `id`? On a hidden or fully locked layer it does, its
+/// groups' eyes and locks included. Path Selection and Move weren't measured and keep the handles.
+fn draws_over(app: &PhotocraftApp, id: LayerId) -> bool {
+    if matches!(app.ui.tool, Tool::PathSelection | Tool::Move) {
+        return false;
+    }
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return false };
+    doc.path_of(id).is_some_and(|path| !doc.shown_at(&path) || doc.locks_at(&path).all)
+}
+
 /// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press.
 /// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
 pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
@@ -105,7 +115,7 @@ pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
-/// one layer is selected and all are shape layers. A box with no extent along one axis counts only
+/// one layer is selected and all are shape layers whose handles the tool takes ([`draws_over`]). A box with no extent along one axis counts only
 /// when `flat_ok` (a level or upright live line).
 fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
     let st = app.session.active()?;
@@ -126,6 +136,9 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     let mut layers = Vec::with_capacity(ids.len());
     let mut rect: Option<[f64; 4]> = None;
     for &id in ids {
+        if draws_over(app, id) {
+            return None;
+        }
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
         let (x0, y0, x1, y1) = sh.path.control_bounds()?;
@@ -388,6 +401,7 @@ pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
         .selected_layers()
         .iter()
         .copied()
+        .filter(|&id| !draws_over(app, id))
         .filter_map(|id| {
             let l = st.doc.layer(id)?;
             let LayerContent::Shape(sh) = &l.content else { return None };
@@ -445,7 +459,7 @@ pub(crate) fn inside_widget_shape(app: &PhotocraftApp, p: [f64; 2]) -> bool {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
-    st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(|l| {
+    st.selected_layers().iter().filter(|id| !draws_over(app, **id)).filter_map(|id| st.doc.layer(*id)).any(|l| {
         let LayerContent::Shape(sh) = &l.content else { return false };
         let Some(v) = sh.live.as_ref().and_then(sharp_outline) else { return false };
         let mut inside = false;
