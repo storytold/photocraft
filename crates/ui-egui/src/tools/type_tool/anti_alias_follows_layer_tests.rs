@@ -47,7 +47,9 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
 
     // The tool's own method, Sharp, reaches new text although the engine makes Smooth text (#9938).
     assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
-    assert_eq!(app.session.journal.last().unwrap().0, "type.create", "a recorded action folds the typed text into this step");
+    super::host::type_text(&mut app, "Word");
+    let (step, params) = app.session.journal.last().unwrap();
+    assert_eq!((step.as_str(), &params["text"], &params["antialias"]), ("type.create", &json!("Word"), &json!("sharp")), "one recorded step");
     commit(&mut app);
 
     // Activated with the Move tool, then left for the Background: the method stays, with no history state.
