@@ -437,6 +437,8 @@ fn a_running_job_locks_its_document_but_not_others() {
     let mut s = session(64, 64);
     let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let id = gated_job(&mut s, &gate);
+    let busy = s.active().unwrap().doc.id;
+    assert!(!s.rename_pathless_document(busy, "Busy".into()));
     // Edits of the busy document are disabled with a message naming the job.
     let err = s.execute("layer.new.layer", json!({})).unwrap_err();
     assert!(matches!(&err, EngineError::Disabled(_, why) if why.contains("Gated Job")), "{err}");
@@ -447,6 +449,9 @@ fn a_running_job_locks_its_document_but_not_others() {
     s.execute("jobs.list", json!({})).unwrap();
     // A new document is free to edit while the first one is busy.
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let other = s.active().unwrap().doc.id;
+    assert!(s.rename_pathless_document(other, "Other".into()));
+    assert!(!s.rename_pathless_document(busy, "Busy".into()));
     s.execute("layer.new.layer", json!({})).unwrap();
     let r = s.execute("jobs.list", json!({})).unwrap();
     assert_eq!(r["jobs"][0]["id"], json!(id.0));

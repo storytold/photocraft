@@ -175,6 +175,25 @@ fn switching_documents_restores_selection_and_restarts_each_search_round() {
 }
 
 #[test]
+fn renaming_preserves_a_live_find_scope_but_does_not_restore_a_stale_one() {
+    for reselect in [false, true] {
+        let (mut session, [_, second, _, fourth, _, sixth]) = doc();
+        select(&mut session, &[second, fourth]);
+        let params = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
+        assert_eq!(found(&session.execute(COMMAND, params("find")).unwrap()), Some(second));
+        if reselect {
+            select(&mut session, &[sixth]);
+        }
+        let id = session.active().unwrap().doc.id;
+        assert!(session.rename_pathless_document(id, "Renamed".into()));
+        let result = session.execute(COMMAND, params("changeAll")).unwrap();
+        assert_eq!(result["count"].as_u64(), Some(if reselect { 1 } else { 2 }));
+        assert_eq!(text(&session, fourth).ends_with('X'), !reselect);
+        assert_eq!(text(&session, sixth).ends_with('X'), reselect);
+    }
+}
+
+#[test]
 fn change_all_ends_the_round_and_restores_the_saved_selection() {
     let (mut s, [_, l2, _, l4, _, _]) = doc();
     select(&mut s, &[l2, l4]);

@@ -23,6 +23,32 @@ fn session_with_doc() -> Session {
 }
 
 #[test]
+fn renaming_a_background_document_preserves_the_active_file_and_its_save_state() {
+    let mut session = session_with_doc();
+    let snapshot = session.active().unwrap().doc.clone();
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    session.saved_to("other.pcraft".into());
+    let active = session.active().unwrap().doc.id;
+    let generation = session.documents_generation();
+    assert!(session.rename_pathless_document(snapshot.id, "Draft".into()));
+    assert_ne!(session.documents_generation(), generation);
+    let renamed = session.tracked(snapshot.id).unwrap();
+    assert_eq!(renamed.doc.name, "Draft");
+    assert_ne!(snapshot.name, renamed.doc.name);
+    assert!(renamed.is_dirty());
+    assert!(renamed.path.is_none());
+    let generation = session.documents_generation();
+    assert!(!session.rename_pathless_document(snapshot.id, "Draft".into()));
+    assert!(!session.rename_pathless_document(snapshot.id, "../file".into()));
+    assert!(!session.rename_pathless_document(active, "new name".into()));
+    assert_eq!(session.documents_generation(), generation);
+    let file = session.active().unwrap();
+    assert_eq!(file.doc.id, active);
+    assert_eq!(file.path.as_deref(), Some("other.pcraft"));
+    assert!(!file.is_dirty());
+}
+
+#[test]
 fn successful_save_identity_is_not_undone_or_redone() {
     for depth in [8, 16, 32] {
         let mut s = crate::session();
