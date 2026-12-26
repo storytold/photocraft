@@ -3012,6 +3012,7 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
     if (format_edit || (editing && command == "edit.paste")) && crate::type_tool::active_edit(app).is_none() {
         return Err(tl!("No active type edit").into());
     }
+    let runs_before = (editing && command == PASTE_TEXT_ATTRIBUTES).then(|| crate::type_tool::insertion_style::edit_char_runs(app)).flatten();
     match command {
         FAUX_BOLD | FAUX_ITALIC => {
             let bold = command == FAUX_BOLD;
@@ -3062,6 +3063,10 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
     }
     if format_edit {
         crate::type_tool::name_edit_history(app);
+    }
+    // #28249: a paste that left the formatting as it was (the revision still advances) keeps Edit > Undo's name.
+    if runs_before.is_some_and(|before| crate::type_tool::insertion_style::edit_char_runs(app).is_some_and(|after| after != before)) {
+        crate::type_tool::insertion_style::name_attributes_paste(app);
     }
     Ok(())
 }
