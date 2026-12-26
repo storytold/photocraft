@@ -19,6 +19,10 @@ use craft::ui::style::TypeRole;
 use super::super::tool_commands::command_of;
 use super::{PhotocraftApp, Tool};
 
+/// Seconds the pointer rests on a tool before its card shows: longer than a plain tooltip waits, so no card shows while
+/// the pointer only passes over the slots (#28434).
+const DELAY: f64 = 1.2;
+
 /// The toolbar's tool cards for one pass.
 pub(super) struct ToolCards {
     /// Rich Tooltips is on and quiet mode is off.
@@ -56,6 +60,10 @@ impl ToolTips<Tool> for ToolCards {
 
     fn independent_of_plain_tooltips(&self) -> bool {
         true
+    }
+
+    fn delay(&self) -> Option<f64> {
+        Some(DELAY)
     }
 
     fn revision(&self) -> u64 {

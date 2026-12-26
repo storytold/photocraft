@@ -73,7 +73,9 @@ fn other_tools_ctrl_right_click_keeps_todays_list() {
         let mut app = app(tool);
         let mods = if tool == Tool::Move { Modifiers::NONE } else { Modifiers::COMMAND };
         testing::secondary_click(&mut app, [100.0, 100.0], mods);
-        assert_eq!(rows(&app).0, ["Red", "Background"], "{tool:?}: no Isolate Layers");
+        // The Move tool's plain right-click ends with Isolate Layers (#27740).
+        let expected: &[&str] = if tool == Tool::Move { &["Red", "Background", "-", "Isolate Layers"] } else { &["Red", "Background"] };
+        assert_eq!(rows(&app).0, expected, "{tool:?}");
     }
     // Brush with Cmd still opens the layer list; Gradient with Cmd+Alt does not.
     assert!(is_gesture(Tool::Brush, Mods { alt: true, ..Mods::CMD }));
