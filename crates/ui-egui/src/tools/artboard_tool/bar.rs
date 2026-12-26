@@ -105,11 +105,12 @@ fn selected_boards(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// The boards a size from the bar goes to while it shows board `shown`: every board that is itself selected (#33254).
-/// Only `shown` when it is not selected itself (a layer in it is) or a selected board has Lock All: neither is measured.
+/// Only `shown` when it is not selected itself (a layer in it is) or a selected board has its position or artboard lock
+/// or Lock All on: neither is measured.
 fn sized_boards(app: &PhotocraftApp, shown: LayerId) -> Vec<LayerId> {
     let Some(st) = app.session.active() else { return vec![shown] };
     let boards: Vec<_> = st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).filter(|l| l.artboard().is_some()).collect();
-    if boards.iter().any(|l| l.locks.all) || !boards.iter().any(|l| l.id == shown) {
+    if boards.iter().any(|l| l.locks.all || l.locks.position || l.locks.artboard) || !boards.iter().any(|l| l.id == shown) {
         return vec![shown];
     }
     boards.iter().map(|l| l.id).collect()

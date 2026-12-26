@@ -891,9 +891,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 /// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
 /// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
 /// board keeps its top-left corner, and an axis without a value keeps its size. A board is listed by
-/// id, or by name as a recorded step names it. The result lists the boards' ids in `layers` and
-/// their rects in `rects`; an older engine, which applies only the background of a request that
-/// also has a size and answers without `rects`, is told apart by that.
+/// id, or by name as a recorded step names it.
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -901,7 +899,7 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let not_a_list = || bad(cmd, "`layers` must be an array of layer ids or names");
     for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
         let id = match v {
-            Value::String(_) => crate::commands::explicit_layer(s, &json!({"layer": v}))?.ok_or_else(not_a_list)?,
+            Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
             _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
         };
         d.doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
@@ -912,11 +910,14 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(cmd, "`layers` is empty"));
     }
-    if let Some(key) = ["x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
+    if let Some(key) = ["layer", "x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
         return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
     }
+    // A value of the wrong type is refused, not taken as left out.
+    if p.get("background").is_some_and(|v| !v.is_null() && !v.is_string()) {
+        return Err(bad(cmd, "`background` must be a string"));
+    }
     let background = background_param(p, cmd)?;
-    // A side that is given but is not a number is refused, not taken as left out.
     let side = |key: &str| match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => int(p, key).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a number"))),
@@ -948,12 +949,15 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(if resize { fit_canvas(doc) } else { (0, 0) })
     })?;
     follow_shift(s, shift);
-    // Each board's rect as stored (a shift moves it), `[x, y, width, height]` in the order of `layers`. An engine
-    // from before a `layers` request could take a size answers with `layers` alone and applies only the
-    // background, so a caller that sends a size checks that `rects` is there and holds the size it asked for.
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let rects: Vec<[i64; 4]> = ids.iter().filter_map(|id| doc.layer(*id).and_then(Layer::artboard)).map(|a| xywh(a.rect)).collect();
-    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "rects": rects}))
+    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+/// The topmost artboard of this name, else the topmost whose name matches regardless of case. Other layers
+/// of that name are passed over.
+fn artboard_named(doc: &Document, name: &str) -> Option<LayerId> {
+    let layers = doc.walk();
+    let mut boards = layers.iter().rev().map(|(_, _, l)| l).filter(|l| l.artboard().is_some());
+    boards.clone().find(|l| l.name == name).or_else(|| boards.find(|l| l.name.to_lowercase() == name.to_lowercase())).map(|l| l.id)
 }
 
 /// The Artboard tool's "+" buttons: a board the size of board `layer` on one of its sides, a
@@ -2086,7 +2090,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id|name,…]? (set width, height and background on all listed artboards; x, y, rect, preset and name are refused),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name,…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
