@@ -582,6 +582,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type"], "Warp Text…", None, "type.warpText"),
     (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),
+    (&["Type", "Font Preview Size"], "None", None, "type.fontPreviewSize.off"),
     (&["Type", "Font Preview Size"], "Small", None, "type.fontPreviewSize.small"),
     (&["Type", "Font Preview Size"], "Medium", None, "type.fontPreviewSize.medium"),
     (&["Type", "Font Preview Size"], "Large", None, "type.fontPreviewSize.large"),
