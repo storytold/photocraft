@@ -439,12 +439,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.label = "Release Clipping Mask".into();
         item.enabled = is_enabled(app, "layer.releaseClippingMask");
     }
-    // Edit › Undo names the most recent change, a document's or the Actions library's.
-    if let Some(label) = super::state::undo_menu_label(app)
-        && let Some(row) = rows.iter_mut().find(|row| row.command.id == "edit.undo")
-    {
-        row.label = label.into();
-    }
+    name_undo_redo(app, &mut rows);
     legacy_undo_block(app, &mut rows);
     for row in &mut rows {
         decorate(row);
@@ -497,6 +492,17 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
     rows.splice(last + 1..last + 1, saved);
+}
+
+/// Edit › Undo names the most recent change, a document's or the Actions library's, and Redo the next one (#31826).
+fn name_undo_redo(app: &PhotocraftApp, rows: &mut [Row]) {
+    for (id, label) in [("edit.undo", super::state::undo_menu_label(app)), ("edit.redo", super::state::redo_menu_label(app))] {
+        if let Some(label) = label
+            && let Some(row) = rows.iter_mut().find(|row| row.command.id == id)
+        {
+            row.label = label;
+        }
+    }
 }
 
 /// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
