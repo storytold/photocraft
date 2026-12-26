@@ -185,6 +185,31 @@ fn closed_rect_stroke_and_alignment() {
 }
 
 #[test]
+fn aligned_strokes_share_the_fills_antialiased_edge() {
+    let clip = Rect::new(0, 0, 40, 40);
+    for align in [StrokeAlign::Inside, StrokeAlign::Outside] {
+        for (fill, opacity) in [(Some(Color::WHITE), 1.0), (Some(Color::rgba(1.0, 0.0, 0.0, 0.5)), 0.5), (None, 1.0)] {
+            let sample = |x| {
+                let sh = ShapeLayer {
+                    path: shapes::rect(x, 10.0, 20.0, 20.0),
+                    fill: fill.map(Fill::Solid),
+                    stroke: Some(ShapeStroke { width: 2.0, align, opacity, ..Default::default() }),
+                    ..Default::default()
+                };
+                CompiledShape::new(&sh, DEFAULT_TOLERANCE, clip).render_rgba(Rect::new(10, 20, 11, 21))[0]
+            };
+            // At a half-pixel edge the two halves contribute the mean of their premultiplied colours.
+            let (inside, outside, edge) = (sample(10.0), sample(11.0), sample(10.5));
+            assert_eq!(edge[3], (inside[3] + outside[3]) * 0.5, "{align:?} {edge:?}");
+            for k in 0..3 {
+                let expected = (inside[k] * inside[3] + outside[k] * outside[3]) * 0.5;
+                assert!((edge[k] * edge[3] - expected).abs() < 1e-6, "{align:?} {edge:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn aligned_dashes_keep_width_units_and_open_paths_stay_centered() {
     let clip = Rect::new(0, 0, 100, 100);
     let square = shapes::rect(10.0, 10.0, 80.0, 80.0);

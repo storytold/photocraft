@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::pattern::{PREPARED_PATTERN_BYTES, PatternSpace, PreparedPatterns};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
-use photocraft_doc::{Fill, Layer, LayerContent, LayerId, Pattern};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId, Pattern, StrokeAlign};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::Surface;
 use photocraft_vector::{CompiledShape, DEFAULT_TOLERANCE};
@@ -126,7 +126,7 @@ impl RenderCmykShapes {
         if !clip.is_empty()
             && let Some(cache) = fitting_cache(sh, fmt)
         {
-            fit_stroke_rect(&mut parts.0, &mut parts.1, cache, clip, depth == SampleType::F32, compiled.cached_pattern);
+            fit_stroke_rect(&mut parts.0, &mut parts.1, cache, clip, depth == SampleType::F32, compiled.fit);
         }
         parts
     }
@@ -260,7 +260,7 @@ impl RenderProjectedShapes {
         if let Some(cache) = &sh.cache {
             let cropped = mask.filter(|_| clip != rect).map(|mask| crop_coverage(mask, rect, clip, alloc)).transpose()?;
             let cached = surface_to_scratch_with(cache, clip, cropped.as_deref().or(mask), alloc)?;
-            fit_samples(&mut fill.px, &mut stroke.px, &cached.px, cx.depth == SampleType::F32, compiled.cached_pattern);
+            fit_samples(&mut fill.px, &mut stroke.px, &cached.px, cx.depth == SampleType::F32, compiled.fit);
         }
         if clip == rect {
             return Ok((fill, stroke));
@@ -321,7 +321,14 @@ fn stroke_readable(sh: &ShapeLayer, patterns: &[Pattern], generation: u64) -> bo
 struct CompiledSplit {
     fill: CompiledShape,
     stroke: CompiledShape,
-    cached_pattern: bool,
+    fit: CacheFit,
+}
+
+#[derive(Clone, Copy)]
+enum CacheFit {
+    Stroke,
+    PatternFill,
+    Aligned(StrokeAlign),
 }
 
 impl CompiledSplit {
@@ -346,7 +353,13 @@ impl CompiledSplit {
                 let Fill::Pattern { id, name, .. } = paint else { return None };
                 crate::shape_paint::place_pattern(patterns.get(id, name)?, paint, bounds, canvas)
             }),
-            cached_pattern: matches!(&sh.fill, Some(Fill::Pattern { .. })),
+            fit: match (&sh.fill, &sh.stroke) {
+                (Some(Fill::Pattern { .. }), _) => CacheFit::PatternFill,
+                (Some(_), Some(s)) if !sh.has_soft_mask() && s.align != StrokeAlign::Center && sh.path.subpaths.iter().all(|p| p.closed) => {
+                    CacheFit::Aligned(s.align)
+                }
+                _ => CacheFit::Stroke,
+            },
         }
     }
 
@@ -391,7 +404,7 @@ pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, pat
     let compiled = crate::par::nested(|| CompiledSplit::new(sh, canvas, &prepared));
     let mut parts = compiled.render(fmt, canvas);
     if let Some(cache) = fitting_cache(sh, fmt) {
-        fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
+        fit_stroke(&mut parts, cache, canvas, compiled.fit);
     }
     if photocraft_raster::spill::check_since(generation).is_err()
         || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err())
@@ -441,7 +454,7 @@ pub(crate) fn frame_stroke_buffer_with<A: BufferAlloc>(layer: &Layer, rect: Rect
 /// than ours (shapes snapped to whole pixels with a stroke thinner than a pixel): the fitted
 /// stroke is then mostly the file's fill, and an edge drawn in the stroke's full colour is far
 /// too dark.
-fn fit_stroke(parts: &mut (Surface, Surface), cache: &Surface, canvas: Rect, cached_pattern: bool) {
+fn fit_stroke(parts: &mut (Surface, Surface), cache: &Surface, canvas: Rect, fit: CacheFit) {
     let (fill, stroke) = parts;
     // Where either has pixels (the stroke may reach past the shape's pixels, and vice versa).
     let (cb, sb) = (crate::bounds::content_bounds(cache), crate::bounds::content_bounds(stroke));
@@ -471,28 +484,27 @@ fn fit_stroke(parts: &mut (Surface, Surface), cache: &Surface, canvas: Rect, cac
         for c in coords {
             let r = c.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
+                fit_stroke_rect(fill, stroke, cache, r, float, fit);
             }
         }
     } else {
         for t in whole.tiles() {
             let r = t.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
+                fit_stroke_rect(fill, stroke, cache, r, float, fit);
             }
         }
     }
 }
 
 /// [`fit_stroke`] over one rectangle.
-fn fit_stroke_rect(fill: &mut Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool, cached_pattern: bool) {
+fn fit_stroke_rect(fill: &mut Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool, fit: CacheFit) {
     if stroke.format().mode == ColorMode::Cmyk {
         let (mut f, mut s, mut c) = (Vec::new(), Vec::new(), Vec::new());
         fill.read_region_into(r, &mut f);
         stroke.read_region_into(r, &mut s);
         cache.read_region_into(r, &mut c);
-        fit_samples(f.as_chunks_mut::<5>().0, s.as_chunks_mut::<5>().0, c.as_chunks::<5>().0, float, cached_pattern);
-        if cached_pattern {
+        if fit_samples(f.as_chunks_mut::<5>().0, s.as_chunks_mut::<5>().0, c.as_chunks::<5>().0, float, fit) {
             fill.write_region(r, &f);
         }
         stroke.write_region(r, &s);
@@ -503,27 +515,40 @@ fn fit_stroke_rect(fill: &mut Surface, stroke: &mut Surface, cache: &Surface, r:
     fill.read_rgba_into(r, &mut f);
     stroke.read_rgba_into(r, &mut s);
     cache.read_rgba_into(r, &mut c);
-    fit_samples(&mut f, &mut s, &c, float, cached_pattern);
-    if cached_pattern {
+    if fit_samples(&mut f, &mut s, &c, float, fit) {
         fill.write_region(r, f.as_flattened());
     }
     stroke.write_region(r, s.as_flattened());
 }
 
-fn fit_samples<const N: usize>(fill: &mut [[f32; N]], stroke: &mut [[f32; N]], cache: &[[f32; N]], float: bool, cached_pattern: bool) {
+/// Returns whether the fill needs writing back as well as the stroke.
+fn fit_samples<const N: usize>(fill: &mut [[f32; N]], stroke: &mut [[f32; N]], cache: &[[f32; N]], float: bool, fit: CacheFit) -> bool {
+    let mut changed_fill = false;
     for ((fp, sp), cp) in fill.iter_mut().zip(stroke).zip(cache) {
-        if cached_pattern {
-            *fp = recover_pattern_fill(sp, *cp, float);
+        // A hard edge shared by both paints has more overlap inside and less outside than
+        // independent source-over predicts. Keep the stroke's own coverage when Fill fades.
+        let (fa, sa, ca) = (fp[N - 1], sp[N - 1], cp[N - 1]);
+        let recover = match fit {
+            CacheFit::PatternFill => true,
+            CacheFit::Aligned(align) if fa > 0.0 && sa > 0.0 && ca >= fa.max(sa) => {
+                let over = sa + fa * (1.0 - sa);
+                if align == StrokeAlign::Inside { ca < over } else { ca > over }
+            }
+            _ => false,
+        };
+        if recover {
+            *fp = recover_fill(sp, *cp, float);
+            changed_fill = true;
         } else {
             *sp = fit_sample(*fp, *sp, *cp, float);
         }
     }
+    changed_fill
 }
 
-/// A shape's pattern fill may only be available in its combined pixel cache. Outside the vector stroke
-/// the cache is the fill. Where they overlap, use the vector stroke's estimated coverage and
-/// undo source-over to recover the visible pattern beneath it.
-fn recover_pattern_fill<const N: usize>(stroke: &mut [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+/// Undo source-over to recover the visible fill beneath the stroke at an aligned edge or
+/// when a shape's pattern fill is only available in its combined pixel cache.
+fn recover_fill<const N: usize>(stroke: &mut [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
     let alpha = N - 1;
     let sa = stroke[alpha];
     if sa <= 0.0 {

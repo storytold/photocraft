@@ -738,25 +738,33 @@ impl CompiledShape {
             }
         }
         if let Some((r, paint, opacity)) = &self.stroke {
-            let mut cov = r.render(rect);
-            if let Some((area, inside)) = &self.align {
-                let a = area.render(rect);
-                for (c, f) in cov.iter_mut().zip(&a) {
-                    *c *= if *inside { *f } else { 1.0 - *f };
-                }
-            }
-            for (i, (o, c)) in out.iter_mut().zip(&cov).enumerate() {
-                if *c <= 0.0 {
+            let cov = r.render(rect);
+            let clip = self.align.as_ref().map(|(area, inside)| (area.render(rect), *inside));
+            let hard_fill = matches!(&self.fill, Some((FillCoverage::Path(_), _)));
+            for (i, (o, &c)) in out.iter_mut().zip(&cov).enumerate() {
+                let clipped = match &clip {
+                    Some((area, true)) => c * area[i],
+                    Some((area, false)) => c * (1.0 - area[i]),
+                    None => c,
+                };
+                if clipped <= 0.0 {
                     continue;
                 }
                 let (x, y) = ((rect.x0 + (i % w) as i32) as f64 + 0.5, (rect.y0 + (i / w) as i32) as f64 + 0.5);
                 let s = at(paint, x, y);
-                let sa = s[alpha] * c * opacity;
+                let sa = s[alpha] * clipped * opacity;
+                // A hard fill already includes the path coverage. An inside stroke obscures
+                // that fill before clipping, while an outside stroke occupies disjoint area.
+                let keep = match &clip {
+                    Some((_, true)) if hard_fill => 1.0 - s[alpha] * c * opacity,
+                    Some((_, false)) if hard_fill => 1.0,
+                    _ => 1.0 - sa,
+                };
                 let da = o[alpha];
-                let a = sa + da * (1.0 - sa);
+                let a = sa + da * keep;
                 if a > 0.0 {
                     for k in 0..alpha {
-                        o[k] = (s[k] * sa + o[k] * da * (1.0 - sa)) / a;
+                        o[k] = (s[k] * sa + o[k] * da * keep) / a;
                     }
                 }
                 o[alpha] = a;

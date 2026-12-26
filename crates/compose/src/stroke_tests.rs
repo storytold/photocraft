@@ -150,6 +150,32 @@ fn zero_layer_fill_leaves_the_shapes_vector_stroke_visible() {
 }
 
 #[test]
+fn layer_fill_preserves_a_half_pixel_of_aligned_stroke() {
+    for (align, edge) in [(StrokeAlign::Inside, [0.0, 0.0, 0.0, 0.5]), (StrokeAlign::Outside, [0.5, 0.0, 0.0, 1.0])] {
+        let mut d = doc(40, 40);
+        let mut sh = ShapeLayer {
+            path: photocraft_vector::shapes::rect(10.5, 10.0, 20.0, 20.0),
+            fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
+            stroke: Some(ShapeStroke { width: 2.0, align, ..Default::default() }),
+            ..Default::default()
+        };
+        // A cached half-pixel of black stroke, with red fill on the other half only for Outside.
+        let mut cache = photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, d.bounds());
+        cache.fill_rect(Rect::new(10, 20, 11, 21), &edge);
+        sh.cache = Some(cache);
+        let mut layer = Layer::new("shape", LayerContent::Shape(sh));
+        layer.fill_opacity = 0.0;
+        d.layers.push(layer);
+        let stroke = px(&d, 10, 20);
+        assert!(close4(stroke, [0.5, 0.5, 0.5, 1.0]), "{align:?} {stroke:?}");
+        d.layers[1].fill_opacity = 0.5;
+        let partial = px(&d, 10, 20);
+        let expected = if align == StrokeAlign::Inside { stroke } else { [0.5, 0.25, 0.25, 1.0] };
+        assert!(close4(partial, expected), "{align:?} {partial:?}");
+    }
+}
+
+#[test]
 fn cached_pattern_interior_takes_fill_without_fading_the_vector_stroke() {
     let mut d = doc(40, 40);
     let stroke = ShapeStroke { width: 4.0, opacity: 0.5, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
