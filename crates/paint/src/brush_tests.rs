@@ -2646,3 +2646,22 @@ fn rounded_corners_bend_only_one_way_round_a_touchpad_circle() {
         assert!(against > -0.05, "Smoothing {amount}: a step turns {against:.2}° against the circle");
     }
 }
+
+#[test]
+fn dense_coverage_of_distant_dabs_is_admitted_before_it_is_allocated() {
+    // Two taps 40000 px apart span a 40000 x 40000 rectangle (past the 2^30 pixel cap) of which only two dabs are painted.
+    let mut r = StrokeRenderer::new(&brush(), None, 1.0);
+    r.push(&[StrokePoint::new(10.0, 10.0, 1.0)]);
+    r.push(&[StrokePoint::new(40_010.0, 40_010.0, 1.0)]);
+    r.finish();
+    let b = r.bounds();
+    assert!(u64::from(b.width()) * u64::from(b.height()) > 1_000_000);
+    assert!(r.try_dense_coverage(1_000_000).is_none());
+    // Without a way to say "too large", the plain conversion gives nothing rather than gigabytes.
+    assert_eq!(r.dense_coverage(), (Rect::EMPTY, Vec::new()));
+    let mut near = StrokeRenderer::new(&brush(), None, 1.0);
+    near.push(&[StrokePoint::new(10.0, 10.0, 1.0)]);
+    near.finish();
+    let (rect, cov) = near.try_dense_coverage(1_000_000).expect("a small stroke is admitted");
+    assert_eq!(cov.len(), rect.width() as usize * rect.height() as usize);
+}

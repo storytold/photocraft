@@ -48,6 +48,11 @@ fn dither8(px: &mut [f32], x: i32, y: i32, seed: u64) {
     }
 }
 
+/// Most pixels [`StrokeRenderer::dense_coverage`] makes dense: 4 GiB of `f32` coverage, far past any
+/// stroke a document holds (the canvas is at most 300000 px a side but a stroke is bounded by its
+/// brush budget), and refused rather than allocated for a few distant dabs.
+pub const MAX_DENSE_COVERAGE_PIXELS: u64 = 1 << 30;
+
 /// Edge of a stroke-buffer tile.
 pub const COV_TILE: i32 = 64;
 
@@ -1816,11 +1821,25 @@ impl StrokeRenderer {
         (t0y..=t1y).any(|ty| (t0x..=t1x).any(|tx| self.cov.tiles.contains_key(&tile_key((tx, ty)))))
     }
 
-    /// Dense final coverage over the stroke bounds.
+    /// Dense final coverage over the stroke bounds. A stroke whose bounds hold more than
+    /// [`MAX_DENSE_COVERAGE_PIXELS`] pixels (a few distant dabs span a large rectangle) gives an
+    /// empty rectangle and no values; [`Self::try_dense_coverage`] tells that case apart.
     pub fn dense_coverage(&self) -> (Rect, Vec<f32>) {
+        self.try_dense_coverage(MAX_DENSE_COVERAGE_PIXELS).unwrap_or((Rect::EMPTY, Vec::new()))
+    }
+
+    /// [`Self::dense_coverage`] for a bounds of at most `max_pixels` pixels, allocated fallibly;
+    /// `None` when the bounds are larger or the memory is not there.
+    pub fn try_dense_coverage(&self, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
         let b = self.bounds();
         let w = b.width() as usize;
-        let mut out = vec![0.0f32; w * b.height() as usize];
+        let pixels = u64::from(b.width()).checked_mul(u64::from(b.height()))?;
+        if pixels > max_pixels {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(usize::try_from(pixels).ok()?).ok()?;
+        out.resize(usize::try_from(pixels).ok()?, 0.0f32);
         for (&key, t) in &self.cov.tiles {
             let (tx, ty) = tile_coords(key);
             let tr = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&b);
@@ -1835,7 +1854,7 @@ impl StrokeRenderer {
                 }
             }
         }
-        (b, out)
+        Some((b, out))
     }
 
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
