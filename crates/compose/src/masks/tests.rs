@@ -413,6 +413,29 @@ fn hostile_path_coordinates_do_not_overflow() {
     let _ = combined_mask(&l, Rect::new(0, 0, 8, 8));
 }
 
+#[test]
+fn pixel_feather_reaches_into_a_vector_mask_from_outside_its_path() {
+    let canvas = Rect::new(0, 0, 420, 280);
+    let mut layer = Layer::raster("edge", PixelFormat::RGBA8);
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(0, 0, 44, 280), &[1.0]);
+    mask.feather = 20.0;
+    layer.mask = Some(mask);
+    let inside = Rect::new(50, 32, 310, 240);
+    let pixel = combined_mask(&layer, canvas).unwrap().read_region(inside);
+    assert!(pixel[0] > 0.3, "the feather spreads across the six-pixel gap");
+
+    // The vector mask clips the result, not the input to the pixel mask's blur.
+    layer.vector_mask = Some(VectorMask::new(photocraft_vector::shapes::rect(50.0, 32.0, 260.0, 208.0)));
+    for budget in [u64::MAX, 200 * 200 * 4 * 3] {
+        let combined = build_mask_within(&layer, canvas, budget);
+        assert_eq!(combined.sample_channel(49, 100, 0), 0.0);
+        let values = combined.read_region(inside);
+        let worst = values.iter().zip(&pixel).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        assert!(worst <= 2.0 / f32::from(u16::MAX), "budget {budget}: feather changed by {worst}");
+    }
+}
+
 /// A feathered mask whose area is over the working-set budget is built in blocks, not dropped
 /// for its default colour (#17060: a mostly black reveal-all mask on a 50 MP canvas showed the
 /// layer everywhere). A small budget stands in for the large canvas.
