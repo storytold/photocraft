@@ -84,8 +84,13 @@ impl Prim {
             }
             Shape::Ellipse { c, rx, ry, angle } => {
                 let (sn, cs) = angle.sin_cos();
-                let ex = ((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt() + s;
-                let ey = ((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt() + s;
+                let (rx, ry) = (rx.max(0.05), ry.max(0.05));
+                // eval measures edge distance in units of the shorter radius, so
+                // the outer half of the soft edge scales with each projected radius.
+                let fringe = 0.5 * self.soft.max(1.0) / rx.min(ry);
+                let extent = |r: f32| r + s.max(r * fringe);
+                let ex = extent(((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt());
+                let ey = extent(((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt());
                 (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
             }
         };
@@ -1568,6 +1573,27 @@ mod tests {
         assert!(c[0] > 0.99 && c[3] > 0.99);
         assert_eq!(s.pixel(22, 20)[3], 0.0, "clipped");
         assert_eq!(s.pixel(2, 2)[3], 0.0);
+    }
+
+    #[test]
+    fn composite_keeps_soft_ellipse_tips_across_tile_boundaries() {
+        use std::f32::consts::FRAC_PI_4;
+
+        // Place each tip just inside the next tile, beyond the fixed edge padding.
+        let white = [1.0; 4];
+        for (p, x, y) in [
+            (Prim::ellipse((110.0, 110.5), 16.0, 2.8, 0.0, white, white), 128, 110),
+            (Prim::ellipse((110.5, 110.0), 2.8, 16.0, 0.0, white, white), 110, 128),
+            (Prim::ellipse((110.5, 110.5), 20.0, 2.0, FRAC_PI_4, white, white).with_soft(2.0), 128, 128),
+        ] {
+            let coverage = p.eval(x as f32 + 0.5, y as f32 + 0.5).0;
+            assert!(coverage > 0.0 && coverage < 1.0);
+            let mut s = Surface::new(PixelFormat::RGBA8);
+            let used = composite(&mut s, &[p], Rect::new(80, 80, 140, 140), None);
+            let alpha = s.pixel(x, y)[3];
+            assert!((alpha - coverage).abs() < 1.0 / 255.0, "({x}, {y}): {alpha} vs {coverage}");
+            assert!(used.contains(x, y));
+        }
     }
 
     #[test]
