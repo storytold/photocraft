@@ -132,6 +132,14 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
+        // floating selection: dropping it would change pixels and the selection and add a Move step.
+        if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(reason) = self.active().and_then(|st| crate::file_cmds::place_refusal(&st.doc))
+        {
+            return Err(EngineError::Other(reason.into()));
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

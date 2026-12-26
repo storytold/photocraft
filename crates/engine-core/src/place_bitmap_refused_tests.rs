@@ -53,6 +53,32 @@ fn place_embedded_and_linked_are_refused_in_a_bitmap_document() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A refused place leaves a floating selection floating: no drop, no Move step, the selection where it was.
+fn assert_refused_keeps_floating(mut s: Session, expected_mode: &str) {
+    let path = png_file(&format!("float-{expected_mode}").replace(' ', "-"));
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "{expected_mode}: the selection floats");
+    for cmd in ["file.placeEmbedded", "file.placeLinked"] {
+        let selection = s.active().unwrap().doc.selection.clone();
+        assert_refused(&mut s, expected_mode, cmd, |s| s.execute(cmd, json!({"path": path.to_string_lossy()})));
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{expected_mode} {cmd}: the piece was dropped");
+        assert_eq!(st.floating.as_ref().unwrap().offset, (15, 0), "{expected_mode} {cmd}: the piece moved");
+        assert_eq!(st.doc.selection.is_some(), selection.is_some(), "{expected_mode} {cmd}: the selection changed");
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_refused_place_leaves_a_floating_selection_floating() {
+    assert_refused_keeps_floating(bitmap_doc(), "Bitmap");
+    let mut indexed = crate::session();
+    indexed.execute("file.new", json!({"width": 200, "height": 100, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    assert_refused_keeps_floating(indexed, "Indexed Color");
+}
+
 #[test]
 fn canvas_drop_bytes_paths_are_refused_in_a_bitmap_document() {
     let mut s = bitmap_doc();
