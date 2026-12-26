@@ -437,6 +437,37 @@ fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
 
+/// Copy's and Cut's refusal of a selection that holds only transparent pixels of the active pixel
+/// layer (#29664). The shell shows it as an alert.
+pub const EMPTY_AREA_COPY: &str = "Copy found no pixels: the selected area is empty.";
+pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empty.";
+
+/// Whether `mask` selects, however faintly, a pixel of `src` that is not fully transparent. A
+/// transparent pixel can still store a colour, so the copied clip's bounds don't tell. A layer
+/// without alpha has no transparent pixels, and a Multichannel layer's samples are its inks.
+fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+    let fmt = src.format();
+    if !fmt.alpha || fmt.mode == ColorMode::Multichannel {
+        return Ok(true);
+    }
+    let area = mask.content_bounds().intersect(&canvas);
+    let (n, mask_n) = (fmt.channels().max(1), mask.format().channels().max(1));
+    for tc in area.tiles() {
+        check()?;
+        let tr = tc.rect().intersect(&area);
+        if src.default_is_clear() && !src.has_tiles_in(tr) {
+            continue;
+        }
+        let pixels = crate::allocation::read_region(src, tr, "copying pixels")?;
+        let cover = crate::allocation::read_region(mask, tr, "copying pixels")?;
+        let visible = |(pixel, cover): (&[f32], &[f32])| pixel.last().is_some_and(|a| *a > 0.0) && cover.first().is_some_and(|c| *c > 0.0);
+        if pixels.chunks_exact(n).zip(cover.chunks_exact(mask_n)).any(visible) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
@@ -447,6 +478,8 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    // Copy Merged, a copy without a selection and other kinds of layers keep the general message.
+    let empty_area = (raster && !merged && selection.is_some()).then_some(if what == "Cut" { EMPTY_AREA_CUT } else { EMPTY_AREA_COPY });
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -487,7 +520,14 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
-            CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
+            CopySource::Layer(surf) => {
+                if let (Some(refusal), Some(mask)) = (empty_area, &selection)
+                    && !selects_visible_pixel(&surf, mask, canvas, check)?
+                {
+                    return Err(EngineError::Other(refusal.into()));
+                }
+                Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? }
+            }
             CopySource::Shown(shown) => {
                 let flat = merged_surface(&shown, what)?;
                 check()?;
