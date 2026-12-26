@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use photocraft_algo::selection as sel;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba_into, to_rgba};
 use serde_json::{Value, json};
@@ -993,6 +993,14 @@ fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
         LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
         LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
+        // An embedded smart object whose render has no pixels (#30024). No render at all is "unknown", and linked
+        // objects and ones with smart filters keep today's behaviour.
+        LayerContent::Smart(so) => {
+            !l.locks.all
+                && matches!(so.source, SmartSource::Embedded { .. })
+                && so.smart_filters.is_empty()
+                && so.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty())
+        }
         _ => false,
     }
 }
@@ -1745,6 +1753,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod delete_empty_locked_tests;
+#[cfg(test)]
+mod delete_empty_smart_object_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
