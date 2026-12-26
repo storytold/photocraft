@@ -86,7 +86,9 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
-    let sel = d.selected_layers();
+    // A layer linked to a selected one counts as selected (#30479).
+    let mut sel = d.selected_layers().to_vec();
+    sel.extend(align::joining_partners(&d.doc, &sel));
     if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
         return Err("cannot distribute layers with the Background selected".into());
     }

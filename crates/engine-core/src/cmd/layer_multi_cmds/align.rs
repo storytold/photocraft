@@ -63,19 +63,22 @@ pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -
     (!pixel_selection).then(|| format!("layer \"{}\" is position-locked", held.name))
 }
 
-/// The layers linked to the selected ones that join an alignment as if they were selected (#18445). Not measured
-/// together with a pixel selection or with links that reach into groups: there none join, and linked layers keep
-/// travelling with their partner.
-pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+/// Whether layers linked to the selected ones take part as if they were selected. Not measured together with a pixel
+/// selection or with links that reach into groups: there linked layers keep travelling with their partner.
+fn links_join(doc: &Document, sel: &[LayerId]) -> bool {
     if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return false;
+    }
+    !with_links(doc, sel).iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some())
+}
+
+/// The layers linked to the selected ones that join an alignment (#18445) or a distribution (#30479) as if they were
+/// selected.
+pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+    if !links_join(doc, sel) {
         return Vec::new();
     }
-    let all = with_links(doc, sel);
-    let linked_in_group = all.iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some());
-    if linked_in_group {
-        return Vec::new();
-    }
-    all.into_iter().filter(|id| !sel.contains(id)).collect()
+    with_links(doc, sel).into_iter().filter(|id| !sel.contains(id)).collect()
 }
 
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -213,9 +216,12 @@ fn dedup_moves(doc: &Document, moves: Vec<(LayerId, i32, i32)>) -> Vec<(LayerId,
 }
 
 pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
-    let sel = selected(s);
+    let mut sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    // Linked layers are distributed as if they were selected, each by its own move (#30479).
+    let linked_join = links_join(&before, &sel);
+    sel.extend(joining_partners(&before, &sel));
     let name = match kind.as_str() {
         "topEdges" => "Distribute Top Edges",
         "verticalCenters" => "Distribute Vertical Centers",
@@ -272,7 +278,9 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 }
             }
         }
-        let moves: Vec<_> = moves.into_iter().flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().map(move |l| (l, dx, dy))).collect();
+        if !linked_join {
+            moves = moves.into_iter().flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().map(move |l| (l, dx, dy))).collect();
+        }
         let moves = dedup_moves(doc, moves);
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
@@ -315,3 +323,7 @@ mod align_linked_layers_tests;
 #[cfg(test)]
 #[path = "distribute_half_pixel_tests.rs"]
 mod distribute_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "distribute_linked_layers_tests.rs"]
+mod distribute_linked_layers_tests;

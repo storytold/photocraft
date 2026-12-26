@@ -1,0 +1,78 @@
+//! #30479: layers linked to a selected layer are distributed as if they were selected.
+
+use super::{LayerId, Rect, Session, json};
+use crate::layer_multi_cmds::set_selection;
+
+fn rectangle(s: &mut Session, bounds: Rect) -> LayerId {
+    let id = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Paint", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    id
+}
+
+fn select(s: &mut Session, ids: &[LayerId]) {
+    set_selection(s, ids.to_vec(), None, None).unwrap();
+}
+
+/// The left edges of `ids` after Distribute › Left Edges.
+fn left_edges(s: &mut Session, ids: [LayerId; 4]) -> [i32; 4] {
+    s.execute("layer.distribute.leftEdges", json!({})).unwrap();
+    ids.map(|id| left(s, id))
+}
+
+fn left(s: &Session, id: LayerId) -> i32 {
+    s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds().x0
+}
+
+/// The issue's layers A, B, C and D, with the layers at `linked` linked.
+fn document(linked: [usize; 2]) -> (Session, [LayerId; 4]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let ids = [Rect::new(20, 30, 60, 70), Rect::new(150, 100, 211, 131), Rect::new(250, 150, 280, 230), Rect::new(330, 60, 350, 110)]
+        .map(|bounds| rectangle(&mut s, bounds));
+    select(&mut s, &linked.map(|i| ids[i]));
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    (s, ids)
+}
+
+#[test]
+fn a_linked_layer_is_distributed_as_if_it_were_selected() {
+    // Two selected layers and a linked third one: B goes halfway between A and C.
+    let (mut s, ids @ [a, b, c, d]) = document([0, 2]);
+    select(&mut s, &[a, b]);
+    assert!(s.is_enabled("layer.distribute.leftEdges"));
+    assert_eq!(left_edges(&mut s, ids), [20, 135, 250, 330]);
+    s.execute("layer.distribute.vertically", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds().y0, 95);
+    select(&mut s, &[b, d]);
+    assert!(!s.is_enabled("layer.distribute.leftEdges"), "neither has a linked layer");
+
+    // The linked layer moves by itself, whether it is selected as well or not.
+    for with_c in [false, true] {
+        let (mut s, ids @ [a, b, c, d]) = document([0, 2]);
+        select(&mut s, if with_c { &[a, b, c, d] } else { &[a, b, d] });
+        assert_eq!(left_edges(&mut s, ids), [20, 123, 227, 330], "C selected: {with_c}");
+    }
+}
+
+#[test]
+fn a_pixel_selection_or_a_link_into_a_group_keeps_linked_layers_following() {
+    for grouped in [false, true] {
+        // D is linked to B, which moves 15 px to the left.
+        let (mut s, ids @ [a, b, c, d]) = document([1, 3]);
+        if grouped {
+            select(&mut s, &[d]);
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        select(&mut s, &[a, b]);
+        if !grouped {
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 400, "height": 300})).unwrap();
+        }
+        assert!(!s.is_enabled("layer.distribute.leftEdges"));
+        select(&mut s, &[a, b, c]);
+        assert_eq!(left_edges(&mut s, ids), [20, 135, 250, 315], "grouped: {grouped}");
+    }
+}
