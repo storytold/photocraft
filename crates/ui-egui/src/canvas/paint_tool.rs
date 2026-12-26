@@ -811,6 +811,7 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Healing Brush stroke is kept the same way (#33996); the tool has no Airbrush.
             let mouse = app.stylus.feed.get().is_none();
             let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
@@ -822,8 +823,7 @@ impl CanvasTool for PaintTool<'_> {
                     mouse && !stroke.pen && (no_airbrush || !airbrush)
                 }
                 Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
-                Tool::CloneStamp => mouse && !stroke.pen,
-                Tool::ColorReplacement => mouse && !stroke.pen,
+                Tool::CloneStamp | Tool::ColorReplacement | Tool::Healing => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -833,9 +833,10 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
-                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
-                // for `finish`, whose commit reads its seed or takes its pixels.
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp, Color Replacement or Healing Brush
+                // ⇧-click already holds its connecting point in the stroke's points (`background_connection` is only the
+                // Background Eraser's), and the live stroke stays for `finish`, whose commit reads its seed or takes its
+                // pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
                     tap_at_peak_pressure(app, &mut stroke);
@@ -849,7 +850,10 @@ impl CanvasTool for PaintTool<'_> {
                         }
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
-                    app.trail = None;
+                    // Healing still being computed keeps its trail until it lands.
+                    if crate::jobs_ui::healing_job(app).is_none() {
+                        app.trail = None;
+                    }
                 }
                 stroke => {
                     state.stroke = stroke;
