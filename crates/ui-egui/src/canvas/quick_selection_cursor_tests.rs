@@ -47,18 +47,24 @@ fn quick_selection(selected: bool) -> Harness<'static, Box<PhotocraftApp>> {
 }
 
 /// The measured table: (mode, sign with no key); with a selection ⇧ always shows "+" and ⌥ and ⇧⌥ "−", and with
-/// nothing selected the keys change nothing.
+/// nothing selected the keys change nothing. The ring that carries the sign is drawn in the tests below.
 #[test]
 fn the_sign_follows_the_mode_and_the_keys() {
     use CursorBadge::{Add, Subtract};
-    let both = Modifiers::SHIFT | Modifiers::ALT;
-    for selected in [true, false] {
-        let mut h = quick_selection(selected);
+    use craft::keymap::Mods;
+    let shift = Mods { shift: true, ..Mods::NONE };
+    let both = Mods { shift: true, ..Mods::ALT };
+    let mut app = super::tests::small_app();
+    app.ui.tool = Tool::QuickSelection;
+    for selected in [false, true] {
+        if selected {
+            app.run("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
+        }
         for (mode, sign) in [(QuickSelectionMode::New, None), (QuickSelectionMode::Add, Some(Add)), (QuickSelectionMode::Subtract, Some(Subtract))] {
-            h.state_mut().ui.tool_options.quick_selection_mode = mode;
-            for (m, with_selection) in [(Modifiers::NONE, sign), (Modifiers::SHIFT, Some(Add)), (Modifiers::ALT, Some(Subtract)), (both, Some(Subtract))] {
+            app.ui.tool_options.quick_selection_mode = mode;
+            for (m, with_selection) in [(Mods::NONE, sign), (shift, Some(Add)), (Mods::ALT, Some(Subtract)), (both, Some(Subtract))] {
                 let want = if selected { with_selection } else { sign };
-                assert_eq!(ring_badge(&cursor(&mut h, m)), Some(want), "{mode:?}, {m:?}, selection {selected}");
+                assert_eq!(super::quick_selection_badge(&app, m), want, "{mode:?}, {m:?}, selection {selected}");
             }
         }
     }
