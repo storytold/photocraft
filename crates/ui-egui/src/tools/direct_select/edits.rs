@@ -486,6 +486,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
             command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
         }
+        // The Curvature Pen's ⌥ drag, of one anchor (#12700).
+        PathEdit::MoveCurvature { anchors, by, corner: true, .. } => {
+            if let [knot] = anchors.as_slice() {
+                command(app, r, "path.convertPoint", json!({"subpath": knot.subpath, "knot": knot.knot, "curvature": true, "move": [by.x, by.y]}));
+            }
+        }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
         }

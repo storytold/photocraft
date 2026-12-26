@@ -271,6 +271,9 @@ mod curvature_delete_key_tests;
 mod curvature_ctrl_drag_tests;
 
 #[cfg(test)]
+mod curvature_alt_tests;
+
+#[cfg(test)]
 mod shape_properties_tests;
 
 #[cfg(test)]
