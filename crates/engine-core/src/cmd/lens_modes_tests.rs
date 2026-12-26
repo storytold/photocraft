@@ -111,3 +111,40 @@ fn adaptive_wide_angle_is_not_changed() {
     assert_eq!(session("rgb", 32).disabled_reason(WIDE).as_deref(), Some("not available in 32-bit documents"));
     assert_eq!(session("rgb", 8).disabled_reason(WIDE), None);
 }
+
+/// Not measured in the reference application: a Lens Correction smart filter that is already in such a document keeps
+/// rendering. Rendering goes through `apply_to_surface`, not the command's `enabled`, and so does re-editing the filter.
+#[test]
+fn an_existing_lens_correction_smart_filter_keeps_rendering_in_refused_modes() {
+    use photocraft_doc::LayerContent;
+
+    fn filters(s: &Session) -> usize {
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart object") };
+        sm.smart_filters.len()
+    }
+    fn params(s: &Session) -> serde_json::Value {
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart object") };
+        sm.smart_filters[0].params.clone()
+    }
+    for (case, convert) in [("RGB 32-bit", "image.mode.bits32"), ("CMYK", "image.mode.cmyk"), ("Lab", "image.mode.lab")] {
+        // The filter is added where the command is live, then the document changes mode.
+        let mut s = session("rgb", if convert == "image.mode.bits32" { 16 } else { 8 });
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(LENS, json!({"distortion": 60})).unwrap();
+        assert_eq!(filters(&s), 1, "{case}");
+        s.execute(convert, json!({})).unwrap();
+        assert_eq!(filters(&s), 1, "{case}: the smart filter stays");
+
+        let st = s.active().unwrap();
+        let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        let p = params(&s);
+        let out = super::apply_to_surface(LENS, &p, src, st.doc.bounds()).unwrap_or_else(|| panic!("{case}: no render"));
+        assert!(out != *src, "{case}: the filter still changes the pixels");
+
+        // Re-editing the existing filter's parameters still works.
+        s.execute("layer.smartFilter.setParams", json!({"params": {"distortion": -30}})).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(params(&s)["distortion"], json!(-30), "{case}");
+    }
+}
