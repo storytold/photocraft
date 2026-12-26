@@ -471,6 +471,9 @@ impl PhotocraftApp {
         if let Some(result) = panel_docking::command(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::panels::learn::command(self.ctx(), id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }

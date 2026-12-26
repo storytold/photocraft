@@ -51,10 +51,14 @@ fn the_search_button_sits_at_the_right_end_of_the_options_bar() {
     let search = search_button(&h).expect("the options bar has a Search button");
     let home = home(&h);
     assert!(search.center().y > home.top() && search.center().y < home.bottom(), "on the bar's line: {search:?} vs Home {home:?}");
-    assert!(search.right() > WIDTH - 48.0, "at the bar's right end: {search:?}");
-    // Every other control on the bar's line sits left of it, but the workspace switcher (#16799), which ends the bar.
+    // Search, Learn and the workspace switcher (#16799) are the bar's right-end group.
+    let learn = h.get_by_role_and_label(Role::Button, "Explore starter tutorials").rect();
     let switcher = h.query_by_role_and_label(Role::Button, "Choose a Workspace").map(|n| n.rect());
-    let line = |r: Rect| r.center().y > home.top() && r.center().y < home.bottom() && Some(r) != switcher;
+    let workspace = switcher.expect("the right-end workspace switcher");
+    assert!(search.right() <= learn.left(), "Search precedes Learn: {search:?} {learn:?}");
+    assert!(learn.right() <= workspace.left(), "Learn precedes the workspace switcher: {learn:?} {workspace:?}");
+    assert!(workspace.right() > WIDTH - 48.0, "the group stays at the bar's right end: {workspace:?}");
+    let line = |r: Rect| r.center().y > home.top() && r.center().y < home.bottom() && r != learn && r != workspace;
     let rightmost_other = h
         .query_all_by_role(Role::Button)
         .chain(h.query_all_by_role(Role::CheckBox))
