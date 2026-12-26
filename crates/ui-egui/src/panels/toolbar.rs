@@ -709,6 +709,7 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// values. In a Duotone document each is drawn as its grey prints in the document's inks (#28507). Other modes, and
 /// Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
+/// A smart filter mask draws as a layer mask does (#28513).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
 /// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
 /// a component above 1.0 keeps its stored value.
@@ -716,9 +717,9 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    let mask = tools.quick_mask_on || app.layer_mask_targeted() || app.filter_mask_targeted();
     if mask || crate::panels::color::alpha_target(app) {
-        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // In an RGB 8-bit document a layer mask, a filter mask and Quick Mask draw the grey as the Gray working space shows it
         // (#27758). An alpha channel and other documents were not measured and keep the plain level.
         let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
         if mask && rgb8 && !crate::panels::color::alpha_target(app) {
@@ -902,6 +903,10 @@ fn chip_action(app: &mut PhotocraftApp, chip: &str) {
         chip_command(app, "tools.swapColors");
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_swatches_filter_mask_tests.rs"]
+mod toolbar_swatches_filter_mask_tests;
 
 #[cfg(test)]
 mod tests {
