@@ -847,7 +847,7 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
 
 /// The document and `type.setStyle` target a paragraph gesture began on. A field applies as it is typed in and once more
 /// when it loses the focus, and the press that takes the focus may have moved the caret or ended the edit by then.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ParagraphTarget {
     document: Option<u64>,
     params: serde_json::Value,
