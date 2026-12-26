@@ -86,7 +86,6 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Deletes the styles `ids`, and reports the first one refused. Returns whether all are gone.
 fn delete(app: &mut PhotocraftApp, ids: &[u64]) -> bool {
-    app.ui.type_panels.options = None;
     for id in ids {
         if let Err(error) = app.run("type.characterStyle.delete", json!({"id": id})) {
             alerts::report_error(app, error);
