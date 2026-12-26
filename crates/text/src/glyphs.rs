@@ -157,7 +157,7 @@ fn stands_in_text(c: char) -> bool {
 }
 
 fn is_variation_selector(c: char) -> bool {
-    matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+    matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
@@ -428,6 +428,7 @@ mod tests {
         assert!(cm.len() > 500, "{}", cm.len());
         assert!(cm.contains(&'A') && cm.contains(&'€') && cm.contains(&' '));
         assert!(!cm.contains(&'\n'));
+        assert!(!['\u{180B}', '\u{FE0F}', '\u{E0100}'].into_iter().any(|c| is_listed(c) || stands_in_text(c)), "variation selectors");
         assert!(db.charmap("No Such Family", 400, false).is_empty());
         let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin and Latin 1")).collect();
         assert!(latin.contains(&'A') && latin.contains(&'é') && !latin.contains(&'Ā'));

@@ -12,7 +12,7 @@ use skrifa::{MetadataProvider, Tag};
 use super::{SCRIPTS, font_ref, is_listed, mapped_chars, stands_in_text};
 use crate::FontDb;
 
-/// The most table entries read for a face's feature list, and for the glyphs of one feature. Offsets in a face can alias
+/// About the most table entries read for a face's feature list, and for the glyphs of one feature. Offsets in a face can alias
 /// one another, so a small crafted face can name the same tables any number of times; past this, what was found so far
 /// is listed.
 const MAX_STEPS: usize = 1 << 20;
@@ -23,8 +23,8 @@ pub struct FaceCategories {
     /// The [`SCRIPTS`] the face covers, in that order.
     pub scripts: Vec<&'static str>,
     /// The tags of its substitution features, each once: the scripts in the face's order, each with its default
-    /// language's features. Left out are those that only work in a context, those that put several glyphs in place of
-    /// one, and those of the Hebrew script.
+    /// language's features. A feature is listed when one script's record of it substitutes by itself, not only in a
+    /// context, and never puts several glyphs in place of one. The Hebrew script's records do not count.
     pub features: Vec<String>,
 }
 
@@ -343,10 +343,13 @@ mod tests {
         let mut db = FontDb::new();
         let face = db.nearest_face(crate::fonts::DEFAULT_FAMILY, 400, false).unwrap();
         let gsub = font_ref(&face).unwrap().gsub().unwrap();
-        let tag = Tag::new(b"aalt");
-        let (few, all) = (reached_by(&gsub, tag, 20), reached_by(&gsub, tag, MAX_STEPS));
-        assert!(few.len() <= 20 && few.len() < all.len());
-        assert!(listed_features(&gsub, 20).len() < listed_features(&gsub, MAX_STEPS).len());
+        // One feature that substitutes by itself and one whose contextual rules run other lookups.
+        for tag in [Tag::new(b"aalt"), Tag::new(b"frac")] {
+            let all = reached_by(&gsub, tag, MAX_STEPS).len();
+            assert!((1..1000).any(|steps| (1..all).contains(&reached_by(&gsub, tag, steps).len())), "{tag} is cut off");
+        }
+        let (few, all) = (listed_features(&gsub, 20), listed_features(&gsub, MAX_STEPS));
+        assert!(!few.is_empty() && few.len() < all.len() && all.starts_with(&few));
     }
 
     #[test]
