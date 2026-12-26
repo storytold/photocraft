@@ -31,8 +31,10 @@ fn made_at_once(tool: Tool, to: [f64; 2]) -> TextShape {
 /// Not measured: a drag up or to the left keeps the plain box. An Alt+click still makes point text.
 #[test]
 fn an_alt_drag_up_or_left_and_an_alt_click_open_no_dialog() {
-    for (tool, to) in [(Tool::VerticalType, [250.0, 50.0]), (Tool::HorizontalTypeMask, [150.0, 150.0])] {
-        assert!(matches!(made_at_once(tool, to), TextShape::Box { width: 50.0, height: 50.0, .. }), "{tool:?}: the dragged box");
+    for tool in [Tool::VerticalType, Tool::HorizontalTypeMask] {
+        for to in [[250.0, 50.0], [150.0, 150.0]] {
+            assert!(matches!(made_at_once(tool, to), TextShape::Box { width: 50.0, height: 50.0, .. }), "{tool:?} to {to:?}: the dragged box");
+        }
         assert!(matches!(made_at_once(tool, [200.0, 100.0]), TextShape::Point), "{tool:?}: a click makes point text");
     }
 }

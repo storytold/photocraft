@@ -2,10 +2,11 @@
 //! measured (prefilled with the dragged size, decimals kept, OK creates the box at the drag start
 //! and adds one History state, Cancel creates nothing and adds none), and the neighbours of that
 //! route are checked to keep today's behaviour: a plain drag still makes the box directly, Alt+click
-//! is still point text, the Vertical Type tool opens it too (#29448), ⌥ is read at the press so it can
+//! is still point text, ⌥ is read at the press so it can
 //! come up or go down mid-drag, a second drag while the dialog is open is swallowed by that dialog,
 //! the layer keeps the tool, the type options and the placeholder preference that were active when
-//! the dialog opened, and a name the dialog does not show as a field is refused.
+//! the dialog opened, and a name the dialog does not show as a field is refused. The Vertical Type
+//! tool's Alt+drag opens the dialog too (#29448).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`), the way the released Type tool does
 //! on the hosted framework: a press with ⌥ held, a move, a release. The dialog is driven the way a

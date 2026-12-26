@@ -227,8 +227,8 @@ fn the_added_and_subtracted_glyphs_stay_in_the_mask_s_one_history_step() {
     assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Type Mask Tool"));
 }
 
-/// The mode is the press's: ⇧ or ⌥ let go before the release still adds or subtracts, for the
-/// Vertical Type Mask's dialog route too (the issue measures "⇧ down, click, ⇧ up").
+/// The mode is the press's: ⇧ or ⌥ let go before the release still adds or subtracts, through
+/// the Paragraph Text Size dialog of both Type Mask tools too (the issue measures "⇧ down, click, ⇧ up").
 #[test]
 fn a_start_modifier_let_go_before_the_release_still_counts() {
     let mut oracle_app = new_app();

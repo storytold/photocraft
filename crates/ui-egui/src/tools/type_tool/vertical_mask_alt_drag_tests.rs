@@ -4,10 +4,9 @@
 //! selection it prefills the dragged size and OK puts the box's top-left at the drag start; Cancel
 //! creates nothing and adds no History state. The neighbours of that route keep today's behaviour,
 //! pinned below: a plain drag still makes the mask box at once, Alt+click without a drag is still
-//! a point mask, the Horizontal Type Mask tool sizes its box from the top-left (#29448), a drag up, to
-//! the left, or up and to the right of its start keeps today's box (not measured), ⌥ is read at the
+//! a point mask, a drag up, to the left, or up and to the right of its start keeps today's box (not measured), ⌥ is read at the
 //! press, and on the centred route fields edited in the dialog keep the box centred on the drag
-//! start.
+//! start. The Horizontal Type Mask tool's Alt+drag opens the dialog too, sized from the top-left (#29448).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`) the way the released Type tool does
 //! on the hosted framework, and the dialog is driven the way a control answer drives a hosted
