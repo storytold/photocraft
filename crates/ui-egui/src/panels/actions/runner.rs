@@ -246,6 +246,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let ctx = app.ctx().clone();
         let _ = app.framework.dialogs.set_json_field(&ctx, dialog, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true));
     }
+    // Warp Text's Style comes first: with None the rows below it would refuse their values (#32425).
+    if id == "type.warpText"
+        && let Some(style) = values.get("style")
+    {
+        let ctx = app.ctx().clone();
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "style", style.clone());
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {

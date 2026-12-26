@@ -2295,7 +2295,7 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         vertical_distortion: 0.0,
         horizontal: true,
     });
-    // A style without a short id (from a PSD) shows as None, with the layer's values.
+    // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
     fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));

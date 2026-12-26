@@ -147,7 +147,7 @@ fn remembered_warp_values_never_override_the_layers_warp() {
     assert_eq!(shown(&fields), ("flag", -30.0, 20.0, -10.0, "vertical"));
 }
 
-/// A PSD can carry a style without a short id: the dialog shows None with the layer's values.
+/// A PSD can carry a style without a short id: the dialog shows None and keeps the layer's values.
 #[test]
 fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
     let mut app = app_with_type();

@@ -27,8 +27,8 @@ fn rows(h: &Harness) -> (bool, [(bool, Option<f64>); 3]) {
     (orientation, [number("Bend"), number("Horizontal Distortion"), number("Vertical Distortion")])
 }
 
-#[test]
-fn style_none_greys_and_empties_the_other_rows_until_a_style_is_picked() {
+/// An app with a text layer without a warp, whose dialogs the harness shows.
+fn unwarped_text() -> Harness {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
@@ -37,6 +37,12 @@ fn style_none_greys_and_empties_the_other_rows_until_a_style_is_picked() {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.state_mut().run("file.new", json!({"width": 400, "height": 200})).unwrap();
     h.state_mut().run("type.create", json!({"text": "Warp", "x": 20, "y": 120, "size": 60})).unwrap();
+    h
+}
+
+#[test]
+fn style_none_greys_and_empties_the_other_rows_until_a_style_is_picked() {
+    let mut h = unwarped_text();
     open(h.state_mut(), "type.warpText").unwrap();
     h.run_steps(3);
 
@@ -46,4 +52,14 @@ fn style_none_greys_and_empties_the_other_rows_until_a_style_is_picked() {
     assert_eq!(rows(&h), (false, [(false, Some(50.0)), (false, Some(0.0)), (false, Some(0.0))]), "a style brings the rows back");
     pick_style(&mut h, "None");
     assert_eq!(rows(&h), greyed, "back to None");
+}
+
+/// A recorded step's values are set in the order of their keys, Bend before Style.
+#[test]
+fn a_recorded_steps_bend_shows_on_text_without_a_warp() {
+    let mut h = unwarped_text();
+    let step = json!({"style": "arc", "bend": 30.0, "horizontalDistortion": 10.0, "verticalDistortion": -20.0});
+    crate::panels::actions::open_recorded_editor(h.state_mut(), "type.warpText", &step).unwrap();
+    h.run_steps(3);
+    assert_eq!(rows(&h), (false, [(false, Some(30.0)), (false, Some(10.0)), (false, Some(-20.0))]));
 }
