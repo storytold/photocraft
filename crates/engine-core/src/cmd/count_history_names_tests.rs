@@ -60,6 +60,52 @@ fn a_single_field_change_uses_that_fields_name() {
     }
 }
 
+/// With no group yet, a colour or size makes the first group in one step with that field's name, also when it is the
+/// remembered value (#33358). Anything else still needs a group.
+#[test]
+fn a_size_or_colour_makes_the_first_group() {
+    let remembered = ([255, 0, 0], 10, 12);
+    for (p, want, style) in [
+        (json!({"markerSize": 5}), "Set Count Marker Size", ([255, 0, 0], 5, 12)),
+        (json!({"labelSize": 20}), "Set Count Font Size", ([255, 0, 0], 10, 20)),
+        (json!({"group": 0, "color": "#204080"}), "Set Count Draw Color", ([0x20, 0x40, 0x80], 10, 12)),
+        (json!({"color": "#ff0000"}), "Set Count Draw Color", remembered),
+    ] {
+        let mut s = session();
+        s.execute("count.setGroup", json!({"color": "#ff0000", "markerSize": 10, "labelSize": 12})).unwrap();
+        s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+        for refused in [json!({"visible": false}), json!({"group": 1, "markerSize": 5}), json!({"group": -1, "markerSize": 5})] {
+            let err = s.execute("count.setGroup", refused.clone()).unwrap_err().to_string();
+            assert!(err.contains("no such count group"), "{refused}: {err}");
+        }
+        assert_eq!(named(&mut s, "count.setGroup", p.clone()), want, "{p}");
+        s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+        let groups = &s.active().unwrap().doc.measurement.count_groups;
+        let [g] = groups.as_slice() else { panic!("{p}: one group, the marker joins it: {groups:?}") };
+        assert_eq!((g.name.as_str(), g.points.len()), ("Count Group 1", 1), "{p}");
+        assert_eq!((g.color.to_rgb().map(|v| (v * 255.0).round() as u8), g.marker_size, g.label_size), style, "{p}");
+    }
+}
+
+/// Stored PSD counts that could not be read are saved back only while there is no group (#33358).
+#[test]
+fn a_style_edit_does_not_replace_unloaded_psd_counts() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.edit("Import", |d, _| {
+        d.metadata.psd_resources.push((photocraft_io::annotations_map::COUNT_INFO, String::new(), vec![0].into()));
+        Ok(())
+    })
+    .unwrap();
+    let before = steps(&s);
+    for p in [json!({"color": "#204080"}), json!({"markerSize": 5}), json!({"labelSize": 20})] {
+        let err = s.execute("count.setGroup", p.clone()).unwrap_err().to_string();
+        assert!(err.contains("isn't loaded"), "{p}: {err}");
+    }
+    assert!(s.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert_eq!(steps(&s), before);
+}
+
 #[test]
 fn several_fields_at_once_keep_count_group_options() {
     let mut s = session();
