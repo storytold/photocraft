@@ -211,6 +211,11 @@ pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
     Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
 }
 
+/// Upper bound for the tiles retained by a combined mask over its non-constant area.
+pub fn mask_storage_bytes(area: Rect) -> u64 {
+    photocraft_raster::tile_storage_bytes(area, &FORMAT)
+}
+
 /// The dense working set a mask build may allocate: coverage, pixel-mask values and blur scratch,
 /// one `f32` plane each over the block being built.
 const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;

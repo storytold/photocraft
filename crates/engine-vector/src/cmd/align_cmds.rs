@@ -632,6 +632,51 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 /// Auto-Blend's buffers, for allocation errors.
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
+struct PanoramaMaskRegion {
+    bounds: Rect,
+    working: Rect,
+    canvas_patch: Rect,
+}
+
+/// The seam replaces the pixel mask. Only the retained vector mask affects coverage.
+fn panorama_mask_region(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<PanoramaMaskRegion>> {
+    use photocraft_vector::feather::{feather_sigma, path_area};
+    let Some(mask) = layer.vector_mask.as_ref().filter(|mask| mask.enabled) else { return Ok(None) };
+    let bounds = layer.surface().ok_or(EngineError::NoLayer(layer.id))?.content_bounds().intersect(&area);
+    // Blurring needs the neighbouring path coverage even outside the raster. Keep
+    // the canvas edge for in-document pixels and any off-canvas extent being blended.
+    let sigma = feather_sigma(mask.feather);
+    let bounds = if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma).intersect(&canvas.union(&bounds)) } else { bounds };
+    let working = path_area(&mask.path, sigma).intersect(&bounds);
+    if !working.is_empty() && !photocraft_compose::masks::can_build_mask(working) {
+        return Err(EngineError::Other("Auto-Blend cannot render this vector mask at full coverage. Blend a smaller area.".into()));
+    }
+    // A feather spanning the canvas edge needs two boundary conditions. Reveal All
+    // needs the extended mask, but the compositor repeats edge samples on canvas.
+    let canvas_patch = if sigma > 0.0 && !canvas.contains_rect(&working) { working.intersect(&canvas) } else { Rect::EMPTY };
+    Ok(Some(PanoramaMaskRegion { bounds, working, canvas_patch }))
+}
+
+fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surface>> {
+    use photocraft_compose::masks::combined_mask;
+    let Some(region) = panorama_mask_region(layer, area, canvas)? else { return Ok(None) };
+    let vector_only = Layer { mask: None, ..layer.clone() };
+    let mut mask = combined_mask(&vector_only, region.bounds);
+    let patch = region.canvas_patch;
+    if !patch.is_empty()
+        && let Some(full) = &mut mask
+        && let Some(clipped) = combined_mask(&vector_only, patch)
+    {
+        let mut pixels = Vec::new();
+        for tile in patch.tiles() {
+            let block = tile.rect().intersect(&patch);
+            clipped.read_region_into(block, &mut pixels);
+            full.write_region(block, &pixels);
+        }
+    }
+    Ok(mask)
+}
+
 /// Auto-Blend Layers. The blend and Fill Transparent Areas are separate History states, but the
 /// command is one: when the fill fails, the blend goes too, and the document, its History and
 /// the journal are as they were before the call (#21279).
@@ -705,7 +750,12 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
     // whose buffers would exceed `MAX_BLEND_BYTES`, keep to the canvas.
     let canvas = doc.bounds();
     let channels = ids.iter().filter_map(|id| doc.layer(*id).and_then(|l| l.surface()).map(|s| s.channels() as u64)).max().unwrap_or(4);
-    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack" && seamless);
+    let vector_masks = if method == "panorama" {
+        ids.iter().filter(|id| doc.layer(**id).and_then(|l| l.vector_mask.as_ref()).is_some_and(|m| m.enabled)).count() as u64
+    } else {
+        0
+    };
+    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack" && seamless).saturating_add(vector_masks.saturating_mul(4));
     let fits = px_of(&union).saturating_mul(per_px) <= MAX_BLEND_BYTES && px_of(&union) <= content_px.max(px_of(&canvas)).saturating_mul(2);
     let area = if fits { union } else { union.intersect(&canvas) };
     if area.is_empty() {
@@ -713,7 +763,23 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The fallback (the canvas) can still be past the budget: a huge canvas, or sparse layers
     // whose content bounds fill it. Refuse before any layer is expanded into dense buffers.
-    if px_of(&area).saturating_mul(per_px) > MAX_BLEND_BYTES {
+    // All feathered masks stay alive together during seam selection. Charge their
+    // non-constant tiles, including the halo outside the dense blend area.
+    let mut bytes = px_of(&area).saturating_mul(per_px);
+    if vector_masks > 0 {
+        use photocraft_compose::masks::mask_storage_bytes;
+        let mut patch_bytes = 0;
+        for id in &ids {
+            let layer = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+            if let Some(region) = panorama_mask_region(layer, area, canvas)? {
+                bytes = bytes.saturating_add(mask_storage_bytes(region.working).saturating_sub(px_of(&area).saturating_mul(4)));
+                // Only one layer's clipped mask is needed at a time.
+                patch_bytes = patch_bytes.max(mask_storage_bytes(region.canvas_patch));
+            }
+        }
+        bytes = bytes.saturating_add(patch_bytes);
+    }
+    if bytes > MAX_BLEND_BYTES {
         return Err(EngineError::Other(format!(
             "Auto-Blend would need more than {} MB for {} layers over {} x {} px; blend fewer or smaller layers",
             MAX_BLEND_BYTES >> 20,
@@ -722,6 +788,13 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
             area.height()
         )));
     }
+    // Check every mask before allocating the dense blend buffers. A constant fallback
+    // could give the whole overlap to a layer that the actual mask hides.
+    let masks = if vector_masks > 0 {
+        ids.iter().map(|id| panorama_mask(doc.layer(*id).ok_or(EngineError::NoLayer(*id))?, area, canvas)).collect::<Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut imgs: Vec<Vec<f32>> = Vec::new();
     let mut luma: Vec<Vec<f32>> = Vec::new();
@@ -762,10 +835,25 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
         let order = seam_order(&surfs, 0);
         // Seamless Tones and Colors also evens out exposure and colour between the layers (gain
         // compensation over their overlaps), as in Photomerge.
-        let opt = BlendOptions { seamless, gains: seamless, geometry: None, budget: None };
+        let opt = BlendOptions { seamless, gains: seamless, geometry: None, masks: &masks, budget: None };
         let b = seam_blend(surfs, area, &order, opt, None)?;
-        let weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
+        let mut weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
         let blended = seamless.then(|| b.composite.read_region(area));
+        if vector_masks > 0
+            && fmt.alpha
+            && let Some(pixels) = &blended
+        {
+            // At partial coverage the tone-corrected composite alone must supply
+            // the pixel. Showing any source beneath it would apply alpha twice.
+            let n = fmt.channels();
+            for mask in &mut weights {
+                for (weight, pixel) in mask.iter_mut().zip(pixels.chunks_exact(n)) {
+                    if pixel[n - 1] < 1.0 {
+                        *weight = 0.0;
+                    }
+                }
+            }
+        }
         (weights, blended)
     };
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the
