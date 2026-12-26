@@ -549,22 +549,16 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
     }
 }
 
-/// How far right of the column's centre line the upright letter at text range `letter` has its
-/// middle (px), on the line being placed, whose glyphs so far are the last of `out` with their
-/// data in `vinfo`.
-fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], letter: &Range<usize>, styles: &[CharStyle]) -> f32 {
-    let from = out.glyphs.len().saturating_sub(vinfo.len());
-    let glyphs = out.glyphs.iter().zip(&out.glyph_ranges).skip(from).zip(vinfo);
-    glyphs
-        .filter(|((_, range), v)| *range == letter && v.upright)
-        .filter_map(|((g, _), v)| {
-            let f = out.faces.get(g.face as usize)?;
-            let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id)?;
-            Some((own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale), v.advance))
-        })
-        // The letter itself, not a mark on it.
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map_or(0.0, |(own, cell)| (own - cell) * 0.5)
+/// How far right of the column's centre line the last upright letter placed on the current line has
+/// its middle (px). The line's glyphs so far are the last of `out`, with their data in `vinfo`.
+fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], styles: &[CharStyle]) -> f32 {
+    let last = out.glyphs.iter().rev().zip(vinfo.iter().rev()).filter(|(_, v)| v.upright).find_map(|(g, v)| {
+        let f = out.faces.get(g.face as usize)?;
+        // A mark on the letter has no width of its own.
+        let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id).filter(|own| *own > 0.0)?;
+        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - v.advance)
+    });
+    last.map_or(0.0, |over| over * 0.5)
 }
 
 /// Underline and strikethrough rects of one run.
@@ -1189,7 +1183,7 @@ impl Para<'_> {
             // Under upright letters the hyphen is turned, its stroke centred under the last letter.
             // Letters turned along the column share their baseline with it.
             let turned = if is_hyphen && class == VClass::Upright as u8 {
-                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, &range, self.env.styles)))
+                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, self.env.styles)))
             } else {
                 None
             };
