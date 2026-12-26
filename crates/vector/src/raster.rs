@@ -436,12 +436,14 @@ fn draw(acc: &mut [f32], x0: i32, xa: f64, ya: f64, xb: f64, yb: f64, w: f64) {
         std::mem::swap(&mut ua, &mut ub);
     }
     let dx = ub - ua;
-    let h_of = |u0: f64, u1: f64| if dx > 1e-12 { dy * (u1 - u0) / dx } else { dy };
+    let vertical = dx <= 1e-12;
+    let h_of = |u0: f64, u1: f64| if vertical { dy } else { dy * (u1 - u0) / dx };
     // Part left of the rectangle: full coverage of every column.
     if ua < 0.0 {
         let cut = ub.min(0.0);
         acc[0] += (w * h_of(ua, cut)) as f32;
-        if ub <= 0.0 {
+        // A near-vertical edge already contributed its full height, even if its far end crosses the clip.
+        if ub <= 0.0 || vertical {
             return;
         }
         ua = 0.0;
@@ -450,7 +452,7 @@ fn draw(acc: &mut [f32], x0: i32, xa: f64, ya: f64, xb: f64, yb: f64, w: f64) {
         return;
     }
     let end = ub.min(width);
-    if dx <= 1e-12 {
+    if vertical {
         let c = ua.floor();
         let f = ua - c;
         let ci = c as usize;
@@ -523,6 +525,21 @@ mod tests {
         assert!((c[3 * 10 + 2] - 0.75 * 0.5).abs() < 1e-5);
         assert!((c[5 * 10 + 4] - 1.0).abs() < 1e-6);
         assert_eq!(c[0], 0.0);
+    }
+
+    #[test]
+    fn clipping_a_nearly_vertical_edge_counts_its_height_once() {
+        // A half turn can leave a vertical edge just either side of the clip boundary.
+        // A larger tilt really does split the edge between two columns.
+        let tilt = std::f64::consts::PI.sin() / 2.0;
+        for (d, first) in [(tilt, 1.0), (-tilt, 1.0), (0.5, 0.875)] {
+            let mut r = Rasterizer::new(false);
+            r.add_component(&[vec![(-d, 0.0), (4.0, 0.0), (4.0, 1.0), (d, 1.0)]], PathOp::Combine, FillRule::NonZero);
+            let wide = r.render(Rect::new(-1, 0, 8, 1));
+            let clipped = r.render(Rect::new(0, 0, 8, 1));
+            assert_eq!(clipped, &wide[1..], "tilt {d}");
+            assert_eq!(clipped, [first, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        }
     }
 
     #[test]
