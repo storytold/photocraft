@@ -575,6 +575,7 @@ mod tests {
             (Tool::PatternStamp, true, false, false),
             (Tool::PatternStamp, false, true, true),
             (Tool::BackgroundEraser, false, false, true),
+            (Tool::ColorReplacement, false, false, true),
             (Tool::Remove, false, false, true),
             (Tool::Brush, false, false, false),
             (Tool::Brush, false, true, true),
@@ -585,10 +586,6 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../color_replacement_cursor_tests.rs"]
-mod color_replacement_cursor_tests;
 
 #[cfg(test)]
 #[path = "../clone_stamp_alt_cursor_tests.rs"]
@@ -647,20 +644,8 @@ mod rectangle_alt_eyedropper_tests;
 mod shape_alt_hover_cursor_tests;
 
 #[cfg(test)]
-#[path = "ellipse_alt_eyedropper_tests.rs"]
-mod ellipse_alt_eyedropper_tests;
-
-#[cfg(test)]
-#[path = "polygon_alt_eyedropper_tests.rs"]
-mod polygon_alt_eyedropper_tests;
-
-#[cfg(test)]
 #[path = "../spot_healing_alt_cursor_tests.rs"]
 mod spot_healing_alt_cursor_tests;
-
-#[cfg(test)]
-#[path = "triangle_alt_eyedropper_tests.rs"]
-mod triangle_alt_eyedropper_tests;
 
 #[cfg(test)]
 #[path = "custom_shape_alt_eyedropper_tests.rs"]

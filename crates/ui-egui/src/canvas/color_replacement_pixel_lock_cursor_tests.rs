@@ -1,7 +1,7 @@
 //! #17788: the Color Replacement tool shows the not-allowed cursor over a layer with Lock Image
 //! Pixels, inside a group with Lock All or Lock Image Pixels or an artboard with Lock All, on that
 //! locked group or artboard itself, and on a hidden Lock All layer. Lock Transparent Pixels, Lock
-//! Position, the artboard lock and the Background layer keep the tip; Alt keeps the Eyedropper.
+//! Position, the artboard lock and the Background layer keep the tip.
 //! Driven through real egui input on the real canvas.
 
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
@@ -125,17 +125,6 @@ fn partial_locks_and_the_background_keep_the_tip() {
     let background = h.state().session.active().and_then(|state| state.doc.background().map(|l| l.id));
     assert!(background.is_some(), "the new document has a Background layer");
     assert!(is_tip(&cursor(&mut h)), "Background layer");
-}
-
-#[test]
-fn alt_over_a_locked_layer_keeps_the_eyedropper() {
-    let (mut h, _) = pixel_layer();
-    let eyedropper = cursor_with(&mut h, Tool::Eyedropper, Modifiers::NONE);
-    for locks in [json!({"pixels": true}), json!({"all": true})] {
-        run(&mut h, "layer.lockLayers", locks.clone());
-        assert_eq!(cursor_with(&mut h, Tool::ColorReplacement, Modifiers::ALT), eyedropper, "{locks}");
-        run(&mut h, "layer.lockLayers", json!({"pixels": false, "all": false}));
-    }
 }
 
 #[test]

@@ -74,14 +74,14 @@ fn precise_other_cursors_and_caps_lock_keep_the_crosshair() {
 
 #[test]
 fn alt_and_command_keep_the_eyedropper_and_move_cursors() {
-    let mut bucket = harness(Tool::PaintBucket);
-    let standard = cursor_with(&mut bucket, Modifiers::NONE);
-    let eyedropper = cursor_with(&mut harness(Tool::Eyedropper), Modifiers::NONE);
-    let alt = cursor_with(&mut bucket, Modifiers::ALT);
-    assert_eq!(alt, eyedropper, "⌥: the Eyedropper cursor");
-    assert_ne!(alt, standard);
-    let mv = cursor_with(&mut harness(Tool::Move), Modifiers::NONE);
-    let command = cursor_with(&mut bucket, Modifiers::COMMAND);
-    assert_eq!(command, mv, "⌘: the Move cursor");
-    assert_ne!(command, standard);
+    let mut h = harness(Tool::PaintBucket);
+    let own = [Tool::PaintBucket, Tool::Eyedropper, Tool::Move].map(|tool| {
+        h.state_mut().ui.tool = tool;
+        cursor_with(&mut h, Modifiers::NONE)
+    });
+    let [standard, eyedropper, mover] = own;
+    h.state_mut().ui.tool = Tool::PaintBucket;
+    assert_eq!(cursor_with(&mut h, Modifiers::ALT), eyedropper, "⌥: the Eyedropper cursor");
+    assert_eq!(cursor_with(&mut h, Modifiers::COMMAND), mover, "⌘: the Move cursor");
+    assert!(standard != eyedropper && standard != mover);
 }

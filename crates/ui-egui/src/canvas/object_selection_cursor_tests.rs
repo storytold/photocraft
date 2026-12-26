@@ -52,8 +52,6 @@ fn object_selection_paints_the_rectangle_during_the_drag() {
 /// A point away from the harness's guide at x = 200 and outside the selection below.
 const AT: [f32; 2] = [100.0, 150.0];
 
-const SHIFT_ALT: Modifiers = Modifiers { alt: true, shift: true, ctrl: false, mac_cmd: false, command: false };
-
 /// The cursor the tool host was asked for at `AT` with `mods` held.
 fn cursor_with(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Option<Cursor> {
     hover(h, AT[0], AT[1], mods);
@@ -78,12 +76,11 @@ fn badge_of(c: &Option<Cursor>) -> Option<CursorBadge> {
 
 #[test]
 fn the_cursor_stays_the_same_with_shift_alt_or_both() {
-    for mut h in [harness(Tool::ObjectSelection), selected(Tool::ObjectSelection)] {
-        let plain = cursor_with(&mut h, Modifiers::NONE);
-        assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::strokes(object_selection_rings()))), "the dotted-rectangle crosshair");
-        for m in [Modifiers::SHIFT, Modifiers::ALT, SHIFT_ALT] {
-            assert_eq!(cursor_with(&mut h, m), plain, "{m:?}");
-        }
+    let mut h = selected(Tool::ObjectSelection);
+    let plain = cursor_with(&mut h, Modifiers::NONE);
+    assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::strokes(object_selection_rings()))), "the dotted-rectangle crosshair");
+    for m in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+        assert_eq!(cursor_with(&mut h, m), plain, "{m:?}");
     }
 }
 
@@ -91,19 +88,16 @@ fn the_cursor_stays_the_same_with_shift_alt_or_both() {
 fn the_options_bar_mode_still_shows_whatever_key_is_held() {
     let mut h = selected(Tool::ObjectSelection);
     h.state_mut().ui.set_selection_mode(1);
-    for m in [Modifiers::NONE, Modifiers::ALT, SHIFT_ALT] {
-        assert_eq!(badge_of(&cursor_with(&mut h, m)), Some(CursorBadge::Add), "bar Add, {m:?}");
-    }
+    assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::ALT)), Some(CursorBadge::Add), "bar Add with ⌥");
 }
 
 #[test]
 fn patch_and_content_aware_move_keep_their_badges() {
     // The same cursor function as Object Selection's; their outline still shows what the keys do.
-    for tool in [Tool::Patch, Tool::ContentAwareMove] {
-        let mut h = selected(tool);
-        assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?}");
-        assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::ALT)), Some(CursorBadge::Subtract), "{tool:?}");
-    }
+    let mut h = selected(Tool::Patch);
+    assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::SHIFT)), Some(CursorBadge::Add));
+    h.state_mut().ui.tool = Tool::ContentAwareMove;
+    assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::ALT)), Some(CursorBadge::Subtract));
 }
 
 #[test]

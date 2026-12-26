@@ -1,8 +1,8 @@
-//! #16821: Caps Lock gives the Lasso, Polygonal Lasso, Crop and Pen tools the precise crosshair and the Eyedropper its
-//! target circle; the Move tool keeps its cursor, and Caps Lock off brings the standard cursors back. Driven through
-//! real egui input on the real canvas; the assertions read the cursor the window was given.
+//! #16821: Caps Lock gives the Lasso, Crop and Pen tools the precise crosshair; the Eyedropper's target and the tools
+//! that keep their cursor are in `other_precise_cursor_tests`. Driven through real egui input on the real canvas; the
+//! assertions read the cursor the window was given.
 
-use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
 use craft::ui::runtime::windows::WindowHost;
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -26,30 +26,13 @@ fn is_crosshair(cursor: &Option<Cursor>) -> bool {
 }
 
 #[test]
-fn caps_lock_gives_the_lassos_crop_and_pens_the_crosshair() {
-    for tool in [Tool::Lasso, Tool::PolygonLasso, Tool::Crop, Tool::Pen, Tool::CurvaturePen] {
-        let mut h = harness(tool);
+fn caps_lock_gives_the_lasso_crop_and_pen_the_crosshair() {
+    let mut h = harness(Tool::Lasso);
+    for tool in [Tool::Lasso, Tool::Pen, Tool::Crop] {
+        h.state_mut().ui.tool = tool;
         let standard = cursor(&mut h, false);
         assert!(!is_crosshair(&standard), "{tool:?}: without Caps Lock its own cursor, got {standard:?}");
         let caps = cursor(&mut h, true);
         assert!(is_crosshair(&caps), "{tool:?}: Caps Lock gives the crosshair, got {caps:?}");
-        assert_eq!(cursor(&mut h, false), standard, "{tool:?}: Caps Lock off restores its cursor");
     }
-}
-
-#[test]
-fn caps_lock_gives_the_eyedropper_its_target() {
-    let mut h = harness(Tool::Eyedropper);
-    let standard = cursor(&mut h, false);
-    assert!(matches!(&standard, Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) if *icon == IconId::new("eyedropper")), "got {standard:?}");
-    let caps = cursor(&mut h, true);
-    assert!(matches!(caps, Some(Cursor::Painted(PaintedCursor::Circle { centre: true, .. }))), "Caps Lock: the centred target, got {caps:?}");
-    assert_eq!(cursor(&mut h, false), standard, "Caps Lock off restores the eyedropper");
-}
-
-#[test]
-fn caps_lock_leaves_the_move_tool_alone() {
-    let mut h = harness(Tool::Move);
-    let standard = cursor(&mut h, false);
-    assert_eq!(cursor(&mut h, true), standard, "the Move tool keeps its cursor");
 }

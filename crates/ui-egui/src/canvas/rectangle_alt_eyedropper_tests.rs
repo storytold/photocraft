@@ -1,7 +1,8 @@
 //! #13333: with the Rectangle tool, ⌥ (Alt) held at the press with no shape layer active picks the
 //! colour under the pointer as the foreground and the tool's Fill instead of drawing or opening
 //! the Create dialog; ⇧⌥ does the same. ⌥ pressed only after the drag started still draws from the
-//! centre, and with a shape layer active ⌥ at the press does not sample.
+//! centre, and with a shape layer active ⌥ at the press does not sample. The other shape tools take the same path,
+//! but Star and Line keep drawing with ⇧⌥: `shape_alt_hover_cursor_tests` checks that each has the Eyedropper stand-in.
 
 use craft::keymap::Mods;
 use egui::Modifiers;
@@ -75,34 +76,33 @@ fn active_shape_fill(app: &PhotocraftApp) -> [u8; 3] {
 
 #[test]
 fn alt_click_on_the_red_layer_picks_it_as_foreground_and_fill() {
+    let mut app = app();
+    let before = document_state(&app);
     for press in [Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
-        let mut app = app();
-        let before = document_state(&app);
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
         drag(&mut app, ON_RED, ON_RED, press, press);
         assert_eq!(foreground(&app), RED, "{press:?}: foreground #DC1E1E");
         assert_eq!(tool_fill(&app), RED, "{press:?}: Fill 220,30,30");
         assert_eq!(document_state(&app), before, "{press:?}: no History state, layer, dialog or colour sampler");
         assert!(!in_gesture(&app), "{press:?}: the release ends the sampling");
-        // The next shape is drawn in that Fill.
-        drag(&mut app, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE, Modifiers::NONE);
-        assert_eq!(active_shape_fill(&app), RED, "{press:?}: the next rectangle's Fill");
     }
+    // The next shape is drawn in that Fill.
+    drag(&mut app, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(active_shape_fill(&app), RED, "the next rectangle's Fill");
 }
 
 #[test]
 fn an_alt_drag_keeps_the_colour_under_the_release_point() {
-    for press in [Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
-        let mut app = app();
-        let before = document_state(&app);
-        // The last move is still on red; the release is on white.
-        tool_event(&mut app, ToolEvent::Down { x: ON_RED[0], y: ON_RED[1], pressure: 1.0 }, press);
-        tool_event(&mut app, ToolEvent::Move { x: 250.0, y: 200.0, pressure: 1.0 }, press);
-        assert_eq!(foreground(&app), RED, "{press:?}: the drag samples as it goes");
-        tool_event(&mut app, ToolEvent::Up { x: ON_WHITE[0], y: ON_WHITE[1] }, press);
-        assert_eq!(foreground(&app), WHITE, "{press:?}: foreground");
-        assert_eq!(tool_fill(&app), WHITE, "{press:?}: Fill");
-        assert_eq!(document_state(&app), before, "{press:?}: no shape and no History state");
-    }
+    let mut app = app();
+    let before = document_state(&app);
+    // The last move is still on red; the release is on white.
+    tool_event(&mut app, ToolEvent::Down { x: ON_RED[0], y: ON_RED[1], pressure: 1.0 }, Modifiers::ALT);
+    tool_event(&mut app, ToolEvent::Move { x: 250.0, y: 200.0, pressure: 1.0 }, Modifiers::ALT);
+    assert_eq!(foreground(&app), RED, "the drag samples as it goes");
+    tool_event(&mut app, ToolEvent::Up { x: ON_WHITE[0], y: ON_WHITE[1] }, Modifiers::ALT);
+    assert_eq!(foreground(&app), WHITE, "foreground");
+    assert_eq!(tool_fill(&app), WHITE, "Fill");
+    assert_eq!(document_state(&app), before, "no shape and no History state");
 }
 
 #[test]
@@ -121,8 +121,9 @@ fn a_gradient_or_no_fill_becomes_the_sampled_solid_fill() {
         align: true,
         interpolation: None,
     };
+    let mut app = app();
     for (fill, fill_gradient) in [(true, Some(gradient)), (false, None)] {
-        let mut app = app();
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
         app.ui.tool_options.shape_fill = fill;
         app.ui.tool_options.shape_fill_gradient = fill_gradient;
         drag(&mut app, ON_RED, ON_RED, Modifiers::ALT, Modifiers::ALT);

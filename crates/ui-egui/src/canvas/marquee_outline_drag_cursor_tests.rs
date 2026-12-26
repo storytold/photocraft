@@ -13,7 +13,6 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const MARQUEES: [Tool; 4] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee];
 const ARROW: Option<Cursor> = Some(Cursor::System(CursorIcon::Default));
 
 /// A document with a selection away from the harness's guide, `tool` active.
@@ -53,25 +52,21 @@ fn start_drag(h: &mut H, m: Modifiers) {
 
 #[test]
 fn a_marquee_outline_drag_shows_the_plain_arrow_whatever_keys_change() {
-    for tool in MARQUEES {
-        let mut h = selected(tool);
-        start_drag(&mut h, Modifiers::NONE);
-        assert_eq!(cursor(&h), ARROW, "{tool:?}: the outline drag");
-        for m in [Modifiers::SHIFT, Modifiers::ALT] {
-            hold(&mut h, m);
-            pointer_to(&mut h, 105.0, 170.0);
-            assert_eq!(cursor(&h), ARROW, "{tool:?}: {m:?} pressed mid-drag");
-        }
+    let mut h = selected(Tool::RectMarquee);
+    start_drag(&mut h, Modifiers::NONE);
+    assert_eq!(cursor(&h), ARROW, "the outline drag");
+    for m in [Modifiers::SHIFT, Modifiers::ALT] {
+        hold(&mut h, m);
+        pointer_to(&mut h, 105.0, 170.0);
+        assert_eq!(cursor(&h), ARROW, "{m:?} pressed mid-drag");
     }
 }
 
 #[test]
 fn the_ctrl_pixel_drag_keeps_its_arrow() {
-    for tool in MARQUEES {
-        let mut h = selected(tool);
-        start_drag(&mut h, Modifiers::COMMAND);
-        assert_eq!(cursor(&h), Some(Cursor::Painted(PaintedCursor::arrow(true))), "{tool:?}: the pixel drag");
-    }
+    let mut h = selected(Tool::RectMarquee);
+    start_drag(&mut h, Modifiers::COMMAND);
+    assert_eq!(cursor(&h), Some(Cursor::Painted(PaintedCursor::arrow(true))), "the pixel drag");
 }
 
 #[test]

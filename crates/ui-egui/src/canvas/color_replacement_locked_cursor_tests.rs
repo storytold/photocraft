@@ -1,9 +1,7 @@
-//! #17761: the Color Replacement tool shows the not-allowed cursor over a Lock All layer, as the
-//! Brush and Eraser do; its size and hardness keys and the Alt+right-drag still change the tool.
-//! Driven through real egui input on the real canvas.
+//! #17761: on a Lock All layer the Color Replacement tool's size and hardness keys and the Alt+right-drag still change
+//! the tool. The cursors there are in `color_replacement_pasteboard_cursor_tests` and
+//! `color_replacement_pixel_lock_cursor_tests`. Driven through real egui input on the real canvas.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
-use craft::ui::runtime::windows::WindowHost;
 use egui::{Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -12,8 +10,6 @@ use crate::PhotocraftApp;
 use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
-const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
-
 fn pixel_layer() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(Tool::ColorReplacement);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
@@ -21,56 +17,11 @@ fn pixel_layer() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-fn cursor(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32) -> Option<Cursor> {
-    hover(h, x, 150.0, Modifiers::NONE);
-    h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone())
-}
-
-fn lock_all(h: &mut Harness<'static, Box<PhotocraftApp>>, on: bool) {
-    h.state_mut().run("layer.lockLayers", json!({"all": on})).unwrap();
-}
-
-#[test]
-fn lock_all_gives_the_not_allowed_cursor_on_the_image_and_the_arrow_beside_it() {
-    let mut h = pixel_layer();
-    let tip = cursor(&mut h, 100.0);
-    assert!(matches!(tip, Some(Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. }))), "unlocked: the tip outline, got {tip:?}");
-    lock_all(&mut h, true);
-    // Beside the image the reference application shows the plain arrow (#27166).
-    let arrow = Some(Cursor::System(CursorIcon::Default));
-    for (x, shown, system) in [(100.0, BLOCKED, egui::CursorIcon::NotAllowed), (-40.0, arrow, egui::CursorIcon::Default)] {
-        assert_eq!(cursor(&mut h, x), shown, "x={x}");
-        assert_eq!(h.output().platform_output.cursor_icon, system, "x={x}");
-    }
-    lock_all(&mut h, false);
-    assert_eq!(cursor(&mut h, 100.0), tip, "unlocked again: the tip outline");
-}
-
-#[test]
-fn caps_lock_still_gives_the_precise_crosshair_on_an_unlocked_layer() {
-    let mut h = pixel_layer();
-    WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-    assert_eq!(cursor(&mut h, 100.0), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)));
-}
-
-/// Lock Image Pixels and a hidden Lock All layer give the not-allowed cursor since #17788
-/// (`color_replacement_pixel_lock_cursor_tests`).
-#[test]
-fn partial_locks_keep_the_tip() {
-    let mut h = pixel_layer();
-    let tip = cursor(&mut h, 100.0);
-    for lock in ["transparency", "position"] {
-        h.state_mut().run("layer.lockLayers", json!({ (lock): true })).unwrap();
-        assert_eq!(cursor(&mut h, 100.0), tip, "{lock}");
-        h.state_mut().run("layer.lockLayers", json!({ (lock): false })).unwrap();
-    }
-}
-
 #[test]
 fn size_and_hardness_keys_and_the_resize_drag_work_on_a_locked_layer() {
     let mut h = pixel_layer();
-    lock_all(&mut h, true);
-    cursor(&mut h, 100.0);
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    hover(&mut h, 100.0, 150.0, Modifiers::NONE);
     let size = h.state().session.tools.brush.size;
     h.key_press(Key::CloseBracket);
     h.run_steps(2);
