@@ -168,6 +168,26 @@ fn a_sparse_saved_set_keeps_the_fixed_default_for_a_saved_variable() {
 }
 
 #[test]
+fn ok_without_visiting_data_sets_saves_the_documents_value_for_an_added_variable() {
+    let (mut app, [_, badge, title]) = app("Alpha\nLine2", false);
+    define(&mut app, vec![def("Badge", badge, "visibility")]);
+    app.session
+        .execute("image.variables.dataSets", json!({"dataSets": [{"name": "One", "values": [{"variable": "Badge", "kind": "visibility", "value": true}]}]}))
+        .unwrap();
+    let mut h = open(app);
+    // Add the variable on the Define page and press OK without showing the Data Sets page again.
+    state(&mut h).page = Page::Define;
+    state(&mut h).defs.push(VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
+    h.run_steps(2);
+    let dialog = h.state().top_dialog().expect("the Variables dialog is open");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    let doc = &h.state().session.active().unwrap().doc;
+    let got: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), v.value.clone())).collect();
+    use photocraft_doc::variables::Value as V;
+    assert_eq!(got, [("Badge", V::Visibility(true)), ("Title", V::Text("Alpha\nLine2".into()))]);
+}
+
+#[test]
 fn layer_states_lists_visibility_and_text() {
     let (app, [photo, badge, title]) = app("Hi\nthere", false);
     let now = layer_states(&app.session.active().unwrap().doc);

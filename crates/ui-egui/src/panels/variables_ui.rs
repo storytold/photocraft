@@ -210,6 +210,15 @@ impl VariablesState {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
     }
 
+    /// What OK saves: fills only the variables added in the dialog (not in `saved`) from the document, in every set,
+    /// so OK without a visit to the Data Sets page saves what that page would have shown.
+    fn fill_new(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
+        let all = std::mem::take(&mut self.defs);
+        self.defs = all.iter().filter(|d| !saved.contains(&d.name)).cloned().collect();
+        self.fill_values(now, saved);
+        self.defs = all;
+    }
+
     /// Gives every data set one value per variable. A missing value starts from the bound layer's current state in
     /// `now` (see [`layer_states`]): its visibility, or its text for a Text Replacement on a text layer. Anything
     /// else, a layer `now` doesn't list, and a variable named in `saved` (one the document already had when the
@@ -554,14 +563,19 @@ impl StackDialog for VariablesDialog {
             *apply = asked;
         }
         match (shown.accepted, shown.closed) {
-            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
+            (Some(mut state), _) => {
+                state.fill_new(now, saved);
+                Some(DialogResult::Ok(VariablesAnswer { state }))
+            }
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
-        Some(VariablesAnswer { state: self.state.clone() })
+        let mut state = self.state.clone();
+        state.fill_new(&self.now, &self.saved);
+        Some(VariablesAnswer { state })
     }
 
     fn json_fields(&self) -> Option<Value> {
