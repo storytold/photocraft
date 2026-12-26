@@ -316,7 +316,7 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
-                path_selected: (crate::path_components::copies(app), crate::path_components::cuts(app)),
+                path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 pin_warp: app.distort.puppet.is_some(),
             },

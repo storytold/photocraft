@@ -327,7 +327,19 @@ fn settle_older_copies(app: &mut PhotocraftApp) -> EngineResult<()> {
 /// Does Edit › Cut act on the path (#33233): where Copy does, and with a segment selected, which [`cut`]
 /// refuses rather than taking the layer's pixels.
 pub(crate) fn cuts(app: &PhotocraftApp) -> bool {
-    copies(app) || (app.ui.direct_selection.segment.is_some() && selection_target(app).is_some_and(|(r, _)| !matches!(r, PathRef::TypePath(_))))
+    copies(app) || segment_cut(app)
+}
+
+/// [`copies`] and [`cuts`] together, for the menu facts that ask both every frame: the selection's target
+/// is looked up once when the components decide it.
+pub(crate) fn copies_and_cuts(app: &PhotocraftApp) -> (bool, bool) {
+    let copy = copies(app);
+    (copy, copy || segment_cut(app))
+}
+
+/// A segment is selected on a path other than a Type Path: [`cut`] refuses it.
+fn segment_cut(app: &PhotocraftApp) -> bool {
+    app.ui.direct_selection.segment.is_some() && selection_target(app).is_some_and(|(r, _)| !matches!(r, PathRef::TypePath(_)))
 }
 
 /// Does `id`, `edit.copy` or `edit.cut`, act on the path rather than the layer's pixels.
