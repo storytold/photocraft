@@ -1,6 +1,6 @@
 //! #13602: a round brush tip under 5 points across on screen (#28576) shows as the framework's small tip (craft-libs'
 //! `PaintedCursor::SmallTip`): the tip itself, at its own size, inside four crosshair arms that leave it clear, rather
-//! than the plain crosshair. Larger tips keep their outline, and a Pencil square under 3 points gets
+//! than the plain crosshair. Larger tips, and shaped ones from 3 points on, keep their outline, and a Pencil square under 3 points gets
 //! the same arms around it. Driven through real egui input on the real canvas at 100 %; the assertions read the cursor
 //! the tool asked the tool host for.
 
