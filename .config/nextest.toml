@@ -66,7 +66,11 @@ failure-output = "immediate-final"
 archive.include = [
     { path = "debug/xtask", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "debug/xtask.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+    # Droplet launchers need the CLI even in shards without its integration tests.
+    { path = "debug/photocraft-cli", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/photocraft-cli.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "gate-shards.json", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "gate-gimp-fixtures", relative-to = "target", depth = 1, on-missing = "ignore" },
 ]
 
 # panic_hunt drives every command with adversarial parameters and exists to find hangs, so a hang
@@ -89,29 +93,28 @@ threads-required = "num-test-threads"
 # The agent link tests start a link over a fresh folder, so it creates its token file. On Windows
 # craft-libs makes that file through whoami and PowerShell and gives up after 10 s, and on a
 # loaded runner PowerShell alone took longer: nothing listened and all three failed (#19378).
-# Each runs alone there; no case or limit changes.
+# Each runs alone there; no case or limit changes. The list names the tests that build their app
+# with `linked_app`; the module's other tests start no link and keep running in parallel. A new
+# test that starts a link is added here.
 [[profile.ci.overrides]]
 platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-ui-egui) & test(/^prefs::prefs_ui::agents_tests::/)'
+filter = '''
+  package(photocraft-ui-egui) & (
+    test(=prefs::prefs_ui::agents_tests::preferences_start_and_stop_the_agent_link_and_the_policy_follows) |
+    test(=prefs::prefs_ui::agents_tests::with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off) |
+    test(=prefs::prefs_ui::agents_tests::without_the_flag_the_launcher_switch_means_nothing)
+  )
+'''
 threads-required = "num-test-threads"
 
 # Keep phase timings for the remaining expensive Windows GPU regressions visible. This does
 # not relax their timeout, isolate failures differently or remove any test cases.
-# Page eviction and budget borrowing redraw multi-effect documents. On the Windows
-# CPU-backed adapter it uses all GPU slots, avoiding oversubscription without skipping work.
+# These redraw multi-page effect documents, which saturate the Windows software GPU: two of the
+# four GPU slots, so that four devices do not compete for the same CPU renderer.
 [[profile.ci.overrides]]
 platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-gpu) & test(/pages_are_evicted_under_the_budget|layer_pages_that_just_miss_borrow_the_effect_map_share/)'
-threads-required = 4
+filter = 'package(photocraft-gpu) & test(=parity::effect_maps_and_large_documents_update_in_place)'
 success-output = "immediate"
-
-[[profile.ci.overrides]]
-platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-gpu) & test(/documents_larger_than_the_texture_limit|layer_effects_update_incrementally|pages_are_evicted_under_the_budget|the_focused_view_stays_resident_after_a_full_refresh/)'
-success-output = "immediate"
-# These multi-page effect regressions saturate the Windows software GPU. Reserve two
-# scheduling slots so four independent devices do not compete for the same CPU renderer.
-# All cases and the 60-second warning remain unchanged.
 threads-required = 2
 
 # The slowest UI GPU tests start together (priority below) and redraw the whole app per frame on
@@ -131,7 +134,7 @@ threads-required = 2
 [[profile.ci.overrides]]
 # over 200 s
 filter = '''
-  (package(photocraft-ui-egui) & test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is)) |
+  (package(photocraft-ui-egui) & (test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is_canvas) | test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is_layers_row) | test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is_focused_widget) | test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is_opacity_field))) |
   (package(photocraft-ui-egui) & test(=tone_targets::review_mask_action_context_matches_the_addressed_layer)) |
   (package(photocraft-ui-egui) & test(=tone_targets::grayscale_picker_controls_sample_the_plane_and_change_the_visible_curve)) |
   (package(photocraft-ui-egui) & test(/^dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::/)) |
@@ -158,7 +161,7 @@ filter = '''
   (package(photocraft-ui-egui) & test(=gpu_tests::full_res_preview::adjustment_layer_drag_previews_at_full_resolution_when_low_res_is_off)) |
   (package(photocraft-ui-egui) & test(=input::hold_keys::tests::cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd)) |
   (package(photocraft-ui-egui) & test(=guide_cursor_tests::command_over_a_guide_takes_it_where_command_is_the_move_tool)) |
-  (package(photocraft-gpu) & test(=parity::documents_larger_than_the_texture_limit)) |
+  (package(photocraft-gpu) & test(/^parity::(blending_matches_the_cpu|layer_pages_and_stack_caches_stay_exact|effect_maps_and_large_documents_update_in_place|layer_effects_match_the_cpu)$/)) |
   (package(photocraft-engine-paint) & test(=cmd::retouch_cmds::content_aware_move::tests::a_preview_within_the_full_resolution_budget_is_the_plain_solve_bit_for_bit))
 '''
 priority = 50

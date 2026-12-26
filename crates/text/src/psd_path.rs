@@ -30,7 +30,7 @@ use crate::engine_data::Value as E;
 /// The `Txt2` frame kind (`/2 /0`) of type on a path.
 pub(crate) const PATH_FRAME: i64 = 2;
 /// The `Txt2` frame kind (`/2 /0`) of a text box.
-const BOX_FRAME: i64 = 1;
+pub(crate) const BOX_FRAME: i64 = 1;
 /// Most cubic segments read from a frame (a hostile file cannot make this large).
 const MAX_SEGMENTS: usize = 4096;
 /// How close (px) two points must be to count as the same: Photoshop writes a segment's start as
@@ -274,7 +274,7 @@ pub(crate) fn read_shape(frame: &E) -> Result<TextShape, String> {
     // An explicit end stays explicit even when it reaches the path's end: it aligns center and
     // right type within the span, where no end aligns it around the start.
     let explicit = b.is_some();
-    Ok(TextShape::Path { path, start: s as f32, end: explicit.then_some(e as f32), flip })
+    Ok(TextShape::Path { path, start: s as f32, end: explicit.then_some(e as f32), flip, lower_half: false })
 }
 
 /// `path` with its knots in the opposite order (the segments run backwards).
@@ -443,7 +443,7 @@ fn same_path(a: &Subpath, b: &Subpath) -> bool {
 fn same_shape(a: &TextShape, b: &TextShape) -> bool {
     let close = |x: f32, y: f32| (f64::from(x) - f64::from(y)).abs() <= SAME_ARC * 10.0;
     match (a, b) {
-        (TextShape::Path { path: p, start: s, end: e, flip: f }, TextShape::Path { path: q, start: t, end: g, flip: h }) => {
+        (TextShape::Path { path: p, start: s, end: e, flip: f, .. }, TextShape::Path { path: q, start: t, end: g, flip: h, .. }) => {
             f == h
                 && same_path(p, q)
                 && close(*s, *t)
@@ -479,12 +479,13 @@ fn box_frame(x: f64, y: f64, w: f64, h: f64) -> E {
 /// Brings the frame list entry `entry` (`<< /0 frame >>`) of a type layer up to date with its
 /// `shape`: type on a path gets a path frame for its path (left byte for byte when it already
 /// holds that path, e.g. Photoshop's own after an unedited save), and a layer no longer on a path
-/// loses its path frame (else it would reopen on the path).
+/// loses its path frame (else it would reopen on the path). A box converted to point text also
+/// loses its old paragraph rectangle.
 pub(crate) fn update_frame(entry: &mut E, shape: &TextShape) {
     let frame = entry.get("0");
     let kind = frame.map_or(0, frame_kind);
     match shape {
-        TextShape::Path { path, start, end, flip } => {
+        TextShape::Path { path, start, end, flip, .. } => {
             let (path, rotate, range) = frame_parts(path, *start, *end, *flip);
             let Some(list) = segment_list(&path, rotate) else { return };
             let fresh = E::Dict(vec![
@@ -515,6 +516,7 @@ pub(crate) fn update_frame(entry: &mut E, shape: &TextShape) {
             frame.set("2", data);
             *entry = E::Dict(vec![("0".into(), frame)]);
         }
+        TextShape::Point if kind == BOX_FRAME => *entry = point_frame(),
         // Leave unreadable path frames unchanged. They were not imported as detached paths.
         _ if kind != PATH_FRAME || frame.is_none_or(|f| read(f).is_err()) => {}
         TextShape::Box { x, y, width, height } => *entry = box_frame(f64::from(*x), f64::from(*y), f64::from(*width), f64::from(*height)),

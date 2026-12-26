@@ -101,6 +101,13 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
     let before = app.session.tools.foreground;
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, before, "the adjustment alone has no image pixels");
+    // The colour shown, red inverted, not its grey (#32923).
+    for mode in ["all", "currentAndBelow"] {
+        set_source(&mut app, mode);
+        app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+        click(&mut app, 4.5, 4.5, Modifiers::NONE);
+        assert_eq!(app.session.tools.foreground, [0.0, 1.0, 1.0, 1.0], "{mode}");
+    }
 
     let mut app = app_with_mask(false);
     app.run("channel.target.composite", json!({})).unwrap();
@@ -129,13 +136,44 @@ fn vector_alpha_quick_mask_and_temporary_samples_keep_their_source() {
 
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    app.session
+        .edit("Paint alpha", |doc, _| {
+            doc.channels[0].surface.fill_rect(Rect::new(1, 1, 3, 3), &[0.5]);
+            Ok(())
+        })
+        .unwrap();
+    // An alpha channel gives its own value, and Quick Mask white inside the selection and black outside, in every
+    // Sample mode and to the Brush's Alt-click as well (#32957).
+    for mode in ["all", "current"] {
+        set_source(&mut app, mode);
+        for (at, want) in [(1.5, 128.0 / 255.0), (4.5, 0.0)] {
+            click(&mut app, at, at, Modifiers::NONE);
+            assert_eq!(app.session.tools.foreground, gray(want), "alpha channel, {mode} at {at}");
+        }
+    }
+    app.run("channel.newSpot", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
-    assert_eq!(app.session.tools.foreground, red_gray, "an alpha target does not pick the raster mask");
+    assert_eq!(app.session.tools.foreground, red_gray, "a spot channel stores ink, not a grey to pick");
 
     app.run("channel.target.layerMask", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 2})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    for mode in ["all", "current"] {
+        set_source(&mut app, mode);
+        for (at, want) in [(1.5, 1.0), (4.5, 0.0)] {
+            click(&mut app, at, at, Modifiers::NONE);
+            assert_eq!(app.session.tools.foreground, gray(want), "Quick Mask, {mode} at {at}");
+        }
+    }
+    app.ui.tool = Tool::Brush;
+    click(&mut app, 1.5, 1.5, Modifiers::ALT);
+    assert_eq!(app.session.tools.foreground, gray(1.0), "the Brush's Alt-click in Quick Mask");
+    app.ui.tool = Tool::Eyedropper;
+    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
-    assert_eq!(app.session.tools.foreground, red_gray, "Quick Mask does not pick the raster mask");
+    assert_eq!(app.session.tools.foreground, RED, "the image again after leaving Quick Mask");
 }
 
 /// A smart filter's mask keeps its image-based sample even when the same layer has a raster mask.
@@ -158,6 +196,40 @@ fn filter_mask_target_keeps_the_image_based_sample() {
     assert!(a > 0.0 && want != gray(1.0), "the image and layer mask are distinct");
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, want);
+}
+
+/// One selected colour channel gives its own value in every Sample mode, in an inactive document too, and the composite
+/// gives the colour again (#32967).
+#[test]
+fn a_selected_colour_channel_supplies_its_value() {
+    let level = |v: f32| (v * 255.0).round();
+    let mut app = app_with_mask(false);
+    app.run("channel.target.composite", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#dc1e1e"})).unwrap();
+    let key = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+    for (channel, want) in [("Red", [220.0; 3]), ("Blue", [30.0; 3]), ("composite", [220.0, 30.0, 30.0])] {
+        app.run("channel.target", json!({ "channel": channel })).unwrap();
+        for mode in ["all", "current", "currentAndBelow"] {
+            set_source(&mut app, mode);
+            app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+            click(&mut app, 4.5, 4.5, Modifiers::NONE);
+            let [r, g, b, _] = app.session.tools.foreground;
+            assert_eq!([r, g, b].map(level), want, "{channel} {mode}");
+            let (rgb, _) = super::inactive_pick(&app, key, [4.5, 4.5]).unwrap();
+            assert_eq!(rgb.map(level), want, "inactive {channel} {mode}");
+        }
+    }
+    // A new adjustment layer with a mask targets that mask, yet the selected Red row still shows its channel.
+    app.run("channel.target", json!({ "channel": "Red" })).unwrap();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    assert!(app.ui.mask_target);
+    set_source(&mut app, "all");
+    app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+    click(&mut app, 4.5, 4.5, Modifiers::NONE);
+    let [r, g, b, _] = app.session.tools.foreground;
+    assert_eq!([r, g, b].map(level), [220.0; 3], "Red with an adjustment layer's mask targeted");
+    let (rgb, _) = super::inactive_pick(&app, key, [4.5, 4.5]).unwrap();
+    assert_eq!(rgb.map(level), [220.0; 3], "inactive Red with an adjustment layer");
 }
 
 /// Out-of-canvas and non-finite points leave both swatches intact.
@@ -190,7 +262,7 @@ fn inactive_shown_mask_obeys_sample_source() {
     app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": layer.0, "mode": "gray"})).unwrap();
     for mode in ["current", "currentAndBelow"] {
         set_source(&mut app, mode);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - 0.5).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?}");
         assert!(inks.is_none());
     }
@@ -199,7 +271,7 @@ fn inactive_shown_mask_obeys_sample_source() {
         let sampled = app.run("document.sampleColor", json!({"x": 2.5, "y": 2.5, "sampleLayer": mode})).unwrap();
         let [r, g, b, _]: [f32; 4] = serde_json::from_value(sampled).unwrap();
         let expected = photocraft_color::convert::rgb_to_gray([r, g, b]);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
         assert!(inks.is_none());
     }

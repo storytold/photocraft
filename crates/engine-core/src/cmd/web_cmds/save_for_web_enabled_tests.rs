@@ -74,6 +74,13 @@ fn save_for_web_integer_documents_keep_their_estimates() {
         s.execute(command, params).unwrap();
         assert_eq!(s.active().unwrap().doc.mode, expected);
         assert_available(&mut s);
+        if expected == ColorMode::Indexed {
+            // 16 Bits/Channel is greyed for Indexed Color documents, so the document stays 8-bit.
+            assert!(matches!(s.execute("image.mode.bits16", json!({})), Err(EngineError::Disabled(..))));
+            assert_eq!(s.active().unwrap().doc.depth, SampleType::U8);
+            assert_available(&mut s);
+            continue;
+        }
         s.execute("image.mode.bits16", json!({})).unwrap();
         assert_eq!((s.active().unwrap().doc.mode, s.active().unwrap().doc.depth), (expected, SampleType::U16));
         assert_available(&mut s);

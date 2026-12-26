@@ -3,17 +3,19 @@
 //! Photoshop. The picker's head shows Size, Hardness and the tip widget. [`rows`] adds Spacing,
 //! Angle, Roundness and the "Size:" and "Tolerance:" pen selects, with their tablet warnings.
 //!
-//! The Color Replacement tool's popup (#11931) uses the same fields and additionally reports
-//! values typed out of range for the caller's alert.
+//! The Color Replacement tool's popup (#11931) uses the same fields. Both report values typed out
+//! of range for the caller's alert. Quick Selection's popup (#12928) is the same
+//! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
+//! [`quick_selection_rows`]. The Healing Brush's (#12107) and the Spot Healing Brush's (#12580) popups use the same rows.
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
 
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Icon;
-use craft::ui::form::SliderField;
+use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -74,42 +76,52 @@ fn warning(ui: &mut egui::Ui) {
     Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_WARNING).to_owned()).show(ui);
 }
 
-/// The Background Eraser's rows under the compact picker's head. Returns the coalesce key of a
-/// brush edit, so the caller commits a scrub as one history step.
-pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
-    let (key, _) = spacing_row(ui, brush);
-    let tip = tip_rows(ui, brush);
-    pen_rows(ui, brush, tolerance_control);
-    key.or(tip.key)
-}
-
-/// What the Color Replacement rows report: the coalesce key of a brush edit, and a value typed out of
-/// range for the caller's alert.
+/// What the compact rows report: the coalesce key of a brush edit, and a value typed out of range for
+/// the caller's alert.
 #[derive(Default)]
 pub struct RowsOutput {
     pub key: Option<String>,
     pub out_of_range: Option<RangeAlert>,
 }
 
-/// The Color Replacement tool's rows under the compact picker's head (#11931), in the reference's
-/// order: Spacing (1 to 1000 %, the range alert for a typed value outside it), the Angle and
-/// Roundness fields, then the "Size:" and "Tolerance:" selects with their tablet warnings. The Angle
-/// is the brush's own, so it is the value the options bar and the Brush Settings panel show.
-pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+/// The Background Eraser's (#11910) and the Color Replacement tool's (#11931) rows under the compact
+/// picker's head, in the reference's order: Spacing (1 to 1000 %), the Angle and Roundness fields,
+/// then the "Size:" and "Tolerance:" selects with their tablet warnings. A value typed out of range
+/// takes the closest one and is reported for the range alert (#20732). The Angle is the brush's own,
+/// so it is the value the options bar and the Brush Settings panel show.
+pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+    compact_rows(ui, brush, Some(tolerance_control), 1.0)
+}
+
+/// Quick Selection's rows under the compact picker's head (#12928): the Color Replacement rows without
+/// the "Tolerance:" select, so Spacing, Angle, Roundness and "Size:".
+pub fn quick_selection_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    compact_rows(ui, brush, None, 1.0)
+}
+
+/// The Healing Brush's rows under the compact picker's head (#12107, #23765): Quick Selection's
+/// rows, with Roundness accepting 0–100 %.
+pub fn healing_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    compact_rows(ui, brush, None, 0.0)
+}
+
+/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`.
+fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>, min_roundness: f64) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
-    let tip = tip_rows(ui, brush);
+    let tip = tip_rows(ui, brush, min_roundness);
     pen_rows(ui, brush, tolerance_control);
     RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range) }
 }
 
 /// The compact picker's numeric fields edit the same brush as its tip widget.
-fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, min_roundness: f64) -> RowsOutput {
     let angle = crate::tools::option_cells::number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0).whole().unit("°").show(ui);
     let mut roundness = brush.roundness * 100.0;
     let shown = roundness;
-    let round = crate::tools::option_cells::number(tl!("Roundness"), Bind::bound(&mut roundness), 1.0..=100.0).whole().unit("%").show(ui);
+    let round =
+        crate::tools::option_cells::number(tl!("Roundness"), Bind::bound(&mut roundness), min_roundness..=100.0).whole().unit_kind(UnitKind::Percent).show(ui);
     if roundness != shown {
-        brush.roundness = (roundness / 100.0).clamp(0.01, 1.0);
+        brush.roundness = (roundness / 100.0).clamp(min_roundness as f32 / 100.0, 1.0);
     }
     let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
     RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range) }
@@ -129,12 +141,23 @@ fn spacing_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>,
     (key, out.out_of_range)
 }
 
-/// The "Size:" and "Tolerance:" pen selects, each with its tablet warning while set to a pen control.
-fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) {
+/// A pen select set to `control` with its caption drawn at its left (#27164): the entry the user picked, if any.
+fn pen_select(ui: &mut egui::Ui, caption: &str, control: &str, entries: &[Entry<String>]) -> Option<String> {
+    Field::new(caption.to_owned())
+        .side(SideLabel::new())
+        .sizing(Sizing::Content)
+        .show(ui, |ui, _| Select::new(caption.to_owned(), Bind::given(control.to_string()), entries).show(ui).events.committed().cloned())
+        .inner
+        .flatten()
+}
+
+/// The "Size:" and, with a `tolerance_control`, "Tolerance:" pen selects, each with its tablet warning
+/// while set to a pen control.
+fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) {
     let entries = pen_entries();
     let size = Row::new().show(ui, |ui, _| {
         let control = size_control(brush);
-        let picked = Select::new(tl!("Size:"), Bind::given(control.to_string()), &entries).show(ui).events.committed().cloned();
+        let picked = pen_select(ui, tl!("Size:"), control, &entries);
         if warns(control) {
             warning(ui);
         }
@@ -143,8 +166,9 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mu
     if let Some(Some(control)) = size.inner {
         set_size_control(brush, &control);
     }
+    let Some(tolerance_control) = tolerance_control else { return };
     Row::new().show(ui, |ui, _| {
-        let picked = Select::new(tl!("Tolerance:"), Bind::given(tolerance_control.clone()), &entries).show(ui).events.committed().cloned();
+        let picked = pen_select(ui, tl!("Tolerance:"), tolerance_control, &entries);
         if warns(tolerance_control) {
             warning(ui);
         }
@@ -161,3 +185,7 @@ mod warning_tests;
 #[cfg(test)]
 #[path = "../background_eraser_popup_angle_roundness_tests.rs"]
 mod angle_roundness_tests;
+
+#[cfg(test)]
+#[path = "compact_popup_pen_labels_tests.rs"]
+mod compact_popup_pen_labels_tests;

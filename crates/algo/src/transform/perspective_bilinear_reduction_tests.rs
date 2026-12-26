@@ -227,7 +227,7 @@ fn other_interpolation_paths_and_bilinear_enlargement_match_exactly() {
     let rect = Rect::new(0, 0, 16, 16);
     src.fill_rect(rect, &[0.25, 0.5, 0.75, 1.0]);
     src.fill_rect(Rect::new(3, 0, 4, 16), &[1.0, 0.0, 0.0, 0.5]);
-    for (scale, interpolation) in [(0.25, Interp::Nearest), (0.25, Interp::Bicubic), (2.0, Interp::Bilinear)] {
+    for (scale, interpolation) in [(0.25, Interp::Nearest), (2.0, Interp::Bilinear)] {
         let h = Homography([scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0]);
         let clip = Rect::new(0, 0, (16.0 * scale) as i32, (16.0 * scale) as i32);
         let before = warp_surface_clipped(&src, rect, &h, interpolation, clip).unwrap();
@@ -237,6 +237,11 @@ fn other_interpolation_paths_and_bilinear_enlargement_match_exactly() {
     let h = Homography([0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0]);
     let direct = warp_surface_clipped(&src, rect, &h, Interp::Bilinear, Rect::new(0, 0, 4, 4)).unwrap();
     assert_eq!(direct.pixel(0, 1), vec![0.25, 0.5, 0.75, 1.0], "Free Transform keeps direct Bilinear sampling");
+    // Free Transform's Bicubic repeats the edge (#28926), the crop's does not: a quarter is the plain resize.
+    let quarter = Rect::new(0, 0, 4, 4);
+    let resized = crate::resample::resize_surface(&src, 0.25, 0.25, Resample::Bicubic).read_region(quarter);
+    let crop = warp_surface_clipped_for_crop(&src, rect, &h, Interp::Bicubic, quarter).unwrap().read_region(quarter);
+    assert!(crop.iter().zip(&resized).all(|(a, b)| (a - b).abs() < 1e-5), "Bicubic: {crop:?} vs {resized:?}");
 }
 
 #[test]
@@ -246,4 +251,32 @@ fn an_absurd_sparse_reduction_is_refused_without_a_dense_source_read() {
     let h = Homography([0.0001, 0.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 1.0]);
     let result = warp_surface_clipped_for_crop(&src, Rect::new(0, 0, 10_000, 10_000), &h, Interp::Bilinear, Rect::new(0, 0, 1, 1));
     assert!(matches!(result, Err(photocraft_raster::AllocationError::SizeOverflow)));
+}
+
+#[test]
+fn clipping_the_cell_matches_clipping_the_footprint() {
+    let source = Rect::new(-16, -16, 16, 16);
+    for inverse in [
+        Homography([4.0, 2.0, 0.375, 0.0, 4.0, 0.625, 0.0, 0.0, 1.0]),
+        Homography([4.0, -2.5, 0.375, 0.75, 4.0, 0.625, 0.025, -0.04, 1.0]),
+        Homography([-4.0, 2.5, 0.375, -0.75, 4.0, 0.625, 0.025, -0.04, 1.0]),
+    ] {
+        for y in -2..4 {
+            for x in -2..4 {
+                let plan = crop_bilinear_plan(&inverse, x, y, source).unwrap().unwrap();
+                for sy in plan.bounds.y0..plan.bounds.y1 {
+                    for sx in plan.bounds.x0..plan.bounds.x1 {
+                        let mut quad = CropPolygon::quad(plan.points.map(|(u, v)| (u - f64::from(sx), v - f64::from(sy))));
+                        quad.clip(|(u, _)| u).unwrap();
+                        quad.clip(|(u, _)| 1.0 - u).unwrap();
+                        quad.clip(|(_, v)| v).unwrap();
+                        quad.clip(|(_, v)| 1.0 - v).unwrap();
+                        let expected = quad.area().unwrap() * plan.inverse_area;
+                        let actual = plan.weight(sx, sy).unwrap();
+                        assert!((expected - actual).abs() < 1e-12, "cell ({sx}, {sy}): {expected} vs {actual}");
+                    }
+                }
+            }
+        }
+    }
 }

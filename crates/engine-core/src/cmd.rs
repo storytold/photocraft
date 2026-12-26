@@ -34,9 +34,13 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+#[cfg(test)]
+mod black_white_refusals_tests;
 #[cfg(test)]
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
@@ -44,6 +48,8 @@ pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
 pub mod color_cmds;
+#[cfg(test)]
+mod color_lookup_refusals_tests;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
@@ -61,6 +67,8 @@ pub mod edit_cmds;
 pub mod edit_menu_cmds;
 mod enabled;
 pub mod export_preset_cmds;
+#[cfg(test)]
+mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
@@ -70,17 +78,38 @@ pub mod frame_cmds;
 pub mod fx_view_cmds;
 pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
+pub mod generative_cmds;
 pub mod gradient_fill_cmds;
+#[cfg(test)]
+mod gradient_fill_convert_empty_tests;
+#[cfg(test)]
+mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
+#[cfg(test)]
+mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
+#[cfg(test)]
+mod hue_saturation_enabled_tests;
+#[cfg(test)]
+mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
+#[cfg(test)]
+mod layer_duplicate_artboard_canvas_tests;
+#[cfg(test)]
+mod layer_duplicate_artboard_overlap_tests;
+#[cfg(test)]
+mod layer_duplicate_artboard_tests;
+#[cfg(test)]
+mod layer_duplicate_centre_rounding_tests;
+#[cfg(test)]
+mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
 mod layer_duplicate_multi_history_tests;
 #[cfg(test)]
@@ -88,9 +117,15 @@ mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
 #[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
+#[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
+#[cfg(test)]
+mod layer_mask_delete_no_mask_tests;
+#[cfg(test)]
+mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
 #[cfg(test)]
@@ -109,10 +144,14 @@ pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
+#[cfg(test)]
+mod new_document_unsaved_tests;
 mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+#[cfg(test)]
+mod pattern_fill_name_counter_tests;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
@@ -123,10 +162,23 @@ pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
 #[cfg(test)]
+mod remove_background_locked_layer_tests;
+#[cfg(test)]
 mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod solid_fill_behind_tests;
+#[cfg(test)]
+mod solid_fill_lock_pixels_tests;
+#[cfg(test)]
+mod solid_fill_name_counter_tests;
+
+#[cfg(test)]
+mod solid_fill_edit_history_name_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
@@ -134,6 +186,8 @@ pub mod sample_cmds;
 
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod selective_color_refusals_tests;
 #[cfg(test)]
 mod set_colors_range_tests;
 pub mod slice_cmds;
@@ -145,21 +199,38 @@ pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
 mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
 #[cfg(test)]
 mod transform_preset_history_name_tests;
+#[cfg(test)]
+mod transform_preset_refusal_tests;
+#[cfg(test)]
+mod transform_presets_background_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_dynamic_cmds;
+pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+pub mod type_match_font_cmds;
+#[cfg(test)]
+mod type_match_font_dialog_tests;
+#[cfg(test)]
+mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;
@@ -171,8 +242,9 @@ use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
 pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
-pub(crate) use enabled::check_all_unlocked;
+pub use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
+pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
 pub use enabled::is_mask_target;
 pub use enabled::paint_surface;
@@ -184,7 +256,7 @@ pub use layer_params::selection_mask;
 pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
 pub(crate) use layer_references::{recorded_drop, recorded_layer};
 pub use ops::translate_layer;
-use ops::{arrange, merge_group, move_mask, set_mask, set_mask_and_deselect};
+use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
 pub use params::cmyk_param;
 pub use params::color_param;
@@ -239,3 +311,15 @@ mod parse_hex_tests {
         assert_eq!(parse_hex("#0f0f0fff"), Some([g, g, g, 1.0]));
     }
 }
+
+#[cfg(test)]
+mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_preserve_tests;
+
+#[cfg(test)]
+mod fill_path_contents_tests;
+
+#[cfg(test)]
+mod fill_path_bitmap_tests;

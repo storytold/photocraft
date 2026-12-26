@@ -1,23 +1,36 @@
 //! Validate new filter and adjustment invocations against their parameter schema (the
 //! command's `params` doc, read by [`crate::param_schema`]), without changing how old
-//! smart-filter records decode. The doc is the one copy of the bounds and choices: there is no
-//! table beside it to keep in sync (#7597).
+//! smart-filter records decode. The doc supplies bounds and choices (#7597), and Hue/Saturation
+//! uses the adjustment's own bounds to select the range for the current mode.
 
 use serde_json::Value;
 
 use crate::{EngineError, Result};
 
 /// Params whose documented range is the dialog's, while commands still accept values outside
-/// it and clamp or place them: Lens Flare's centre may sit off the canvas; Camera Raw
+/// it and clamp or place them: Lens Flare's centre may sit off the canvas; an Add Noise amount
+/// runs as the closest allowed one, which the reply holds (#27299); Camera Raw
 /// exposure and Selective Color ink sliders clamp ATN or legacy values to the documented range.
+/// A recorded or scripted Box Blur radius runs as the closest allowed one, which the reply holds (#27242).
 const DIALOG_RANGES: &[(&str, &str)] = &[
+    ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    ("filter.noise.addNoise", "amount"),
+    // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
+    ("filter.stylize.extrude", "size"),
+    ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
     ("image.adjustments.selectiveColor", "black"),
+    // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
+    ("image.adjustments.levels", "inBlack"),
+    ("image.adjustments.levels", "inWhite"),
+    // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
+    ("filter.noise.dustAndScratches", "radius"),
+    ("filter.noise.dustAndScratches", "threshold"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -43,6 +56,12 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
             (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
+            (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
+                let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);
+                let (min, max) = crate::adjust_params::hue_saturation_bounds(colorize);
+                let valid = value.as_f64().is_some_and(|hue| (f64::from(min)..=f64::from(max)).contains(&hue));
+                (valid, format!("a number in {min}..{max}"))
+            }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
@@ -57,8 +76,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
                         (o.len() == 1 && (o.get("name").and_then(Value::as_str).is_some() || o.get("background") == Some(&Value::Bool(true))))
                             || o.contains_key("index")
                             || o.contains_key("ordinal")
+                            || o.contains_key("psdId")
                     }),
-                r#"a layer id, name, {"name":string}, {"background":true}, or an index/ordinal selector"#.into(),
+                r#"a layer id, name, {"name":string}, {"background":true}, or an index/ordinal/psdId selector"#.into(),
             ),
             (None, "coalesce") => (value.is_string(), "a string".into()),
             (None, "target") if id.starts_with("filter.") => (
@@ -78,6 +98,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         if !valid {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
+        }
+        if id == crate::lens_cmds::RAW {
+            crate::adjust_params::check_raw_develop_parts(id, key, value)?;
         }
     }
     Ok(())

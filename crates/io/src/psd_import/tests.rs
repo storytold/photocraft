@@ -389,6 +389,18 @@ fn layer_bands_end_on_tile_rows_and_cover_the_layer() {
     assert_eq!(band_rows(0, 2000, 8000), vec![(0, 2000)]);
 }
 
+#[test]
+fn the_budget_band_height_is_the_band_the_importer_decodes() {
+    let t = TILE_SIZE as usize;
+    // Narrow, the #11465 layer (7750 px RGBA), and a row wider than a whole band.
+    for (row_bytes, expected) in [(8, BAND_BYTES / 8 / t * t), (31_000, 1024), (BAND_BYTES + 1, t)] {
+        assert_eq!(band_height(row_bytes), expected, "{row_bytes}");
+        let bands = band_rows(0, expected * 3 + 5, row_bytes);
+        assert_eq!(bands.len(), 4, "{row_bytes}");
+        assert!(bands[..3].iter().all(|&(a, b)| b - a == expected), "{row_bytes}: {bands:?}");
+    }
+}
+
 // Tall, narrow masks cross tile bands while keeping these cases only a few KiB.
 fn banded_mask_file(depth: u16, compression: Compression, version: Version, real: bool) -> (PsdFile, Vec<u8>, craft_psd::Rect) {
     use craft_psd::{ChannelData, LayerMask as PsdMask, MaskData, MaskParameters, RealMask};
@@ -663,12 +675,9 @@ fn oversized_tysh_fallback_remains_type_and_roundtrips_raw_block() {
         assert_eq!(text.psd_raw.as_deref().unwrap().as_slice(), raw);
         let saved = crate::psd_export::document_to_psd(&doc).unwrap();
         let block = saved.layers().iter().find_map(|layer| layer.block(b"TySh")).unwrap();
-        // Layer blocks include a zero pad inside odd lengths for PSD reader compatibility (#200).
-        // No original byte may change; only that required pad may be appended.
-        if raw.len() % 2 == 1 {
-            raw.push(0);
-        }
-        assert_eq!(block.data, raw);
+        // Preserve the original payload and count any zero padding in the block length.
+        raw.resize(raw.len().next_multiple_of(4), 0);
+        assert!(block.data == raw, "rewritten TySh differs from the original padded payload");
     }
 }
 
@@ -757,5 +766,38 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
             assert!(cx.unfiltered.get(placed).unwrap().is_some());
             assert_eq!(sm.cache.as_ref().unwrap().sample_channel(bounds.x0, bounds.y0, 1), 1.0);
         }
+    }
+}
+
+/// #24132: recovery of a band after the first reads that band's rows, from memory or the source.
+#[test]
+fn a_later_band_is_recovered_from_its_own_rows() {
+    // Rows of 4: literals before the band (longer encodings than runs), then a run, then a run
+    // that overflows its row.
+    let rows: [&[u8]; 5] = [&[3, 0, 0, 0, 0], &[3, 1, 1, 1, 1], &[0xFD, 2], &[0xFC, 3], &[0xFD, 4]];
+    let mut data: Vec<u8> = rows.iter().flat_map(|r| u16::try_from(r.len()).unwrap().to_be_bytes()).collect();
+    data.extend(rows.concat());
+    let memory = craft_psd::ChannelData::new(0, Some(Compression::Rle), data.clone());
+    let mut lazy = craft_psd::ChannelData::new(0, Some(Compression::Rle), Vec::new());
+    // The channel starts part way into its source.
+    let len = data.len() as u64;
+    let source = craft_psd::Source::new([vec![9; 3], data].concat());
+    lazy.stored = Some(craft_psd::Stored { source, offset: 3, len });
+    for channel in [memory, lazy] {
+        let (band, clipped) = recover_rle_rows(&channel, 4, 5, 2..4, 8, Version::Psd).unwrap();
+        assert_eq!(band, [[2; 4], [3; 4]].concat());
+        assert_eq!(clipped, 1);
+    }
+}
+
+/// #24132: a truncated packet after an overflowing run is damage, not an overflow to clip.
+#[test]
+fn a_truncated_packet_after_an_overflowing_run_is_not_recovered() {
+    for (row, recovered) in [(&[248u8, 200][..], true), (&[248, 200, 7, 200, 200, 200][..], false)] {
+        let mut data = u16::try_from(row.len()).unwrap().to_be_bytes().to_vec();
+        data.extend(row);
+        let channel = craft_psd::ChannelData::new(0, Some(Compression::Rle), data);
+        let result = recover_rle_rows(&channel, 8, 1, 0..1, 8, Version::Psd);
+        assert_eq!(result.is_ok(), recovered);
     }
 }

@@ -156,10 +156,8 @@ fn an_alt_drag_takes_its_footprint_out_of_the_pending_area() {
     }
 }
 
-/// The hole's two-pixel growth stops at a Subtract footprint: pixels inside the Alt-drag's
-/// footprint next to its edge keep their red. The map of the applied document before the engine
-/// order fix had these two filled (no longer red); they are the fringe of the growth into the
-/// subtracted footprint. The hole mask itself is pinned in the engine crate
+/// The removal stops at a Subtract footprint: pixels inside the Alt-drag's footprint next to its
+/// edge keep their red. The hole mask itself is pinned in the engine crate
 /// (`retouch_cmds/remove.rs`, `remove_subtract_grow_tests`).
 #[test]
 fn the_grown_hole_edge_stops_at_the_subtracted_footprint() {
@@ -169,11 +167,7 @@ fn the_grown_hole_edge_stops_at_the_subtracted_footprint() {
     assert!(crate::retouch_ui::remove_pending_commit(&mut app));
     assert!(!app.ui.status_error, "{}", app.ui.status);
     for at in [(350, 264), (350, 296)] {
-        assert!(
-            is_red(px(&app, at.0, at.1)),
-            "{at:?} sits inside the Alt-drag's footprint, within the grown edge, and keeps the red: {:?}",
-            px(&app, at.0, at.1)
-        );
+        assert!(is_red(px(&app, at.0, at.1)), "{at:?} sits inside the Alt-drag's footprint, next to its edge, and keeps the red: {:?}", px(&app, at.0, at.1));
     }
 }
 
@@ -272,6 +266,25 @@ fn a_subtract_stroke_takes_its_reach_out_of_the_waiting_tint() {
     assert!(covered(&app, 300, 280), "the middle stroke outside the cut stays tinted");
     assert!(covered(&app, 300, 250), "and so does the stroke the cut never reaches");
     assert!(covered(&app, 350, 310), "the bottom stroke, 30 px below the cut, stays tinted");
+}
+
+/// A tap can have coverage only in the finishing dab. Bounds checks must include that dab for Add
+/// and Subtract, even when the rest of the waiting tint is far away.
+#[test]
+fn rebuilding_waiting_tint_preserves_separated_taps() {
+    let brush = photocraft_paint::BrushSettings { size: 12.0, hardness: 1.0, ..Default::default() };
+    let mut trail = crate::stroke_trail::Trail::new(&mut Default::default(), [96, 64]);
+    let left = vec![[16.0, 32.0, 1.0]];
+    let right = vec![[80.0, 32.0, 1.0]];
+    let strokes = [(left.clone(), brush.clone(), false), (right, brush.clone(), false)];
+    trail.restamp_waiting(&strokes);
+    assert!(trail.coverage(16, 32) > 0 && trail.coverage(80, 32) > 0, "both taps are tinted");
+    assert_eq!(trail.coverage(48, 32), 0, "nothing between the taps is tinted");
+
+    let mut trail = crate::stroke_trail::Trail::new(&mut Default::default(), [96, 64]);
+    trail.restamp_waiting(&[strokes[0].clone(), strokes[1].clone(), (left, brush, true)]);
+    assert_eq!(trail.coverage(16, 32), 0, "the subtract tap clears the left tint");
+    assert!(trail.coverage(80, 32) > 0, "the right tap stays tinted");
 }
 
 /// With Remove after each stroke on there is no brushed area to take from: a Subtract stroke or an

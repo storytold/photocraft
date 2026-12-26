@@ -66,9 +66,11 @@ fn quick_mask_overlay_is_red_over_masked_areas() {
 }
 
 #[test]
-fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
-    // #2743: nothing selected is a colourless mask, whichever way the colour reads.
-    for (before, after) in [(None, Some("selected")), (Some("selected"), None), (Some("selected"), Some("masked"))] {
+fn quick_mask_without_selection_colours_canvas_when_switched_to_selected_areas() {
+    let red_overlay = Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    for (before, after, expected_overlay) in
+        [(None, Some("selected"), red_overlay), (Some("selected"), None, Color32::TRANSPARENT), (Some("selected"), Some("masked"), Color32::TRANSPARENT)]
+    {
         let mut s = session();
         if let Some(i) = before {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
@@ -81,7 +83,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
             let st = s.active().unwrap();
             let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-            assert!(px.iter().all(|p| *p == Color32::TRANSPARENT), "{before:?} → {i}");
+            assert!(px.iter().all(|p| *p == expected_overlay), "{before:?} → {i}");
         }
     }
     // Selected Areas with Select All: the whole canvas is coloured.
@@ -91,7 +93,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
     let st = s.active().unwrap();
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-    assert!(px.iter().all(|p| *p == Color32::from_rgba_premultiplied(128, 0, 0, 128)));
+    assert!(px.iter().all(|p| *p == red_overlay));
 }
 
 #[test]
@@ -262,6 +264,24 @@ fn solo_alpha_is_grayscale_and_colour_channels_split() {
 }
 
 #[test]
+fn selected_areas_alpha_shows_its_gray_and_colours_its_black() {
+    // #17641: a saved channel stores the gray it shows; Selected Areas colours its black (selected) areas.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 16})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1", "indicates": "selected"})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[6.5, 8.5]], "size": 5, "hardness": 1, "opacity": 1, "flow": 1, "color": "#000000"})).unwrap();
+    let shown = |s: &Session| {
+        let st = s.active().unwrap();
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        [px[8 * 24 + 6], px[8 * 24 + 16]]
+    };
+    assert_eq!(shown(&s), [Color32::BLACK, Color32::WHITE], "on its own the channel shows the painted black");
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    let [painted, untouched] = shown(&s);
+    assert!(painted.a() > 0 && untouched == Color32::TRANSPARENT, "over the composite the colour marks the black: {painted:?} {untouched:?}");
+}
+
+#[test]
 fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     let mut s = session();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -289,6 +309,39 @@ fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     assert_eq!(st.channel_view.visible_colors(3), 0);
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
     assert_eq!(px[0], Color32::BLACK, "the hidden mask reads black, not the red layer");
+}
+
+/// #29069: with the colour channels hidden, several shown alphas and masks all tint white in their
+/// own colour; one alone stays grayscale.
+#[test]
+fn several_alphas_without_colour_tint_white() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 4})).unwrap();
+    s.execute("channel.new", json!({"name": "A", "fill": "selection", "color": "#0000ff", "opacity": 100})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("channel.new", json!({"name": "B", "color": "#ff0000", "opacity": 50})).unwrap();
+    let show = |s: &mut Session, eyes: [(&str, bool); 3]| {
+        for (channel, visible) in eyes {
+            s.execute("channel.setVisible", json!({"channel": channel, "visible": visible})).unwrap();
+        }
+        let st = s.active().unwrap();
+        assert_eq!(st.channel_view.visible_colors(3) == 0, !eyes[2].1);
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        // White in A, black in A; B is black everywhere.
+        (px[0], px[5])
+    };
+    let over_composite = show(&mut s, [("A", true), ("B", true), ("composite", true)]);
+    let (inside, outside) = show(&mut s, [("A", true), ("B", true), ("composite", false)]);
+    assert!(inside.r() == 255 && inside.g() == inside.b() && (1..255).contains(&inside.g()), "only B tints: {inside:?}");
+    assert!(outside.r() > 0 && outside.b() > 0 && outside.g() == 0, "blue under red: {outside:?}");
+    assert_eq!(outside, over_composite.1, "the same tints as over the composite, where A covers it");
+    assert_eq!(show(&mut s, [("A", true), ("B", false), ("composite", false)]), (Color32::WHITE, Color32::BLACK), "A alone is grayscale");
+
+    // A Quick Mask is one more tint over white, not a tint over a grayscale A.
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "quickMask", "indicates": "masked"})).unwrap();
+    let (_, outside) = show(&mut s, [("A", true), ("B", false), ("composite", false)]);
+    assert!(outside.b() > 0, "A keeps its blue next to the Quick Mask: {outside:?}");
 }
 
 /// A CMYK channel shows the document's ink, not the composite separated again from RGB: rich

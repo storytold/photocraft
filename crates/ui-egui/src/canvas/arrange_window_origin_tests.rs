@@ -84,6 +84,16 @@ fn area_on_desktop(app: &PhotocraftApp, window: Rect) -> Rect {
     Rect::from_min_size(app.last_canvas_rect.min + window.min.to_vec2(), app.last_canvas_rect.size())
 }
 
+/// [`area_on_desktop`] up to the top of the tab strip, which goes with its last tab: where the document area starts
+/// once every document floats (#28370).
+fn area_without_strip(app: &PhotocraftApp, window: Rect) -> Rect {
+    let mut area = area_on_desktop(app, window);
+    let strip = app.dock_drop_rect.expect("the tab strip is laid out").top() + window.top();
+    assert!(strip < area.top(), "the strip stands above the document area");
+    area.min.y = strip;
+    area
+}
+
 /// The passes placed a document area of their own inside the app window: the tests compare against that rect, not a
 /// literal one, so they read what the app really has.
 fn assert_real_document_area(app: &PhotocraftApp, window: Rect) {
@@ -92,6 +102,19 @@ fn assert_real_document_area(app: &PhotocraftApp, window: Rect) {
     let local = Rect::from_min_size(Pos2::ZERO, window.size());
     assert!(local.contains(canvas.min) && local.contains(canvas.max), "the document area is in the app window's own points: {canvas:?} in {local:?}");
     assert!(canvas.width() < window.width() && canvas.height() < window.height(), "the document area is part of the window, not all of it: {canvas:?}");
+}
+
+/// Each window fits the desktop area without distorting its document. These test images
+/// have room at actual size or, on HiDPI displays, at the minimum window width.
+fn assert_image_fit(app: &PhotocraftApp, area: Rect, scale: f32) {
+    for (group, rect) in &app.ui.document_windows.floating {
+        let doc = &app.session.documents().iter().find(|st| Some(st.doc.id) == group.shown.map(|key| key.doc)).unwrap().doc;
+        let image = egui::vec2(doc.size.width as f32, doc.size.height as f32);
+        assert!(area.contains_rect(*rect), "{rect:?} must fit inside {area:?}");
+        // The window is the document plus its own chrome (title and status bars, rulers, scroll bars).
+        assert!(rect.width() * scale >= image.x - 0.5 && rect.height() * scale >= image.y - 0.5, "the image fits at actual size in {rect:?}");
+        assert!(rect.width() < image.x * 1.5 && rect.height() < image.y * 1.5, "{rect:?} stays near {image:?}, only the chrome is added");
+    }
 }
 
 #[test]
@@ -106,7 +129,7 @@ fn float_in_window_opens_its_window_over_the_document_area() {
     assert_eq!(windows.len(), 1, "one window for the one document");
     assert!((first.min - area.min).length() < 0.5, "the window opens at the document area's top-left on the desktop: {first:?}, the area is {area:?}");
     assert!(area.contains(first.min), "so its top-left lies over the document area: {first:?} in {area:?}");
-    assert!((first.size() - area.size() * 0.5).length() < 0.5, "the window still takes half the document area: {first:?} of {area:?}");
+    assert_image_fit(&app, area, 1.0);
     assert!(
         (first.min - app.last_canvas_rect.min).length() > 100.0,
         "the document area's own points are not a desktop place: {first:?} against the window's own {area:?}"
@@ -114,11 +137,21 @@ fn float_in_window_opens_its_window_over_the_document_area() {
 }
 
 #[test]
+fn repeating_float_in_window_keeps_a_manually_resized_window() {
+    let (mut app, ctx) = desktop(1, Some(app_window()), 1.0);
+    arranged(&mut app, &ctx, "floatInWindow", json!({})).unwrap();
+    let resized = placed(&app)[0].expand(24.0);
+    app.ui.document_windows.floating[0].1 = resized;
+    arranged(&mut app, &ctx, "floatInWindow", json!({})).unwrap();
+    assert_eq!(placed(&app), [resized]);
+}
+
+#[test]
 fn float_all_in_windows_cascades_from_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(3, Some(window), 1.0);
     assert_real_document_area(&app, window);
-    let area = area_on_desktop(&app, window);
+    let area = area_without_strip(&app, window);
     arranged(&mut app, &ctx, "floatAllInWindows", json!({})).expect("every document gets a window");
     let windows = placed(&app);
     assert_eq!(windows.len(), 3, "one window per document");
@@ -128,19 +161,25 @@ fn float_all_in_windows_cascades_from_the_document_area() {
         assert!(next.min.x > before.min.x && next.min.y > before.min.y, "each next window steps down and across: {before:?} then {next:?}");
         assert!(area.contains(next.min), "and opens over the document area: {next:?} in {area:?}");
     }
-    assert!(windows.iter().all(|rect| (rect.size() - area.size() * 0.5).length() < 0.5), "every window takes half the document area: {windows:?}");
+    assert_image_fit(&app, area, 1.0);
 }
 
 #[test]
-fn new_window_for_document_opens_over_the_document_area() {
+fn a_second_view_floats_over_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(1, Some(window), 1.0);
     let area = area_on_desktop(&app, window);
+    // A docked document's second view is a tab (#16893): no window opens.
     arranged(&mut app, &ctx, "newWindowForDocument", json!({})).expect("a second view opens");
+    assert!(placed(&app).is_empty(), "the second view of a docked document is a tab");
+    // Each view floated has a window of its own, over the document area.
+    arranged(&mut app, &ctx, "floatInWindow", json!({})).expect("the front view floats");
+    let document = app.session.documents()[0].doc.id;
+    arranged(&mut app, &ctx, "floatInWindow", json!({ "document": document.0, "view": 0 })).expect("the first view floats");
     let windows = placed(&app);
-    assert_eq!(windows.len(), 1, "one new window");
-    assert!((windows[0].min - area.min).length() < 0.5, "the second view opens at the document area's top-left: {windows:?}, the area is {area:?}");
-    assert!(area.contains(windows[0].min), "so it lies over the document area: {windows:?} in {area:?}");
+    assert_eq!(windows.len(), 2, "one new window beside the floating one");
+    assert!((windows[0].min - area.min).length() < 0.5, "the floating view opens at the document area's top-left: {windows:?}, the area is {area:?}");
+    assert!(area.contains(windows[1].min), "and the new one lies over the document area: {windows:?} in {area:?}");
 }
 
 /// The point a torn-off tab was released at is a point of the app window; the window it opens stands on the desktop
@@ -163,7 +202,7 @@ fn a_tab_dropped_off_the_strip_opens_its_window_where_it_was_dropped() {
 fn cascade_moves_every_window_into_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(3, Some(window), 1.0);
-    let area = area_on_desktop(&app, window);
+    let area = area_without_strip(&app, window);
     arranged(&mut app, &ctx, "floatAllInWindows", json!({})).expect("every document gets a window");
     // One window the user dragged off the document area: Cascade brings it back, as it did before.
     let size = app.ui.document_windows.floating[0].1.size();
@@ -274,7 +313,7 @@ fn the_document_area_rule_holds_at_100_125_and_200_percent_scale() {
         arranged(&mut app, &ctx, "floatInWindow", json!({})).expect("the active document floats");
         let first = placed(&app).pop().expect("one floating window");
         assert!((first.min - area.min).length() < 0.5, "at {scale} the window opens at the document area's top-left: {first:?}, the area is {area:?}");
-        assert!((first.size() - area.size() * 0.5).length() < 0.5, "at {scale} the window's size is the same in points: {first:?} of {area:?}");
+        assert_image_fit(&app, area, scale);
         places.push(first);
     }
     assert_eq!(places.len(), 3, "one place per scale");

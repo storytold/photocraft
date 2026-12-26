@@ -10,22 +10,29 @@
 //! on macOS, ran AppKit's modal loop inside winit's event handler, which aborts the app when
 //! another event arrives (#673).
 //!
-//! One dialog at a time: asking while one is open is refused.
+//! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
+//! pending request into PhotoCraft if the system dialog is out of sight. A later request made while
+//! that system dialog is still up goes straight to PhotoCraft's picker instead of waiting behind it.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
+use craft::ui::dialog::DialogId;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
+use photocraft_engine::prefs::save_formats::SaveFormats;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{SaveCopyFormats, open_filters, save_request};
+pub(crate) use filters::format_name;
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -88,9 +95,15 @@ type Then = Box<dyn FnOnce(&mut PhotocraftApp, Picked) -> Result<Value, String>>
 
 /// The file dialog in progress.
 pub(crate) struct Pending {
+    /// Only Image Processor Source Folder is retired when its owning form closes.
+    image_processor_source_owner: Option<DialogId>,
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
+    #[cfg(not(target_arch = "wasm32"))]
+    request: PickRequest,
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery: Option<DialogId>,
     /// The web dialog's answer.
     #[cfg(target_arch = "wasm32")]
     answer: std::sync::mpsc::Receiver<Option<FileDialogAnswer>>,
@@ -110,12 +123,27 @@ fn path_string(path: &Path) -> String {
 /// The chosen paths of an answer as text; empty for an answer that has none. A browser's file
 /// names ([`Picked::Contents`]) are not paths, so a command that writes or reads a path refuses
 /// them.
-fn path_strings(picked: &Picked) -> Vec<String> {
+pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
         Picked::Saved { path, .. } => vec![path_string(path)],
         Picked::Contents(_) | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
     }
+}
+
+enum SaveKind {
+    Document,
+    SaveAs,
+    Unnamed,
+    Export,
+    DeferredLegacyExport,
+}
+
+/// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
+/// title shown wherever the platform shows one (Contact Sheet II's Save…, #14182).
+enum PickerTitle {
+    Command(String),
+    Everywhere(String),
 }
 
 impl PhotocraftApp {
@@ -131,6 +159,10 @@ impl PhotocraftApp {
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
         if self.file_dialog.is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if cfg!(target_os = "linux") && self.services.file_panels.is_some() {
+                self.offer_file_dialog_recovery();
+            }
             return Err("a file dialog is already open".into());
         }
         let kind = match request.kind {
@@ -159,12 +191,47 @@ impl PhotocraftApp {
         Ok(json!({ "fileDialog": kind }))
     }
 
+    /// Uses the regular file picker, but ties this single purpose to its hosted form.
+    pub(crate) fn ask_image_processor_source_folder(
+        &mut self,
+        owner: DialogId,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let result = self.ask_file(request, then)?;
+        if let Some(pending) = &mut self.file_dialog {
+            pending.image_processor_source_owner = Some(owner);
+        }
+        Ok(result)
+    }
+
+    /// Release only the pending source-folder picker owned by this Image Processor form.
+    pub(crate) fn forget_image_processor_source_folder(&mut self, owner: DialogId) {
+        let Some(pending) = self.file_dialog.take_if(|pending| pending.image_processor_source_owner == Some(owner)) else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.framework.files().forget(pending.id);
+            if let Some(dialog) = pending.recovery {
+                let ctx = self.ctx().clone();
+                self.framework.dialogs.cancel_by_id(&ctx, dialog);
+                let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        drop(pending);
+    }
+
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
-        // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
-        let id = self.framework.files().pick(request);
-        Ok(Pending { id, then })
+    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
+        // An abandoned Open or Folder releases its native slot. A Save can keep it until the provider answers.
+        let native_save_pending =
+            self.framework.files().pending_pick().is_some_and(|pending| pending.request.kind == PickKind::Save && !pending.request.fallback);
+        if native_save_pending && self.services.file_panels.is_some() {
+            request.fallback = true;
+        }
+        let id = self.framework.files().pick(request.clone());
+        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -175,7 +242,7 @@ impl PhotocraftApp {
         let show = self.services.file_dialog.as_mut().ok_or(CANCELLED)?;
         let (tx, answer) = std::sync::mpsc::channel();
         show(web_request(&request), None, FileDialogReply { tx, ctx });
-        Ok(Pending { answer, then })
+        Ok(Pending { image_processor_source_owner: None, answer, then })
     }
 
     /// The answer of the pick in progress, once it has come.
@@ -183,6 +250,40 @@ impl PhotocraftApp {
     fn take_picked(&mut self) -> Option<Picked> {
         let id = self.file_dialog.as_ref()?.id;
         self.framework.files().take_answer(id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let dialogs = &mut self.framework.dialogs;
+        if pending.recovery.is_some() || pending.request.fallback || dialogs.is_open::<craft::dialogs::ui::FileChooser>() {
+            return;
+        }
+        let prompt = StandardPrompt::custom(tl!(
+            "If you can't see the system file picker, you can continue in PhotoCraft. Its file picker shows only folders PhotoCraft already has access to."
+        ))
+        .title(tl!("File Picker"))
+        .button(PromptChoice::Proceed, tl!("Use PhotoCraft File Picker"))
+        .button(PromptChoice::Cancel, tl!("Keep Waiting"))
+        .instance(("file-dialog-recovery", pending.id.0));
+        pending.recovery = dialogs.open_unless_open(prompt).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let Some(dialog) = pending.recovery else { return };
+        let Some(answer) = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog) else { return };
+        pending.recovery = None;
+        if let DialogResult::Ok(answer) = answer
+            && answer.choice == PromptChoice::Proceed
+        {
+            // The old picker may still be on screen. Its answer must not run the original action.
+            let files = self.framework.files();
+            files.forget(pending.id);
+            pending.request.fallback = true;
+            pending.id = files.pick(pending.request.clone());
+        }
     }
 
     /// The answer of the web dialog in progress, once it has come.
@@ -220,10 +321,47 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
-    /// Save a Copy filters the picker by the copied document's mode and depth.
+    /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
+    /// Save…, #14182), instead of the system's default title.
+    pub(crate) fn pick_save_titled(
+        &mut self,
+        suggested: &str,
+        title: String,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, Some(PickerTitle::Everywhere(title)), then)
+    }
+
+    /// Use the download name for the file type and web downloads, but ask for a name on desktop.
+    pub(crate) fn pick_save_unnamed(
+        &mut self,
+        download: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
+    }
+
+    /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
+    /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
+    /// a name passes false and keeps every type (not measured). With `listed`, the default list as
+    /// well as a customised one holds only the types that keep the whole document
+    /// ([`save_as_keeps`], measured on #18241 and #26060). `title`
+    /// is the command label the dialog is titled with on every desktop OS (#26070).
+    pub(crate) fn pick_save_as(
+        &mut self,
+        suggested: &str,
+        listed: bool,
+        title: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
+    }
+
+    /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
+    /// Customize Save Dialog File Formats.
     pub(crate) fn pick_save_copy(
         &mut self,
         suggested: &str,
@@ -231,14 +369,30 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), then)
+        self.pick_save_in(
+            suggested,
+            SaveKind::Document,
+            SaveCopyFormats::for_document(mode, depth),
+            Listed::Enabled,
+            Some(PickerTitle::Command(tl!("Save a Copy").to_string())),
+            then,
+        )
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, then)
+        self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
+    }
+
+    /// The compact dialog accepts a path now; it remembers its folder after the write.
+    pub(crate) fn pick_deferred_legacy_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::DeferredLegacyExport, None, Listed::All, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -272,10 +426,13 @@ impl PhotocraftApp {
     fn pick_save_in(
         &mut self,
         suggested: &str,
-        export: bool,
+        kind: SaveKind,
         copy: Option<SaveCopyFormats>,
+        listed: Listed,
+        title: Option<PickerTitle>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        let export = matches!(kind, SaveKind::Export | SaveKind::DeferredLegacyExport);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -287,12 +444,33 @@ impl PhotocraftApp {
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
                 .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
-            let remembered = export.then(|| self.session.prefs().export.last_folder.clone());
-            if let Some(dir) = export_start_dir(remembered.as_deref(), document_dir, folder_exists) {
+            // Successful opens and saves share the recent list across sessions. An untitled
+            // document's export folder is independent of where Save As starts.
+            let (remembered, fallback) = match kind {
+                SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                _ => (None, document_dir),
+            };
+            if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        let formats = self.listed_formats(listed);
+        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
+            request.file_name = None;
+        }
+        // A command label (Save As, Save a Copy) titles the dialog on every desktop OS (#26070): only
+        // the labels inside the dialog stay the system's. A web download has no dialog to title. A
+        // picker's own title (Contact Sheet II's Save…) is shown on every platform.
+        let title = match title {
+            Some(PickerTitle::Everywhere(title)) => Some(title),
+            Some(PickerTitle::Command(title)) if cfg!(not(target_arch = "wasm32")) => Some(title),
+            _ => None,
+        };
+        if let Some(title) = title {
+            request = request.title(title);
+        }
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
@@ -307,14 +485,20 @@ impl PhotocraftApp {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
-            if export {
-                if let Some((doc, dir)) = dir {
-                    app.save_dirs.insert(doc, dir);
-                }
-                app.remember_export_folder(&path);
+            if matches!(kind, SaveKind::Export) {
+                app.remember_picked_export_path(doc, Path::new(&path));
             }
             Ok(exported)
         })
+    }
+
+    /// Update both folder memories after a picked export writes successfully.
+    pub(crate) fn remember_picked_export_path(&mut self, doc: Option<DocId>, path: &Path) {
+        let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+        if let Some(doc) = doc {
+            self.save_dirs.insert(doc, dir.to_path_buf());
+        }
+        self.remember_export_folder(&path.to_string_lossy());
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
@@ -340,11 +524,133 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        let initial_dir = last_used_dir(&self.ui.recent_files);
+        self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
+    }
+
+    /// Same picker without eagerly reading a desktop path. Use this when the selected path can be
+    /// handed to a bounded reader; browser selections still carry their bytes.
+    pub(crate) fn pick_file_filtered_with_path(
+        &mut self,
+        extensions: &[&str],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         let request = self.open_file_request(PickKind::Open, None, extensions);
         self.ask_file(request, move |app, picked| {
-            let (name, bytes) = read_picked(picked)?;
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
+        })
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
+    /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
+    /// a dialog can show either the same way; a cancelled picker doesn't call it.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// [`Self::pick_file_bytes_limited`] with the picker's `title` and the filter's name, as
+    /// [`Self::pick_file_bytes_titled`] gives them.
+    pub(crate) fn pick_file_bytes_limited_titled(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        title: &str,
+        filter_name: &str,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name).title(title);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// Asks `request` for one file of at most `max` bytes: see [`Self::pick_file_bytes_limited`].
+    fn ask_file_limited(
+        &mut self,
+        request: PickRequest,
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let read = move |picked| -> Result<(String, Vec<u8>), String> {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                picked => read_picked(picked)?,
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+            }
+            Ok((name, bytes))
+        };
+        self.ask_file(request, move |app, picked| match read(picked) {
+            Err(error) if error == CANCELLED => Err(error),
+            file => then(app, file),
+        })
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] starting in `initial_dir`, with the picker's `title` and the
+    /// filter's name (#13846). `None` keeps the system's own title and "Supported Files". `picked`, when
+    /// given, is told the chosen path before the file is read, so a file that then cannot be read still
+    /// counts as where the user went (a cancelled picker never reaches it).
+    pub(crate) fn pick_file_bytes_titled(
+        &mut self,
+        extensions: &[&str],
+        initial_dir: Option<String>,
+        title: Option<&str>,
+        filter_name: Option<&str>,
+        picked: Option<fn(&mut Self, &str)>,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = initial_dir {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
+            if let (Some(picked), Picked::Paths(paths)) = (picked, &answer)
+                && let Some(first) = paths.first()
+            {
+                picked(app, &path_string(first));
+            }
+            let (name, bytes) = read_picked(answer)?;
             then(app, name, bytes)
         })
+    }
+
+    /// Where File › Scripts › Browse… starts (#13848): the folder of the script picked last, while
+    /// it exists, else where the other pickers start (the most recent document's folder, or none).
+    pub(crate) fn scripts_start_dir(&self) -> Option<String> {
+        let remembered = &self.session.prefs().file_handling.scripts_folder;
+        if !remembered.is_empty() && folder_exists(Path::new(remembered)) {
+            return Some(remembered.clone());
+        }
+        last_used_dir(&self.ui.recent_files)
+    }
+
+    /// Remember the folder of a script picked through Browse… (#13848), kept in the preferences.
+    /// The web answers a file name, which has no folder, and leaves it alone.
+    pub(crate) fn remember_scripts_folder(&mut self, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.scripts_folder != dir {
+            self.session.prefs.edit(|p| p.file_handling.scripts_folder = dir);
+        }
     }
 
     /// [`Self::pick_file_bytes`] letting the user choose several files (File › Place Embedded,
@@ -378,6 +684,23 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
+        })
+    }
+
+    /// [`Self::pick_file_bytes_typed`] titled `title`, handing a desktop file over by its path, unread.
+    pub(crate) fn pick_file_typed_with_path(
+        &mut self,
+        title: &str,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file").title(title), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
         })
     }
 
@@ -500,10 +823,18 @@ impl PhotocraftApp {
     /// tab. Restore by ID as script events can close or reorder documents during a save.
     pub(crate) fn with_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let active = self.session.active().map(|d| d.doc.id);
+        let used = self.session.use_order();
+        // The user doesn't visit `id`, so a view sync while it is active leaves the Eraser its last point (#28525).
+        let stroke_end = self.last_stroke_end;
         self.refocus(id)?;
         let result = run(self);
         if let Some(active) = active {
-            let _ = self.refocus(active);
+            if self.refocus(active).is_ok() {
+                self.session.restore_use_order(used);
+            }
+            if active != id {
+                self.last_stroke_end = stroke_end;
+            }
         }
         result
     }
@@ -534,15 +865,27 @@ impl PhotocraftApp {
     /// Called every frame: continues the action that asked once the file service has the answer.
     /// Its errors go to the status bar.
     pub fn poll_file_dialog(&mut self) {
-        let Some(picked) = self.take_picked() else { return };
-        let _ = self.finish_file_dialog(picked);
+        if let Some(picked) = self.take_picked() {
+            let _ = self.finish_file_dialog(picked);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_file_dialog_recovery();
     }
 
     /// Ends the file dialog in progress: its action continues with `picked`, and its errors go to
     /// the status bar. Returns the action's result.
     fn finish_file_dialog(&mut self, picked: Picked) -> Result<Value, String> {
-        let Some(Pending { then, .. }) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
-        let r = then(self, picked);
+        let Some(pending) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dialog) = pending.recovery {
+            let ctx = self.ctx().clone();
+            self.framework.dialogs.cancel_by_id(&ctx, dialog);
+            let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+        }
+        let r = (pending.then)(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {
@@ -589,10 +932,26 @@ fn web_picked(answer: Option<FileDialogAnswer>) -> Picked {
     }
 }
 
-/// Whether `dir` is a folder on disk. The web has no file system, so nothing is remembered there.
+/// How long a command waits to hear whether the folder its dialog would start in exists.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `dir` is a folder on disk. One that doesn't answer within [`FOLDER_WAIT`] counts as gone:
+/// Windows takes about 21 s to give up on a network share that is off, and this runs on the UI
+/// thread. The web has no file system, so nothing is remembered there.
 #[cfg(not(target_arch = "wasm32"))]
 fn folder_exists(dir: &Path) -> bool {
-    dir.is_dir()
+    let dir = dir.to_path_buf();
+    answers_yes_within(FOLDER_WAIT, move || dir.is_dir())
+}
+
+/// Whether `ask`, run on a thread of its own, says yes within `limit`. One still asking is left to
+/// finish by itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn answers_yes_within(limit: std::time::Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let asking = std::thread::Builder::new().name("start-folder-check".into()).spawn(move || answer.send(ask()));
+    asking.is_ok() && answered.recv_timeout(limit).unwrap_or(false)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -672,3 +1031,181 @@ mod open_as_single_file_tests;
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
+
+/// Which save types a document save dialog offers (#18241).
+#[derive(Clone, Copy)]
+enum Listed {
+    /// Every type (Export, File › Save asking for a name, non-document saves).
+    All,
+    /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
+    Enabled,
+    /// [`Listed::Enabled`] without the types that can't keep the whole document
+    /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As).
+    KeepingLayers,
+}
+
+impl PhotocraftApp {
+    /// The format list the save dialog for `listed` follows, if any.
+    fn listed_formats(&self, listed: Listed) -> Option<SaveFormats> {
+        let mut formats = match listed {
+            Listed::All => return None,
+            Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
+        };
+        // Save As offers only what keeps the whole document, the default list as well as a
+        // customised one; Save a Copy offers the rest (#26060).
+        if matches!(listed, Listed::KeepingLayers)
+            && let Some(st) = self.session.active()
+        {
+            let state = save_as_state(&st.doc);
+            formats.enabled.retain(|id| state.keeps(&st.doc, id));
+        }
+        Some(formats)
+    }
+}
+
+/// How the lone layer of a flat document stands, which decides the flat types that keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoneLayer {
+    /// The Background layer.
+    Background,
+    /// A layer that is not the Background, opaque over the whole canvas.
+    Opaque,
+    /// A layer that is not the Background, with transparent pixels.
+    Transparent,
+}
+
+/// What decides the types Save As offers for a document, worked out once for the whole list
+/// ([`save_as_state`]): the opacity of a lone layer is read from its tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveAsState {
+    /// A state #26060 did not measure (Multichannel, Duotone, or a mode and depth with no list):
+    /// every type stays.
+    Unmeasured,
+    /// Several layers, or one with a mask, style or blending a flat file drops. `tiff` when a
+    /// TIFF keeps them, by the rule that makes a TIFF save the document's own file (`saves_copy`).
+    Layered { tiff: bool },
+    /// A flat document, for [`flat_keeps`]; `icon` when it fits an icon's 256 × 256 pixels.
+    Flat { mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, icon: bool },
+}
+
+/// The [`SaveAsState`] of `doc`.
+pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
+    // Not measured, with or without layers (a Multichannel document may have no layer row).
+    if matches!(doc.mode, ColorMode::Multichannel | ColorMode::Duotone) {
+        return SaveAsState::Unmeasured;
+    }
+    let Some(layer) = crate::services::plain_raster(doc) else {
+        // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        return SaveAsState::Layered { tiff };
+    };
+    let lone = if doc.background().is_some() {
+        LoneLayer::Background
+    } else if !flat_reads_lone(doc.mode, doc.depth) || crate::opaque_layer(doc, layer) {
+        // Only RGB/8 was measured with a layer that is not the Background: the other modes
+        // don't read the layer's tiles.
+        LoneLayer::Opaque
+    } else {
+        LoneLayer::Transparent
+    };
+    // Spot channels are not measured: only alpha channels count.
+    let alpha = doc.channels.iter().any(|channel| channel.spot.is_none());
+    let icon = doc.size.width <= 256 && doc.size.height <= 256;
+    SaveAsState::Flat { mode: doc.mode, depth: doc.depth, lone, alpha, icon }
+}
+
+impl SaveAsState {
+    /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
+    /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
+    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
+    /// [`flat_keeps`] names. States the measurements don't cover keep every type.
+    pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
+        if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
+            return photocraft_engine::file_cmds::holds(doc, id);
+        }
+        match self {
+            SaveAsState::Unmeasured => true,
+            SaveAsState::Layered { tiff } => id == "pdf" || (id == "tif" && tiff),
+            SaveAsState::Flat { icon: false, .. } if id == "ico" => false,
+            SaveAsState::Flat { mode, depth, lone, alpha, .. } => flat_keeps(mode, depth, lone, alpha, id).unwrap_or(true),
+        }
+    }
+}
+
+/// [`SaveAsState::keeps`] for one type of `doc`.
+pub(crate) fn save_as_keeps(doc: &photocraft_doc::Document, id: &str) -> bool {
+    save_as_state(doc).keeps(doc, id)
+}
+
+/// Whether [`flat_keeps`] reads the lone layer and the alpha channels for `mode` and `depth`:
+/// they were measured on RGB/8 only.
+fn flat_reads_lone(mode: ColorMode, depth: SampleType) -> bool {
+    matches!((mode, depth), (ColorMode::Rgb, SampleType::U8))
+}
+
+/// Whether the flat type `id` keeps a flat document of `mode` and `depth` whose lone layer is
+/// `lone`, with alpha channels when `alpha`; `None` for a mode and depth #26060 did not measure,
+/// which keep every type. The reference application's lists, with PhotoCraft's own DDS, FITS and
+/// ICO where they keep the image. The lone layer and the alpha channels were measured on RGB/8.
+pub(crate) fn flat_keeps(mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, id: &str) -> Option<bool> {
+    let types: &[&str] = match (mode, depth) {
+        (ColorMode::Rgb, SampleType::U8) => &["bmp", "dds", "fits", "gif", "ico", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif", "webp"],
+        (ColorMode::Rgb, SampleType::U16) => &["cin", "dpx", "fits", "iff", "jxl", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Rgb, SampleType::F32) => &["exr", "fits", "hdr", "jxl", "pnm", "tif"],
+        (ColorMode::Cmyk, SampleType::U8) => &["jpg", "pdf", "tif"],
+        (ColorMode::Lab, SampleType::U8) => &["pdf", "tif"],
+        (ColorMode::Grayscale, SampleType::U8) => &["bmp", "fits", "gif", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif"],
+        (ColorMode::Bitmap, _) => &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Indexed, _) => &["bmp", "gif", "iff", "pdf", "png", "tga", "tif"],
+        _ => return None,
+    };
+    let mut keeps = types.contains(&id);
+    if flat_reads_lone(mode, depth) {
+        // An alpha channel stays only in the types that store extra channels.
+        if alpha {
+            keeps &= ["bmp", "iff", "pdf", "tga", "tif"].contains(&id);
+        }
+        // A layer that is not the Background drops BMP, GIF, Netpbm and Targa; transparency drops
+        // JPEG too, and FITS, which stores no alpha.
+        keeps &= match lone {
+            LoneLayer::Background => true,
+            LoneLayer::Opaque => ["dds", "fits", "ico", "iff", "jpg", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+            LoneLayer::Transparent => ["dds", "ico", "iff", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+        };
+    }
+    Some(keeps)
+}
+
+/// Why `file.saveAs` refuses to save `doc` to `path`: its type can't keep the whole document
+/// ([`save_as_keeps`]), so the save would be a flattened copy, which is Save a Copy's job
+/// (#26060). `None` when the type keeps it, or `path` names no save type.
+pub(crate) fn save_as_refusal(doc: &photocraft_doc::Document, path: &str) -> Option<String> {
+    let ext = photocraft_engine::file_cmds::extension(path)?;
+    let id = filters::save_type(&ext)?;
+    if save_as_keeps(doc, id) {
+        return None;
+    }
+    let format = photocraft_engine::prefs::save_formats::name(id).unwrap_or(id);
+    Some(crate::i18n::fmt(tl!("{format} can't keep everything this document has. Use File › Save a Copy to save it as {format}."), &[("format", format)]))
+}
+
+#[cfg(test)]
+#[path = "file_dialog/save_formats_custom_list_tests.rs"]
+mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "save_as_format_list_tests.rs"]
+mod save_as_format_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/save_dialog_title_tests.rs"]
+mod save_dialog_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_title_tests.rs"]
+mod scripts_browse_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_folder_tests.rs"]
+mod scripts_browse_folder_tests;

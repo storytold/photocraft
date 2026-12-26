@@ -99,7 +99,9 @@ fn has(h: &Harness, label: &str) -> bool {
 
 /// Drags the bar by its grip by `d` screen points.
 fn drag_grip(h: &mut Harness, d: Vec2) {
-    let from = widget(h, "Move bar");
+    // The floating options bar has a "Move bar" grip too: take the task bar's own.
+    let shown = bar(h).expect("the task bar is shown");
+    let from = h.query_all_by_label("Move bar").map(|n| n.rect()).find(|r| shown.contains_rect(*r)).expect("the task bar's grip").center();
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(2);
     button(h, from, true);
@@ -251,7 +253,9 @@ fn with_tiled_documents_the_bar_sits_on_the_active_tile() {
         centres.push(bar(&h).unwrap_or_else(|| panic!("document {idx}: no bar")).center().x);
     }
     // The documents are the same size at the same zoom: the bars are one tile width apart.
-    assert!(centres[1] - centres[0] > 200.0, "the bar follows the active tile: {centres:?}");
+    // Which side each document's tile takes is the layout's (the newer document may come first): the two centres are
+    // a tile width apart either way.
+    assert!((centres[1] - centres[0]).abs() > 200.0, "the bar follows the active tile: {centres:?}");
     // A click into the first tile activates its document while the frame is drawn: the second
     // tile, drawn after it as the active one, must not put the new document's bar on itself.
     let y = bar(&h).expect("bar").top() - 120.0;
@@ -310,9 +314,12 @@ fn done_fits_the_cropped_document() {
     assert!((zoom(&h) - 1.0).abs() < 1e-4, "Done fits the cropped document: zoom {}", zoom(&h));
     let app = h.state();
     let v = app.session.active_index().and_then(|i| app.ui.views.get(i)).expect("a view");
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // cropped document's centre (110, 85) by the same amount.
+    let [dx, dy] = [v.center[0] - 110.0, v.center[1] - 85.0];
     assert!(
-        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && (v.center[0] - 110.0).abs() < 0.5 && (v.center[1] - 85.0).abs() < 0.5,
-        "fitted and centred: {:?}",
+        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && dx > 0.0 && (dx - dy).abs() < 0.5,
+        "fitted and centred clear of the scroll bars: {:?}",
         v.center
     );
 }

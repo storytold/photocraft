@@ -25,15 +25,15 @@ fn artboard_children_and_root_layers_share_the_highest_number() {
 }
 
 #[test]
-fn plain_group_contents_stay_excluded_even_inside_an_artboard() {
-    let root = || Layer::group("Plain root", vec![layer("Layer 90")]);
-    let inner = |name| Layer::group(name, vec![layer("Layer 91")]);
-    let d = doc(vec![root(), board("Artboard", vec![layer("Layer 5"), inner("Plain inner")])]);
-    assert_eq!(d.next_layer_suggestion(), "Layer 6");
-    let d = doc(vec![Layer::group("Layer 7", vec![layer("Layer 90")]), board("Artboard", vec![layer("Layer 5"), inner("Plain inner")])]);
-    assert_eq!(d.next_layer_suggestion(), "Layer 8", "a root group name retains the old counting rule");
-    let d = doc(vec![root(), board("Artboard", vec![layer("Layer 5"), inner("Layer 8")])]);
-    assert_eq!(d.next_layer_suggestion(), "Layer 9", "an artboard's direct group node counts, not its contents");
+fn plain_group_contents_count_at_any_depth() {
+    // #22446: numbered layers inside plain groups count too, also inside an artboard.
+    let d = doc(vec![Layer::group("Plain root", vec![layer("Layer 9")]), board("Artboard", vec![layer("Layer 5")])]);
+    assert_eq!(d.next_layer_suggestion(), "Layer 10", "a plain group's layer counts");
+    let inner = Layer::group("Plain inner", vec![Layer::group("Deeper", vec![layer("Layer 12")])]);
+    let d = doc(vec![layer("Layer 3"), board("Artboard", vec![layer("Layer 5"), inner])]);
+    assert_eq!(d.next_layer_suggestion(), "Layer 13", "a layer two groups down inside an artboard counts");
+    let d = doc(vec![Layer::group("Layer 7", vec![layer("Out")])]);
+    assert_eq!(d.next_layer_suggestion(), "Layer 8", "a group's own name still counts");
 }
 
 #[test]

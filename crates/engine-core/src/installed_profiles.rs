@@ -9,7 +9,8 @@
 //! dialogs offer; they call [`installed`].
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use craft_cms::{ColorSpace, Profile, ProfileClass};
 use serde_json::{Value, json};
@@ -140,27 +141,58 @@ fn read_one(path: &Path) -> Option<InstalledProfile> {
 /// within this long.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
-type Cache = Mutex<Option<(std::time::Instant, Vec<InstalledProfile>)>>;
-static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+#[derive(Default)]
+struct Cache {
+    entry: Mutex<Option<(std::time::Instant, Vec<InstalledProfile>)>>,
+    changes: AtomicU64,
+}
+
+impl Cache {
+    fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    fn invalidate(&self) {
+        // Counted under the lock, so a scan that started before this change cannot publish its listing after it.
+        let mut cached = self.entry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cached = None;
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn get_or_scan(&self, mut scan: impl FnMut() -> Vec<InstalledProfile>) -> Vec<InstalledProfile> {
+        if let Some((at, list)) = self.entry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
+            && at.elapsed() < FRESH
+        {
+            return list.clone();
+        }
+        // A change during the scan may have missed the new profile: scan again rather than keep the old listing.
+        for _ in 0..3 {
+            let before = self.changes();
+            let list = scan();
+            let mut cached = self.entry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.changes() == before {
+                *cached = Some((std::time::Instant::now(), list.clone()));
+                return list;
+            }
+        }
+        scan()
+    }
+}
+
+static CACHE: OnceLock<Cache> = OnceLock::new();
 
 fn cache() -> &'static Cache {
     CACHE.get_or_init(Default::default)
 }
 
-/// Counts the changes [`import_bytes`] and [`set_user_dir`] made to the listed profiles.
-static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A number that changes when this process imports a profile or moves the Profiles folder, so an
 /// open dialog can list the new profile without scanning the folders every frame.
 pub fn changes() -> u64 {
-    CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+    cache().changes()
 }
 
 fn invalidate_cache() {
-    // Counted under the lock, so a scan that started before this change cannot publish its listing after it.
-    let mut cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *cached = None;
-    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cache().invalidate();
 }
 
 /// The installed profiles (cached; see [`FRESH`]). Empty on the web.
@@ -168,27 +200,13 @@ pub fn installed() -> Vec<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
         return Vec::new();
     }
-    if let Some((at, list)) = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
-        && at.elapsed() < FRESH
-    {
-        return list.clone();
-    }
-    // A change during the scan may have missed the new profile: scan again rather than keep the old listing.
-    for _ in 0..3 {
-        let before = changes();
-        let list = scan(&profile_dirs());
-        let mut cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if changes() == before {
-            *cached = Some((std::time::Instant::now(), list.clone()));
-            return list;
-        }
-    }
-    scan(&profile_dirs())
+    cache().get_or_scan(|| scan(&profile_dirs()))
 }
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
-/// entry. The same bytes are not written twice. A file that does not parse, or is not an RGB,
-/// CMYK or Gray input, display, output or colour-space profile, is refused and nothing is written.
+/// entry. Bytes already in one of the [`profile_dirs`] are not written again. A file that does
+/// not parse, or is not an RGB, CMYK or Gray input, display, output or colour-space profile, is
+/// refused and nothing is written.
 pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
         return Err(import_err("importing an ICC profile is not available in the web build"));
@@ -218,10 +236,17 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
     })?;
     let stem_src = name.filter(|s| !s.trim().is_empty()).unwrap_or(parsed.description.as_str());
     let stem = sanitize_stem(stem_src);
-    let path = store_profile(&dir, &stem, bytes)?;
+    let path = store_profile(&dir, &profile_dirs(), &stem, bytes)?;
     invalidate_cache();
-    let description = if parsed.description.trim().is_empty() { stem } else { parsed.description.trim().to_string() };
-    Ok(InstalledProfile { path: path.to_string_lossy().into_owned(), description, class: parsed.class, color_space: parsed.color_space })
+    let path = path.to_string_lossy().into_owned();
+    // Without a description the listing labels a file by its own stem, which differs from `stem`
+    // when an identical profile was reused under another name.
+    let description = if parsed.description.trim().is_empty() {
+        Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem)
+    } else {
+        parsed.description.trim().to_string()
+    };
+    Ok(InstalledProfile { path, description, class: parsed.class, color_space: parsed.color_space })
 }
 
 fn import_err(msg: impl Into<String>) -> EngineError {
@@ -278,9 +303,25 @@ fn reserved_device_name(stem: &str) -> bool {
     )
 }
 
-/// `stem.icc`, or `stem 2.icc` when that name already holds different bytes. An identical file is
-/// reused. The name is one component, so the write cannot leave `dir`.
-fn store_profile(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
+/// A profile file under `installed` with these exact bytes, under any name; otherwise `stem.icc` in
+/// `dir`, or `stem 2.icc` when that name already holds different bytes. The name is one component,
+/// so the write cannot leave `dir`.
+fn store_profile(dir: &Path, installed: &[PathBuf], stem: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let mut files = Vec::new();
+    for d in installed {
+        collect(d, 0, &mut files);
+    }
+    // Sizes first, so only possible matches are read. An unreadable file is passed over, and so is
+    // one whose path is not valid Unicode: the reply names the path as text, which would then
+    // name another file.
+    let same = files.into_iter().find(|f| {
+        f.to_str().is_some()
+            && std::fs::metadata(f).is_ok_and(|m| m.len() == bytes.len() as u64)
+            && photocraft_format::read_file_limited(f, MAX_BYTES).is_ok_and(|existing| existing == bytes)
+    });
+    if let Some(path) = same {
+        return Ok(path);
+    }
     std::fs::create_dir_all(dir).map_err(|e| import_err(format!("{}: {e}", dir.display())))?;
     for n in 0..100u32 {
         let name = if n == 0 { format!("{stem}.icc") } else { format!("{stem} {}.icc", n + 1) };
@@ -408,6 +449,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "installed_profiles_identical_tests.rs"]
+mod identical_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::color_cmds::ColorExt as _;
@@ -444,6 +489,30 @@ mod tests {
     fn scan_of_nothing_is_empty() {
         assert!(scan(&[]).is_empty());
         assert!(scan(&[PathBuf::from("/definitely/not/a/folder")]).is_empty());
+    }
+
+    #[test]
+    fn a_scan_overlapping_invalidation_does_not_restore_the_old_profile_list() {
+        let profile = |path: &str| InstalledProfile { path: path.into(), description: path.into(), class: ProfileClass::Display, color_space: ColorSpace::Rgb };
+        let original = vec![profile("Original.icc")];
+        let refreshed = vec![profile("Original.icc"), profile("Imported.icc")];
+
+        for refill_in_race in [false, true] {
+            let cache = Cache::default();
+            let mut first_scan = true;
+            let listing = cache.get_or_scan(|| {
+                if !std::mem::take(&mut first_scan) {
+                    return refreshed.clone();
+                }
+                cache.invalidate();
+                if refill_in_race {
+                    assert_eq!(cache.get_or_scan(|| refreshed.clone()), refreshed);
+                }
+                original.clone()
+            });
+            assert_eq!(listing, refreshed, "the in-flight caller sees the refreshed listing");
+            assert_eq!(cache.get_or_scan(|| panic!("the refreshed listing should remain cached")), refreshed);
+        }
     }
 
     #[test]

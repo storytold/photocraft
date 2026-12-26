@@ -35,6 +35,11 @@
     <string>fi</string>
     <string>da</string>
     <string>nb</string>
+    <string>hi</string>
+    <string>gu</string>
+    <string>kn</string>
+    <string>ml</string>
+    <string>or</string>
   </array>
   <key>CFBundleDisplayName</key>
   <string>PhotoCraft</string>
@@ -219,6 +224,8 @@
       <array>
         <string>public.png</string>
         <string>public.jpeg</string>
+        <string>public.heic</string>
+        <string>public.heif</string>
         <string>public.tiff</string>
         <string>org.webmproject.webp</string>
         <string>com.compuserve.gif</string>

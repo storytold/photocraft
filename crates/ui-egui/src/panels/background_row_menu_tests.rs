@@ -1,5 +1,5 @@
 //! The Background row's context menu starts with Layer from Background… and a separator, the Layer › New entry
-//! (#16764); other rows, a locked pixel layer among them, keep the menu they had.
+//! (#16764); other rows, a locked pixel layer among them, do not get the conversion command.
 
 use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::LayerRowKey;
@@ -15,6 +15,7 @@ const FROM_BACKGROUND: &str = "layer.new.layerFromBackground";
 /// A document with its Background and a pixel layer "Ink" above it; "Ink" is active.
 fn setup() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
     app
@@ -61,7 +62,10 @@ fn the_background_row_starts_with_layer_from_background_and_a_separator() {
     let m = menu(&app, bg);
     assert_eq!(m.first().cloned().flatten(), Some((FROM_BACKGROUND.to_string(), true)), "first and available: {m:?}");
     assert_eq!(m.get(1), Some(&None), "a separator follows: {m:?}");
-    assert_eq!(values(&m)[2..], ink[..], "the rest is the menu another pixel layer gets");
+    let mut ink_entries = ink.iter().flatten();
+    for (id, _) in m.iter().skip(2).flatten() {
+        assert!(ink_entries.by_ref().any(|ink_id| ink_id == id), "{id} follows the normal pixel layer's menu order");
+    }
 }
 
 #[test]

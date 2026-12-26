@@ -84,9 +84,18 @@ pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 pub fn star_path(sides: u64, percent: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
     let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
-    let sharp = vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio: inner, corner_radius: 0.0 });
+    box_filling_polygon(sides, inner, radius, w, h)
+}
+
+/// A Triangle or Polygon frame's unit outline (#22430): the polygon (a star below a `star_ratio`
+/// of 1) stretched so its tight box is the frame's `w` × `h` box, as a star frame is, not inscribed
+/// in the box's ellipse; its corners rounded by `radius` px after the stretch.
+fn box_filling_polygon(sides: u64, star_ratio: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
+    let sides = sides.clamp(3, 100);
+    let sharp =
+        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio, corner_radius: 0.0, fills_box: false });
     let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
-    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(inner, i));
+    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(star_ratio, i));
     Ok(rounded.transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
 }
 
@@ -126,6 +135,8 @@ fn geometry(p: &Value) -> Result<Frame> {
             };
             if shape == "polygon" && star < 100.0 {
                 star_path(sides, star, radius, f64::from(w), f64::from(h))?
+            } else if kind == "polygon" {
+                box_filling_polygon(sides, 1.0, radius, f64::from(w), f64::from(h))?
             } else if radius > 0.0 && shape != "ellipse" {
                 // Rounded at the frame's size, then scaled into its unit outline, so the corners
                 // stay circular on a frame that isn't square.
@@ -151,6 +162,12 @@ fn geometry(p: &Value) -> Result<Frame> {
     }
     Ok(f)
 }
+
+/// The document-space outline `layer.new.frame` will create from `p`, for its live drag preview.
+pub fn preview_outline(p: &Value) -> Result<Path> {
+    Ok(geometry(p)?.outline())
+}
+
 fn normalized(path: &Path) -> Result<(Path, Affine)> {
     let (x0, y0, x1, y1) = path.control_bounds().ok_or_else(|| bad("the outline is empty"))?;
     let (w, h) = (x1 - x0, y1 - y0);
@@ -230,12 +247,24 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
     result["frame"] = json!([x, y, w, h]);
     Ok(result)
 }
-fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
+/// The existing Frame from Layers defaults, without grouping, changing the selection or editing.
+pub fn from_layers_defaults(s: &Session, p: &Value) -> Result<(String, photocraft_geom::Rect)> {
+    let (_, bounds) = from_layers_source(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok((st.doc.next_layer_name("Frame"), bounds))
+}
+
+// The optional single source is the longstanding Background/empty special case, whose image
+// conversion must not be replaced by ordinary grouping (including its clipping/frame guards).
+fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>, photocraft_geom::Rect)> {
     // A `layer` of its own (a recorded step names its layer) is what the grouping below takes
     // in, so the frame fits that layer, not whatever is selected.
     let explicit = crate::commands::explicit_layer(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ids = explicit.map_or_else(|| st.selected_layers().to_vec(), |id| vec![id]);
+    for id in &ids {
+        st.doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+    }
     // A single Background or empty pixel layer can be framed even though ordinary grouping or
     // Smart Object conversion refuses it. Leave mixed selections, clipping chains and the
     // existing frame's image slot to the ordinary grouping path.
@@ -250,41 +279,84 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
             && !(layer.effects.enabled && !layer.effects.items.is_empty());
         if background || empty {
-            let id = *id;
             let (width, height) = if background { (st.doc.size.width, st.doc.size.height) } else { (1920, 1080) };
-            let f = geometry(&json!({"x": 0, "y": 0, "width": width, "height": height}))?;
-            let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
-            let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
-            let gid = s.edit("Add Frame to Layers", |doc, active| {
-                let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
-                image.visible = true;
-                let mut frame = Layer::group(name, vec![image]);
-                opts.apply(&mut frame, false);
-                frame.blend = BlendMode::Normal;
-                frame.frame = Some(Box::new(f));
-                refresh(&mut frame);
-                let gid = frame.id;
-                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
-                crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
-                *active = Some(gid);
-                Ok(gid)
-            })?;
-            crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
-            return Ok(json!({"layer": gid.0, "frame": [0, 0, width, height]}));
+            let width = i32::try_from(width).map_err(|_| bad("frame width exceeds the coordinate range"))?;
+            let height = i32::try_from(height).map_err(|_| bad("frame height exceeds the coordinate range"))?;
+            return Ok((Some((*id, background)), photocraft_geom::Rect::new(0, 0, width, height)));
         }
     }
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
-        .map(|l| crate::transform_cmds::transform_frame(&st.doc, l))
+        .map(|l| crate::transform_cmds::shown_frame(&st.doc, l))
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
-    let f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
+    Ok((None, bounds))
+}
+
+/// Validate the final clipping frame independently of the source span, before editing content.
+fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Frame> {
+    if p.get("width").is_none() && p.get("height").is_none() {
+        return geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}));
+    }
+    let dimension = |key: &str, old: f64| -> Result<f64> {
+        p.get(key)
+            .map_or(Ok(old), |v| v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{key} must be 1..=300000"))))
+    };
+    let (old_w, old_h) = (f64::from(bounds.width()), f64::from(bounds.height()));
+    let (w, h) = (dimension("width", old_w)?, dimension("height", old_h)?);
+    // The source can span more than a valid frame. Size the safe unit outline first,
+    // then validate the final clipping frame; the embedded content is never resized.
+    let mut frame = geometry(&json!({"x":0,"y":0,"width":1,"height":1}))?;
+    // Keep integer sizes on pixel boundaries; a half-pixel origin would add a pixel
+    // to the reported bounds. Keep exact centering for fractional sizes.
+    let offset = |old: f64, new: f64| {
+        let centered = (old - new) / 2.0;
+        if new.fract() == 0.0 { centered.round() } else { centered }
+    };
+    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + offset(old_w, w), f64::from(bounds.y0) + offset(old_h, h)];
+    if !frame.valid() {
+        return Err(bad("invalid frame size or position"));
+    }
+    Ok(frame)
+}
+
+fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
+    let (single, bounds) = from_layers_source(s, p)?;
+    let f = from_layers_geometry(bounds, p)?;
+    let frame_bounds = f.bounds();
+    if let Some((id, background)) = single {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+        let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
+        let gid = s.edit("Add Frame to Layers", |doc, active| {
+            let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
+            image.visible = true;
+            let mut frame = Layer::group(name, vec![image]);
+            opts.apply(&mut frame, false);
+            frame.blend = BlendMode::Normal;
+            frame.frame = Some(Box::new(f));
+            refresh(&mut frame);
+            let gid = frame.id;
+            *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+            crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
+            *active = Some(gid);
+            Ok(gid)
+        })?;
+        crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
+        return Ok(json!({"layer": gid.0, "frame": [frame_bounds.x0, frame_bounds.y0, frame_bounds.width(), frame_bounds.height()]}));
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     // The frame is the next "Frame N", as an empty frame is, unless the caller names it (#17329).
     // A blank name is no name, as it is to the grouping; one that is not text is left for it to refuse.
     let mut grouping = p.clone();
+    // Size belongs to the outer frame, not to Group from Layers' command schema.
+    if let Some(params) = grouping.as_object_mut() {
+        params.remove("width");
+        params.remove("height");
+    }
     if p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty())) {
         grouping["name"] = json!(st.doc.next_layer_name("Frame"));
     }
@@ -319,7 +391,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(st) = s.active_mut() {
                 st.history.purge_last();
             }
-            Ok(json!({"layer":id.0,"frame":[bounds.x0,bounds.y0,bounds.width(),bounds.height()]}))
+            Ok(json!({"layer":id.0,"frame":[frame_bounds.x0,frame_bounds.y0,frame_bounds.width(),frame_bounds.height()]}))
         }
         Err(e) => {
             // The group couldn't be framed: take the grouping back, leaving nothing to redo and
@@ -368,6 +440,10 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\" or null")),
     };
+    set_with_history(s, p, step)
+}
+
+fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     let id = frame_id(s, p)?;
     let warning = s.edit(step, |doc, _| {
         check_lock(doc, id)?;
@@ -407,18 +483,27 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
 /// key shares with another frame's change is a step still, so taking it back can't drop that change. The documents
 /// share their unchanged tiles, so the comparison doesn't read their pixels.
 fn step_unchanged(st: &crate::DocState) -> bool {
-    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
+    st.history.current_label() == SET_FRAME_STROKE && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
+}
+/// The outline Convert to Frame clips with: a shape's path or the type's glyphs.
+fn outline(doc: &Document, layer: &Layer) -> Option<Path> {
+    match &layer.content {
+        LayerContent::Shape(sh) => Some(sh.path.clone()),
+        LayerContent::Text(t) => Some(crate::type_extra_cmds::text_path(doc, t)),
+        _ => None,
+    }
+}
+/// The width and height Convert to Frame gives `layer` when it is sent no size.
+pub fn convert_size(doc: &Document, layer: &Layer) -> Option<(f64, f64)> {
+    let (_, t) = normalized(&outline(doc, layer)?).ok()?;
+    Some((t.m[0], t.m[3]))
 }
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
     s.edit("Convert to Frame", |doc, active| {
         check_lock(doc, id)?;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let outline = match &l.content {
-            LayerContent::Shape(sh) => sh.path.clone(),
-            LayerContent::Text(t) => crate::type_extra_cmds::text_path(doc, t),
-            _ => return Err(bad("select a shape or type layer")),
-        };
+        let outline = outline(doc, l).ok_or_else(|| bad("select a shape or type layer"))?;
         let (path, transform) = normalized(&outline)?;
         let mut f = Frame { path, transform, stroke: None };
         if p.get("width").is_some() || p.get("height").is_some() {
@@ -504,6 +589,20 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({"layer":id.0,"content":child_id.0}))
 }
+
+/// A rectangle frame keeps the unit rectangle as its outline, in its own coordinate space.
+pub fn is_rectangle(frame: &Frame) -> bool {
+    static UNIT_RECT: std::sync::LazyLock<Path> =
+        std::sync::LazyLock::new(|| crate::vector_cmds::shape_path(&json!({"kind":"rect","rect":[0, 0, 1, 1]})).unwrap_or_default());
+    frame.path == *UNIT_RECT
+}
+
+/// The Frame bar's fit menu applies to an image in a rectangle frame.
+pub fn has_image_fit_menu(layer: &Layer) -> bool {
+    layer.frame.as_ref().is_some_and(|frame| is_rectangle(frame))
+        && layer.children().and_then(|children| children.first()).is_some_and(|child| matches!(child.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+}
+
 fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -512,30 +611,43 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let child = l.children().and_then(|c| c.first()).ok_or_else(|| bad("the frame has no image"))?;
     check_lock(&st.doc, id)?;
     check_lock(&st.doc, child.id)?;
-    // Transparent margins are part of a placed image. Fitting its painted-pixel bounds would
-    // progressively zoom a PNG on every click; use the immutable source canvas instead.
-    if let LayerContent::Smart(smart) = &child.content
-        && smart.warp.is_none()
-        && smart.perspective.is_none()
-        && let Some([x0, y0, x1, y1]) = crate::smart_cmds::source_box(&st.doc, smart)
-    {
+    let mode = p.get("mode").map_or(Some("contentToFrame"), Value::as_str);
+    // Transparent margins belong to the image. Reading the Smart Object's source canvas
+    // keeps repeated fitting from zooming an image in on its painted pixels each time.
+    let smart_source = match &child.content {
+        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => crate::smart_cmds::pixel_transform_and_box(&st.doc, smart),
+        _ => None,
+    };
+    // A selected portion of a raster layer already has its own transform semantics.
+    // The Frame bar's fit menu isn't shown with a live pixel selection.
+    if has_image_fit_menu(l) && (mode == Some("centerContent") || st.doc.selection.is_none() || smart_source.is_some()) {
+        let (bounds, source_pose) = smart_source.map_or_else(
+            || {
+                let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
+                ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
+            },
+            |(pose, bounds)| (bounds, Some(pose)),
+        );
+        let child_id = child.id;
+        return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
+    }
+    if mode == Some("centerContent") {
+        return Err(bad("centerContent requires an image in a rectangle frame"));
+    }
+    if let Some((pose, [x0, y0, x1, y1])) = smart_source {
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0.0 || h <= 0.0 {
             return Err(bad("the frame image has no canvas"));
         }
-        match p.get("mode").map_or(Some("contentToFrame"), Value::as_str) {
+        match mode {
             Some("frameToContent") => {
-                let transform = smart.transform.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
+                let transform = pose.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
                 return set(s, &json!({"layer":id.0,"transform":transform.m}));
             }
             Some("contentToFrame") => {
-                let [a, b, c, d, _, _] = f.transform.m;
-                let (fw, fh) = (a.hypot(b), c.hypot(d));
-                let k = (fw / w).max(fh / h);
-                let transform =
-                    f.transform.mul(&Affine { m: [k / fw, 0.0, 0.0, k / fh, (1.0 - w * k / fw) / 2.0 - x0 * k / fw, (1.0 - h * k / fh) / 2.0 - y0 * k / fh] });
+                let transform = proportional_pose(&f, x0, y0, w, h);
                 let child_id = child.id;
-                let relative = transform.mul(&smart.transform.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
+                let relative = transform.mul(&pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
                 // The same path as `edit.transform`, so the image's linked masks and Smart Filter
                 // mask move with it.
                 return s.edit("Fit Content to Frame", |doc, _| {
@@ -546,11 +658,11 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("mode must be contentToFrame or frameToContent")),
         }
     }
-    let b = crate::transform_cmds::transform_frame(&st.doc, child);
+    let b = crate::transform_cmds::shown_frame(&st.doc, child);
     if b.is_empty() {
         return Err(bad("the frame content is empty"));
     }
-    match p.get("mode").map_or(Some("contentToFrame"), Value::as_str) {
+    match mode {
         Some("frameToContent") => set(s, &json!({"layer":id.0,"transform":[b.width(),0,0,b.height(),b.x0,b.y0]})),
         Some("contentToFrame") => {
             let [a, bv, c, d, _, _] = f.transform.m;
@@ -572,6 +684,56 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         _ => Err(bad("mode must be contentToFrame or frameToContent")),
     }
 }
+
+fn proportional_pose(f: &Frame, x0: f64, y0: f64, width: f64, height: f64) -> Affine {
+    let [a, b, c, d, _, _] = f.transform.m;
+    let (fw, fh) = (a.hypot(b), c.hypot(d));
+    let k = (fw / width).max(fh / height);
+    f.transform.mul(&Affine { m: [k / fw, 0.0, 0.0, k / fh, (1.0 - width * k / fw) / 2.0 - x0 * k / fw, (1.0 - height * k / fh) / 2.0 - y0 * k / fh] })
+}
+
+fn fit_rectangular_image(
+    s: &mut Session,
+    mode: Option<&str>,
+    frame: LayerId,
+    child: LayerId,
+    f: &Frame,
+    [x0, y0, x1, y1]: [f64; 4],
+    source_pose: Option<Affine>,
+) -> Result<Value> {
+    let pose = source_pose.unwrap_or(Affine::IDENTITY);
+    let (width, height) = (x1 - x0, y1 - y0);
+    if width <= 0.0 || height <= 0.0 {
+        return Err(bad("the frame content is empty"));
+    }
+    let (step, relative) = match mode {
+        Some("frameToContent") => {
+            let transform = pose.mul(&Affine { m: [width, 0.0, 0.0, height, x0, y0] });
+            return set_with_history(s, &json!({"layer":frame.0,"transform":transform.m}), "Fit Frame to Content");
+        }
+        Some("contentToFrame") => {
+            let transform = proportional_pose(f, x0, y0, width, height);
+            let inverse = pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?;
+            ("Fill Content Proportionally", transform.mul(&inverse))
+        }
+        Some("centerContent") => {
+            let center = f.transform.apply(photocraft_geom::Point::new(0.5, 0.5));
+            let source_center = pose.apply(photocraft_geom::Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+            ("Center Content", Affine::translate(center.x - source_center.x, center.y - source_center.y))
+        }
+        _ => return Err(bad("mode must be contentToFrame, frameToContent or centerContent")),
+    };
+    s.edit(step, |doc, _| {
+        // Fill without a usable unwarped Smart Object source box previously used edit.transform,
+        // which takes linked layers along.
+        let targets = if mode == Some("contentToFrame") && source_pose.is_none() { crate::transform_cmds::box_targets(doc, &[child]) } else { vec![child] };
+        for target in targets {
+            crate::transform_cmds::transform_by(doc, target, relative, photocraft_algo::transform::Interp::Bicubic)?;
+        }
+        Ok(json!({"layer":frame.0,"content":child.0}))
+    })
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     let spec = |id, label, params, enabled, run| CommandSpec { id, label, params, menu: &[], shortcut: None, journal: true, enabled, run };
     vec![
@@ -584,7 +746,13 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             menu: &["Layer", "New"],
-            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, frame_from_layers_enabled, frame_from_layers)
+            ..spec(
+                "layer.new.frameFromLayers",
+                "Frame from Layers",
+                r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#,
+                frame_from_layers_enabled,
+                frame_from_layers,
+            )
         },
         spec(
             "layer.frame.set",
@@ -605,7 +773,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_content,
         ),
-        spec("layer.frame.fit", "Fit Frame / Content", r#"{"layer":id?,"mode":"contentToFrame|frameToContent"="contentToFrame"}"#, has_doc, fit),
+        spec(
+            "layer.frame.fit",
+            "Fit Frame / Content",
+            r#"{"layer":id?,"mode":"contentToFrame|frameToContent|centerContent"="contentToFrame" (centerContent requires an image in a rectangle frame)}"#,
+            has_doc,
+            fit,
+        ),
     ]
 }
 #[cfg(test)]
@@ -615,6 +789,9 @@ mod convert_resize_tests;
 #[cfg(test)]
 mod enabled_by_kind_tests;
 #[cfg(test)]
+#[path = "frame_fit_menu_tests.rs"]
+mod frame_fit_menu_tests;
+#[cfg(test)]
 #[path = "frame_task_bar_stroke_tests.rs"]
 mod frame_task_bar_stroke_tests;
 #[cfg(test)]
@@ -623,6 +800,8 @@ mod from_layers_background_tests;
 mod from_layers_hidden_tests;
 #[cfg(test)]
 mod from_layers_names_tests;
+#[cfg(test)]
+mod from_layers_size_tests;
 #[cfg(test)]
 mod mode_tests;
 #[cfg(test)]

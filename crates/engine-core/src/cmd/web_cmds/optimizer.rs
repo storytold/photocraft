@@ -148,6 +148,34 @@ pub fn web_xmp(doc: &Document, m: WebMetadata) -> Option<String> {
     }
 }
 
+/// Quick Export's XMP (#13788): with Copyright and Contact Info (`contact`) one packet holding the
+/// document's author, copyright notice, title, copyrighted flag and copyright URL, plus an empty
+/// usage-terms entry, as the reference application writes it; keywords and the description stay
+/// out. None writes no packet. Save for Web keeps [`web_xmp`].
+pub fn quick_export_xmp(doc: &Document, contact: bool) -> Option<String> {
+    let xmp = doc.metadata.xmp.as_deref().filter(|_| contact)?;
+    let info = crate::file_cmds::read_file_info(Some(xmp));
+    let mut keep = serde_json::Map::new();
+    for k in ["author", "copyright", "title", "copyrightStatus", "copyrightUrl"] {
+        // `unknown` is only the copyrighted flag's "not set" (`read_file_info`): the same word in an
+        // author, a title or a notice is text the user wrote.
+        if let Some(v) = info.get(k).filter(|v| v.as_str().is_some_and(|s| !s.is_empty() && !(k == "copyrightStatus" && s == "unknown"))) {
+            keep.insert(k.into(), v.clone());
+        }
+    }
+    let packet = crate::file_cmds::write_file_info(None, &Value::Object(keep));
+    let terms = "   <xmpRights:UsageTerms><rdf:Alt><rdf:li xml:lang=\"x-default\"/></rdf:Alt></xmpRights:UsageTerms>\n";
+    Some(match packet.rfind("  </rdf:Description>") {
+        Some(at) => format!("{}{terms}{}", &packet[..at], &packet[at..]),
+        // Nothing to keep: the packet with the usage terms alone.
+        None => packet.replacen(
+            " </rdf:RDF>",
+            &format!("  <rdf:Description rdf:about=\"\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{terms}  </rdf:Description>\n </rdf:RDF>"),
+            1,
+        ),
+    })
+}
+
 /// The photo's EXIF to embed for the metadata choice: only "All" carries it (#7436).
 pub fn web_exif(doc: &Document, m: WebMetadata) -> Option<&[u8]> {
     doc.metadata.exif.as_deref().map(Vec::as_slice).filter(|_| m == WebMetadata::All)
@@ -237,6 +265,12 @@ pub(super) fn optimize_for_output(
         }
     };
     let meta = || photocraft_codecs::Metadata { dpi: Some((dpi, dpi)), xmp: xmp.map(str::to_string), ..Default::default() };
+    // PNG-24 embeds metadata only with XMP, or always for Quick Export, which keeps the document's
+    // resolution (the metadata choice has already filtered XMP, and this branch supplies no other
+    // descriptive metadata). The PNG encoder writes `pHYs` whenever `dpi` is set, so `dpi` follows
+    // the same condition: Save for Web writes the resolution only with metadata, as it always has.
+    let png_embeds = matches!(output, WebOutput::QuickExport { .. }) || xmp.is_some();
+    let png_meta = || photocraft_codecs::Metadata { dpi: png_embeds.then_some((dpi, dpi)), ..meta() };
     let (bytes, colors) = match st.format {
         WebFormat::Png24 => {
             let (data, layout) = true_color();
@@ -246,15 +280,9 @@ pub(super) fn optimize_for_output(
             // The profile only with Embed Color Profile on, as the WebP and JPEG branches do: Quick
             // Export, which never sets it, writes no iCCP chunk (#13798).
             let icc = icc.filter(|_| st.embed_icc);
-            let img = photocraft_codecs::Image::from_u8(ww, hh, layout, data).map_err(e)?.with_icc(icc.map(<[u8]>::to_vec)).with_meta(meta());
-            let opts = photocraft_codecs::EncodeOptions {
-                png_interlaced: st.interlaced,
-                embed_icc: icc.is_some(),
-                // Quick Export keeps the document's resolution. The metadata choice has
-                // already filtered XMP, and this branch supplies no other descriptive metadata.
-                embed_metadata: matches!(output, WebOutput::QuickExport { .. }) || xmp.is_some(),
-                ..Default::default()
-            };
+            let img = photocraft_codecs::Image::from_u8(ww, hh, layout, data).map_err(e)?.with_icc(icc.map(<[u8]>::to_vec)).with_meta(png_meta());
+            let opts =
+                photocraft_codecs::EncodeOptions { png_interlaced: st.interlaced, embed_icc: icc.is_some(), embed_metadata: png_embeds, ..Default::default() };
             (photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &opts).map_err(e)?, None)
         }
         WebFormat::Webp => {
@@ -372,7 +400,11 @@ pub(super) fn optimize_for_output(
                 pal.len() - 1
             });
             transparent_index = t;
-            let idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
+            let mut idx = quantize_rows(&mut work, w, &pal, st.dither, st.dither_amount, t);
+            // Before the table edits: Lossy joins runs by the colours the encode chose, so an edit only recolours.
+            if st.format == WebFormat::Gif {
+                lossy_runs(&mut idx, w, &pal, t, st.lossy);
+            }
             for (index, color) in &st.color_table_edits {
                 let slot = pal.get_mut(*index).filter(|_| Some(*index) != t).ok_or_else(|| other("colour edit is outside the opaque palette"))?;
                 *slot = *color;
@@ -390,7 +422,7 @@ pub(super) fn optimize_for_output(
             let bytes = if st.format == WebFormat::Gif {
                 photocraft_codecs::web::encode_gif_indexed(ww, hh, &idx, &pal, tt, st.interlaced).map_err(e)?
             } else {
-                photocraft_codecs::encode_png_indexed(ww, hh, &idx, &pal, tt, None, None).map_err(e)?
+                photocraft_codecs::encode_png_indexed_with_icc((ww, hh), &idx, &pal, tt, None, None, icc.filter(|_| st.embed_icc)).map_err(e)?
             };
             if preview {
                 indices = idx;
@@ -524,6 +556,36 @@ fn quantize_rows(px: &mut [[f32; 4]], w: usize, pal: &[[u8; 3]], dither: Dither,
     // Single-threaded on wasm (the early return above always takes this path there).
     #[cfg(target_arch = "wasm32")]
     quantize_band(px, w, 0, pal, dither, amount, t)
+}
+
+/// GIF Lossy (#26483): along each row, a pixel whose palette colour lies within `lossy` (0..=100, a distance in 8-bit
+/// RGB) of the colour of the run before it takes that run's index, so the GIF's LZW coder finds longer repeats. Each
+/// pixel is compared with the run's own colour, so the change never adds up along a row. The transparent index `t`
+/// neither starts nor joins a run, and 0 leaves the indices as they are.
+fn lossy_runs(idx: &mut [u8], w: usize, pal: &[[u8; 3]], t: Option<usize>, lossy: u8) {
+    if lossy == 0 || w == 0 {
+        return;
+    }
+    let limit = u32::from(lossy) * u32::from(lossy);
+    let close = |a: u8, b: u8| pal.get(usize::from(a)).zip(pal.get(usize::from(b))).is_some_and(|(a, b)| distance2(*a, *b) <= limit);
+    for row in idx.chunks_mut(w) {
+        let mut run: Option<u8> = None;
+        for k in row.iter_mut() {
+            if Some(usize::from(*k)) == t {
+                run = None;
+                continue;
+            }
+            match run {
+                Some(r) if r != *k && close(r, *k) => *k = r,
+                _ => run = Some(*k),
+            }
+        }
+    }
+}
+
+/// The squared distance between two 8-bit RGB colours.
+fn distance2(a: [u8; 3], b: [u8; 3]) -> u32 {
+    a.iter().zip(b).map(|(x, y)| u32::from(x.abs_diff(y)).pow(2)).sum()
 }
 
 #[cfg(test)]

@@ -1,12 +1,14 @@
 //! Number keys set opacity (#352): 1 = 10% … 9 = 90%, 0 = 100%; two digits
-//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush and the Pencil, #11812). With the Brush, Pencil or
-//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil has no Flow, so its ⇧
-//! digits set Opacity too, #11967); with the Gradient or Paint Bucket their
+//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush, the Pencil and the Art
+//! History Brush, #11812, #31978). With the Brush, Pencil or
+//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil and the Art
+//! History Brush have no Flow, so their ⇧ digits set Opacity too, #11967, #31978); with the Gradient or Paint Bucket their
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
-//! active layer's Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
-//! Replacement its Tolerance (#11927); with Magic Eraser its Opacity (#11999). Tools whose number
-//! is a strength or exposure are left alone.
-//! The `tools.smoothing.N` commands (⌥+digit) set the Smoothing of the tools that show it (Brush, Pencil, Eraser; #11892).
+//! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
+//! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
+//! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
+//! brush's Opacity (⇧: Flow; #31673). Tools whose number is a strength or exposure are left alone.
+//! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
 //! catalog's `tools.smoothing.N`. Each fired command is applied once by the pass that received it, so a second pass in
@@ -36,21 +38,26 @@ enum Target {
     BgTolerance,
     /// Color Replacement's Tolerance option.
     CrTolerance,
+    /// Mixer Brush Wet and Flow, selected by Shift.
+    MixerBrush,
     /// The Magic Eraser's Opacity option.
     MagicEraserOpacity,
-    /// The active layer's opacity (⇧: fill).
+    /// The selected layers' opacity (⇧: fill).
     Layer,
     None,
 }
 
 fn target(tool: Tool) -> Target {
     match tool {
-        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush => Target::Brush { flow: true },
+        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush | Tool::AdjustmentBrush => Target::Brush { flow: true },
         Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
+        Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
+        // No Flow, like the Pencil (#31978).
+        Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
         t if t.is_brushlike() => Target::None,
         _ => Target::Layer,
@@ -67,7 +74,7 @@ fn smoothing_digit(command: &CommandRef) -> Option<u8> {
 
 /// The tools whose options bar has a Smoothing field, which `tools.smoothing.N` sets (#11892).
 fn has_smoothing(tool: Tool) -> bool {
-    matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
+    matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush)
 }
 
 /// Applies one fired command if it is a number key or a Smoothing key the current tool takes; two digits pair by the
@@ -102,13 +109,13 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
     let shift = shift && tool != Tool::PaintBucket;
     match (target(app.ui.tool), shift) {
-        // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
+        // The Pencil and the Art History Brush have no Flow: their ⇧ digits set Opacity like the plain ones (#11967, #31978).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
             // The painting tools' Opacity fields (and `tools.setBrush`) start at 1%, so `00` sets the
-            // 1% they actually paint with rather than a 0% they can't do. The Brush's and the
-            // Pencil's `00` is 100%, as in Photoshop (#11812); only `00` gives 0 here.
+            // 1% they actually paint with rather than a 0% they can't do. The Brush's, the Pencil's
+            // and the Art History Brush's `00` is 100%, as measured (#11812, #31978); only `00` gives 0 here.
             let v = match tool {
-                Tool::Brush | Tool::Pencil if v <= 0.0 => 1.0,
+                Tool::Brush | Tool::Pencil | Tool::ArtHistoryBrush if v <= 0.0 => 1.0,
                 _ => v.max(0.01),
             };
             let _ = app.run("tools.setBrush", json!({ "brush": { "opacity": v } }));
@@ -129,20 +136,36 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
         // The field starts at 1%; an unmeasured 00 keeps its existing value.
         (Target::CrTolerance, false) if percent >= 1.0 => app.ui.tool_options.cr_tolerance = percent,
+        // Mixer Brush keeps its own Wet/Flow fields and never uses the Airbrush role swap.
+        (Target::MixerBrush, false) => {
+            let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "wet": v } } }));
+        }
+        (Target::MixerBrush, true) => {
+            let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "flow": v } } }));
+        }
         (Target::MagicEraserOpacity, _) if percent >= 1.0 => app.ui.tool_options.magic_eraser_opacity = percent,
         (Target::Layer, _) => {
-            // The locked Background has no opacity or fill.
             let Some(st) = app.session.active() else { return };
-            let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return };
-            if crate::doc_props_ui::is_background(&st.doc, layer) {
-                return;
-            }
+            // The locked Background has no opacity or fill. Batch the other layers into one undo step.
             let key = if shift { "fill" } else { "opacity" };
-            let _ = app.run("layer.setProps", json!({ "layer": layer.id.0, key: v }));
+            let params = match st.selected_layers() {
+                [] => return,
+                [id] if st.doc.is_background(*id) => return,
+                // Nor does a Lock All layer take one: its greyed Layers panel fields leave the digits to these keys (#31168).
+                [id] if st.doc.layer(*id).is_some_and(|l| l.locks.all) => return,
+                [id] => json!({ "layer": id.0, key: v }),
+                // Actions must resolve the selection on the document where the step plays.
+                _ => json!({ "layers": "selectedNonBackground", key: v }),
+            };
+            let _ = app.run("layer.setProps", params);
         }
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "art_history_digit_keys_tests.rs"]
+mod art_history_digit_keys_tests;
 
 #[cfg(test)]
 #[path = "opacity_keys_bucket_double_zero_tests.rs"]
@@ -324,6 +347,124 @@ mod tests {
         assert!(!fire(&mut m, CommandRef::new("tools.smoothing.5"), 0.0));
         assert_eq!(m.session.tools.brush.smoothing.amount, before.amount);
         assert_eq!(m.session.tools.brush.smoothing.enabled, before.enabled);
+    }
+
+    #[test]
+    fn a_single_layer_opacity_key_records_a_portable_action_step() {
+        let mut a = app(Tool::Move);
+        a.run("actions.record", json!({ "name": "Set layer opacity" })).unwrap();
+        assert!(fire(&mut a, D::OpacityFive, 0.0));
+        a.run("actions.stop", json!({})).unwrap();
+
+        let action = a.run("actions.get", json!({ "action": "Set layer opacity" })).unwrap();
+        assert_eq!(action["steps"], json!([["layer.setProps", { "opacity": 0.5 }]]));
+    }
+
+    #[test]
+    fn a_recorded_opacity_shortcut_uses_the_new_documents_selection() {
+        let mut a = app(Tool::Move);
+        let select_layers = |a: &mut PhotocraftApp| {
+            let background = a.session.active().unwrap().doc.layers[0].id;
+            let [unselected, first, second] = ["Other", "First", "Second"].map(|name| {
+                a.run("layer.new.layer", json!({ "name": name })).unwrap();
+                a.session.active().unwrap().active_layer.unwrap()
+            });
+            a.run("layer.select", json!({ "layer": first.0 })).unwrap();
+            for id in [second, background] {
+                a.run("layer.select", json!({ "layer": id.0, "mode": "add" })).unwrap();
+            }
+            [unselected, first, second, background]
+        };
+        let original = select_layers(&mut a);
+        a.run("actions.record", json!({ "name": "Set selection opacity" })).unwrap();
+        assert!(fire(&mut a, D::OpacityFour, 0.0));
+        a.run("actions.stop", json!({})).unwrap();
+
+        a.run("file.new", json!({ "width": 8, "height": 8 })).unwrap();
+        let targets = select_layers(&mut a);
+        assert_ne!(original, targets);
+        let played = a.run("actions.play", json!({ "action": "Set selection opacity" })).unwrap();
+        assert_eq!(played["ran"], 1, "{played}");
+        let doc = &a.session.active().unwrap().doc;
+        assert_eq!(targets.map(|id| doc.layer(id).unwrap().opacity), [1.0, 0.4, 0.4, 1.0]);
+        assert!(doc.is_background(targets[3]));
+    }
+
+    #[test]
+    fn layer_digit_keys_set_all_selected_groups_in_one_step() {
+        use crate::shortcut_dispatch::tests::tap;
+        use egui::Modifiers;
+        use egui_kittest::Harness;
+        use photocraft_doc::LayerId;
+
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            app_on(cc.egui_ctx.clone(), Tool::Move)
+        });
+        let a = h.state_mut();
+        let st = a.session.active().unwrap();
+        let anchor = st.active_layer.unwrap();
+        let background = st.doc.layers[0].id;
+        let groups = [("First", 70), ("Second", 80), ("Unselected", 90)].map(|(name, opacity)| {
+            // Add each group beside the same raster layer, so the groups are siblings.
+            a.run("layer.select", json!({ "layer": anchor.0 })).unwrap();
+            LayerId(a.run("layer.new.group", json!({ "name": name, "opacity": opacity })).unwrap()["layer"].as_u64().unwrap())
+        });
+        let [first, second, unselected] = groups;
+        a.run("layer.select", json!({ "layer": first.0 })).unwrap();
+        for id in [background, second] {
+            a.run("layer.select", json!({ "layer": id.0, "mode": "add" })).unwrap();
+        }
+        h.run_steps(4);
+
+        let values = |h: &Harness<'_, Box<PhotocraftApp>>| {
+            let st = h.state().session.active().unwrap();
+            assert!(st.doc.is_background(background), "the selected Background stays locked");
+            [first, second, unselected, background].map(|id| {
+                let layer = st.doc.layer(id).unwrap();
+                (layer.opacity, layer.fill_opacity)
+            })
+        };
+        let history = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.past_len();
+        let original = [(0.7, 1.0), (0.8, 1.0), (0.9, 1.0), (1.0, 1.0)];
+        assert_eq!(values(&h), original);
+        let before = history(&h);
+
+        tap(&mut h, Key::Num4, Modifiers::NONE);
+        assert_eq!(values(&h), [(0.4, 1.0), (0.4, 1.0), (0.9, 1.0), (1.0, 1.0)], "both selected groups change opacity");
+        assert_eq!(history(&h), before + 1);
+        tap(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(values(&h), original, "one Undo restores both opacities");
+
+        tap(&mut h, Key::Num6, Modifiers::SHIFT);
+        assert_eq!(values(&h), [(0.7, 0.6), (0.8, 0.6), (0.9, 1.0), (1.0, 1.0)], "Shift changes Fill for both selected groups");
+        assert_eq!(history(&h), before + 1);
+        tap(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(values(&h), original, "one Undo restores both Fill values");
+    }
+
+    #[test]
+    fn layer_digit_keys_apply_to_more_than_ten_thousand_selected_layers() {
+        use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
+
+        let mut a = app(Tool::Move);
+        let mut doc = Document::new("Large selection", Size::new(1, 1), ColorMode::Rgb, SampleType::U8);
+        doc.layers.extend((0..10_002).map(|_| Layer::group("Group", Vec::new())));
+        let selected: Vec<_> = doc.layers.iter().take(10_001).map(|layer| layer.id).collect();
+        a.session.add_document(doc, None);
+        let st = a.session.active_mut().unwrap();
+        st.set_active_layer(selected.last().copied());
+        *st.selection_mut() = selected;
+        let before = st.history.past_len();
+
+        assert!(fire(&mut a, D::OpacityFive, 0.0));
+        let st = a.session.active().unwrap();
+        assert!(st.doc.layers.iter().take(10_001).all(|layer| layer.opacity == 0.5));
+        assert_eq!(st.doc.layers.last().unwrap().opacity, 1.0);
+        assert_eq!(st.history.past_len(), before + 1);
+
+        assert!(a.session.undo());
+        assert!(a.session.active().unwrap().doc.layers.iter().all(|layer| layer.opacity == 1.0));
     }
 
     /// Through the whole app: number keys and ⇧[ ⇧] from the canvas (no widget focused).

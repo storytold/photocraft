@@ -45,6 +45,19 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     fill_enabled(s)
 }
 
+/// ⌥⌫ also does nothing on a targeted spot channel while Lock all or Lock image pixels is in force
+/// on the active layer (#28475); the Brush and Edit › Fill write there. ⌘⌫ and ordinary alpha
+/// channels were not measured, nor were the inks of a Multichannel document.
+fn foreground_enabled(s: &Session) -> std::result::Result<(), String> {
+    use crate::channel_cmds::ChannelTarget;
+    let locked = s.active().filter(|st| st.doc.mode != photocraft_doc::ColorMode::Multichannel).is_some_and(|st| {
+        let spot = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
+        let locks = st.active_layer.map(|id| st.doc.effective_locks(id)).unwrap_or_default();
+        spot && (locks.all || locks.pixels)
+    });
+    if locked { Err("the active layer is locked".into()) } else { enabled(s) }
+}
+
 /// Enabled when `edit.fill` is (Fill from History has no shape-layer meaning).
 fn fill_enabled(s: &Session) -> std::result::Result<(), String> {
     let edit_fill = crate::commands::find("edit.fill").ok_or_else(|| "Fill is unavailable".to_string())?;
@@ -89,9 +102,9 @@ fn fill(s: &mut Session, p: &Value, cmd: &str, background: bool, preserve: bool)
     if let Some(inks) = s.tools.picked_role_cmyk(role) {
         q.insert("colorCmyk".into(), json!(inks));
     }
-    // The Quick Mask has no transparency to keep, and `edit.fill` refuses the option there (#17489).
-    let quick_mask = q.get("target").and_then(Value::as_str) == Some("quickMask");
-    q.insert("preserveTransparency".into(), json!(preserve && !quick_mask));
+    // A mask or a channel has no transparency to keep, and `edit.fill` refuses the option there (#17489, #27910).
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    q.insert("preserveTransparency".into(), json!(preserve && pixels));
     let edit_fill = crate::commands::find("edit.fill").ok_or_else(|| EngineError::Other("Fill is unavailable".into()))?;
     (edit_fill.run)(s, &Value::Object(q))
 }
@@ -120,7 +133,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: Some("Alt+Backspace"),
             params: PARAMS,
-            enabled,
+            enabled: foreground_enabled,
             run: |s, p| fill(s, p, "edit.fillForeground", false, false),
             journal: true,
         },
@@ -159,7 +172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Fill from History",
             menu: &[],
             shortcut: Some("Cmd+Alt+Backspace"),
-            params: r##"{"state":n? (default: the History Brush's source, by default its open snapshot - the document as opened),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}?,"preserveTransparency":bool?}"##,
+            params: r##"{"state":n? (default: the History Brush's source, by default its open snapshot - the document as opened),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}? (quickMask: refused, History is not available on the Quick Mask),"preserveTransparency":bool? (true: not on a mask or a channel)}"##,
             enabled: fill_enabled,
             run: fill_history,
             journal: true,
@@ -513,3 +526,7 @@ mod tests {
         assert_eq!(text.char_runs()[0].style.color.to_rgb(), [1.0, 0.0, 0.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "../fill_key_spot_locked_tests.rs"]
+mod fill_key_spot_locked_tests;

@@ -15,15 +15,24 @@ use crate::{EngineError, Result, Session};
 mod modify_window;
 
 #[cfg(test)]
+mod color_range_bitmap_tests;
+#[cfg(test)]
 mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_group_target_tests;
+#[cfg(test)]
 mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
+#[cfg(test)]
+mod wand_semi_transparent_tests;
+
+#[cfg(test)]
+mod color_range_fuzziness_limit_tests;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
@@ -126,7 +135,11 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
     Some((area, sel::rgba8_image(surf, area)))
 }
 
-/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas.
+/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas. A layer
+/// with no surface of its own -- a group, an adjustment -- reads as the composite whatever
+/// `all_layers` says; the Magic Wand refuses its group case itself ([`WAND_GROUP_TARGET_ERROR`]),
+/// and only when `sampleAllLayers` is off and no gray plane is shown, because the Paint Bucket and
+/// the Background Eraser rely on this fallback (#11784).
 pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let area = d.doc.bounds();
@@ -136,6 +149,25 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
         _ => {
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             Ok((area, photocraft_compose::render(&d.doc, area).px.iter().map(|p| p.map(q)).collect()))
+        }
+    }
+}
+
+/// The colour channels targeted in the Channels panel (one or several, never all of them), which
+/// are the only ones the wand compares; the others are hidden on the canvas.
+fn selected_wand_colors(s: &Session) -> Option<crate::color_channels::ColorChannels> {
+    let st = s.active()?;
+    st.channel_view.color_selection(crate::channel_cmds::color_count(&st.doc))
+}
+
+/// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
+/// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
+fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+    for pixel in pixels.chunks_exact_mut(stride) {
+        for (c, value) in pixel.iter_mut().enumerate().take(components) {
+            if !colors.contains(c) {
+                *value = 0;
+            }
         }
     }
 }
@@ -244,22 +276,67 @@ fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[
     })
 }
 
+/// The reference's refusal of a Magic Wand click whose target is a layer group with Sample All
+/// Layers off (#11784). The UI shows it in an error dialog with an OK button.
+pub const WAND_GROUP_TARGET_ERROR: &str = "Could not use the magic wand because the target is a group.";
+
+/// Is the targeted layer the group the reference case measured: a group with layers in it, not
+/// inside another group and with no group inside it? An empty group and nested groups were not
+/// measured and keep reading the composite, as before (#11784).
+fn group_target(s: &Session) -> bool {
+    s.active().is_some_and(|d| {
+        let top = d.active_layer.and_then(|id| d.doc.layers.iter().find(|l| l.id == id));
+        top.and_then(|l| l.children()).is_some_and(|c| !c.is_empty() && !c.iter().any(|l| l.is_group()))
+    })
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
+    // A new selection from a point beside the document selects nothing and records "Deselect", also when nothing was
+    // selected before (#12572).
+    if mode(p) == SelectionMode::Replace && s.active().is_some_and(|st| !st.doc.bounds().contains(x, y)) {
+        s.edit("Deselect", |doc, _| {
+            doc.selection = None;
+            Ok(())
+        })?;
+        return Ok(json!({ "selected": false }));
+    }
     let all_layers = b(p, "sampleAllLayers", false);
     // What the Tolerance is measured on: a mask or alpha plane shown as the picture, else the
     // document's own channels where the reference measures them there (#11785), else the 8-bit
     // RGBA `sample_rgba8` also hands the Paint Bucket and the Magic Eraser.
     let picture = match shown_gray(s) {
+        // A gray plane on show (a shown alpha, the Quick Mask or a layer mask) is the picture the
+        // canvas is showing and the picture the wand reads. That is unchanged for a group target,
+        // which the reference case did not measure.
         Some((area, img)) => WandPicture::Rgba(area, img),
-        None => match wand_document_channels(s, all_layers) {
-            Some(d) => WandPicture::Channels(d),
-            None => {
-                let (area, img) = sample_rgba8(s, all_layers)?;
-                WandPicture::Rgba(area, img)
+        None => {
+            // Check first, before anything is sampled: a refused click changes neither the
+            // selection nor the history. `sample_rgba8`'s composite fallback stays as it is for
+            // the Paint Bucket and the Background Eraser, which share it (#11784).
+            if !all_layers && group_target(s) {
+                return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
-        },
+            match wand_document_channels(s, all_layers) {
+                Some(mut d) => {
+                    // A Lab or CMYK document compares only the targeted components of its own channels.
+                    if let Some(colors) = selected_wand_colors(s) {
+                        let components = d.alpha.unwrap_or(d.channels);
+                        keep_wand_colors(&mut d.levels, d.channels, components, colors);
+                    }
+                    WandPicture::Channels(d)
+                }
+                None => {
+                    let (area, mut img) = sample_rgba8(s, all_layers)?;
+                    if let Some(colors) = selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)) {
+                        // The wand compares the targeted components while retaining the sample's alpha.
+                        keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
+                    }
+                    WandPicture::Rgba(area, img)
+                }
+            }
+        }
     };
     let (pixels, bound) = match &picture {
         WandPicture::Rgba(area, img) => (sel::WandPixels::rgba(*area, img.as_flattened()), sel::WandBound::AtMost),
@@ -275,8 +352,15 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (contiguous && matches!(m, SelectionMode::Subtract | SelectionMode::Intersect))
         .then(|| s.active().and_then(|st| st.doc.selection.as_ref()).map(|sel| sel::mask_from_surface(Some(sel), pixels.area)))
         .flatten();
-    let how =
-        sel::WandMatch { within: within.as_deref(), reference, ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound) };
+    // On a layer's own pixels the colour decides, not the opacity (#33312). The composite keeps
+    // comparing both, also where it stands in for a layer without pixels.
+    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+    let how = sel::WandMatch {
+        within: within.as_deref(),
+        reference,
+        any_opacity,
+        ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound)
+    };
     let region = sel::wand_region_on(&pixels, (x, y), &how);
     drop(picture);
     let selected = s.edit("Magic Wand", |doc, _| {
@@ -286,13 +370,16 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "selected": selected }))
 }
 
-fn parse_color(p: &Value) -> [f32; 3] {
+/// `linear`: the document holds linear light, so a hex colour, which is tone-encoded, is decoded to match its pixels
+/// (#26965). An array is taken as stored.
+fn parse_color(p: &Value, linear: bool) -> [f32; 3] {
     match p.get("color") {
         Some(Value::Array(a)) if a.len() >= 3 => [0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0) as f32),
         Some(Value::String(h)) => {
             let h = h.trim_start_matches('#');
             let c = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map_or(0.0, |v| f32::from(v) / 255.0);
-            [c(0), c(2), c(4)]
+            let encoded = [c(0), c(2), c(4)];
+            if linear { encoded.map(photocraft_color::convert::srgb_to_linear) } else { encoded }
         }
         _ => [0.0; 3],
     }
@@ -390,7 +477,8 @@ impl ColorRangeSamples {
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
         let bad = |msg: String| EngineError::BadParams { cmd: "select.colorRange".into(), msg };
-        let fuzz = |d: f32| f(p, "fuzziness", d).max(0.0);
+        // The dialog's range (#26966).
+        let fuzz = |d: f32| f(p, "fuzziness", d).clamp(0.0, 200.0);
         // The order the eyedropper clicks came in ("+" a point, "-" a subtracted point):
         // Photoshop applies them one after another. Without it, all additions come first.
         let order: Vec<bool> = match p.get("order") {
@@ -411,13 +499,18 @@ impl ColorRangeSamples {
                 order
             }
         };
+        // As Image > Mode > 32 Bits/Channel tags it. Other profiles and untagged documents were not measured.
+        let linear = s.active().is_some_and(|d| {
+            d.doc.depth == photocraft_doc::SampleType::F32
+                && crate::color_cmds::embedded_profile(&d.doc).is_some_and(|p| p.same_colors(craft_cms::Builtin::LinearSrgb.profile()))
+        });
         let mut fixed: Vec<[f32; 3]> = Vec::new();
         if let Some(cs) = p.get("colors") {
             let cs = cs.as_array().ok_or_else(|| bad("`colors` must be a list of colours".into()))?;
-            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }))));
+            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }), linear)));
         }
         if p.get("color").is_some() {
-            fixed.push(parse_color(p));
+            fixed.push(parse_color(p, linear));
         }
         // Localized Color Clusters: Range is a percentage of the canvas's longer side.
         let plus_at: Vec<(f32, f32)> = plus.iter().filter_map(|x| x.at).collect();
@@ -491,6 +584,15 @@ fn color_range_area(doc: &Document, m: SelectionMode) -> Rect {
     selection.content_bounds().intersect(&canvas)
 }
 
+/// Color Range works in every colour mode but Bitmap (#26952).
+fn has_color_range_mode(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(photocraft_doc::ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "select.colorRange";
     let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
@@ -532,7 +634,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "highlights" | "midtones" | "shadows" => {
             // Range in levels (Highlights / Shadows: one value, Midtones: [low, high]); Fuzziness
-            // is a percentage of the tonal scale.
+            // is a percentage of the room beside each limit (#26931).
             let level = |v: &Value| v.as_f64().filter(|x| (0.0..=255.0).contains(x)).map(|x| x as f32);
             let r = p.get("tonalRange");
             let (lo, hi) = match (preset, r) {
@@ -551,7 +653,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
                     .ok_or_else(|| bad(format!("tonalRange: want [low, high] levels 0..255 (got {v})")))?,
             };
             let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", true), Some(area))?;
-            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0) / 100.0 * 255.0))
+            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0)))
         }
         "outOfGamut" => {
             // Pixels the current proof setup (View › Proof Setup) can't reproduce, as the gamut
@@ -625,8 +727,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // most of a 24 MP Feather or Smooth (#211).
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
-        "expand" => sel::expand(&padded, pw, ph, r),
-        "contract" => sel::contract(&padded, pw, ph, r),
+        "expand" => sel::expand_octagon(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
@@ -637,7 +739,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
-        _ => "Feather Selection",
+        // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
+        _ => "Feather",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
 }
@@ -760,8 +863,9 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
         .unwrap_or_default();
-    if pts.len() < 3 {
-        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points".into() });
+    // The Polygonal Lasso closes two points into a line that selects nothing (#18113); other outlines need an area.
+    if pts.len() < 3 && !(pts.len() == 2 && b(p, "polygonal", false)) {
+        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points (2 with polygonal)".into() });
     }
     // The History step is named after the tool: the Polygonal Lasso sends `polygonal` (Photoshop).
     // The Patch and Content-Aware Move tools draw with this command and send their own name as
@@ -814,6 +918,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
             Rect::EMPTY
         };
         let window = feather_window(bounds, area, feather);
+        check_edge_samples(cmd, pts, window, p)?;
         let mask = sel::polygon_window(pts, area, window, b(p, "antiAlias", true));
         let mask = sel::feather(&mask, window.width() as usize, window.height() as usize, feather);
         let selected = s.edit(label, |doc, _| {
@@ -826,18 +931,22 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
     // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
-    let band = polygon_rows(pts, lasso_area(pts, area));
+    // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
+    // row at the canvas's width. `polygon_window` keeps the whole-area arithmetic.
+    let wide = lasso_area(pts, area);
+    let band = polygon_window_rect(pts, wide);
+    check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
-    let mut mask = sel::polygon(pts, band, anti_alias);
+    let mut mask = sel::polygon_window(pts, wide, band, anti_alias);
     // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
     // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
     // before, so Fill and Delete keep today's result there.
     if band.x0 < area.x0 || band.y0 < area.y0 {
-        let inner = polygon_rows(pts, area);
+        let inner = polygon_window_rect(pts, area);
         if !inner.is_empty() {
             let (w, iw) = (band.width() as usize, inner.width() as usize);
             let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
-            for (r, row) in sel::polygon(pts, inner, anti_alias).chunks_exact(iw).enumerate() {
+            for (r, row) in sel::polygon_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
                 let at = (dy + r) * w + dx;
                 mask[at..at + iw].copy_from_slice(row);
             }
@@ -849,6 +958,16 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// Refuses a polygon whose rasterization over `window` would visit more than [`sel::MAX_EDGE_SAMPLES`]
+/// edge samples (every edge on every sub-row it spans), as [`sel::polygon_surface`] does.
+fn check_edge_samples(cmd: &str, pts: &[(f32, f32)], window: Rect, p: &Value) -> Result<()> {
+    let sub = if b(p, "antiAlias", true) { 4 } else { 1 };
+    if sel::polygon_edge_samples(pts, window, sub) > sel::MAX_EDGE_SAMPLES {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "the outline has too many edges over too many rows to rasterize".into() });
+    }
+    Ok(())
 }
 
 /// How far past each canvas edge a lasso selection reaches, at least: the pasteboard around a small
@@ -893,6 +1012,25 @@ fn polygon_rows(pts: &[(f32, f32)], area: Rect) -> Rect {
     if y0 >= y1 { Rect::EMPTY } else { Rect::new(area.x0, y0, area.x1, y1) }
 }
 
+/// [`polygon_rows`] cut to the columns the polygon spans (two pixels either side for coverage).
+fn polygon_window_rect(pts: &[(f32, f32)], area: Rect) -> Rect {
+    let rows = polygon_rows(pts, area);
+    // A non-finite coordinate (JSON `1e40` is `inf` as f32), or one so large that `f32` rounding of an
+    // edge's crossing could land outside the vertices' columns, makes spans a narrow band would cut:
+    // such a polygon takes the full-width rows, as it did before bands.
+    const BOUNDED: f32 = 1_048_576.0;
+    if pts.iter().any(|p| !(p.0.abs() <= BOUNDED && p.1.abs() <= BOUNDED)) {
+        return rows;
+    }
+    let xs = pts.iter().map(|p| p.0).filter(|x| x.is_finite());
+    let (lo, hi) = xs.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    if lo > hi {
+        return Rect::EMPTY;
+    }
+    let clamp = |v: f32| v.clamp(area.x0 as f32, area.x1 as f32) as i32;
+    rows.intersect(&Rect::new(clamp(lo.floor() - 2.0), rows.y0, clamp(hi.ceil() + 2.0), rows.y1))
+}
+
 /// [`sel::combine`] of a mask covering only `band` (zero elsewhere), giving exactly what the
 /// whole-canvas combine gives: Replace and Intersect are empty outside the band, and Add and
 /// Subtract keep the old selection there.
@@ -924,7 +1062,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; sampleSize 1 is Point Sample, else the side of the averaged square)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
             has_doc,
             magic_wand
         ),
@@ -933,7 +1071,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Range…",
             ["Select"],
             r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
-            has_doc,
+            has_color_range_mode,
             color_range
         ),
         spec!("select.modify.border", "Border…", ["Select", "Modify"], r##"{"radius":1..200=1}"##, has_selection, |s, p| modify(s, p, "border")),
@@ -978,5 +1116,13 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod color_range_32_bit_color_tests;
+#[cfg(test)]
+mod wand_rgb_channel_tests;
+
+#[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod feather_history_name_tests;

@@ -111,6 +111,7 @@ fn keyboard_reaches_checked_scale_choices_and_custom_focuses_the_dialog() {
     let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
+    crate::canvas::testing::not_a_mac(&ctx);
     let mut h = crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::with_context(ctx, session, Services::default()));
 
     h.key_press_modifiers(Modifiers::ALT, Key::I);

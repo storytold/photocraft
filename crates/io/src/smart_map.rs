@@ -17,7 +17,8 @@
 //! [`SmartObject::smart_filters`](photocraft_doc::SmartObject). Filters PhotoCraft implements map
 //! to their command id and dialog parameters; any other filter becomes a
 //! [`UNSUPPORTED_FILTER`] entry that keeps its descriptor verbatim (hex in `params.psd`), so it is
-//! listed, can be hidden, reordered or deleted, and is written back unchanged.
+//! listed and written back unchanged. While its imported effect is visible, only removing the
+//! filter can allow the stack to be rendered again.
 //!
 //! Camera Raw and Displace keep their whole item as a template next to the editable settings
 //! (Displace's carries the embedded displacement map, see `displace_map.rs`); so does Perspective
@@ -40,6 +41,9 @@ use crate::blocks::{enum_of, get_desc, num};
 #[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
+#[cfg(test)]
+#[path = "smart_map/negative_seed_tests.rs"]
+mod negative_seed_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;
@@ -68,7 +72,7 @@ pub use import::filter_from_item;
 use import::{GALLERY_EFFECTS, LENSES, MEZZOTINT_TYPES, adjustment_list, known_params};
 use import::{code, from_hex, int, to_hex};
 use placed::enumv;
-pub use placed::{PlacedSpec, plld_bytes, sold_bytes, stored_size};
+pub use placed::{PlacedSpec, plld_bytes, rebase_sold_size, sold_bytes, stored_size};
 #[cfg(test)]
 use placed::{quad_moved, warp_desc};
 
@@ -378,5 +382,7 @@ pub fn uuid_from(seed: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
 }
 
+#[cfg(test)]
+mod levels_auto_flag_tests;
 #[cfg(test)]
 mod tests;

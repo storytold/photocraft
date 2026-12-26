@@ -17,7 +17,7 @@ use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply, handle};
 
 /// Draw the actual dialog host over one selected command, without a GPU or file service.
-fn harness(command: &str, params: Value) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(command: &str, params: Value) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width":8,"height":6})).unwrap();
@@ -47,7 +47,7 @@ fn control(h: &mut Harness<'static, Box<PhotocraftApp>>, method: &str, params: V
 }
 
 /// Open by firing the panel menu's Record Again row, preserving its selected-step and enablement checks.
-fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) -> DialogId {
+pub(super) fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) -> DialogId {
     let ctx = h.ctx.clone();
     assert!(super::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)), "the Actions panel owns the row");
     h.run_steps(3);
@@ -60,7 +60,7 @@ fn set_field(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId, field: 
 }
 
 /// Answers OK on dialog `id`; the error is the reason the dialog refused.
-fn confirm(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId) -> Result<(), String> {
+pub(super) fn confirm(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId) -> Result<(), String> {
     let reply = control(h, "ui.dialog.confirm", json!({"dialog": id}));
     if reply["ok"] == true { Ok(()) } else { Err(reply["error"].as_str().unwrap_or("refused").to_string()) }
 }
@@ -269,4 +269,20 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     assert!(is_open(&h, id), "the editor stays open");
     set_field(&mut h, id, "name", json!("Dots"));
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
+}
+
+#[test]
+fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
+    let mut h = harness("image.imageSize", json!({"width": 16, "height": 12, "resample": "preserveDetails", "noise": 100}));
+    for (typed, kept) in [(None, 100), (Some(30), 30)] {
+        let dialog = open(&mut h);
+        assert_eq!(number(&h, dialog, "noise"), Some(100.0), "the row opens on the recorded value");
+        if let Some(typed) = typed {
+            assert_eq!(set_field(&mut h, dialog, "noise", json!(typed))["ok"], true);
+        }
+        confirm(&mut h, dialog).unwrap();
+        let action = h.state().session.actions().list.action(0).unwrap();
+        assert_eq!(action.steps[0].params["noise"], json!(kept));
+        assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
+    }
 }

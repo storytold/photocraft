@@ -26,18 +26,24 @@ fn checker() -> Pattern {
 
 fn doc(mode: ColorMode, depth: SampleType) -> Document {
     let mut d = Document::new("p", Size::new(40, 24), mode, depth);
-    d.patterns.push(checker());
-    let fill = Fill::Pattern { name: "Checker".into(), scale: 1.0, id: checker().id, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    let pattern = checker();
+    let fill = Fill::Pattern { name: "Checker".into(), scale: 1.0, id: pattern.id.clone(), angle: 0.0, link: true, phase: (0.0, 0.0) };
+    d.patterns.push(pattern);
     d.layers.push(Layer::new("Pattern Fill 1", LayerContent::Fill(fill)));
     d
 }
 
-/// How far `back`'s composite is from `d`'s pattern stored in `d`'s pixel format (the pattern
-/// as Edit › Fill would paint it: an RGB pattern is grey in a Grayscale document).
-fn max_diff(d: &Document, back: &Document) -> f32 {
-    let fmt = d.pixel_format();
-    let want = photocraft_compose::flatten(d).px.iter().map(|p| photocraft_raster::to_rgba(&fmt, &photocraft_raster::from_rgba(&fmt, *p))).collect::<Vec<_>>();
+/// The pattern as Edit › Fill would paint it: an RGB pattern is grey in a Grayscale document.
+fn stored_pattern_pixels(format: PixelFormat, mut pixels: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    for pixel in &mut pixels {
+        *pixel = photocraft_raster::to_rgba(&format, &photocraft_raster::from_rgba(&format, *pixel));
+    }
+    pixels
+}
+
+fn max_diff(want: &[[f32; 4]], back: &Document) -> f32 {
     let got = photocraft_compose::flatten(back);
+    assert_eq!(want.len(), got.px.len(), "the reopened canvas has the same number of pixels");
     want.iter().zip(&got.px).flat_map(|(p, q)| p.iter().zip(q).map(|(u, v)| (u - v).abs())).fold(0.0, f32::max)
 }
 
@@ -52,8 +58,9 @@ fn pattern_fill_survives_psd_and_layered_tiff_in_every_mode() {
     for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
             let d = doc(mode, depth);
-            let before = photocraft_compose::flatten(&d);
-            assert!(before.px.iter().all(|p| p[3] > 0.99), "{mode:?}/{depth:?}: the pattern renders before saving");
+            let before = photocraft_compose::flatten(&d).into_px();
+            assert!(before.iter().all(|p| p[3] > 0.99), "{mode:?}/{depth:?}: the pattern renders before saving");
+            let want = stored_pattern_pixels(d.pixel_format(), before);
             for (path, opts) in [("x.psd", ExportOptions::default()), ("x.tif", ExportOptions { tiff_layers: true, ..Default::default() })] {
                 if mode == ColorMode::Lab && path == "x.tif" {
                     continue; // Lab documents are saved as a flat TIFF (with a warning).
@@ -67,7 +74,7 @@ fn pattern_fill_survives_psd_and_layered_tiff_in_every_mode() {
                     .find(|l| l.name == "Pattern Fill 1")
                     .unwrap_or_else(|| panic!("{mode:?}/{depth:?} {path}: layers {names:?}, warnings {:?}", r.warnings));
                 assert!(matches!(l.content, LayerContent::Fill(Fill::Pattern { .. })), "{mode:?}/{depth:?} {path}");
-                let diff = max_diff(&d, &back);
+                let diff = max_diff(&want, &back);
                 assert!(diff < limit(mode), "{mode:?}/{depth:?} {path}: the reopened pattern fill differs by {diff}");
             }
         }
@@ -92,7 +99,8 @@ fn vector_masked_pattern_fill_survives_psd() {
         let l = back.layers.iter().find(|l| l.name == "Pattern Fill 1").expect("layer");
         assert!(matches!(l.content, LayerContent::Fill(Fill::Pattern { .. })), "{mode:?}: reopened as a pattern fill");
         assert!(l.vector_mask.is_some(), "{mode:?}: keeps its vector mask");
-        let diff = max_diff(&d, &back);
+        let want = stored_pattern_pixels(fmt, photocraft_compose::flatten(&d).into_px());
+        let diff = max_diff(&want, &back);
         assert!(diff < limit(mode), "{mode:?}: the reopened layer differs by {diff}");
     }
 }

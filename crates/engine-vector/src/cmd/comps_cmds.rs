@@ -7,11 +7,12 @@
 //! `"comp": id | name` and default to the comp applied (or created) last.
 
 use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
-use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
+use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
+use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::file_cmds::{SaveOpts, join, native_doc, sanitize, save_doc, stem, str_param};
+use crate::file_cmds::{join, native_doc, sanitize, save_doc, stem, str_param};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -277,6 +278,14 @@ pub(crate) fn recorded_apply(s: &Session, mut p: Value) -> Value {
     p
 }
 
+/// The panel's current selection belongs to this run. The action keeps `selectedOnly` and any
+/// explicit `comps` supplied by a script.
+pub(crate) fn recorded_export(p: &Value) -> Option<Value> {
+    let mut fields = p.as_object()?.clone();
+    fields.remove("_panelComp")?;
+    Some(Value::Object(fields))
+}
+
 fn step(s: &mut Session, delta: i64) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let n = d.doc.layer_comps.len() as i64;
@@ -466,16 +475,38 @@ fn list(s: &mut Session) -> Result<Value> {
 /// other formats; both go through [`sanitize`]. TIFF is written as `.tif` and JPEG as `.jpg`.
 fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layerCompsToFiles";
-    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
+    let dir = destination(p)?;
     let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
-    let ext = match format.as_str() {
-        "tiff" => "tif",
-        "jpeg" => "jpg",
-        other => other,
+    // The dialog's File Type list (#13947): `png8` and `png24` are PNG files written as indexed or truecolour.
+    let (ext, png_kind) = match format.as_str() {
+        "tiff" => ("tif", PngKind::Plain),
+        "jpeg" => ("jpg", PngKind::Plain),
+        "targa" => ("tga", PngKind::Plain),
+        "png8" | "png-8" => ("png", PngKind::Indexed),
+        "png24" | "png-24" => ("png", PngKind::Truecolour),
+        other if !other.is_empty() && other.bytes().all(|b| b.is_ascii_alphanumeric()) => (other, PngKind::Plain),
+        other => return Err(bad(cmd, format!("unknown file type `{other}`"))),
     };
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // The per-type options of the dialog (#13949), shared with Artboards to Files' Export Options: without any, the files
+    // are written as before. `quality` keeps this command's clamping instead of the shared range check: a number outside
+    // 0..12 is clamped by the encoder (99 writes 12). Anything else is an error that writes nothing.
+    let mut checked = p.clone();
+    if let Some(params) = checked.as_object_mut() {
+        params.remove("quality");
+    }
+    let (mut save, options) = artboard_cmds::export_options::parse(s, &checked, cmd)?;
+    save.quality = match p.get("quality") {
+        None | Some(Value::Null) => None,
+        Some(q) => Some(q.as_f64().filter(|q| q.is_finite()).ok_or_else(|| bad(cmd, format!("`quality` must be a number from 0 to 12, got {q}")))?),
+    };
+    let pdf_jpeg = match p.get("encoding") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(e)) if e == "jpeg" => Some(true),
+        Some(Value::String(e)) if e == "zip" => Some(false),
+        Some(v) => return Err(bad(cmd, format!("`encoding` must be \"jpeg\" or \"zip\", got {v}"))),
+    };
     // A TIFF keeps the layers and layer comps, as the PSD does, unless the caller passes `"tiffLayers": false` (#13948).
     if p.get("tiffLayers").is_none() {
         save.tiff_layers = true;
@@ -485,21 +516,78 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = d.doc.clone();
     let chosen: Vec<u32> = match p.get("comps") {
         Some(Value::Array(a)) => a.iter().map(|v| crate::commands::u32_id(cmd, "comps", v)).collect::<Result<Vec<_>>>()?,
-        _ if flag(p, "selectedOnly", false) => vec![comp_param(&doc, &json!({}), cmd)?],
+        _ if flag(p, "selectedOnly", false) => vec![match p.get("_panelComp") {
+            Some(id) => crate::commands::u32_id(cmd, "_panelComp", id)?,
+            None => comp_param(&doc, &json!({}), cmd)?,
+        }],
         _ => doc.layer_comps.iter().map(|c| c.id).collect(),
     };
     let matching: Vec<(usize, &LayerComp)> = doc.layer_comps.iter().enumerate().filter(|(_, c)| chosen.contains(&c.id)).collect();
     if matching.is_empty() {
         return Err(bad(cmd, "no matching layer comps"));
     }
+    // Index off: two comps can end up with one name, and the second file would replace the first, so the run is refused
+    // before anything is written.
+    let with_index = flag(p, "index", true);
+    let names: Vec<String> = matching
+        .iter()
+        .map(|(i, c)| {
+            let comment = if c.comment.trim().is_empty() { String::new() } else { part(&c.comment) };
+            comp_file_name(&sanitize(&prefix), with_index.then_some(*i), &part(&c.name), &comment, ext)
+        })
+        .collect();
+    if !with_index {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(name) = names.iter().find(|name| !seen.insert(name.to_lowercase())) {
+            return Err(bad(cmd, format!("more than one layer comp would be written to `{name}`: turn the index on, or rename a comp")));
+        }
+    }
     let mut files = Vec::new();
-    for (i, c) in matching.iter().copied() {
+    let mut warnings = Vec::new();
+    for ((_, c), name) in matching.iter().copied().zip(&names) {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
-        let comment = if c.comment.trim().is_empty() { String::new() } else { part(&c.comment) };
-        let path = join(&dir, &comp_file_name(&sanitize(&prefix), i, &part(&c.name), &comment, ext));
-        save_doc(&one, &path, save)?;
+        options.apply(&mut one, ext);
+        let path = join(&dir, name);
+        let warned = match png_kind {
+            // PDF with JPEG encoding: one 8-bit RGB JPEG page, flattened over white. ZIP encoding, or none given, is the PDF
+            // writer's lossless page, as before, and so is a comp the JPEG page would change ([`kept_by_the_pdf_writer`]).
+            // The JPEG page holds no spot plates: a document with some is told so.
+            PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => match kept_by_the_pdf_writer(&one) {
+                Some(kept) => {
+                    let mut warned = save_doc(&one, &path, save.clone())?;
+                    warned.push(format!("written with ZIP encoding, not JPEG, to keep {kept}"));
+                    warned
+                }
+                None => {
+                    let mut warned = artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), save.embed_icc == Some(true), cmd)?;
+                    // The modes the PDF writer does not take. Duotone's warning comes from the page writer.
+                    if !matches!(one.mode, ColorMode::Rgb | ColorMode::Duotone) {
+                        warned.push(format!("{:?} written as RGB", one.mode));
+                    }
+                    if one.has_artboards() {
+                        warned.push("artboards written as one page: a PDF with JPEG encoding holds one page".to_owned());
+                    }
+                    if one.channels.iter().any(|ch| ch.spot.is_some()) {
+                        warned.push("spot channels not written: a PDF with JPEG encoding holds no spot plates".to_owned());
+                    }
+                    warned
+                }
+            },
+            PngKind::Plain => save_doc(&one, &path, save.clone())?,
+            // The PNG-8 writer does not interlace; say so, as Artboards to Files does.
+            PngKind::Indexed => {
+                artboard_cmds::write_png8(&one, &path, save.embed_icc == Some(true), cmd)?;
+                let mut warned = Vec::new();
+                if save.png_interlaced == Some(true) {
+                    warned.push("written without interlacing: the PNG-8 exporter does not interlace".to_owned());
+                }
+                warned
+            }
+            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save.clone())?,
+        };
+        warnings.extend(warned.into_iter().map(|w| format!("{name}: {w}")));
         files.push(path);
     }
     // Like the reference application, leave the document on the last exported comp, one "Apply Layer Comp" state each.
@@ -508,7 +596,45 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     for id in ids {
         apply(s, id, "Apply Layer Comp")?;
     }
-    Ok(json!({"files": files}))
+    Ok(json!({"files": files, "warnings": warnings}))
+}
+
+/// The JPEG quality of a Layer Comps to Files PDF with JPEG encoding when the params give none: the dialog's default.
+const PDF_JPEG_QUALITY: f64 = 8.0;
+
+/// What of `doc` a PDF's JPEG page (one 8-bit RGB page) would change and the PDF writer keeps; `None` when there is
+/// nothing, or the PDF writer does not take the document's mode.
+fn kept_by_the_pdf_writer(doc: &Document) -> Option<&'static str> {
+    match doc.mode {
+        ColorMode::Cmyk => Some("the CMYK colours"),
+        ColorMode::Grayscale => Some("the grayscale page"),
+        ColorMode::Multichannel => Some("the channels"),
+        ColorMode::Rgb if doc.has_artboards() => Some("a page for each artboard"),
+        _ => None,
+    }
+}
+
+/// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
+/// not created, and the checks come before anything is written.
+fn destination(p: &Value) -> Result<String> {
+    let nonblank = |key| p.get(key).and_then(Value::as_str).filter(|path| !path.trim().is_empty());
+    let dir = nonblank("dir").or_else(|| nonblank("output")).ok_or_else(|| EngineError::Other("Please specify destination.".into()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(std::path::Path::new(dir).try_exists(), Ok(false)) {
+        return Err(EngineError::Other(format!("Destination does not exist: {dir}")));
+    }
+    Ok(dir.to_string())
+}
+
+/// How a PNG file of Layer Comps to Files is written.
+#[derive(Clone, Copy)]
+enum PngKind {
+    /// Not a PNG-8 or PNG-24 type: the format's own encoder.
+    Plain,
+    /// PNG-8: an indexed (palette) PNG, transparent areas kept as alpha 0.
+    Indexed,
+    /// PNG-24: a truecolour PNG.
+    Truecolour,
 }
 
 /// The longest file name most file systems take: 255 bytes (and a name of at most 255 UTF-8 bytes
@@ -519,8 +645,9 @@ const MAX_FILE_NAME_BYTES: usize = 255;
 /// doesn't fit loses the end of its comment first (the whole comment, with its `_`, when none of it
 /// fits), then of the comp name, then of the prefix, and a part that is cut leaves out the parts
 /// after it; the index and extension always stay. Each cut falls between characters.
-fn comp_file_name(prefix: &str, index: usize, name: &str, comment: &str, ext: &str) -> String {
-    let index = format!("_{index:04}_");
+/// Without an `index` (the dialog's index checkbox off, #13941) the name is `<prefix>_<name>[_<comment>].<ext>`.
+fn comp_file_name(prefix: &str, index: Option<usize>, name: &str, comment: &str, ext: &str) -> String {
+    let index = index.map_or_else(|| "_".to_owned(), |index| format!("_{index:04}_"));
     let room = MAX_FILE_NAME_BYTES.saturating_sub(index.len() + 1 + ext.len());
     // Once a part is cut, the parts after it are left out, even where a few bytes are still free.
     let kept_prefix = clip_bytes(prefix, room);
@@ -612,7 +739,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"png|jpg|psd|tiff|…"="png","prefix":str=document name,"selectedOnly":bool=false (only the last applied comp),"comps":[id]?,"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); a CMYK, Grayscale or Multichannel comp, or an RGB one with artboards, is written as with zip instead, with a warning; a Lab, Indexed or Bitmap one is written as RGB, with a warning; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -634,3 +761,19 @@ mod layer_comps_to_files_names_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_tiff_tests.rs"]
 mod layer_comps_to_files_tiff_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_types_tests.rs"]
+mod layer_comps_to_files_types_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_destination_tests.rs"]
+mod layer_comps_to_files_destination_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
+mod layer_comps_to_files_index_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_options_tests.rs"]
+mod layer_comps_to_files_options_tests;

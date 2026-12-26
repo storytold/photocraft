@@ -11,9 +11,10 @@
 
 use std::sync::Arc;
 
+use craft::draw::ui::gradient::GradientFill;
 use egui::Color32;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Fill, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
@@ -22,21 +23,32 @@ use crate::state::Tool;
 
 mod bar;
 pub(crate) mod editor;
+pub(crate) mod enter_picker;
 pub(crate) mod live_overlay;
 mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::bar;
+pub(crate) use bar::{bar, mode_greyed, reset_greyed_mode};
 
 #[cfg(test)]
+mod canvas_add_stop_tests;
+#[cfg(test)]
+mod canvas_cursors_tests;
+#[cfg(test)]
 mod canvas_history_names_tests;
+#[cfg(test)]
+mod canvas_hit_zones_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod gradient_fill_history_names_tests;
+#[cfg(test)]
 mod live_overlay_tests;
+#[cfg(test)]
+mod multi_select_preview_tests;
 #[cfg(test)]
 mod right_click_during_drag_tests;
 #[cfg(test)]
@@ -50,18 +62,32 @@ const TAG: u64 = 1 << 58;
 /// Live-gradient interaction state (not saved): the value of a gesture in progress, cleared on its commit, set or cancel.
 #[derive(Default)]
 pub struct LiveGradient {
-    /// Pending edit from the Properties panel's or the Gradient Editor panel's gradient rows: the layer and the
-    /// `gradient.fill.set` params (previewed like a canvas drag).
-    panel: Option<(LayerId, Value)>,
+    /// The document, layer and parameters for a pending edit from a panel's gradient rows.
+    panel: Option<(DocId, LayerId, Value)>,
+    /// The Properties editor's exact value echo for its last preview. The document params cannot carry stop tags,
+    /// which identify stops across edits, so reconstructing the preview from `panel` alone can look like an external
+    /// host change to a gesture still in progress.
+    panel_value: Option<(DocId, LayerId, GradientFill, GradientFill)>,
     /// Pending edit from the Gradient Editor panel's stop bar over the tool gradient.
     preset: Option<craft::color_ui::ui::gradient::GradientStops>,
     /// Cached preview document by key.
     preview: Option<(u64, Arc<Document>)>,
+    /// Screen point of the Enter-opened gradient preset picker while it is open (#17545).
+    pub(crate) enter_picker: Option<[f32; 2]>,
+}
+
+impl LiveGradient {
+    fn panel_in_document(&self, document: DocId) -> Option<(LayerId, &Value)> {
+        let (owner, layer, params) = self.panel.as_ref()?;
+        (*owner == document).then_some((*layer, params))
+    }
 }
 
 /// Whether an uncommitted gradient gesture must finish before applying a saved vector.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.gradient.from.is_some() || app.gradient.panel.is_some() || app.gradient.preset.is_some()
+    app.canvas_tools.gradient.from.is_some()
+        || app.gradient.preset.is_some()
+        || app.session.active().is_some_and(|state| app.gradient.panel_in_document(state.doc.id).is_some())
 }
 
 /// Whether the Gradient tool is in its live (Gradient Fill layer) mode.
@@ -88,6 +114,58 @@ pub(crate) fn fill_layer_active(app: &PhotocraftApp) -> bool {
     let Some((l, ..)) = active_gradient(app) else { return false };
     matches!(crate::canvas::paint_target(app).as_str(), Some("pixels" | "mask"))
         && app.session.active().is_some_and(|st| st.doc.path_of(l.id).is_some_and(|p| st.doc.shown_at(&p) && !st.doc.locks_at(&p).any()))
+}
+
+/// Opens the gradient preset picker at screen point `at` (a right-click on the canvas, #12013).
+pub(crate) fn open_picker(app: &mut PhotocraftApp, at: [f32; 2]) {
+    app.ui.gradient_picker = Some(at);
+}
+
+/// The gradient preset picker at the point `app.ui.gradient_picker` holds, while it is open; another tool closes it.
+pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let Some(at) = app.ui.gradient_picker else { return };
+    let mut open = true;
+    if app.ui.tool == Tool::Gradient {
+        crate::panels::preset_browser::gradient_picker_at(
+            app,
+            ui,
+            egui::pos2(at[0], at[1]),
+            &mut open,
+            &crate::panels::preset_browser::GradientPickerFor::Tool,
+        );
+    }
+    if app.ui.tool != Tool::Gradient || !open {
+        app.ui.gradient_picker = None;
+    }
+}
+
+/// Whether a right-click on the canvas (or the pasteboard around it) with the Gradient tool opens the gradient preset
+/// picker, in both Gradient and Classic gradient mode, in an RGB, CMYK or Grayscale document of 8 or 16 bits (#32952):
+/// whatever the active layer is (pixel layer, Background, group, hidden or locked layer, type, smart object, fill
+/// layer, #17508), except a live gradient fill layer, which the tool edits instead and which opens nothing. Not
+/// measured, so they keep #12013's rule (only a shown pixel layer with no lock of its own, the Background's built-in
+/// locks aside): a layer mask (other than a fill layer's) or vector mask, the Quick Mask or an alpha channel as the
+/// target, and a layer on an artboard. Other colour modes and 32 bits were not measured either and open nothing.
+pub(crate) fn right_click_picks_preset(app: &PhotocraftApp) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = app.session.active() else { return false };
+    let doc = &st.doc;
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale) || !matches!(doc.depth, SampleType::U8 | SampleType::U16) {
+        return false;
+    }
+    let Some(l) = st.active_layer.and_then(|id| doc.layer(id)) else { return false };
+    let Some(path) = doc.path_of(l.id) else { return false };
+    // A new fill layer targets its mask, as in the reference application, so a fill layer was measured that way.
+    let target = match crate::canvas::paint_target(app).as_str() {
+        Some("pixels") => true,
+        Some("mask") => matches!(l.content, LayerContent::Fill(_)),
+        _ => false,
+    };
+    let measured = target && !app.vector_mask_targeted() && doc.artboard_of(l.id).is_none();
+    if measured {
+        return !fill_layer_active(app);
+    }
+    matches!(l.content, LayerContent::Raster(_)) && doc.shown_at(&path) && (doc.is_background(l.id) || !doc.locks_at(&path).any())
 }
 
 /// The active layer when it is a gradient fill layer: (layer, its frame, the canvas).
@@ -120,13 +198,14 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
     }?;
     // As the command commits it: colours in the document's mode.
     Some(match app.session.active() {
-        Some(st) => cmds::fill_in_mode(edited, st.doc.mode),
+        Some(st) => cmds::fill_in_mode(edited, Some(f), &st.doc),
         None => edited,
     })
 }
 
 /// Options-bar params of a new live gradient. Its fill layer is Normal at 100 %: the options bar's
-/// blend Mode and Opacity belong to the Classic gradient (#12007).
+/// blend Mode and Opacity belong to the Classic gradient (#12007). The options bar sets up only this
+/// next gradient: the active layer's own settings are the Properties panel's and the task bar's (#32948).
 fn create_params(app: &PhotocraftApp, from: [f32; 2], to: [f32; 2]) -> Value {
     let o = &app.ui.tool_options;
     json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither})
@@ -137,7 +216,7 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
-/// `gradient.fill.stop` (one history step, "Edit Gradient Fill": not measured, so as today, #17495).
+/// `gradient.fill.stop`; a single color change creates one history step with a stop-color description.
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
     open_stop_picker(app, layer, i, &stop_color_picker_title(), None);
 }
@@ -173,9 +252,9 @@ fn preview_key(revision: u64, what: &str) -> u64 {
 }
 
 /// The cached preview document of `key`, if it is the one kept.
-fn cached_preview(app: &PhotocraftApp, key: u64) -> Option<(Arc<Document>, u64)> {
+fn cached_preview(app: &PhotocraftApp, document: DocId, key: u64) -> Option<(Arc<Document>, u64)> {
     match &app.gradient.preview {
-        Some((k, d)) if *k == key => Some((d.clone(), key)),
+        Some((k, d)) if *k == key && d.id == document => Some((d.clone(), key)),
         _ => None,
     }
 }
@@ -201,7 +280,7 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
         && doc.layer(*layer).is_some()
     {
         let key = preview_key(revision, &format!("{}{fill:?}", layer.0));
-        if let Some(cached) = cached_preview(app, key) {
+        if let Some(cached) = cached_preview(app, doc.id, key) {
             return Some(cached);
         }
         let mut shown = (*doc).clone();
@@ -214,29 +293,51 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
             Some(id) => Some((id, cmds::SET, json!({"from": from, "to": draw.to}))),
             None => Some((PREVIEW_LAYER, cmds::CREATE, create_params(app, from, draw.to))),
         },
-        _ => app.gradient.panel.clone().map(|(layer, p)| (layer, cmds::SET, p)),
+        _ => app.gradient.panel_in_document(doc.id).map(|(layer, p)| (layer, cmds::SET, p.clone())),
     };
     let Some((layer, cmd, p)) = edit else {
         app.gradient.preview = None;
         return None;
     };
     let key = preview_key(revision, &format!("{}{cmd}{p}", layer.0));
-    if let Some(cached) = cached_preview(app, key) {
+    if let Some(cached) = cached_preview(app, doc.id, key) {
         return Some(cached);
     }
     let mut shown = (*doc).clone();
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
-        l.id = PREVIEW_LAYER;
-        // Where the committed layer will go, so the preview doesn't jump on release.
-        let active = app.session.active().and_then(|s| s.active_layer);
-        photocraft_engine::layer_place::insert_new(&mut shown, active, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // Where the committed layer will go (above the topmost of several selected layers,
+        // #17516; an empty active layer is converted in place, #12015), so the preview doesn't
+        // jump on release.
+        let st = app.session.active()?;
+        let top = cmds::create_anchor(st);
+        let active = st.active_layer;
+        let several = st.selected_layers().len() > 1;
+        let convert = cmds::convert_target(&shown, active).filter(|_| !several);
+        if let Some(old) = convert {
+            let id = cmds::convert_in_place(&mut shown, old, l).ok()?;
+            let at = shown.layer_mut(id)?;
+            at.id = PREVIEW_LAYER;
+        } else {
+            l.id = PREVIEW_LAYER;
+            let (anchor, place) = match top {
+                Some(top) => (Some(top), photocraft_engine::layer_place::Place::AutoEditable),
+                None => (active, cmds::new_layer_placement(st, &p)),
+            };
+            photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, place);
+        }
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
         shown.layer_mut(layer)?.content = LayerContent::Fill(f);
     }
     Some(keep_preview(app, key, shown))
+}
+
+/// What the canvas shows of a stop dragged in a panel, for its version (`region_versions::canvas`).
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(DocId, u64, String)> {
+    let document = app.session.active()?.doc.id;
+    app.gradient.panel_in_document(document).map(|(layer, params)| (document, layer.0, params.to_string()))
 }
 
 /// Pixels of a gradient fill's Layers-panel thumbnail, `side` pixels square: the fill as it lays out (style, angle,
@@ -266,33 +367,27 @@ fn selected_gradient(app: &PhotocraftApp) -> Option<Layer> {
     Some(l.clone())
 }
 
-/// Live mode: style, reverse and dither changes in the options bar also edit the selected gradient
-/// fill layer (one history step each), as in Photoshop. Its blend mode and opacity are the Layers
-/// panel's: the live bar has no Mode or Opacity (#12007).
-pub fn options_changed(app: &mut PhotocraftApp, before: &crate::state::ToolOptions) {
-    let o = app.ui.tool_options.clone();
-    // A gradient fill layer is edited live whatever the stored choice (#12008).
-    if app.ui.tool != Tool::Gradient || (o.gradient_classic && !fill_layer_active(app)) {
-        return;
-    }
-    let Some((l, ..)) = active_gradient(app) else { return };
-    if o.gradient_style == before.gradient_style && o.gradient_reverse == before.gradient_reverse && o.gradient_dither == before.gradient_dither {
-        return;
-    }
-    let mut p = json!({"layer": l.id.0});
-    if o.gradient_style != before.gradient_style {
-        p["style"] = json!(o.gradient_style);
-    }
-    if o.gradient_reverse != before.gradient_reverse {
-        p["reverse"] = json!(o.gradient_reverse);
-    }
-    if o.gradient_dither != before.gradient_dither {
-        p["dither"] = json!(o.gradient_dither);
-    }
-    let _ = app.run(cmds::SET, p);
-}
-
 /// Properties panel for a live gradient. Every change uses the existing gradient commands.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     properties_panel::show(app, ui, layer);
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
+    pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
+        app.gradient.panel = app.session.active().map(|st| (st.doc.id, layer, params));
+        app.gradient.panel_value = None;
+    }
+
+    /// The document point `up` screen points above the document point `at`: beside a horizontal line, where a click
+    /// adds a stop (15 points) or a midpoint's diamond stands (18 points), at any zoom.
+    pub(crate) fn above(app: &mut PhotocraftApp, at: [f64; 2], up: f32) -> [f64; 2] {
+        crate::canvas::testing::shown(app);
+        let view = crate::canvas::testing::view(app).expect("the canvas shows a view of the active document");
+        let p = view.to_doc(view.to_screen(craft::behavior::kurbo::Point::new(at[0], at[1])) - egui::vec2(0.0, up));
+        [p.x, p.y]
+    }
 }

@@ -820,11 +820,40 @@ fn a_narrow_drawable_is_charged_the_tiles_it_stores() {
 /// Blank content keeps no tiles after `prune()`, so it is not charged against the pixel budget.
 #[test]
 fn blank_layers_are_not_charged_for_pruned_tiles() {
-    let mut budget = MAX_PIXEL_BYTES;
+    // Cross a tile boundary with a budget just large enough for one such write.
+    let y = photocraft_geom::TILE_SIZE - 1;
+    let format = photocraft_color::PixelFormat::RGBA8;
+    let tile_bytes = usize::try_from(photocraft_raster::stored_tiles_bytes(1, &format)).unwrap();
+    let mut budget = 2 * tile_bytes;
+    let mut pixels = Pixels { width: 1, height: 2, channels: 4, data: vec![0.0; 8] };
+
     for _ in 0..4 {
-        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
-        let px = Pixels { width: 1, height: 300_000, channels: 4, data: vec![0.0; 1_200_000] };
-        write_pixels(&mut surface, &px, 0, 0, &mut budget).unwrap();
+        let mut surface = Surface::new(format);
+        write_pixels(&mut surface, &pixels, 0, y, &mut budget).unwrap();
+        assert_eq!(surface.tile_count(), 0);
     }
-    assert_eq!(budget, MAX_PIXEL_BYTES);
+    assert_eq!(budget, 2 * tile_bytes);
+
+    // One opaque pixel in the second tile keeps and charges exactly that tile.
+    pixels.data[7] = 1.0;
+    let mut surface = Surface::new(format);
+    write_pixels(&mut surface, &pixels, 0, y, &mut budget).unwrap();
+    assert_eq!(surface.tile_count(), 1);
+    assert_eq!(budget, tile_bytes);
+}
+
+#[test]
+fn an_rle_run_of_zero_length_is_an_error() {
+    // Long runs (op 127 / 128) carry a 16-bit length; zero consumes input without producing output.
+    let mut img = TestImage::rgb8(2, 1);
+    img.layers.push(TestLayer::rgba("R", 2, 1, vec![10, 20, 30, 40, 11, 21, 31, 41]));
+    let bytes = img.write();
+    assert!(open(&bytes).is_ok());
+    // The first colour plane is a two-pixel literal: [256 - 2, 10, 11].
+    let at = bytes.windows(3).position(|w| w == [254, 10, 11]).expect("the first plane's literal");
+    for op in [127, 128] {
+        let mut hostile = bytes.clone();
+        hostile[at..at + 3].copy_from_slice(&[op, 0, 0]);
+        assert!(open(&hostile).is_err(), "op {op}");
+    }
 }

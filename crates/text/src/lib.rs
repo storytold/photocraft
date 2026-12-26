@@ -18,25 +18,39 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod area;
+mod bitmap_glyphs;
 pub mod cjk;
 mod color_glyphs;
 pub mod craft_fonts;
+mod cut_text;
 mod digits;
 #[cfg(test)]
 mod digits_tests;
 mod embolden;
+#[cfg(test)]
+mod first_baseline_tests;
 // The EngineData syntax of type layers is PSD format code: it lives in craft-psd.
 pub use craft_psd::engine_data;
 pub mod font_class;
 pub mod fonts;
 pub mod glyphs;
+#[cfg(test)]
+mod justify_all_tests;
 pub mod layout;
+pub mod match_font;
+#[cfg(test)]
+mod match_font_recognition_tests;
+pub mod opentype_features;
+#[cfg(test)]
+mod opentype_features_per_language_tests;
+mod opentype_language_tags;
 pub mod optical;
 pub mod psd;
 mod psd_path;
 pub mod psd_styles;
 pub mod raster;
 pub mod render;
+mod script_ranges;
 pub mod scripts;
 pub mod served;
 pub mod spell;
@@ -46,10 +60,12 @@ use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
 
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+pub use cut_text::CutText;
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
 pub use fonts::{FaceInfo, FontDb, ResolvedFont};
 pub use layout::{
-    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, word_boundary,
+    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside,
+    text_point_on_line, word_boundary,
 };
 pub use render::Rendered;
 
@@ -81,6 +97,19 @@ impl TextEngine {
         self.layouter.layout(&mut self.fonts, layer, dpi)
     }
 
+    /// Whether `layer` is drawn in the Dynamic Text Block layout. Without a text box, on a path, or
+    /// with very long text a Block layer is drawn as ordinary type.
+    pub fn fits_block(layer: &TextLayer) -> bool {
+        layout::block::fits_block(layer)
+    }
+
+    /// How tall (vertical type: wide) a Dynamic Text Block layer's text is, in text-space pixels,
+    /// when it keeps its line breaks, spans its box and has the spacing `dynamic`. `None` for a
+    /// layer that is laid out as ordinary type.
+    pub fn block_extent(&mut self, layer: &TextLayer, dynamic: photocraft_doc::text::DynamicText, dpi: f32) -> Option<f32> {
+        self.layouter.block_extent(&mut self.fonts, layer, dynamic, dpi)
+    }
+
     /// Kerning (1/1000 em) between the character starting at byte `at` and the next one, as
     /// laid out: the manual kern, or the automatic (metrics / optical) kerning of the pair.
     /// `None` when there is no such pair on one line.
@@ -96,7 +125,18 @@ impl TextEngine {
             let b = l.clusters.iter().find(|c| c.range.start == next)?;
             (a.line == b.line && !a.rtl).then_some(b.x - a.x)
         };
-        let with = gap(&self.layout(layer, dpi))?;
+        let laid = gap(&self.layout(layer, dpi))?;
+        // Measured on unwrapped copies when the text wraps (box or area type): unkerning the
+        // character can widen it (a Japanese character in Metrics loses its proportional width)
+        // and push the pair onto two lines, although it sits on one as laid out.
+        let wraps = matches!(layer.shape, photocraft_doc::text::TextShape::Box { .. } | photocraft_doc::text::TextShape::Area { .. });
+        let unwrapped = |mut l: TextLayer| {
+            if wraps {
+                l.shape = photocraft_doc::text::TextShape::Point;
+            }
+            l
+        };
+        let with = if wraps { gap(&self.layout(&unwrapped(layer.clone()), dpi))? } else { laid };
         // Em of the pair's first character (px).
         let mut acc = 0;
         let style_run = runs.iter().find(|r| {
@@ -128,7 +168,7 @@ impl TextEngine {
             push(next.clamp(start, end), end, false);
             start = end;
         }
-        let without = gap(&self.layout(&plain, dpi))?;
+        let without = gap(&self.layout(&unwrapped(plain), dpi))?;
         let k = (with - without) / em * 1000.0;
         k.is_finite().then_some(k)
     }
@@ -139,6 +179,29 @@ impl TextEngine {
         let warp = render::layout_deform(&l, layer);
         let r = render::rasterize_warped(&l, &layer.transform, format, layer.antialias, warp.as_ref());
         (l, r)
+    }
+
+    /// Lays out and rasterizes a text layer, returning its ink bounds on a render refusal.
+    /// A successful render may be empty, for instance for whitespace-only text.
+    pub fn render_checked(&mut self, layer: &TextLayer, dpi: f32, format: PixelFormat) -> Result<(TextLayout, Rendered), photocraft_geom::Rect> {
+        let layout = self.layout(layer, dpi);
+        let warp = render::layout_deform(&layout, layer);
+        let rendered = render::rasterize_checked(&layout, &layer.transform, format, layer.antialias, warp.as_ref())?;
+        Ok((layout, rendered))
+    }
+
+    /// Checks the text redraw at a proposed placement without allocating its raster.
+    /// An error carries the ink rectangle that exceeded the renderer's limits.
+    pub fn check_render_limits(
+        &mut self,
+        layer: &TextLayer,
+        dpi: f32,
+        format: PixelFormat,
+        transform: &photocraft_geom::Affine,
+    ) -> Result<(), photocraft_geom::Rect> {
+        let layout = self.layout(layer, dpi);
+        let warp = render::layout_deform(&layout, layer);
+        render::check_raster_limits(&layout, transform, format, warp.as_ref())
     }
 
     /// Re-renders `layer.cache` from its model. Returns the document-space rectangle drawn.
@@ -167,10 +230,26 @@ impl TextEngine {
 
 static SHARED: warm::Warm<std::sync::Mutex<TextEngine>> = warm::Warm::new();
 
+/// The environment variable that turns the installed fonts off, whatever its value.
+const NO_SYSTEM_FONTS_ENV: &str = "PHOTOCRAFT_NO_SYSTEM_FONTS";
+/// Set by [`turn_system_fonts_off`].
+static SYSTEM_FONTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draws text with the bundled fonts only, as the variable `PHOTOCRAFT_NO_SYSTEM_FONTS` does (the
+/// CLI's `--no-system-fonts`). Call it before anything asks for a font.
+pub fn turn_system_fonts_off() {
+    SYSTEM_FONTS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the user turned the installed fonts off, by [`turn_system_fonts_off`] or the variable.
+pub fn system_fonts_off() -> bool {
+    SYSTEM_FONTS_OFF.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os(NO_SYSTEM_FONTS_ENV).is_some()
+}
+
 /// Whether [`shared`] scans the installed fonts (native builds, outside tests, unless
-/// `PHOTOCRAFT_NO_SYSTEM_FONTS` is set). Without the scan it is cheap to build.
+/// [`system_fonts_off`]). Without the scan it is cheap to build.
 fn uses_system_fonts() -> bool {
-    scans_system_fonts(cfg!(not(target_arch = "wasm32")) && !cfg!(test), |name| std::env::var_os(name).is_some())
+    !system_fonts_off() && scans_system_fonts(cfg!(not(target_arch = "wasm32")) && !cfg!(test), |name| std::env::var_os(name).is_some())
 }
 
 /// [`uses_system_fonts`] for a native build outside this crate's own tests (`native`) and the
@@ -183,10 +262,11 @@ fn uses_system_fonts() -> bool {
 /// the GPU tests, and tests would depend on the fonts the machine has installed (#15377). Tests
 /// that want installed fonts build their own engine with [`TextEngine::with_system_fonts`].
 fn scans_system_fonts(native: bool, set: impl Fn(&str) -> bool) -> bool {
-    native && !set("PHOTOCRAFT_NO_SYSTEM_FONTS") && !set("NEXTEST")
+    native && !set(NO_SYSTEM_FONTS_ENV) && !set("NEXTEST")
 }
 
 fn new_shared() -> std::sync::Mutex<TextEngine> {
+    fonts::offer_bundled_fonts();
     let mut engine = if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() };
     engine.fonts.mark_shared();
     std::sync::Mutex::new(engine)
@@ -197,50 +277,60 @@ fn new_shared() -> std::sync::Mutex<TextEngine> {
 /// installed fonts and blocks until that is done (or until [`warm_shared`]'s scan finishes), so
 /// code that runs every UI frame uses [`try_shared`] instead.
 pub fn shared() -> &'static std::sync::Mutex<TextEngine> {
-    SHARED.get_or_init(new_shared)
+    with_first_setting(SHARED.get_or_init(new_shared))
+}
+
+/// A new engine with the fonts [`shared`] starts with (bundled, plus the installed fonts where it
+/// reads them), for work on a thread of its own that must not hold the shared engine's lock (Match
+/// Font's search, [`match_font::MatchFontJob`]).
+pub fn engine_like_shared() -> TextEngine {
+    if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() }
 }
 
 /// [`shared`] without blocking: `None` while the system font scan is still running on its
 /// background thread (started here if [`warm_shared`] has not started it yet). Without system
 /// fonts (web, tests) the engine is cheap and this always returns it.
 pub fn try_shared() -> Option<&'static std::sync::Mutex<TextEngine>> {
-    SHARED.try_get(new_shared, uses_system_fonts())
+    SHARED.try_get(new_shared, uses_system_fonts()).map(with_first_setting)
 }
 
-/// Preferences › Type › Enable Missing Glyph Protection for [`shared`]: 0 = not set yet,
-/// 1 = off, 2 = on. Read under the engine's lock, so the newest setting always wins.
-static WANT_GLYPH_PROTECTION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// A thread is already waiting for the font scan to apply [`WANT_GLYPH_PROTECTION`].
-static GLYPH_PROTECTION_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// [`shared`] if it is built already; builds and scans nothing. For code that only watches the engine's fonts for changes.
+pub fn shared_if_built() -> Option<&'static std::sync::Mutex<TextEngine>> {
+    SHARED.get().map(with_first_setting)
+}
 
+/// Preferences › Type › Enable Missing Glyph Protection for [`shared`]; `None` until it is set. A setting made before
+/// the engine is built waits here for [`with_first_setting`].
+static WANT_GLYPH_PROTECTION: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+/// Gives the built engine the setting made last. The setting is read under the engine's lock, so the newest one wins.
 fn apply_glyph_protection(engine: &std::sync::Mutex<TextEngine>) {
     let mut e = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match WANT_GLYPH_PROTECTION.load(std::sync::atomic::Ordering::SeqCst) {
-        1 => e.fonts.set_missing_glyph_protection(false),
-        2 => e.fonts.set_missing_glyph_protection(true),
-        _ => {}
+    let want = *WANT_GLYPH_PROTECTION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(on) = want {
+        e.fonts.set_missing_glyph_protection(on);
     }
 }
 
-/// Sets [`shared`]'s missing-glyph protection without waiting for the system font scan (#4519):
-/// applied now when the engine is built, otherwise by a helper thread once the scan finishes.
-/// Called from the UI thread at launch and on every preferences change, where [`shared`] would
-/// block until the scan is done.
+/// The engine as its first reader takes it: with the setting made before it was built. Every reader comes through
+/// here after the build, and a setting made from then on finds the engine built, so none is lost between the two.
+fn with_first_setting(engine: &'static std::sync::Mutex<TextEngine>) -> &'static std::sync::Mutex<TextEngine> {
+    static APPLIED: std::sync::Once = std::sync::Once::new();
+    APPLIED.call_once(|| apply_glyph_protection(engine));
+    engine
+}
+
+/// Sets [`shared`]'s missing-glyph protection without waiting for the system font scan (#4519): now when the engine is
+/// built, else when its first reader takes it. Called from the UI thread at launch and on every preferences change,
+/// where [`shared`] would block until the scan is done. Where the engine scans the installed fonts this starts the
+/// scan; without one it leaves the engine to its first reader, so a session that lays out no text never builds it.
 pub fn set_shared_missing_glyph_protection(on: bool) {
-    WANT_GLYPH_PROTECTION.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
-    if let Some(engine) = try_shared() {
+    *WANT_GLYPH_PROTECTION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(on);
+    if uses_system_fonts() {
+        warm_shared();
+    }
+    if let Some(engine) = shared_if_built() {
         apply_glyph_protection(engine);
-        return;
-    }
-    if GLYPH_PROTECTION_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        // The waiting thread reads the newest setting when it applies it.
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("photocraft-glyph-protection".into()).spawn(|| apply_glyph_protection(shared()));
-    if spawned.is_err() {
-        // No thread: apply it here, as before.
-        GLYPH_PROTECTION_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
-        apply_glyph_protection(shared());
     }
 }
 
@@ -264,6 +354,11 @@ mod warm {
     impl<T: Send + Sync + 'static> Warm<T> {
         pub(crate) const fn new() -> Self {
             Self { cell: OnceLock::new(), scan: Mutex::new(None) }
+        }
+
+        /// The value if it is built; starts nothing.
+        pub(crate) fn get(&'static self) -> Option<&'static T> {
+            self.cell.get()
         }
 
         /// The value, building it on this thread (or waiting for the background build).
@@ -345,8 +440,18 @@ mod warm {
 }
 
 #[cfg(test)]
+mod baseline_shift_caret_tests;
+#[cfg(test)]
+mod block_tests;
+#[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod hyphen_tests;
+#[cfg(test)]
+mod list_marker_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_box_tests;
 #[cfg(test)]
 mod vertical_tests;

@@ -7,12 +7,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("select.all", "All", ["Select"], Some("Cmd+A"), "{}", has_doc, |s, _| {
             // With the active layer on an artboard (the board itself or a layer inside it), Select
             // All selects that board, as Photoshop does; otherwise the whole canvas (#10258).
-            let active = s.active().and_then(|d| d.active_layer);
-            s.edit("Select All", |doc, _| {
-                let board = active.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
-                // A board the canvas no longer reaches (cropped away) selects the canvas, never an
-                // empty selection that would block painting.
-                let area = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+            let d = s.active().ok_or(crate::EngineError::NoDocument)?;
+            let doc = &d.doc;
+            let board = d.active_layer.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
+            // A board the canvas no longer reaches (cropped away) selects the canvas, never an
+            // empty selection that would block painting.
+            let board = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty());
+            // The whole canvas is the reference's "Select Canvas"; one board keeps "Select All" (#31841).
+            let step = if board.is_some() { "Select All" } else { "Select Canvas" };
+            s.edit(step, |doc, _| {
+                let area = board.unwrap_or_else(|| doc.bounds());
                 let mut m = Surface::new(photocraft_color::PixelFormat::GRAY8);
                 m.fill_rect(area, &[1.0]);
                 doc.selection = Some(m);
@@ -92,41 +96,59 @@ pub fn specs() -> Vec<CommandSpec> {
                     };
                     // Sparse Add/Subtract keeps untouched pixels outside the canvas. Only pixels
                     // inside the document count when deciding whether a selection remains.
-                    let has_on_canvas_pixels = (combined.default_bytes().first().copied().unwrap_or(0) != 0 && {
-                        let canvas_tiles = u64::from(area.width().div_ceil(TILE_SIZE as u32)) * u64::from(area.height().div_ceil(TILE_SIZE as u32));
-                        let stored = combined.tiles().filter(|(coord, _)| !coord.rect().intersect(&area).is_empty()).count() as u64;
-                        stored < canvas_tiles
-                    }) || combined.tiles().any(|(coord, tile)| {
-                        let tile_rect = coord.rect();
-                        let overlap = tile_rect.intersect(&area);
-                        if overlap.is_empty() {
-                            return false;
-                        }
-                        let x0 = (overlap.x0 - tile_rect.x0) as usize;
-                        let x1 = (overlap.x1 - tile_rect.x0) as usize;
-                        (overlap.y0 - tile_rect.y0..overlap.y1 - tile_rect.y0).any(|y| {
-                            let row_start = y as usize * TILE_SIZE as usize;
-                            let start = row_start + x0;
-                            tile.bytes().get(start..row_start + x1).is_some_and(|row| row.iter().any(|&v| v != 0))
-                        })
-                    });
-                    doc.selection = has_on_canvas_pixels.then_some(combined);
+                    doc.selection = has_on_canvas_pixels(&combined, area).then_some(combined);
                     Ok(())
                 })?;
-                if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
-                    Ok(serde_json::json!({"noPixelsAbove50Percent": true}))
-                } else {
-                    Ok(Value::Null)
+                // Automation reports the same outcomes as the gesture warnings without opening UI
+                // (#18106 empty ellipse, #18125 empty intersect, #33061 empty line, #18107 nothing above 50 %). Every
+                // other result keeps its `null` reply.
+                // Only an ellipse scans the mask for a level above 50 %: a rectangle's result never warns about it.
+                // A feathered shape keeps the old selection's off-canvas pixels (`combine_band`); only
+                // pixels inside the document count as a selection here too.
+                let line = p.get("line").and_then(Value::as_str).is_some();
+                let warns_empty = ellipse || line || mode == "intersect";
+                let selection = s.active().map(|st| {
+                    let bounds = st.doc.bounds();
+                    let mask = st.doc.selection.as_ref().filter(|mask| !warns_empty || has_on_canvas_pixels(mask, bounds));
+                    mask.map(|mask| ellipse && no_pixels_above_half(mask, bounds))
+                });
+                match selection {
+                    Some(None) if warns_empty => Ok(serde_json::json!({"noPixels": true})),
+                    Some(Some(true)) => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
+                    _ => Ok(Value::Null),
                 }
             }
         ),
     ]
 }
 
+/// Whether `mask` selects any pixel inside `canvas`: sparse Add/Subtract and a feathered shape keep
+/// untouched pixels outside the canvas, and only pixels inside the document count as a selection.
+fn has_on_canvas_pixels(mask: &Surface, canvas: Rect) -> bool {
+    (mask.default_bytes().first().copied().unwrap_or(0) != 0 && {
+        let canvas_tiles = u64::from(canvas.width().div_ceil(TILE_SIZE as u32)) * u64::from(canvas.height().div_ceil(TILE_SIZE as u32));
+        let stored = mask.tiles().filter(|(coord, _)| !coord.rect().intersect(&canvas).is_empty()).count() as u64;
+        stored < canvas_tiles
+    }) || mask.tiles().any(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        let overlap = tile_rect.intersect(&canvas);
+        if overlap.is_empty() {
+            return false;
+        }
+        let x0 = (overlap.x0 - tile_rect.x0) as usize;
+        let x1 = (overlap.x1 - tile_rect.x0) as usize;
+        (overlap.y0 - tile_rect.y0..overlap.y1 - tile_rect.y0).any(|y| {
+            let row_start = y as usize * TILE_SIZE as usize;
+            let start = row_start + x0;
+            tile.bytes().get(start..row_start + x1).is_some_and(|row| row.iter().any(|&v| v != 0))
+        })
+    })
+}
+
 /// The final selection is nonempty but has no GRAY8 level at least 128 (#18107).
-/// Called once after a marquee command, never while painting its preview. Selections produced
+/// Called once after a marquee command or a channel load (#18436), never while painting its preview. Selections produced
 /// here are GRAY8 regardless of document depth; other mask formats keep their existing behavior.
-fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
+pub(crate) fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     if mask.format() != photocraft_color::PixelFormat::GRAY8 || canvas.is_empty() {
         return false;
     }

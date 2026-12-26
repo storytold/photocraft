@@ -103,6 +103,74 @@ fn first_floating_document_and_its_cascade_start_in_the_document_area() {
 }
 
 #[test]
+fn arrange_requests_each_documents_window_size_on_scaled_displays() {
+    use craft::ui::canvas::ToolHost;
+    use craft::ui::style::StyleCx;
+
+    // Leave room for the documents at actual size and the docked panels.
+    let window = Rect::from_min_size(app_window().min, vec2(1800.0, 1200.0));
+    let sources = [(500, 360), (600, 440)];
+    for scale in [1.0, 1.25, 2.0] {
+        for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
+            let (mut app, ctx) = desktop(0, Some(window), scale);
+            for (number, &(width, height)) in sources[..count].iter().enumerate() {
+                app.run("file.new", json!({ "width": width, "height": height, "name": format!("doc {number}") })).expect("open test document");
+            }
+            app.sync_views();
+            pass(&mut app, &ctx, Some(window), scale);
+            assert_eq!(ctx.pixels_per_point(), scale);
+            let area = app.document_arrange_area.expect("the document area is laid out").size();
+            let docked = super::super::tabs::main_canvas_document(&app).expect("a test document is docked");
+            let (title, status, scrollbars) = StyleCx::with_root(&ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
+            let docked_chrome = if command == "floatInWindow" {
+                let canvas = super::super::document_display::CanvasHost::main(docked);
+                let drawn = ToolHost::shown_space(&ctx, canvas.canvas_id()).expect("the docked document was drawn");
+                app.last_canvas_rect.size() - drawn.view.rect.size()
+            } else {
+                // Float All has already moved the tabs when it sizes the new windows. None has drawn yet.
+                egui::Vec2::ZERO
+            };
+            let margin = 2.0 * super::super::document_display::fit_margin_px(&app, docked) / scale;
+            let chrome = docked_chrome + vec2(scrollbars + margin, title + status + scrollbars + margin);
+
+            // Keep 100 % and choose sizes that need neither capping to the area nor enlarging to the window minimum.
+            for view in &mut app.ui.views {
+                view.zoom = 1.0;
+                view.clear_pending();
+            }
+            let opened = native_windows();
+            arranged(&mut app, &ctx, command, json!({})).expect("Arrange opens the floating windows");
+            pass(&mut app, &ctx, Some(window), scale);
+
+            let opened = opened.borrow();
+            assert_eq!(opened.len(), count, "{command} at {scale}: each document opens its own viewport");
+            assert_eq!(app.ui.document_windows.floating.len(), count, "{command} at {scale}: each viewport has its own window");
+            for (group, placement) in &app.ui.document_windows.floating {
+                assert_eq!(group.documents.len(), 1);
+                let index = app.session.documents().iter().position(|st| st.doc.id == group.documents[0].doc).expect("the floating document is open");
+                let (width, height) = sources[index];
+                let picture = vec2(width as f32, height as f32) / scale;
+                assert!(picture.x >= 240.0 && picture.y >= 160.0, "fixture stays above the document window minimum");
+                let expected = picture + chrome;
+                assert!(
+                    expected.x < area.x && expected.y < area.y,
+                    "{command} at {scale}: document {index} and its chrome need {expected:?} points inside the {area:?} document area"
+                );
+                assert!((expected - area * 0.5).length() > 1.0, "fixture distinguishes image sizing from half the document area");
+                let (_, request) = opened.iter().find(|(_, rect)| (rect.min - placement.min).length() < 0.5).expect("the matching viewport was opened");
+                // The builder carries points. Model the host's single conversion to device pixels.
+                let requested_pixels = request.size() * scale;
+                let expected_pixels = expected * scale;
+                assert!(
+                    (requested_pixels - expected_pixels).length() < 0.25,
+                    "{command} at {scale}: document {index} requested {requested_pixels:?} pixels, expected {expected_pixels:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_new_floating_document_below_a_docked_tab_uses_the_existing_canvas_origin() {
     let window = app_window();
     let (mut app, _ctx) = desktop(1, Some(window), 1.25);

@@ -1,9 +1,10 @@
 //! `plugin.*` commands: sandboxed WebAssembly filter plug-ins (`photocraft-plugins`).
 //!
 //! Plug-ins are installed per process (`plugin.install`, or the Plug-ins preference folder),
-//! listed with `plugin.list` and run with `plugin.run` on the active pixel layer, a targeted
-//! channel, or a smart object (recorded as a smart filter, re-run on re-render while the plug-in
-//! is installed). Runs respect the selection and are one undo step.
+//! persisted in the app's `Plugins` folder when configured (`set_user_dir`), listed with
+//! `plugin.list` and run with `plugin.run` on the active pixel layer, a targeted channel, or a
+//! smart object (recorded as a smart filter, re-run on re-render while the plug-in is installed).
+//! Runs respect the selection and are one undo step.
 
 use std::sync::Mutex;
 
@@ -102,11 +103,23 @@ fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
     registry::get(id).ok_or_else(|| err(photocraft_plugins::Error::NotFound(id.into())))
 }
 
+/// The plug-in parameters of `plugin.run` params `p`, every one resolved against the manifest.
+fn resolved_params(plugin: &Plugin, p: &Value) -> Result<Value> {
+    Ok(Value::Object(plugin.manifest().resolve_params(&plugin_params(p)).map_err(|e| bad(RUN, e.to_string()))?))
+}
+
+/// The params a smart filter records for `plugin.run` params `p`, as a run records them:
+/// `{"id", "params"}` with every plug-in parameter resolved. An editor of the filter replaces its
+/// params with these, so the re-render reads the edited values (#17074).
+pub fn recorded_params(p: &Value) -> Result<Value> {
+    let plugin = plugin_by_id(RUN, p)?;
+    Ok(json!({"id": plugin.id(), "params": resolved_params(&plugin, p)?}))
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = plugin_by_id(RUN, p)?;
-    let params = plugin_params(p);
     // Bad parameters fail before anything is touched.
-    let resolved = Value::Object(plugin.manifest().resolve_params(&params).map_err(|e| bad(RUN, e.to_string()))?);
+    let resolved = resolved_params(&plugin, p)?;
     let layer = crate::commands::layer_param(s, p)?;
     let label = plugin.manifest().name.clone();
     let id = plugin.id().to_string();
@@ -166,35 +179,169 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
     photocraft_paint::tile::b64_decode(&s.replace('-', "+").replace('_', "/"))
 }
 
+/// Folder where installed plug-ins are persisted across restarts (the desktop app passes
+/// `<config_dir>/Plugins`). `None` until set; when unset, installs live in memory only.
+#[cfg(not(target_arch = "wasm32"))]
+static USER_DIR: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+/// Store installed plug-ins in `path` (the desktop app passes its settings directory's `Plugins`
+/// folder). `None` disables persistence.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_user_dir(path: Option<std::path::PathBuf>) {
+    *USER_DIR.write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+/// The folder where `plugin.install` persists validated modules, when configured.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn user_dir() -> Option<std::path::PathBuf> {
+    USER_DIR.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_dir(dir: &std::path::Path) -> photocraft_plugins::registry::FolderReport {
+    if !dir.exists() {
+        return photocraft_plugins::registry::FolderReport::default();
+    }
+    match registry::load_folder(dir) {
+        Ok(report) => report,
+        Err(e) => photocraft_plugins::registry::FolderReport { loaded: Vec::new(), failed: vec![(dir.display().to_string(), e.to_string())] },
+    }
+}
+
+/// Loads every `*.wasm` module persisted in [`user_dir`]. Missing or unconfigured folders are a
+/// quiet no-op; bad modules are reported in `failed` while valid ones still load.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_user_dir() -> photocraft_plugins::registry::FolderReport {
+    let guard = USER_DIR.read().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = guard.as_deref() else {
+        return photocraft_plugins::registry::FolderReport::default();
+    };
+    load_dir(dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stored_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    let stem = safe.trim_matches('.');
+    let head = stem.split('.').next().unwrap_or(stem);
+    let reserved = matches!(
+        head.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    );
+    let base = if stem.is_empty() || reserved { "plugin" } else { stem };
+    // A hash tag keeps distinct IDs separate on case-insensitive filesystems (macOS, Windows).
+    let hash = blake3::hash(id.as_bytes());
+    let hex = hash.to_hex();
+    let tag = hex.as_str().get(..16).unwrap_or(hex.as_str());
+    dir.join(format!("{base}-{tag}.wasm"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_file_if_present(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(EngineError::Other(format!("{}: {e}", path.display()))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn persist_plugin(id: &str, bytes: &[u8], stale_sources: [Option<&str>; 2]) -> Result<()> {
+    // Hold the read lock across disk writes so `set_user_dir` waits for in-flight saves.
+    let guard = USER_DIR.read().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = guard.as_deref() else { return Ok(()) };
+    std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    let dest = stored_path(dir, id);
+    photocraft_format::atomic_write(&dest, bytes).map_err(|e| EngineError::Other(format!("{}: {e}", dest.display())))?;
+    // If a file with another name was manually placed in our managed folder for the same id,
+    // remove the stale copy so startup does not reload it alongside the replacement.
+    // This includes the file the module was installed from, so no alias outlives its removal.
+    for src in stale_sources.into_iter().flatten().map(std::path::Path::new) {
+        if src != dest && src.parent() == Some(dir) {
+            remove_file_if_present(src)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn persist_plugin(_id: &str, _bytes: &[u8], _stale_sources: [Option<&str>; 2]) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unpersist_plugin(id: &str, source: Option<&str>) -> Result<()> {
+    let guard = USER_DIR.read().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = guard.as_deref() else { return Ok(()) };
+    let stored = stored_path(dir, id);
+    remove_file_if_present(&stored)?;
+    if let Some(src) = source.map(std::path::Path::new)
+        && src != stored
+        && src.parent() == Some(dir)
+    {
+        remove_file_if_present(src)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn unpersist_plugin(_id: &str, _source: Option<&str>) -> Result<()> {
+    Ok(())
+}
+
 fn install(_s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "plugin.install";
-    let plugin = if let Some(data) = p.get("data") {
+    let (plugin, bytes) = if let Some(data) = p.get("data") {
         let data = data.as_str().ok_or_else(|| bad(CMD, "`data` must be a base64 string"))?;
         if data.len() > MAX_DATA_CHARS {
             return Err(bad(CMD, "`data` is larger than the module limit"));
         }
         let bytes = b64_decode(data).ok_or_else(|| bad(CMD, "`data` is not valid base64"))?;
-        Plugin::load(&bytes, photocraft_plugins::Limits::default()).map_err(err)?
+        let plugin = Plugin::load(&bytes, photocraft_plugins::Limits::default()).map_err(err)?;
+        (plugin, bytes)
     } else if let Some(path) = p.get("path") {
         let path = path.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(CMD, "`path` must be a file path"))?;
-        load_path(path)?
+        load_path_bytes(path)?
     } else {
         return Err(bad(CMD, "give `path` (a .wasm file) or `data` (the module as base64)"));
     };
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
-    if !replace && registry::get(plugin.id()).is_some() {
+    let existing = registry::get(plugin.id());
+    if !replace && existing.is_some() {
         return Err(bad(CMD, format!("a plug-in with id {:?} is already installed", plugin.id())));
     }
+    persist_plugin(plugin.id(), &bytes, [existing.as_ref().and_then(|p| p.source()), plugin.source()])?;
     Ok(describe(&registry::install(plugin)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_path(path: &str) -> Result<Plugin> {
-    registry::load_file(std::path::Path::new(path), photocraft_plugins::Limits::default()).map_err(err)
+fn load_path_bytes(path: &str) -> Result<(Plugin, Vec<u8>)> {
+    registry::load_file_bytes(std::path::Path::new(path), photocraft_plugins::Limits::default()).map_err(err)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_path(_: &str) -> Result<Plugin> {
+fn load_path_bytes(_: &str) -> Result<(Plugin, Vec<u8>)> {
     Err(EngineError::Other("installing from a path is not available on the web; pass the module as base64 `data`".into()))
 }
 
@@ -280,7 +427,12 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: |_, p| {
                 let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("plugin.remove", "missing `id`"))?;
-                if registry::remove(id) { Ok(json!({"removed": id})) } else { Err(err(photocraft_plugins::Error::NotFound(id.into()))) }
+                let Some(existing) = registry::get(id) else {
+                    return Err(err(photocraft_plugins::Error::NotFound(id.into())));
+                };
+                unpersist_plugin(id, existing.source())?;
+                registry::remove(id);
+                Ok(json!({"removed": id}))
             },
             journal: false,
         },

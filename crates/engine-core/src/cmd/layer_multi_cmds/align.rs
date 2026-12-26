@@ -3,7 +3,7 @@ use photocraft_doc::Layer;
 use super::moves::{move_layers, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
-use crate::damage::align_bounds;
+use crate::damage::align_bounds_with;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Edge {
@@ -46,7 +46,8 @@ impl Edge {
 
 /// Keep layers that have content bounds, in the given order.
 fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> {
-    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
+    layers.into_iter().filter_map(|id| Some((id, align_bounds_with(doc.layer(id)?, doc, &paints, doc.pixel_format().sample)?))).collect()
 }
 
 /// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
@@ -62,14 +63,32 @@ pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -
     (!pixel_selection).then(|| format!("layer \"{}\" is position-locked", held.name))
 }
 
+/// The layers linked to the selected ones that join an alignment as if they were selected (#18445). Not measured
+/// together with a pixel selection or with links that reach into groups: there none join, and linked layers keep
+/// travelling with their partner.
+pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+    if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return Vec::new();
+    }
+    let all = with_links(doc, sel);
+    let linked_in_group = all.iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some());
+    if linked_in_group {
+        return Vec::new();
+    }
+    all.into_iter().filter(|id| !sel.contains(id)).collect()
+}
+
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let cmd = format!("layer.align.{kind}");
     let edge = Edge::parse(kind).ok_or_else(|| bad(&cmd, "unknown edge"))?;
     let sel = selected(s);
     let to = p.get("to").and_then(Value::as_str).unwrap_or("auto").to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    // Refused before anything moves, also when the locked layer would stay where it is.
-    if let Some(refusal) = position_locked(&before, &sel, true) {
+    let partners = if to == "canvas" { Vec::new() } else { joining_partners(&before, &sel) };
+    // Refused before anything moves, also when the locked layer would stay where it is. A joining
+    // linked layer counts as a selected one (#18445).
+    let held: Vec<LayerId> = sel.iter().chain(&partners).copied().collect();
+    if let Some(refusal) = position_locked(&before, &held, true) {
         return Err(EngineError::Other(refusal));
     }
     // The History state is named after the entry (#18283).
@@ -92,6 +111,11 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // The selection, when the layers align to it.
         let mut reference = None;
+        // Linked layers join the alignment as if they were selected (#18445): each is aligned
+        // to the reference by itself, and its bounds widen the reference.
+        let linked_join = !partners.is_empty();
+        let mut align_items = items.clone();
+        align_items.extend(bounded_layers(doc, partners.clone()));
         let target = match to.as_str() {
             "canvas" => doc.bounds(),
             "selection" => {
@@ -105,32 +129,47 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                     reference = Some(m);
                     m.content_bounds()
                 }
-                // One layer with no selection aligns to the canvas (otherwise it would align to
-                // itself), or to the artboard it sits in, as in Photoshop (#7945).
-                (None, 1) if to == "auto" => items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id)),
-                _ => items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
+                // One layer with no selection aligns to the artboard it sits in, as in Photoshop
+                // (#7945); an artboard itself aligns to the canvas; otherwise, two layers or a
+                // selection are needed (#18442). With a linked partner it aligns to its own
+                // bounds, and the partner to it (#18445).
+                (None, 1) if to == "auto" => {
+                    let id = sel[0];
+                    if let (true, Some((_, own))) = (linked_join, items.first()) {
+                        *own
+                    } else {
+                        match doc.artboard_of(id) {
+                            Some(b) if b != id => board_or_canvas(doc, id),
+                            Some(_) => doc.bounds(),
+                            None => return Err(EngineError::Other("select two or more layers or make a selection to align to".into())),
+                        }
+                    }
+                }
+                _ => align_items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
             },
             other => return Err(bad(&cmd, format!("`to` must be auto|layers|selection|canvas, not `{other}`"))),
         };
         if target.is_empty() {
             return Err(EngineError::Other("nothing to align to".into()));
         }
-        if matches!(edge, Edge::Left | Edge::Right) && sel.iter().filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
+        if matches!(edge, Edge::Left | Edge::Right) && sel.iter().chain(&partners).filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
             // Left and Right Edges still record their History step when a group cannot move.
             return Ok(0);
         }
         let t2 = edge.value2(&target);
         // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
         // rectangle was not measured as the reference and keeps rounding the other way.
-        let half_pixel = items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
+        let half_pixel = align_items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
         let round_up = !(half_pixel && reference.is_some_and(|m| !plain_rectangle(m, target)));
-        let moves: Vec<(LayerId, i32, i32)> = items
+        let moves: Vec<(LayerId, i32, i32)> = align_items
             .iter()
             .flat_map(|(id, r)| {
                 let d = (t2 - edge.value2(r) + i64::from(round_up)).div_euclid(2) as i32;
                 let (dx, dy) = edge.delta(d);
-                // Linked layers travel with the layer they are linked to.
-                with_links(doc, &[*id]).into_iter().map(move |l| (l, dx, dy))
+                // Joining linked layers move by their own delta; otherwise linked layers travel with
+                // the layer they are linked to.
+                let ids = if linked_join { vec![*id] } else { with_links(doc, &[*id]) };
+                ids.into_iter().map(move |l| (l, dx, dy))
             })
             .collect();
         let moves = dedup_moves(doc, moves);
@@ -177,9 +216,25 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Distribute", |doc, _| {
+    let name = match kind.as_str() {
+        "topEdges" => "Distribute Top Edges",
+        "verticalCenters" => "Distribute Vertical Centers",
+        "bottomEdges" => "Distribute Bottom Edges",
+        "leftEdges" => "Distribute Left Edges",
+        "horizontalCenters" => "Distribute Horizontal Centers",
+        "rightEdges" => "Distribute Right Edges",
+        "horizontally" => "Distribute Horizontally",
+        "vertically" => "Distribute Vertically",
+        _ => "Distribute",
+    };
+    let moved = s.edit(name, |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
+            // Two bounded endpoints have nothing to move. A third independent layer
+            // still counts for the history step, but a selected descendant does not.
+            if items.len() == 2 && top_level(doc, &sel).len() >= 3 {
+                return Ok(0);
+            }
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
         let n = items.len();
@@ -190,7 +245,8 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let v = kind == "vertically";
                 let lo = |r: &Rect| if v { r.y0 } else { r.x0 } as i64;
                 let hi = |r: &Rect| if v { r.y1 } else { r.x1 } as i64;
-                items.sort_by_key(|(_, r)| (lo(r) + hi(r), lo(r)));
+                // Keep bottom-to-top stack order when leading edges coincide.
+                items.sort_by_key(|(_, r)| lo(r));
                 let span = hi(&items[n - 1].1) - lo(&items[0].1);
                 let total: i64 = items.iter().map(|(_, r)| hi(r) - lo(r)).sum();
                 let gap = (span - total) as f64 / (n - 1) as f64;
@@ -208,7 +264,9 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let (first, last) = (edge.value2(&items[0].1) as f64, edge.value2(&items[n - 1].1) as f64);
                 for (i, (id, r)) in items.iter().enumerate() {
                     let want2 = first + (last - first) * i as f64 / (n - 1) as f64;
-                    let d = ((want2 - edge.value2(r) as f64) / 2.0).round() as i32;
+                    // Half pixels go right or down even for a negative move (#30486).
+                    let delta = (want2 - edge.value2(r) as f64) / 2.0;
+                    let d = (delta + 0.5).floor() as i32;
                     let (dx, dy) = edge.delta(d);
                     moves.push((*id, dx, dy));
                 }
@@ -231,6 +289,10 @@ mod align_group_own_child_tests;
 mod align_history_names_tests;
 
 #[cfg(test)]
+#[path = "distribute_spacing_order_tests.rs"]
+mod distribute_spacing_order_tests;
+
+#[cfg(test)]
 #[path = "align_group_locked_child_tests.rs"]
 mod align_group_locked_child_tests;
 
@@ -239,5 +301,17 @@ mod align_group_locked_child_tests;
 mod align_half_pixel_tests;
 
 #[cfg(test)]
+#[path = "distribute_empty_layer_tests.rs"]
+mod distribute_empty_layer_tests;
+
+#[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
 mod align_position_lock_enabled_tests;
+
+#[cfg(test)]
+#[path = "align_linked_layers_tests.rs"]
+mod align_linked_layers_tests;
+
+#[cfg(test)]
+#[path = "distribute_half_pixel_tests.rs"]
+mod distribute_half_pixel_tests;
