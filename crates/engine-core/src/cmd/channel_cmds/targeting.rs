@@ -1,8 +1,8 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, color_names, display_mode, touch};
-use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
+use super::view::{ChannelTarget, can_join_colors, color_names, display_mode, joint_alpha, touch};
+use super::{ColorMode, DocState, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
 use photocraft_paint::BrushSettings;
 
 #[cfg(test)]
@@ -100,29 +100,62 @@ pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
 
 /// A spot channel or Multichannel ink while a tool paints it (#28466): the channel stores ink (1 = solid), the tools
 /// work on its tone (black = full ink), so they paint this copy and [`store`](Self::store) turns the result back.
+/// Tiles are turned over as the tool gets to them ([`reach`](Self::reach)): a stroke costs what it covers, not the channel.
 pub struct InkTone {
     ink: Surface,
     before: Surface,
     /// The tone the tool paints on.
     pub painted: Surface,
+    turned: TurnedTiles,
 }
 
 impl InkTone {
-    /// The tone of the whole channel, for a tool that can read any of it. Every distinct stored tile is turned over
-    /// into a new one, so a failed allocation refuses the edit instead of aborting.
+    /// The tone of `ink` with no tile turned over yet: the tool must [`reach`](Self::reach) what it reads or writes first,
+    /// as every other stored tile reads as blank paper here.
+    pub fn lazy(ink: &Surface) -> Result<Self> {
+        crate::allocation::checkpoint("painting an ink channel")?;
+        let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+        let before = Surface::with_default(ink.format(), &blank);
+        Ok(Self { ink: ink.clone(), painted: before.clone(), before, turned: TurnedTiles::default() })
+    }
+
+    /// The tone of the whole channel, for a tool that can read any of it.
     pub fn of(ink: &Surface) -> Result<Self> {
-        Self::turned(ink, None)
+        Self::within(ink, ink.tile_bounds())
     }
 
-    /// The tone of the tiles of `area` only, for a tool that reads and writes nothing outside it: the cost follows the
-    /// area, not the channel. [`store`](Self::store) must then be given `area` or a part of it.
+    /// The tone of the tiles of `area` only, for a tool that reads and writes nothing outside it.
+    /// [`store`](Self::store) must then be given `area` or a part of it.
     pub fn within(ink: &Surface, area: Rect) -> Result<Self> {
-        Self::turned(ink, Some(area))
+        let mut tone = Self::lazy(ink)?;
+        tone.reach([area])?;
+        Ok(tone)
     }
 
-    fn turned(ink: &Surface, area: Option<Rect>) -> Result<Self> {
-        let before = turned_tiles(ink, area)?;
-        Ok(Self { ink: ink.clone(), painted: before.clone(), before })
+    /// Turns over the stored tiles under `areas` that are not yet. A tile that can't be read back or allocated is an
+    /// error, not invented pixels; the tiles before it stay turned over, and the call can be repeated.
+    pub fn reach(&mut self, areas: impl IntoIterator<Item = Rect>) -> Result<()> {
+        for area in areas {
+            // The smaller of the two: the tiles of `area`, or the stored ones it reaches.
+            let coords: Vec<_> = if area.tile_count() <= self.ink.tile_count() as u64 {
+                area.tiles().collect()
+            } else {
+                self.ink.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+            };
+            for c in coords {
+                if let (Some(tile), None) = (self.ink.tile(c), self.before.tile(c)) {
+                    let tile = self.turned.of(&self.before, tile)?;
+                    self.before.put_tiles([(c, tile.clone())]);
+                    self.painted.put_tiles([(c, tile)]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The tone before the tool painted, and the tone it paints on.
+    pub fn split(&mut self) -> (&Surface, &mut Surface) {
+        (&self.before, &mut self.painted)
     }
 
     /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
@@ -145,9 +178,7 @@ impl InkTone {
                 continue;
             }
             if to.format().sample == photocraft_color::SampleType::F32 {
-                const WHY: &str = "painting an ink channel";
-                let read = |s: &Surface| crate::allocation::read_region(s, r, WHY);
-                let (mut out, tone, ink) = (read(&self.painted)?, read(&self.before)?, read(&self.ink)?);
+                let (mut out, tone, ink) = (self.painted.try_read_region(r)?, self.before.try_read_region(r)?, self.ink.try_read_region(r)?);
                 for ((now, tone), ink) in out.iter_mut().zip(&tone).zip(&ink) {
                     *now = if *now == *tone { *ink } else { 1.0 - *now };
                 }
@@ -165,35 +196,27 @@ impl InkTone {
 
 /// `s` with the samples of its tiles that reach `area` turned over (ink to tone and back), what its missing tiles read as
 /// included. The other tiles are left out, so they read as blank paper: the caller reads nothing outside `area`. A failed
-/// allocation is an error.
+/// read or allocation is an error.
 pub fn turned_over_within(s: &Surface, area: Rect) -> Result<Surface> {
-    turned_tiles(s, Some(area))
-}
-
-/// [`turned_over_within`] of every stored tile when `area` is `None`.
-fn turned_tiles(s: &Surface, area: Option<Rect>) -> Result<Surface> {
-    crate::allocation::checkpoint("painting an ink channel")?;
-    let blank: Vec<f32> = s.default_pixel().into_iter().map(|v| 1.0 - v).collect();
-    let mut out = Surface::with_default(s.format(), &blank);
-    let mut turned = TurnedTiles::default();
-    for (c, tile) in s.tiles().filter(|(c, _)| area.is_none_or(|a| !c.rect().intersect(&a).is_empty())) {
-        let tile = turned.of(&out, tile)?;
-        out.put_tiles([(*c, tile)]);
-    }
-    Ok(out)
+    Ok(InkTone::within(s, area)?.before)
 }
 
 /// Tiles turned over once each: coordinates that share a tile keep sharing it. The sources outlive the map, so an
-/// address stands for one tile.
+/// address (a number, so that a live stroke can move to its thread) stands for one tile.
 #[derive(Default)]
-struct TurnedTiles(std::collections::HashMap<*const photocraft_raster::Tile, std::sync::Arc<photocraft_raster::Tile>>);
+struct TurnedTiles(std::collections::HashMap<usize, std::sync::Arc<photocraft_raster::Tile>>);
 
 impl TurnedTiles {
-    /// `tile` turned over, for a surface of the format of `like`; an error when the new tile can't be allocated.
+    /// `tile` turned over, for a surface of the format of `like`; an error when `tile` can't be read back from
+    /// the scratch disk (its placeholder pixels must not become real ones) or the new tile can't be allocated.
     fn of(&mut self, like: &Surface, tile: &std::sync::Arc<photocraft_raster::Tile>) -> Result<std::sync::Arc<photocraft_raster::Tile>> {
+        let key = std::sync::Arc::as_ptr(tile) as usize;
+        if let Some(done) = self.0.get(&key) {
+            return Ok(done.clone());
+        }
+        let from = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
         let float = like.format().sample == photocraft_color::SampleType::F32;
         let turn = |out: &mut [u8]| {
-            let from = tile.bytes();
             if float {
                 for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                     *o = (1.0 - f32::from_ne_bytes(*v)).to_ne_bytes();
@@ -205,10 +228,6 @@ impl TurnedTiles {
                 }
             }
         };
-        let key = std::sync::Arc::as_ptr(tile);
-        if let Some(done) = self.0.get(&key) {
-            return Ok(done.clone());
-        }
         let done = like.try_filled_tile(turn)?;
         self.0.insert(key, done.clone());
         Ok(done)
@@ -341,6 +360,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Posterize greys a 32-bit document and a hidden pixel layer, a named one included (#25893).
+    if id == crate::adjust_cmds::POSTERIZE_ID
+        && let Some(r) = crate::adjust_cmds::posterize_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
     // (#14429).
     if id == crate::adjust_cmds::COLOR_LOOKUP_ID
@@ -352,6 +377,17 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     // layer (#26545).
     if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
         && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
+    {
+        return Some(r);
+    }
+    // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
+    if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
+        return Some(r);
+    }
+    // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
+    // own checks (#26665).
+    if id == crate::adjust_cmds::THRESHOLD_ID
+        && let Some(r) = crate::adjust_cmds::threshold_enabled_with(s, p)
     {
         return Some(r);
     }
@@ -381,6 +417,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 return Some(Err("the targeted channel doesn't exist".into()));
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
+        }
+        // Cut takes the area out of the channel itself, so it needs no pixel layer. In Quick Mask it
+        // is greyed until something is selected there (#31169).
+        Target::Alpha(i) if id == "edit.cut" => {
+            Some(if i < s.active()?.doc.channels.len() { Ok(()) } else { Err("the targeted channel doesn't exist".into()) })
+        }
+        Target::QuickMask if id == "edit.cut" => {
+            let doc = &s.active()?.doc;
+            Some(match (&doc.quick_mask, &doc.selection) {
+                (None, _) => Err("not in Quick Mask mode".into()),
+                (_, None) => Err("nothing is selected in the Quick Mask".into()),
+                _ => Ok(()),
+            })
         }
         // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
         // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
@@ -417,10 +466,11 @@ pub fn follows_target(id: &str) -> bool {
 /// every routed command but those that act on the smart object itself while its filter mask is
 /// targeted (Edit › Transform, Apply Image, Convert for Smart Filters, Last Filter, Liquify, the
 /// lens filters and Vanishing Point, which add a smart filter, the render filters that make a new
-/// layer, and Desaturate), so neither the shell nor the engine sends those the filter mask.
+/// layer, Desaturate and the Image menu's Auto items), so neither the shell nor the engine sends those the filter mask.
 pub fn follows_filter_mask(id: &str) -> bool {
     routed(id)
         && !id.starts_with("edit.transform.")
+        && !crate::edit_cmds::is_auto_item(id)
         && !matches!(
             id,
             "image.applyImage"
@@ -491,6 +541,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || matches!(id, "paint.magicEraser" | "paint.backgroundEraser" | "paint.colorReplacement" | "shape.paint" | "path.fill" | "path.stroke" | "edit.clear" | "edit.cut")
         || id.starts_with("image.adjustments.")
         || matches!(id, "edit.fill" | "image.applyImage")
+        || crate::edit_cmds::is_auto_item(id)
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
@@ -533,7 +584,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {
@@ -619,6 +670,18 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     (inks.len() > 1).then_some(inks)
 }
 
+/// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted
+/// with them, when the call names no other target or layer. The canvas sends the colour target it shows.
+pub fn joint_alpha_of_stroke(s: &Session, params: &Value) -> Option<usize> {
+    let st = s.active()?;
+    let alpha = joint_alpha(st)?;
+    let same_target = target_of(params) == Target::Pixels
+        && crate::color_channels::target(s, params).is_ok_and(|colors| colors == crate::color_channels::selected(s))
+        && !params.get("target").is_some_and(|t| t.as_str().is_some_and(|name| name != "pixels"));
+    let same_layer = crate::commands::layer_param(s, params).ok() == st.active_layer;
+    (same_target && same_layer).then_some(alpha)
+}
+
 /// The smart object whose filter mask command `id` with `params` edits (`"target":"filterMask"`):
 /// its `"layer"` param, else the active layer. None for a command that doesn't edit the filter
 /// mask, so moving the smart object doesn't re-render its filters.
@@ -638,6 +701,7 @@ pub fn color_restriction(s: &Session, id: &str, params: &Value) -> Option<crate:
     // second full-layer restore pass after these commands (painting still needs the guard).
     if id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, params).is_some()
+        || crate::edit_cmds::is_auto_item(id)
     {
         return None;
     }
@@ -660,6 +724,16 @@ pub fn restrict_to_color(before: &Document, after: &mut Document, id: LayerId, c
 /// does. A channel has no transparency of its own, so the other channels and the layer's alpha
 /// stay; partly selected pixels blend.
 pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, false)
+}
+
+/// [`clear_color_channel`] for Cut: a fully transparent pixel keeps its stored colour, because the
+/// copy Cut makes doesn't hold it.
+pub(crate) fn cut_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, true)
+}
+
+fn fill_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4], keep_empty: bool) -> Result<()> {
     let canvas = doc.bounds();
     let sel = doc.selection.clone();
     let area = sel.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
@@ -677,6 +751,9 @@ pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, bac
         sel.as_ref().map(|m| crate::allocation::read_region(m, area, "clearing a channel selection").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::read_region(surf, area, "clearing a channel")?;
     for (i, p) in px.chunks_exact_mut(n).enumerate() {
+        if keep_empty && crate::channel_clip::pixel_opacity(p, fmt.alpha) <= 0.0 {
+            continue;
+        }
         let w = cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0));
         if let Some(c) = p.get_mut(k) {
             *c += (v - *c) * w.clamp(0.0, 1.0);
@@ -698,7 +775,7 @@ pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
     }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         _ => return None,
     };
     Some(json!({ "target": t }))
@@ -735,7 +812,7 @@ pub(crate) fn filters_target_a_channel(s: &Session) -> bool {
 /// the empty Background still refuses them.
 pub fn edits_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| {
-        st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite
+        st.channel_view.quick_mask_targeted(&st.doc)
             || !st.channel_view.all_inks && matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
     })
 }
@@ -750,16 +827,20 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let quick = st.doc.quick_mask.is_some();
+        // A Multichannel document's only channel stands in for the composite it doesn't have (#28411). In Quick
+        // Mask the composite target is the Quick Mask row.
+        let lone = is_lone_channel(&st.doc);
+        let t = if lone && !quick && t == ChannelTarget::Composite { ChannelTarget::Alpha(0) } else { t };
         let show_inks = t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none();
-        // The single-channel document keeps its original Composite target and bindings.
-        let first_ink =
-            (show_inks && uses_multichannel_shortcuts(&st.doc)).then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
+        let first_ink = show_inks.then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
+        v.joint_alpha = None;
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -778,10 +859,10 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
-            ChannelTarget::Alpha(i) => {
-                v.color_hidden = vec![true; colors];
-                v.alpha_visible = (0..n).map(|c| c == i).collect();
-            }
+            // Picking the only channel in Quick Mask leaves both rows' eyes alone and keeps the ink in colour
+            // under the overlay: the colour planes have no rows here, so none stays hidden.
+            ChannelTarget::Alpha(_) if lone && quick => v.color_hidden.clear(),
+            ChannelTarget::Alpha(i) => v.target_alpha_alone(i, n, colors),
         }
         fix_view_now(st);
     }
@@ -812,6 +893,76 @@ fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {
     }
 }
 
+/// Whether `t` can be added to (or taken out of) the current target, as Shift-click asks: a colour channel
+/// always; the composite and an alpha channel only together with each other or with colour channels, on the
+/// Background (#28560). Otherwise a Shift-click targets the clicked row alone.
+pub fn can_extend_target(st: &DocState, t: ChannelTarget) -> bool {
+    match (t, st.channel_view.target) {
+        (ChannelTarget::Color(_), _) => true,
+        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i),
+        (ChannelTarget::Composite, _) => joint_alpha(st).is_some(),
+        (ChannelTarget::Alpha(i), ChannelTarget::Composite | ChannelTarget::Color(_)) => {
+            can_join_colors(st, i) && joint_alpha(st).is_none_or(|joint| joint == i)
+        }
+        _ => false,
+    }
+}
+
+/// Add `t` to the targeted channels, or take it out when it is one of them.
+fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if !can_extend_target(st, t) {
+        return Err(bad(
+            "channel.target",
+            "only colour channels can be selected together, or one alpha channel with them while the Background of an RGB or Lab document is active",
+        ));
+    }
+    let view = &st.channel_view;
+    let mut alpha = match view.target {
+        ChannelTarget::Alpha(i) => Some(i).filter(|i| can_join_colors(st, *i)),
+        _ => joint_alpha(st),
+    };
+    let mut indices: Vec<usize> = match crate::color_channels::selected(s) {
+        Some(colors) => colors.indices().collect(),
+        None if view.target == ChannelTarget::Composite => (0..count).collect(),
+        None => Vec::new(),
+    };
+    match t {
+        ChannelTarget::Alpha(i) => alpha = if alpha == Some(i) { None } else { Some(i) },
+        ChannelTarget::Color(k) if !indices.contains(&k) => indices.push(k),
+        // The last targeted channel stays.
+        ChannelTarget::Color(k) if indices.len() > 1 || alpha.is_some() => indices.retain(|i| *i != k),
+        ChannelTarget::Composite if indices.len() == count => indices.clear(),
+        ChannelTarget::Composite => indices = (0..count).collect(),
+        _ => {}
+    }
+    if let (true, Some(i)) = (indices.is_empty(), alpha) {
+        target(s, ChannelTarget::Alpha(i));
+        return Ok(list(s));
+    }
+    target_colors(s, crate::color_channels::ColorChannels::from_indices(indices, count)?, count);
+    if let (Some(i), Some(st)) = (alpha, s.active_mut()) {
+        st.channel_view.joint_alpha = Some(i);
+        st.channel_view.set_alpha_visible(i, true);
+        touch(st);
+    }
+    Ok(list(s))
+}
+
+/// Target a set of colour channels; all of them are the composite.
+fn target_colors(s: &mut Session, colors: crate::color_channels::ColorChannels, count: usize) {
+    if colors.len() == count {
+        target(s, ChannelTarget::Composite);
+    } else if let Some(first) = colors.indices().next() {
+        target(s, ChannelTarget::Color(first));
+        if let Some(st) = s.active_mut() {
+            st.channel_view.selected_colors = colors.indices().collect();
+            st.channel_view.color_hidden = (0..count).map(|i| !colors.contains(i)).collect();
+            touch(st);
+        }
+    }
+}
+
 pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let count = s.active().map_or(0, |st| color_count(&st.doc));
     let colors = p.get("colors").or_else(|| p.get("channel").and_then(|c| c.get("colors")));
@@ -819,40 +970,27 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("channel.target", "extend must be a boolean"))?,
     };
-    let selected = if let Some(indices) = colors {
-        crate::color_channels::explicit(&json!({"target":{"colors":indices}}), count)?
-    } else {
-        let t = parse_target(s, p, "channel.target")?;
-        if extend {
-            let ChannelTarget::Color(k) = t else { return Err(bad("channel.target", "only colour channels can be selected together")) };
-            let mut indices: Vec<_> = crate::color_channels::selected(s).map(|c| c.indices().collect()).unwrap_or_else(|| {
-                if s.active().is_some_and(|st| st.channel_view.target == ChannelTarget::Composite) { (0..count).collect() } else { Vec::new() }
-            });
-            if indices.contains(&k) {
-                if indices.len() > 1 {
-                    indices.retain(|i| *i != k);
-                }
-            } else {
-                indices.push(k);
-            }
-            Some(crate::color_channels::ColorChannels::from_indices(indices, count)?)
-        } else {
-            target(s, t);
-            return Ok(list(s));
+    if let Some(indices) = colors {
+        if let Some(colors) = crate::color_channels::explicit(&json!({"target":{"colors":indices}}), count)? {
+            target_colors(s, colors, count);
         }
-    };
-    if let Some(colors) = selected {
-        if colors.len() == count {
-            target(s, ChannelTarget::Composite);
-        } else if let Some(first) = colors.indices().next() {
-            target(s, ChannelTarget::Color(first));
-            if let Some(st) = s.active_mut() {
-                st.channel_view.selected_colors = colors.indices().collect();
-                st.channel_view.color_hidden = (0..count).map(|i| !colors.contains(i)).collect();
-                touch(st);
-            }
-        }
+        return Ok(list(s));
     }
+    // The Quick Mask row shares the composite target; naming it makes it the active one again (#28363).
+    let quick_mask =
+        s.active().filter(|st| st.doc.quick_mask.is_some()).is_some_and(|st| p.get("channel").and_then(|v| parse_ref(v, &st.doc)) == Some(ChanRef::QuickMask));
+    if quick_mask && !extend {
+        if let Some(st) = s.active_mut() {
+            st.channel_view.activate_quick_mask();
+        }
+        target(s, ChannelTarget::Composite);
+        return Ok(list(s));
+    }
+    let t = parse_target(s, p, "channel.target")?;
+    if extend {
+        return extend_target(s, t, count);
+    }
+    target(s, t);
     Ok(list(s))
 }
 
@@ -865,10 +1003,14 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
-/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
-/// A single-channel Multichannel document keeps the existing bindings.
+/// Multichannel documents number the displayed inks and alpha channels.
 pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
-    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
+    doc.mode == ColorMode::Multichannel
+}
+
+/// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
+fn is_lone_channel(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
@@ -876,7 +1018,8 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
-            return Some(ChannelTarget::Composite);
+            // With one channel slot 2 is that channel, in Quick Mask too (#28411).
+            return Some(if is_lone_channel(doc) { ChannelTarget::Alpha(0) } else { ChannelTarget::Composite });
         }
         let index = slot.checked_sub(3)?;
         if index < doc.channels.len() {

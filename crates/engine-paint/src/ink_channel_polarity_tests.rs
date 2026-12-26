@@ -259,3 +259,65 @@ fn define_brush_from_a_spot_channel_takes_ink_as_density() {
     let super::TipShape::Sampled(tip) = &*s.tools.brush.tip else { panic!("expected a sampled tip") };
     assert!(tip.get(4, 4) > 0.9, "a solid ink makes a solid tip: {}", tip.get(4, 4));
 }
+
+/// A stroke turns only the tiles into tone that it gets to (the rest keep their very tiles), and still paints what the
+/// same stroke paints on an alpha channel that holds the tone, live and committed: across tiles that all differ, with a
+/// smoothing tail, a mirror and a mirror that joins late.
+#[test]
+fn a_stroke_turns_only_the_tiles_it_covers_and_paints_as_on_the_whole_tone() {
+    use photocraft_paint::StrokePoint;
+    let points = [[230, 60], [300, 90], [420, 200], [500, 270], [530, 300]];
+    let cases = [
+        ("paint.stroke", json!({}), None),
+        ("paint.stroke", json!({"mode": "multiply", "opacity": 0.5, "brush": {"smoothing": {"amount": 0.6, "catchUpOnEnd": true}}}), None),
+        ("paint.stroke", json!({"brush": {"hardness": 0.3}}), Some(json!({"mode": "vertical"}))),
+        ("paint.pencil", json!({"autoErase": true}), Some(json!({"mode": "horizontal", "center": [1000, 60]}))),
+    ];
+    for (cmd, extra, symmetry) in cases {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 2048, "height": 768, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+        s.execute("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 50})).unwrap();
+        s.execute("channel.new", json!({"name": "Tone"})).unwrap();
+        if let Some(axis) = &symmetry {
+            s.execute("paint.setSymmetry", axis.clone()).unwrap();
+        }
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let bounds = doc.bounds();
+        for (n, c) in bounds.tiles().enumerate() {
+            let level = |i: usize| (i.wrapping_mul(31) ^ (n * 37)) as u8;
+            doc.channels[0].surface.tile_mut(c).bytes_mut().iter_mut().enumerate().for_each(|(i, b)| *b = level(i));
+            doc.channels[1].surface.tile_mut(c).bytes_mut().iter_mut().enumerate().for_each(|(i, b)| *b = !level(i));
+        }
+        let original = s.active().unwrap().doc.channels[0].surface.clone();
+        let params = |channel: usize, points: Value| {
+            let mut p = click("#dc1e1e", extra.clone());
+            p["size"] = json!(30);
+            p["target"] = json!({"channel": channel});
+            p["points"] = points;
+            p
+        };
+        let live = |channel: usize| {
+            let mut live = LiveStroke::begin_with(&s, cmd, &params(channel, json!([points[0]]))).unwrap();
+            for q in &points[1..] {
+                live.push(&[StrokePoint::new(f64::from(q[0]), f64::from(q[1]), 1.0)]).unwrap();
+            }
+            live
+        };
+        let (ink, alpha) = (live(0), live(1));
+        let turned = ink.tone.as_ref().unwrap().painted.tile_count();
+        assert!(turned > 0 && turned * 2 <= original.tile_count(), "{cmd} {extra}: {turned} of {} tiles turned over", original.tile_count());
+        s.execute(cmd, params(0, json!(points))).unwrap();
+        s.execute(cmd, params(1, json!(points))).unwrap();
+        let committed = &s.active().unwrap().doc;
+        for (what, ink, alpha) in [("live", &ink.doc, &alpha.doc), ("committed", committed, committed)] {
+            let (ink, alpha) = (&ink.channels[0].surface, &alpha.channels[1].surface);
+            assert!(ink.changed_rect(&original).is_some(), "{cmd} {extra}: the {what} stroke paints");
+            for (c, tile) in ink.tiles() {
+                let same = tile.bytes().iter().zip(alpha.tile(*c).unwrap().bytes().iter()).all(|(ink, tone)| *ink == !*tone);
+                assert!(same, "{cmd} {extra}: {what} tile {c:?}");
+            }
+            let last = photocraft_geom::TileCoord::new(4, 2);
+            assert!(std::sync::Arc::ptr_eq(ink.tile(last).unwrap(), original.tile(last).unwrap()), "{cmd} {extra}: {what}, a tile far off");
+        }
+    }
+}
