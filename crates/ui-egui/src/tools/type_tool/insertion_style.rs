@@ -156,13 +156,19 @@ pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_d
     drop_if_inherited(app);
 }
 
-/// Set back to what the caret inherits, nothing is pending: typing joins the run it is in.
+/// Set back to what the caret inherits, nothing is pending: typing joins the run it is in. A size that went through
+/// the fields' unit and the layer's scale comes back with a rounding error, which is no change either.
 fn drop_if_inherited(app: &mut PhotocraftApp) {
-    if let Some(next) = app.ui.type_insertion_style.take()
-        && styles_at(app).is_none_or(|(inherited, _)| inherited != next.style)
-    {
-        app.ui.type_insertion_style = Some(next);
+    let Some(mut next) = app.ui.type_insertion_style.take() else { return };
+    if let Some((inherited, _)) = styles_at(app) {
+        if (next.style.size_pt - inherited.size_pt).abs() <= inherited.size_pt * 1e-5 {
+            next.style.size_pt = inherited.size_pt;
+        }
+        if next.style == inherited {
+            return;
+        }
     }
+    app.ui.type_insertion_style = Some(next);
 }
 
 fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &photocraft_doc::text::CharStyle) {

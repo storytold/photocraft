@@ -407,7 +407,10 @@ fn apply_to_layers_result(
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    app.run("type.setStyle", p)?;
+    if let Err(refused) = app.run("type.setStyle", p) {
+        app.ui.type_insertion_style = kept;
+        return Err(refused);
+    }
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
