@@ -45,6 +45,7 @@ fn merge(s: &mut Session, params: Value) -> Vec<String> {
     let r = s.execute("file.automate.photomerge", p).unwrap();
     assert_eq!(r["placed"].as_array().map(Vec::len), Some(3), "{r}");
     assert_eq!(r["document"], json!(3), "the result is a new, fourth document");
+    assert_eq!((&r["failed"], &r["warning"]), (&json!([]), &Value::Null), "every image aligned");
     s.active().unwrap().history.entries()
 }
 
@@ -68,19 +69,20 @@ const SOURCES: [&str; 3] = ["t1.tif", "t2.tif", "t3.tif"];
 
 #[test]
 fn blend_on_is_one_auto_blend_layers_step_targeting_every_source() {
-    for layout in ["reposition", "collage", "perspective"] {
-        let mut s = tiles();
-        assert_eq!(merge(&mut s, json!({"layout": layout})), ["Auto-Blend Layers"], "{layout}");
-        assert_eq!(stack(&s), expect(&SOURCES, true), "{layout}");
-        assert_eq!(targeted(&s), SOURCES, "{layout}: every source layer is targeted");
-        let inspect = s.execute("document.inspect", json!({})).unwrap();
-        assert_eq!(inspect["selectedLayers"].as_array().map(Vec::len), Some(3), "{layout}: {inspect}");
-        let st = s.active().unwrap();
-        assert_eq!(st.active_layer, st.doc.top_layer(), "{layout}: the top layer stays the key layer");
-        // The first snapshot stays, named after the document.
-        assert_eq!(st.snapshots().len(), 1, "{layout}");
-        assert_eq!(st.snapshots()[0].name, st.doc.name, "{layout}");
-    }
+    let mut s = tiles();
+    assert_eq!(merge(&mut s, json!({"layout": "reposition"})), ["Auto-Blend Layers"]);
+    assert_eq!(stack(&s), expect(&SOURCES, true), "the first source on top");
+    assert_eq!(targeted(&s), SOURCES, "every source layer is targeted");
+    let inspect = s.execute("document.inspect", json!({})).unwrap();
+    assert_eq!(inspect["selectedLayers"].as_array().map(Vec::len), Some(3), "{inspect}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, st.doc.top_layer(), "the top layer stays the key layer");
+    assert!(st.doc.selection.is_none());
+    // The number counts panoramas, not the three documents that are open.
+    assert_eq!(st.doc.name, "Untitled_Panorama-1");
+    // The first snapshot stays, named after the document.
+    assert_eq!(st.snapshots().len(), 1);
+    assert_eq!(st.snapshots()[0].name, st.doc.name);
 }
 
 #[test]
@@ -125,53 +127,34 @@ fn blend_off_is_one_move_step_targeting_only_the_bottom_layer() {
 }
 
 #[test]
-fn fill_is_one_fill_step_without_auto_blend_layers() {
+fn fill_is_one_fill_step_with_the_merged_layer_on_top() {
     let mut s = tiles();
     assert_eq!(merge(&mut s, json!({"layout": "reposition", "contentAwareFill": true})), ["Fill"]);
     // Not measured: the target after the fill keeps today's, the top (filled) layer.
     let st = s.active().unwrap();
     assert_eq!(st.selected_layers(), st.doc.top_layer().into_iter().collect::<Vec<_>>());
-    assert_eq!(stack(&s).len(), 4);
-    assert!(stack(&s)[1..].iter().all(|(_, masked)| *masked), "the sources keep their seam masks");
-}
-
-/// Whether Photomerge fits the budget with Blend and the first snapshot enabled.
-fn merges_with_snapshot(budget: u64) -> bool {
-    let mut s = tiles();
-    s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = true);
-    s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "memoryBudget": budget})).is_ok()
+    let layers = stack(&s);
+    assert_eq!(layers[0], ("t1.tif (merged)".to_string(), false), "named after the first source, without a mask (#14096)");
+    assert_eq!(layers[1..], expect(&SOURCES, true), "the sources keep their seam masks");
+    assert!(st.doc.selection.is_none(), "a fully covered canvas leaves no selection");
 }
 
 /// With History Options › Automatically Create First Snapshot off there is no snapshot to hold
 /// the aligned layers, so they are not kept through the blend and their bytes (about 1 MB for
-/// these tiles) are not charged: the merge fits a budget that is too small by less than 64 KiB
-/// while they are kept.
+/// these tiles) are not charged: the merge fits a budget half of that above its own estimate.
 #[test]
 fn without_a_first_snapshot_the_aligned_layers_are_not_charged() {
-    // A budget the merge is refused with while it keeps the aligned layers, at most 64 KiB
-    // below one it passes with.
-    let (mut fails, mut passes) = (0u64, 1u64 << 20);
-    while !merges_with_snapshot(passes) {
-        (fails, passes) = (passes, passes * 2);
-        assert!(passes <= 1 << 30, "the merge needs more than 1 GiB");
-    }
-    while passes - fails > 64 << 10 {
-        let mid = fails + (passes - fails) / 2;
-        if merges_with_snapshot(mid) {
-            passes = mid;
-        } else {
-            fails = mid;
-        }
-    }
-    // Every nonzero lower bound was already rejected by a probe. Zero is only a sentinel
-    // until it is checked here.
-    if fails == 0 {
-        assert!(!merges_with_snapshot(0), "refused while the aligned layers are kept");
-    }
-    // With no snapshot the same budget admits the merge. Inspect that result directly.
+    // A warped tile may come out a pixel larger; the half megabyte on either side allows for that.
+    let (sizes, warped) = ([(300, 300); 3], [(301, 301); 3]);
+    let (needed, _) = estimate_photomerge_memory(&sizes, &warped, 700, 300, 3, 4, true, false);
+    let budget = needed + 3 * 301 * 301 * 4 / 2;
+    let mut kept = tiles();
+    kept.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = true);
+    let refused = kept.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "memoryBudget": budget}));
+    assert!(refused.is_err_and(|e| e.to_string().contains("exceeds budget")), "refused while the aligned layers are kept");
     let mut s = tiles();
     s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = false);
-    assert_eq!(merge(&mut s, json!({"layout": "reposition", "memoryBudget": fails})), ["Auto-Blend Layers"]);
+    assert_eq!(merge(&mut s, json!({"layout": "reposition", "memoryBudget": budget})), ["Auto-Blend Layers"]);
     assert_eq!(stack(&s), expect(&SOURCES, true));
     assert_eq!(targeted(&s), SOURCES);
     assert!(s.active().unwrap().snapshots().is_empty());

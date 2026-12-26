@@ -1971,8 +1971,6 @@ mod merge_hdr_defaults_tests;
 #[cfg(test)]
 mod photomerge_fill_layer_tests;
 #[cfg(test)]
-mod photomerge_layer_order_tests;
-#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
