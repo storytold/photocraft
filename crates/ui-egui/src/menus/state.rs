@@ -35,10 +35,30 @@ fn kinds_id() -> egui::Id {
     egui::Id::unique("photocraft-clipboard-kinds")
 }
 
+fn purged_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-purged")
+}
+
+/// Edit › Purge emptied the clipboard and no other application's image is on the OS clipboard: Paste stays grey until
+/// the app copies again or [`forget_clipboard_kinds`] says something else may be there (#29695).
+pub(crate) fn note_clipboard_purged(app: &PhotocraftApp) {
+    let revision = app.session.clipboard.revision();
+    app.ctx().data_mut(|d| d.insert_temp(purged_id(), revision));
+}
+
+/// Whether the clipboard is known to be empty since a purge ([`note_clipboard_purged`]).
+pub(crate) fn clipboard_purged(app: &PhotocraftApp) -> bool {
+    let revision = app.session.clipboard.revision();
+    app.session.clipboard.is_none() && app.ctx().data(|d| d.get_temp::<Revision>(purged_id())) == Some(revision)
+}
+
 /// Drop the probed clipboard kinds: the next menu read probes again. The shell calls it when the window gains focus,
 /// the one moment another application's copy shows up (#18253).
 pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<ClipboardKinds>(kinds_id()));
+    ctx.data_mut(|d| {
+        d.remove::<ClipboardKinds>(kinds_id());
+        d.remove::<Revision>(purged_id());
+    });
 }
 
 /// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
@@ -79,10 +99,17 @@ pub(crate) fn type_edit_paste_enabled(app: &PhotocraftApp) -> bool {
     app.session.clipboard.is_none() || app.ctx().data(|d| d.get_temp::<Revision>(newer_text_id())) == Some(revision)
 }
 
-/// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
-/// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
-/// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
+/// Whether the OS clipboard holds (text, an image to paste). The menu model is built from the answer (`MenuFacts`).
+/// The image is the host's hint (copied image files and SVG source beside text), else today's "getter installed" rule,
+/// except when the text probe says the clipboard holds text (#18253) or a purge emptied the clipboard (#29695).
 pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, bool) {
+    let (text, image) = probed_kinds(app);
+    (text, !clipboard_purged(app) && (image || (app.services.clipboard_get_image.is_some() && !text)))
+}
+
+/// What the host's probes say: (text, content the image getter pastes beside text). They read the OS clipboard, so
+/// the answer is kept until the window gains focus or the app's own copy changes: never on idle frames (#18253).
+fn probed_kinds(app: &PhotocraftApp) -> (bool, bool) {
     let ctx = app.ctx();
     let revision = app.session.clipboard.revision();
     if let Some(kept) = ctx.data(|d| d.get_temp::<ClipboardKinds>(kinds_id())).filter(|kept| kept.revision == revision) {
@@ -99,10 +126,9 @@ fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
     clipboard_kinds(app).0
 }
 
-/// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
-/// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
+/// Whether the OS clipboard should enable image paste (#18253).
 fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
-    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+    clipboard_kinds(app).1
 }
 
 #[cfg(test)]

@@ -5,6 +5,11 @@ fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Vec<
     photocraft_algo::selection::rgba8_image(surface, b).into_flattened()
 }
 
+/// Whether an image read from the OS clipboard has pixels, and as many bytes as its size says.
+fn holds_pixels(w: u32, h: u32, bytes: &[u8]) -> bool {
+    w > 0 && h > 0 && bytes.len() == w as usize * h as usize * 4
+}
+
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
     let mut sig = (w as u64) << 32 | h as u64;
     for b in px.iter().step_by(997) {
@@ -71,6 +76,7 @@ impl PhotocraftApp {
             error
         })?;
         self.os_clip_sig = Some(svg_clip_signature(&clip));
+        self.os_clip_ours = false;
         self.os_clip_svg = clip.svg.clone();
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
@@ -173,9 +179,27 @@ impl PhotocraftApp {
         if set(w, h, bytes).is_ok() {
             self.os_clip_svg = None;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
+            self.os_clip_ours = true;
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
             crate::menus::forget_clipboard_kinds(self.ctx());
+        }
+    }
+
+    /// Whether the OS image with signature `sig` is our own copy, purged since (#29695).
+    fn is_purged_copy(&self, sig: u64) -> bool {
+        self.session.clipboard.is_none() && self.os_clip_ours && self.os_clip_sig == Some(sig)
+    }
+
+    /// Edit › Purge emptied the session clipboard (#29695): a copy still being converted no longer
+    /// goes to the OS clipboard, and Paste greys unless another application's image is there. The
+    /// purge is an explicit request, so the OS clipboard is read here, as for a paste.
+    pub(super) fn after_clipboard_purge(&mut self) {
+        self.drop_os_clipboard_export();
+        let image = self.services.clipboard_get_image.as_mut().and_then(|get| get().ok().flatten());
+        let from_another_app = image.is_some_and(|(w, h, bytes)| holds_pixels(w, h, &bytes) && !self.is_purged_copy(clip_signature(w, h, &bytes)));
+        if !from_another_app {
+            crate::menus::note_clipboard_purged(self);
         }
     }
 
@@ -221,7 +245,7 @@ impl PhotocraftApp {
                 return Err(error);
             }
         };
-        let image = image.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() == *w as usize * *h as usize * 4);
+        let image = image.filter(|(w, h, bytes)| holds_pixels(*w, *h, bytes));
         let Some((w, h, bytes)) = image else {
             // Our copy is still converting, but the image the OS clipboard held when it started
             // is gone: text or a file was copied since. That is newer, as if our copy had reached
@@ -254,6 +278,11 @@ impl PhotocraftApp {
         if self.os_clip_sig == Some(sig) && self.session.clipboard.is_some() {
             return Ok((false, true));
         }
+        if self.is_purged_copy(sig) {
+            // The window was away since the purge, but nothing newer was copied: grey Paste again.
+            crate::menus::note_clipboard_purged(self);
+            return Ok((false, false));
+        }
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
         let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
         surface.prune();
@@ -271,9 +300,14 @@ impl PhotocraftApp {
         // newer than it, so Paste As must not bring it back while it is unchanged.
         self.os_clip_svg = self.os_svg_now().flatten();
         self.os_clip_sig = Some(sig);
+        self.os_clip_ours = false;
         self.clip_external = true;
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();
         Ok((true, true))
     }
 }
+
+#[cfg(test)]
+#[path = "../edit_purge_clipboard_tests.rs"]
+mod edit_purge_clipboard_tests;

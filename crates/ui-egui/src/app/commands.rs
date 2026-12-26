@@ -541,7 +541,9 @@ impl PhotocraftApp {
             } else if !clip_read {
                 self.import_os_clipboard().map_err(EngineError::Other)?;
             }
-            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
+            // After a purge the engine refuses instead, with its reason (#29695).
+            let purged = crate::menus::clipboard_purged(self);
+            if paste_as.is_none() && !purged && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // The clipboard may well hold an image that can't be reached: say why.
                     notices::clipboard_unreadable(self);
@@ -809,6 +811,11 @@ impl PhotocraftApp {
         if result.as_ref().is_ok_and(|v| v.get("pending") != Some(&Value::Bool(true))) && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
             self.clip_external = false;
             self.export_os_clipboard();
+        }
+        if matches!(id, "edit.purge.clipboard" | "edit.purge.all")
+            && result.as_ref().is_ok_and(|v| v["purged"].as_array().is_some_and(|items| items.iter().any(|item| item == "clipboard")))
+        {
+            self.after_clipboard_purge();
         }
     }
 
