@@ -1093,10 +1093,12 @@ fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<Strin
 fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<String> {
     let current = photocraft_engine::commands::adjustment_kind(current);
     let enabled = crate::menus::is_enabled(app, "layer.replaceAdjustment");
-    let rows = crate::menu_catalog::CATALOG.iter().filter_map(|&(path, label, _, id)| {
-        if path != ["Layer", "New Adjustment Layer"] {
-            return None;
-        }
+    let catalog = crate::menu_catalog::CATALOG.iter().filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"]);
+    let items = catalog.flat_map(|&(_, label, _, id)| {
+        let placed = crate::menus::placed_after(id).filter_map(photocraft_engine::commands::find).map(|c| (c.label, c.id));
+        std::iter::once((label, id)).chain(placed)
+    });
+    let rows = items.filter_map(|(label, id)| {
         // Kinds the menu shows greyed for lack of a command can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
@@ -1395,32 +1397,34 @@ pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
 pub(super) const LIGHT_ICON: &str = "sun";
 
 /// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
-/// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
+/// for Clarity and Dehaze, Grain and Hue Curves; none for a kind the menu leaves out.
 fn adjustment_key_icon(key: &str) -> Option<IconId> {
     match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
         Some(kind) => Some(kind.icon()),
         None if key == "light" => Some(IconId::new(LIGHT_ICON)),
         None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         None if key == "grain" => Some(GRAIN_GLYPH),
+        None if key == "hueCurves" => Some(IconId::new("spline")),
         None => None,
     }
 }
 
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
-/// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
-/// kept as imported.
+/// Grain (#1748), RAW Develop (#1755) and Hue Curves (#6241), which the Adjustments panel doesn't offer, and none (the generic
+/// glyph) for an adjustment kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
         Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
+        Adjustment::HueCurves { .. } => Some(IconId::new("spline")),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Clarity and Dehaze, Grain and
-/// RAW Develop, which the Adjustments panel doesn't offer.
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Clarity and Dehaze, Grain,
+/// RAW Develop and Hue Curves, which the Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1443,6 +1447,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         | Adjustment::ClarityDehaze { .. }
         | Adjustment::Grain { .. }
         | Adjustment::RawDevelop { .. }
+        | Adjustment::HueCurves { .. }
         | Adjustment::Unsupported { .. } => return None,
     })
 }

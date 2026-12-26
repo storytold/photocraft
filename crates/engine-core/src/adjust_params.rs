@@ -522,6 +522,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
         }
         "colorLookup" => crate::adjust_cmds::lookup_from_params(p, base.filter(|b| matches!(b, Adjustment::ColorLookup { .. })))?,
         "rawDevelop" => raw_develop(&cmd, p, base)?,
+        "hueCurves" => crate::hue_curves_params::from_params(p, base)?,
         other => return Err(bad("adjustment", format!("unknown adjustment kind `{other}`"))),
     })
 }
@@ -672,6 +673,7 @@ pub fn to_params(adj: &Adjustment) -> Value {
         }
         // The RAW Develop Filter's params, every control by its settings key.
         Adjustment::RawDevelop { settings } => serde_json::to_value(&**settings).unwrap_or_else(|_| json!({})),
+        Adjustment::HueCurves { hue, saturation, luminance } => crate::hue_curves_params::to_params(hue, saturation, luminance),
     }
 }
 

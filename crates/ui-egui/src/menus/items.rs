@@ -49,7 +49,14 @@ const PLACE_AFTER: &[(&str, &str)] = &[
     ("view.rotateRight", "view.rotateLeft"),
     ("view.resetView", "view.rotateRight"),
     ("filter.other.colorToAlpha", "filter.other.offset"),
+    ("image.adjustments.hueCurves", "image.adjustments.hueSaturation"),
+    ("layer.newAdjustmentLayer.hueCurves", "layer.newAdjustmentLayer.hueSaturation"),
 ];
+
+/// The commands [`PLACE_AFTER`] puts right after the catalogue item `id`.
+pub(crate) fn placed_after(id: &str) -> impl Iterator<Item = &'static str> {
+    PLACE_AFTER.iter().filter(move |(_, after)| *after == id).map(|(command, _)| *command)
+}
 
 /// Show All Menu Items (#14333): the row ending a menu that lost items to Edit › Menus. Its id is this prefix and the
 /// menu's path of English titles joined by [`SHOW_ALL_PATH_SEP`] (`menus.showAll:Edit > Transform`).

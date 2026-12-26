@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::Session;
 
 /// The kinds of `layer.newAdjustmentLayer.<kind>`.
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -24,6 +24,7 @@ const KINDS: [&str; 16] = [
     "threshold",
     "gradientMap",
     "selectiveColor",
+    "hueCurves",
 ];
 
 fn session() -> Session {

@@ -68,6 +68,9 @@ fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
     let replace = menu_point(&h, "Replace Adjustment");
     assert!(blending.y < edit.y && edit.y < replace.y, "the adjustment entries follow Blending Options");
     click(&mut h, replace, Modifiers::NONE);
+    // Hue Curves sits where the New Adjustment Layer menu puts it (#6241).
+    let hue = ["Hue/Saturation", "Hue Curves", "Color Balance"].map(|label| menu_point(&h, label).y);
+    assert!(hue[0] < hue[1] && hue[1] < hue[2], "{hue:?}");
     let curves = menu_point(&h, "Curves");
     let steps = h.state().session.active().unwrap().history.past_len();
     click(&mut h, curves, Modifiers::NONE);

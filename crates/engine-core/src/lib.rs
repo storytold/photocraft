@@ -31,6 +31,7 @@ pub mod guide_layout;
 pub mod hidden_target;
 pub mod history_source;
 pub mod hooks;
+pub mod hue_curves_params;
 pub mod inspect;
 pub mod installed_profiles;
 pub mod jobs;

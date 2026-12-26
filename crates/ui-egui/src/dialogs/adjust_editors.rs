@@ -21,6 +21,7 @@ use craft::imaging::ui::adjust::{
     ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
     PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannel, ToneChannels, ToneCurves, ToneSpace,
 };
+use craft::imaging::ui::curve::Curve;
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
@@ -44,6 +45,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod black_white_presets;
+mod hue_curves;
 mod session;
 pub mod values;
 
@@ -55,7 +57,7 @@ pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
 /// none). Grain, a layer only, is edited here in the Properties panel alone.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 15] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -70,6 +72,7 @@ pub const KINDS: [&str; 14] = [
     "threshold",
     "gradientMap",
     "selectiveColor",
+    "hueCurves",
 ];
 
 /// Whether `kind` has an editor here.
@@ -177,6 +180,11 @@ pub enum AdjustValue {
     Light {
         /// The six rows.
         values: Vec<f64>,
+    },
+    /// Hue Curves: hue shift, saturation and luminance over the hue circle.
+    HueCurves {
+        /// The curves, in the order of `hue_curves_params::CURVES`.
+        curves: Vec<Curve>,
     },
 }
 
@@ -722,6 +730,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new(tl!("Light").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Light { values })
         }
+        ("hueCurves", AdjustValue::HueCurves { curves }) => hue_curves::show(ui, curves),
         // A value of another kind than the editor's: nothing to draw.
         _ => AdjustOut::default(),
     }

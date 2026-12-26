@@ -37,7 +37,7 @@ pub(crate) use invoke::{
     paste_clipboard_text_into_type_edit, seed_frame_size,
 };
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
-pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
+pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, placed_after, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]

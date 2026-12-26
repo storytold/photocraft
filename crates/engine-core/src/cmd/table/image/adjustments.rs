@@ -84,6 +84,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clarity and dehaze…",
             r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
         ),
+        (
+            "hueCurves",
+            "Hue Curves…",
+            r##"{"hue":json?,"saturation":json?,"luminance":json?} (hue, saturation and luminance as curves over the pixel's hue; each curve [[hue 0..360, value], …], at most 32 points, periodic through 360° with smooth transitions, [] neutral: hue = hue shift -180..180°, saturation = factor 0..2 (1 unchanged), luminance = lightness change -100..100 %; anchor neighbouring hues at the neutral value to keep an edit local, e.g. {"hue":[[0,30],[60,0],[120,0],[180,0],[240,0],[300,0]]} turns reds orange and leaves the other hues; saved to PSD as a Color Lookup layer that approximates it)"##,
+        ),
     ];
     /// Kinds that exist only as an adjustment layer: Light (#6543), Clarity and Dehaze (#22746) reads the pixels
     /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise

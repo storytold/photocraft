@@ -166,6 +166,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::ClarityDehaze { .. } => "clarityDehaze",
         Adjustment::Grain { .. } => "grain",
         Adjustment::RawDevelop { .. } => "rawDevelop",
+        Adjustment::HueCurves { .. } => "hueCurves",
         Adjustment::Unsupported { .. } => "unsupported",
         _ => "invert",
     }

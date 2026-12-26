@@ -111,6 +111,8 @@ layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
 layer.newAdjustmentLayer.clarityDehaze
 layer.newAdjustmentLayer.rawDevelop
+layer.newAdjustmentLayer.hueCurves
+image.adjustments.hueCurves
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
 layer.layerStyle.outerGlow

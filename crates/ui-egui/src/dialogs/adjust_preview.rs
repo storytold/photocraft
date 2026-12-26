@@ -119,7 +119,9 @@ fn keeps_gray(adj: &Adjustment) -> bool {
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
         | Adjustment::Invert
-        | Adjustment::ClarityDehaze { .. } => true,
+        | Adjustment::ClarityDehaze { .. }
+        // Greys have no hue to shift and no saturation to scale.
+        | Adjustment::HueCurves { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }
