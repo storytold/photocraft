@@ -122,6 +122,13 @@ fn a_full_pressure_pen_reading_with_a_rotation_report_counts_as_a_pen() {
 }
 
 #[test]
+fn a_full_pressure_reading_without_a_rotation_reading_is_no_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, Some(PointerSample::new(1.0).with_rotation(None)));
+    assert!(!s.pen_seen(), "no rotation reading at full pressure and no tilt says nothing about a pen");
+}
+
+#[test]
 fn feed_wins_and_is_sanitized() {
     // A tablet backend's out-of-range values are clamped before any brush sees them.
     let wild = PenSample { rotation_available: None, pressure: 7.0, tilt_x: 120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: false }.sanitized();
