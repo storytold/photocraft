@@ -58,8 +58,10 @@ fn on_each_target(mode: Option<&str>, mut check: impl FnMut(&mut PhotocraftApp, 
     app.ui.mask_target = true;
     visit(&mut app, PIXEL_MASK, json!("mask"));
 
-    // A new adjustment layer targets its mask.
+    // From the layer's pixels, so that the new adjustment layer itself has to target its mask.
+    app.ui.mask_target = false;
     run(&mut app, "layer.newAdjustmentLayer.levels", json!({}));
+    assert!(app.ui.mask_target, "{mode:?}: a new adjustment layer targets its mask");
     visit(&mut app, ADJUSTMENT_MASK, json!("mask"));
 
     run(&mut app, "layer.newFillLayer.solidColor", json!({"color": "#336699"}));
