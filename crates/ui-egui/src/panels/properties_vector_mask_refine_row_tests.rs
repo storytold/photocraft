@@ -107,32 +107,23 @@ fn centre_y(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> f32 {
 }
 
 /// Done-when 1: the Refine row is drawn for a vector mask and for a shape layer's path, below
-/// Density and Feather, as one row.
+/// Density and Feather, as one row, with Select and Mask… and Color Range… greyed (done-when 2).
 #[test]
-fn the_refine_row_is_drawn_below_density_and_feather_for_vector_and_shape() {
+fn the_refine_row_is_drawn_greyed_below_density_and_feather_for_vector_and_shape() {
     for kind in [Kind::Vector, Kind::Shape] {
         let h = harness(kind);
         for label in ["Density", "Feather", SELECT_AND_MASK, COLOR_RANGE, INVERT_LABEL] {
             assert!(control(&h, label), "{kind:?}: no {label} in Properties");
+        }
+        for label in [SELECT_AND_MASK, COLOR_RANGE] {
+            let node = h.query_all_by_label(label).next().unwrap();
+            assert!(node.accesskit_node().is_disabled(), "{kind:?}: {label} is not greyed out");
         }
         let feather = centre_y(&h, "Feather");
         let row = centre_y(&h, SELECT_AND_MASK);
         assert!(row > feather, "{kind:?}: the Refine row (y {row}) is not below Feather (y {feather})");
         let other = centre_y(&h, INVERT_LABEL);
         assert!((row - other).abs() < 1.0, "{kind:?}: the Refine controls are not one row: {row} vs {other}");
-    }
-}
-
-/// Done-when 2: in that row Select and Mask… and Color Range… are greyed and reported
-/// unavailable to assistive technology.
-#[test]
-fn the_vector_refine_row_greys_select_and_mask_and_color_range() {
-    for kind in [Kind::Vector, Kind::Shape] {
-        let h = harness(kind);
-        for label in [SELECT_AND_MASK, COLOR_RANGE] {
-            let node = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{kind:?}: no {label}"));
-            assert!(node.accesskit_node().is_disabled(), "{kind:?}: {label} is not greyed out");
-        }
     }
 }
 

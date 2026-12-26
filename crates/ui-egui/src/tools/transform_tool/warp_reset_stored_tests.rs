@@ -108,10 +108,11 @@ fn reset_under_a_placement_removes_only_the_warp() {
     }
 }
 
-/// A stored warp whose grid is upright in the document, but not over its flipped source, opens flat. Left alone, or
+/// A flat grid committed on a flipped object removes its warp and keeps the flip (#27072). It used to store a warp that
+/// turned the source back. A document may still hold one: it opens as the picture shows it, turned. Left alone, or
 /// after a drag that ends where it began, it stays; Reset removes it, also when such a drag follows.
 #[test]
-fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
+fn reset_removes_a_stored_warp_that_turns_a_flipped_source_back() {
     use craft::behavior::{EditEvent, EditEvents, GestureId};
 
     let ctx = egui::Context::default();
@@ -126,17 +127,33 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     let b = session_warp(&app).bounds;
     cancel(&mut app);
     app.run("edit.transform.warp", json!({"warp": Warp::custom(BezierMesh::identity(b, 1, 1), b), "rect": b})).unwrap();
+    assert!(stored(&app).is_none(), "a flat grid is no warp under a flip either");
+    assert_eq!(bounds(&app), bounds(&plain), "where the unwarped object is");
+    app.run("edit.undo", json!({})).unwrap();
+
+    let b = stored(&app).expect("the arc").bounds;
+    let turned = Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [b[0] + b[2] - x, y]), b);
+    app.session
+        .edit("Turned back", |doc, active| {
+            if let Some(LayerContent::Smart(sm)) = active.and_then(|id| doc.layer_mut(id)).map(|l| &mut l.content) {
+                sm.warp = Some(turned.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
     let kept = stored(&app).expect("a warp is stored");
     assert!(!kept.is_identity(), "not flat over the source");
     let before = steps(&app);
 
     begin_warp(&mut app, &ctx).unwrap();
-    assert!(session_warp(&app).is_identity(), "flat in the document");
-    let opened = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
-    let mut dragged = opened.clone();
-    dragged.points[0].x -= 4.0;
+    let shown = session_warp(&app);
+    let ends = [shown.bounds[0], shown.bounds[2]].map(|x| shown.map(x, shown.bounds[1]).0);
+    assert!(ends[0] > ends[1], "turned in the document, as the picture is: {ends:?}");
     let drag_and_back = |app: &mut PhotocraftApp| {
-        for mesh in [&dragged, &opened] {
+        let now = app.ui.transform.as_ref().and_then(|t| t.session.warp()).unwrap().mesh.clone();
+        let mut dragged = now.clone();
+        dragged.points[0].x -= 4.0;
+        for mesh in [&dragged, &now] {
             super::super::warp::grid_edit(app, &EditEvents::from(EditEvent::update(GestureId::new(1), mesh.clone())), false);
         }
     };
@@ -160,7 +177,8 @@ fn reset_removes_a_stored_warp_that_is_flat_only_in_the_document() {
     // A Free Transform copy, whose session keeps no opening state.
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
     enter_warp(&mut app, &ctx).unwrap();
-    assert!(app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()) && session_warp(&app).is_identity(), "a copy, flat");
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()), "a copy");
+    assert_eq!(session_warp(&app).mesh, shown.mesh, "on the same grid");
     drag_and_back(&mut app);
     commit(&mut app);
     assert_eq!(stored(&app), Some(kept), "the copy keeps the warp");
@@ -212,4 +230,36 @@ fn reset_without_a_stored_warp_still_changes_nothing() {
     assert!(app.ui.transform.as_ref().is_some_and(|t| t.untouched()));
     cancel(&mut app);
     assert_eq!((steps(&app), bounds(&app)), (before, square()));
+}
+
+/// Warp finds a source linked next to the document, as the commit does: confirmed untouched, it adds no step (#27072).
+#[test]
+fn an_untouched_warp_of_a_rotated_linked_object_adds_no_step() {
+    let ctx = egui::Context::default();
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = warped(arc());
+    app.run("edit.undo", json!({})).unwrap();
+    app.session
+        .edit("Link", |doc, active| {
+            let Some(LayerContent::Smart(sm)) = active.and_then(|id| doc.layer_mut(id)).map(|l| &mut l.content) else { panic!("not a smart object") };
+            let photocraft_doc::SmartSource::Embedded { file_name, bytes } = sm.source.clone() else { panic!("embedded") };
+            std::fs::write(folder.path().join(&file_name), bytes.as_slice()).unwrap();
+            sm.source = photocraft_doc::SmartSource::Linked { path: file_name };
+            Ok(())
+        })
+        .unwrap();
+    app.session.active_mut().unwrap().path = Some(folder.path().join("doc.psd").to_string_lossy().into_owned());
+    app.run("edit.transform", json!({"rotate": 30, "reference": [32, 32]})).unwrap();
+    let b = bounds(&app);
+    let b = [b.x0, b.y0, b.x1, b.y1].map(f64::from);
+    let mut mesh = BezierMesh::identity(b, 1, 1);
+    mesh.points[5] = [mesh.points[5][0] + 6.0, mesh.points[5][1] + 4.0];
+    app.run("edit.transform.warp", json!({"warp": Warp::custom(mesh, b), "rect": b})).unwrap();
+    let (kept, before) = (stored(&app), steps(&app));
+    assert!(kept.is_some());
+
+    begin_warp(&mut app, &ctx).unwrap();
+    assert_eq!(session_warp(&app).bounds, b, "over the box it was made on");
+    commit(&mut app);
+    assert_eq!((stored(&app), steps(&app)), (kept, before), "nothing was edited");
 }
