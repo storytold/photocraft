@@ -3,11 +3,13 @@
 //! The app keeps one [`BrushTip`] for the brush (`PhotocraftApp::brush_tip`), rebuilt by [`sync_tip`] only when
 //! a field the outline depends on changes, so the framework reuses its cursor image while the pointer moves.
 //! The Pencil and the Eraser in Pencil or Block mode have no held tip: their pixel cell follows the pointer, so
-//! [`cursor`] builds it per call. The Pencil's pointer is a small cross; the canvas outlines the pixels a click fills
-//! under it, traced only when the brush changes ([`AliasedOutline`]).
+//! [`cursor`] builds it per call. The Pencil's pointer is a small cross; the canvas outlines what a click fills under
+//! it, the pixels or the tip's smooth shape, traced only when the brush changes ([`AliasedOutline`]).
 //!
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
+
+use std::cell::OnceCell;
 
 use craft::behavior::kurbo::{BezPath, Point, Rect, Vec2};
 use craft::behavior::{CanvasView, Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
@@ -163,12 +165,15 @@ fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &params).ok().map(|surface| surface.format())
 }
 
-/// The pixels the aliased tip fills around a dab at the origin, with what they were traced for.
+/// The aliased tip's outlines around a dab at the origin, with the brush they are for. Each is traced when it is first
+/// shown, and `None` inside for a tip that has none.
 #[derive(Clone)]
 pub(crate) struct AliasedOutline {
     key: AliasedKey,
-    /// `None` for a tip that cannot be traced ([`photocraft_paint::outline::aliased_outline`]).
-    rings: Option<Vec<Vec<[i32; 2]>>>,
+    /// The pixels a click fills ([`photocraft_paint::outline::aliased_outline`]), in pixels.
+    pixels: OnceCell<Option<Vec<Vec<[i32; 2]>>>>,
+    /// The smooth shape of a picture tip or a flattened round one, in radius units: what shows where the pixels do not.
+    shape: OnceCell<Option<Vec<Vec<[f32; 2]>>>>,
 }
 
 /// What the pixels of an aliased dab depend on.
@@ -191,14 +196,15 @@ struct AliasedKey {
 /// fractional display scale it is rounded on the way there and back. No zoom a user can tell from 100 % is this close.
 const PIXEL_ROUNDING: f32 = 1e-5;
 
-/// The boundary of the pixels a click of the aliased tip at document point `at` fills, in document units, traced again
-/// only when the brush or the target's format changed. `None` while a document pixel is under a device pixel on screen,
-/// where the steps cannot be told from the smooth disc, and for a tip that cannot be traced.
-fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_per_point: f32) -> Option<BezPath> {
-    let shows_pixels = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].iter().all(|axis| view.map_vec(*axis).length() * pixels_per_point >= 1.0 - PIXEL_ROUNDING);
-    if !shows_pixels || !(at.x.is_finite() && at.y.is_finite()) {
+/// The outline of what a click of the aliased tip at document point `at` fills, in document units, traced again only when
+/// the brush or the target's format changed. It follows the pixels' edges; where a document pixel is under a device
+/// pixel on screen, so the steps cannot be told, or the pixels cannot be traced, it is the tip's smooth shape. `None`
+/// where that shape is the plain disc or square of the tip's cell.
+fn tip_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels_per_point: f32) -> Option<BezPath> {
+    if !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
+    let shows_pixels = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].iter().all(|axis| view.map_vec(*axis).length() * pixels_per_point >= 1.0 - PIXEL_ROUNDING);
     let format = target_format(app);
     let to_history = app.ui.tool == Tool::Eraser && planned_tool(app) == Some(Tool::HistoryBrush);
     let brush = painted_brush(app, app.ui.tool);
@@ -216,12 +222,50 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         square: app.session.tools.brush.square,
         format,
     };
+    let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), square: key.square, ..brush.clone() };
     if app.aliased_outline.as_ref().is_none_or(|held| held.key != key) {
-        let brush = BrushSettings { pencil_rim_hardness: Some(key.rim), square: key.square, ..brush.clone() };
-        let rings = photocraft_paint::outline::aliased_outline(&brush, format);
-        app.aliased_outline = Some(AliasedOutline { key, rings });
+        app.aliased_outline = Some(AliasedOutline { key, pixels: OnceCell::new(), shape: OnceCell::new() });
     }
-    let rings = app.aliased_outline.as_ref()?.rings.as_ref()?;
+    let held = app.aliased_outline.as_ref()?;
+    if shows_pixels && let Some(rings) = held.pixels.get_or_init(|| photocraft_paint::outline::aliased_outline(&brush, format)) {
+        return Some(pixel_path(rings, at, size, view, pixels_per_point));
+    }
+    let rings = held.shape.get_or_init(|| aliased_shape(&brush)).as_ref()?;
+    // Around the grid point the dab lands on.
+    let (cx, cy) = photocraft_paint::grid_center(at.x, at.y, size);
+    let radius = f64::from(size) / 2.0;
+    let place = |&[x, y]: &[f32; 2]| Point::new(f64::from(cx) + f64::from(x) * radius, f64::from(cy) + f64::from(y) * radius);
+    Some(closed_path(rings.iter().map(|ring| ring.iter().map(place))))
+}
+
+/// The smooth outline of the aliased tip of `brush`, in radius units. `None` for a tip whose cell says it all (a square tip, a round one that is not flattened) and for a
+/// picture with nothing to trace.
+fn aliased_shape(brush: &BrushSettings) -> Option<Vec<Vec<[f32; 2]>>> {
+    let disc = matches!(*brush.tip, TipShape::Round) && photocraft_paint::outline::effective_roundness(brush) >= 1.0;
+    if brush.square || disc {
+        return None;
+    }
+    photocraft_paint::outline::aliased_tip_outline(brush)
+}
+
+/// `rings` as one path of closed lines.
+fn closed_path(rings: impl Iterator<Item = impl Iterator<Item = Point>>) -> BezPath {
+    let mut path = BezPath::new();
+    for ring in rings {
+        for (i, p) in ring.enumerate() {
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close_path();
+    }
+    path
+}
+
+/// The pixel `rings` of a `size` tip for a click at `at`.
+fn pixel_path(rings: &[Vec<[i32; 2]>], at: Point, size: f32, view: &CanvasView, pixels_per_point: f32) -> BezPath {
     // The dab lands on the pixel grid, so its pixels move by whole ones.
     let ((cx, cy), (ox, oy)) = (photocraft_paint::grid_center(at.x, at.y, size), photocraft_paint::grid_center(0.0, 0.0, size));
     let (dx, dy) = (f64::from(cx - ox), f64::from(cy - oy));
@@ -233,19 +277,7 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         let on_screen = view.to_screen(p).to_vec2() * pixels_per_point;
         view.to_doc((on_screen.round() / pixels_per_point).to_pos2())
     };
-    let mut path = BezPath::new();
-    for ring in rings {
-        for (i, [x, y]) in ring.iter().enumerate() {
-            let p = snap(Point::new(f64::from(*x) + dx, f64::from(*y) + dy));
-            if i == 0 {
-                path.move_to(p);
-            } else {
-                path.line_to(p);
-            }
-        }
-        path.close_path();
-    }
-    Some(path)
+    closed_path(rings.iter().map(|ring| ring.iter().map(|[x, y]| snap(Point::new(f64::from(*x) + dx, f64::from(*y) + dy)))))
 }
 
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
@@ -607,8 +639,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
         if cursor == Cursor::Painted(PaintedCursor::Hidden) {
             use crate::tools::brush_feedback::{TipCellOutline, TipFootprint};
-            if !block && let Some(path) = pixel_footprint(app, at, &space.view, space.pixels_per_point) {
-                app.tip_cell = Some(TipFootprint::Pixels(path));
+            if !block && let Some(path) = tip_footprint(app, at, &space.view, space.pixels_per_point) {
+                app.tip_cell = Some(TipFootprint::Outline(path));
                 return pencil_cross(tone);
             }
             let cell = Rect::new(x0, y0, x1, y1);

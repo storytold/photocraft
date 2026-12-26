@@ -348,3 +348,86 @@ fn the_crosshair_setting_keeps_the_outline_and_the_other_cursors_stay() {
     let (pointer, outlined) = at_rest(&mut h);
     assert!(matches!(pointer, PaintedCursor::Tool { .. }) && outlined == 0, "Standard: {pointer:?}");
 }
+
+/// A tall, narrow picture tip that is wider at its top, so a turn or a flip shows.
+fn tall_tip() -> photocraft_paint::brush::TipShape {
+    photocraft_paint::brush::TipShape::Sampled(photocraft_paint::GrayTile::from_fn(24, 96, |x, y| if x < 8 || y < 32 { 1.0 } else { 0.0 }))
+}
+
+/// Where the pixels are not traced, below 100 % and for a huge tip, the outline is still the tip's shape and not a
+/// disc: tall and narrow for a tall, narrow picture tip, in the Pencil and in the Eraser's Pencil mode (#27095).
+#[test]
+fn a_tall_picture_tip_is_outlined_tall_where_a_round_one_is_a_disc() {
+    for (tool, zoom, size) in [(Tool::Pencil, 0.5, 96.0), (Tool::Eraser, 0.5, 96.0), (Tool::Pencil, 1.0, 600.0)] {
+        let mut h = canvas(tool, zoom, size);
+        h.state_mut().ui.tool_options.eraser_mode = "pencil".into();
+        let mut outlined = |tip: photocraft_paint::brush::TipShape| {
+            h.state_mut().session.tools.brush.tip = tip.into();
+            hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+            hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+            assert!(is_cross(&cursor(&h)), "{tool:?} at {zoom}x keeps the cross");
+            let at = screen(&h, 100.3, 150.6);
+            outlines(&h, at, size * zoom + 4.0)
+        };
+        assert!(outlined(photocraft_paint::brush::TipShape::Round).is_empty(), "{tool:?} at {zoom}x: a plain round tip stays a circle");
+        let tall = outlined(tall_tip());
+        assert!(!tall.is_empty(), "{tool:?} at {zoom}x, {size} px: the picture tip is outlined");
+        for ring in &tall {
+            let bounds = Rect::from_points(ring);
+            assert!(bounds.height() > 3.0 * bounds.width(), "{tool:?} at {zoom}x, {size} px: {bounds:?}");
+        }
+    }
+}
+
+/// Below 100 % the outline of a picture tip and of a flattened round one, turned and flipped, holds what a click paints:
+/// only pixels at its very edge may fall on the other side.
+#[test]
+fn a_shaped_tips_outline_below_100_percent_lies_where_the_click_paints() {
+    let round = photocraft_paint::brush::TipShape::Round;
+    // As the tall tip, 3 by 12 texels, so each is 20 pixels here.
+    let coarse = || photocraft_paint::brush::TipShape::Sampled(photocraft_paint::GrayTile::from_fn(3, 12, |x, y| if x < 1 || y < 4 { 1.0 } else { 0.0 }));
+    for (tip, size, edge, roundness, angle, flip_x, flip_y) in [
+        (tall_tip(), 96.0, 1, 1.0, 0.0, false, false),
+        (tall_tip(), 96.0, 1, 1.0, 0.0, true, false),
+        (tall_tip(), 96.0, 1, 1.0, 30.0, false, true),
+        (tall_tip(), 96.0, 1, 0.6, 30.0, true, false),
+        // Large enough that a ring a few per cent inside the filled edge is pixels off.
+        (round, 240.0, 1, 0.4, 30.0, false, false),
+        // Texels this large show an outline half a texel off; the traced contour is a quarter of one coarse.
+        (coarse(), 240.0, 6, 1.0, 0.0, false, false),
+        (coarse(), 240.0, 6, 0.8, 30.0, true, false),
+        (coarse(), 240.0, 6, 1.0, 30.0, false, true),
+    ] {
+        let zoom = 0.5;
+        let what = format!("roundness {roundness}, angle {angle}, flips {flip_x} {flip_y}");
+        let mut h = canvas(Tool::Pencil, zoom, size);
+        let brush = &mut h.state_mut().session.tools.brush;
+        (brush.tip, brush.roundness, brush.angle, brush.flip_x, brush.flip_y) = (tip.into(), roundness, angle, flip_x, flip_y);
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+        hover(&mut h, 100.3, 150.6, Modifiers::NONE);
+        let at = screen(&h, 100.3, 150.6);
+        let rings = outlines(&h, at, 1.5 * size * zoom);
+        assert!(!rings.is_empty(), "{what}: the tip is outlined");
+        let centres: Vec<(i32, i32, Pos2)> =
+            (20..180).flat_map(|x| (20..280).map(move |y| (x, y))).map(|(x, y)| (x, y, screen(&h, x as f32 + 0.5, y as f32 + 0.5))).collect();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let st = h.state().session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        let filled = |x: i32, y: i32| surface.rgba(x, y)[3] > 0.0;
+        assert!(centres.iter().any(|(x, y, _)| filled(*x, *y)), "{what}: the click painted");
+        for (x, y, centre) in centres {
+            // A pixel is not at the edge when all within `edge` of it are like it.
+            let around = (-edge..=edge).flat_map(|dx| (-edge..=edge).map(move |dy| (x + dx, y + dy)));
+            let is = filled(x, y);
+            if around.into_iter().all(|(x, y)| filled(x, y) == is) {
+                for ring in &rings {
+                    assert_eq!(inside(ring, centre), is, "{what}: pixel ({x}, {y})");
+                }
+            }
+        }
+    }
+}
