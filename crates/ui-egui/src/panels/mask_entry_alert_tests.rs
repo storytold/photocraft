@@ -1,6 +1,7 @@
 //! #31690: a typed Density or Feather outside its range, or text that is no number, says so. A number past the range
 //! shows one alert with the range and applies the closest value as one history step; text that is no number shows an
-//! alert, keeps the old value and adds no step; a slider drag to its end shows none. The Feather range is worded as the
+//! alert, keeps the old value and adds no step; an entry with the other decimal sign shows the same alert and keeps the
+//! number in front of the sign; a slider drag to its end shows none. The Feather range is worded as the
 //! field counts today ("0 px and 1000 px"); its decimals are #31689.
 use super::*;
 use egui::{Key, Modifiers, pos2, vec2};
@@ -24,6 +25,11 @@ fn frames(h: &mut H, n: usize) {
 
 /// The Properties panel of a layer with a layer mask at Density 50 % and Feather 20 px.
 fn panel() -> H {
+    panel_in(None)
+}
+
+/// [`panel`] in the number region `region` (a decimal comma for `de-DE`).
+fn panel_in(region: Option<&str>) -> H {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     session.execute("layer.new.layer", json!({})).unwrap();
@@ -31,6 +37,9 @@ fn panel() -> H {
     session.execute("layer.layerMask.edit", json!({"density": 50.0, "feather": 20.0})).unwrap();
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.ui.mask_target = true;
+    if let Some(region) = region {
+        app.framework.use_number_region(region);
+    }
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(800.0, 1600.0))
@@ -145,4 +154,26 @@ fn the_command_still_refuses_a_value_out_of_range() {
     assert!(h.state_mut().run("layer.layerMask.edit", json!({"density": 150.0})).is_err());
     assert!(h.state_mut().run("layer.layerMask.edit", json!({"feather": 2000.0})).is_err());
     assert_eq!(mask(&h), (0.5, 20.0));
+}
+
+#[test]
+fn an_entry_with_the_other_decimal_sign_alerts_once_with_the_range_and_keeps_the_number_in_front() {
+    for (region, label, text, density, feather, range) in [
+        (Some("de-DE"), "Feather", "12.5", 0.5, 12.0, ["0", "1000"]),
+        (None, "Feather", "12,5", 0.5, 12.0, ["0", "1000"]),
+        (Some("de-DE"), "Density", "12.5", 0.12, 20.0, ["0", "100"]),
+        (None, "Density", "12,5", 0.12, 20.0, ["0", "100"]),
+    ] {
+        let what = format!("{label} {text} in {region:?}");
+        let mut h = panel_in(region);
+        let before = history(&h);
+        enter(&mut h, label, text, Key::Enter);
+        let (d, f) = mask(&h);
+        assert!((d - density).abs() < 1e-4 && (f - feather).abs() < 1e-3, "{what}: density {d}, feather {f}");
+        assert_eq!(history(&h), before + 1, "{what}: one history step");
+        let shown = messages(&h);
+        assert_eq!(shown.len(), 1, "{what}: one alert, {shown:?}");
+        assert!(shown[0].starts_with("Invalid numeric entry.") && shown[0].ends_with("Restored last valid value."), "{what}: {shown:?}");
+        assert_eq!(numbers(&shown[0]), range, "{what}: the field's range, {shown:?}");
+    }
 }
