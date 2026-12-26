@@ -64,8 +64,8 @@ fn alt_drag_from_an_anchor_copies_its_subpath_in_one_duplicate_paths_step() {
     assert_eq!(path.subpaths[..2], before.subpaths[..], "the square and the line stay");
     assert_eq!((path.subpaths[2].closed, path.subpaths[2].knots.len()), (true, 4));
     for (copy, source) in path.subpaths[2].knots.iter().zip(&before.subpaths[0].knots) {
-        let by = copy.anchor - source.anchor;
-        assert!((by.x - 60.0).abs() < 0.5 && (by.y - 60.0).abs() < 0.5, "{by:?}");
+        let (from, to) = (source.anchor, copy.anchor);
+        assert!((to.x - from.x - 60.0).abs() < 0.5 && (to.y - from.y - 60.0).abs() < 0.5, "{from:?} -> {to:?}");
     }
     assert_eq!((steps(&app), st.history.undo_label()), (n + 1, Some("Duplicate Paths")));
     assert_eq!(app.ui.direct_selection.anchors, vec![[2, 0], [2, 1], [2, 2], [2, 3]], "the copy is selected");
