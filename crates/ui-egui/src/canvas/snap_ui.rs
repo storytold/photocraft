@@ -366,8 +366,21 @@ fn build(
                 if let Some(geometry) = point_type_guides(doc, l) {
                     add_point_type_targets(&mut t, geometry, r);
                 } else {
-                    let r = stroked_path_rect(doc, l).unwrap_or(r);
-                    t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                    let [x0, y0, x1, y1] = stroked_path_rect(doc, l).unwrap_or(r);
+                    let rect = Rect::new(x0, y0, x1, y1);
+                    if options.on && rect == bounds && l.artboard().is_none() {
+                        // The edges of a layer that fills the canvas are the canvas edges, which pull only with Document
+                        // Bounds (#32908). Its centre lines are not measured and stay targets, and it stays a
+                        // neighbour for equal spacing, as `add_rect` makes it.
+                        t.add_object(rect);
+                        for (along, position, span) in [(Axis::Y, x0.midpoint(x1), (y0, y1)), (Axis::X, y0.midpoint(y1), (x0, x1))] {
+                            let mut target = SnapTarget::new(along, position, SnapKind::LayerCenter);
+                            target.span = Some(span);
+                            t.add(target);
+                        }
+                    } else {
+                        t.add_rect(rect, SnapKind::LayerEdge, SnapKind::LayerCenter);
+                    }
                 }
             }
         }
