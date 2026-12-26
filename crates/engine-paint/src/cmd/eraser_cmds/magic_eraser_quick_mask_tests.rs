@@ -105,3 +105,18 @@ fn a_spot_channel_target_still_erases_the_layer() {
     s.execute("paint.magicEraser", json!({"x": 4, "y": 4})).unwrap();
     assert_eq!(alpha(&s), 0.0);
 }
+
+/// The inks of a Multichannel document get no alpha channel alert, all targeted (the canvas names the first ink then) or
+/// one of them.
+#[test]
+fn multichannel_inks_are_not_refused_as_alpha_channels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.channels.is_empty());
+    for p in [json!({}), json!({"target": {"channel": 0}})] {
+        assert_eq!(magic_eraser_press_refusal(&s, &p), None, "every ink, {p}");
+    }
+    s.execute("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
+    assert_eq!(magic_eraser_press_refusal(&s, &json!({})), None, "one ink");
+}

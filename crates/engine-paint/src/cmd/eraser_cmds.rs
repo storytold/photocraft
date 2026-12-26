@@ -154,7 +154,8 @@ pub const MAGIC_ERASER_ALPHA_ERROR: &str = "Could not use the magic eraser becau
 /// Why `paint.magicEraser` with `p` must not run: the document's mode ([`magic_eraser_refusal`]), then the target, named
 /// in `p` or followed from the Channels panel: the Quick Mask, an alpha channel or a pixel layer's mask. Not measured: a
 /// spot channel and a Multichannel document's inks, which still erase the layer, and the masks of other layers, which
-/// keep the command's own refusal of a layer without pixels.
+/// keep the command's own refusal of a layer without pixels. A mask named on a pixel layer without one is refused too; the
+/// panel's mask target counts for the active layer only, not for another one `p` names.
 pub fn magic_eraser_press_refusal(s: &Session, p: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{Target, inject_target, target_of};
 
@@ -571,7 +572,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Magic Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).", Quick Mask "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.", a pixel layer's mask "Could not use the magic eraser because the target channels do not cover the composite.", an alpha channel "Could not use the magic eraser because it does not work with alpha channels."; Duotone and Multichannel erase as before)"##,
+            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (a mask followed from the panel counts for the active layer only; a spot channel or a Multichannel ink erases the layer)} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).", Quick Mask "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.", a pixel layer's mask "Could not use the magic eraser because the target channels do not cover the composite.", "mask" on a pixel layer without one "the target layer has no layer mask", an alpha channel "Could not use the magic eraser because it does not work with alpha channels."; Duotone documents and Multichannel inks erase as before)"##,
             enabled: has_pixel_layer,
             run: magic_eraser,
             journal: true,
