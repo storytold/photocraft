@@ -455,11 +455,37 @@ impl PhotocraftApp {
 
     /// Show the document already open from the file at `path`, or its tab while it is still
     /// opening in the background, as Photoshop does, rather than open a second copy bound to the
-    /// same file (#6598). True when there was one.
+    /// same file (#6598). True when there was one. With background jobs on, only the paths as written are compared
+    /// here: resolving one on a server that is off takes some 20 seconds, so the open's worker does that
+    /// ([`Self::already_open`]).
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
-        let canon = canonical(path);
-        let same = |p: &str| same_file(p, path, canon.as_deref());
-        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
+        let canon = if self.background_jobs { None } else { canonical(path) };
+        self.show_open(|p| same_file(p, path, canon.as_deref()))
+    }
+
+    /// The question for the worker that opens `path`: which of the files open or opening now is it, by another name (a
+    /// link, another letter case, a short name)?
+    pub(crate) fn already_open(&self, path: &str) -> photocraft_engine::jobs::AlreadyOpen {
+        let documents = self.session.documents().iter().filter_map(|d| d.path.as_deref());
+        let opening = self.jobs.opens.iter().filter_map(|o| o.path.as_deref());
+        let asking = self.held_memory_prompts.iter().map(|m| &m.path).chain(self.held_opens.iter().map(|h| &h.path)).filter_map(|p| p.as_deref());
+        let open: Vec<String> = documents.chain(opening.chain(asking).filter(|p| !is_template(p))).map(str::to_string).collect();
+        let path = path.to_string();
+        Box::new(move || already_open(&path, open, canonical))
+    }
+
+    /// A worker found the file at `path` open under the path `open`: show that one. Closed meanwhile, or not opened
+    /// after all, it does not stand in the way any more, and `path` opens.
+    pub(crate) fn show_or_reopen(&mut self, open: &str, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<(), String> {
+        if self.show_open(|p| p == open) {
+            return Ok(());
+        }
+        self.open_path_placed(path, slot, order).map(|_| ())
+    }
+
+    /// Show the document, or the tab or prompt of a file still opening, whose path is `same`.
+    fn show_open(&mut self, same: impl Fn(&str) -> bool) -> bool {
+        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(&same)) {
             self.session.set_active(i);
             // A file opened next in the same set, with no frame in between, starts with this
             // document's View › Snap To targets (#19610).
@@ -475,6 +501,9 @@ impl PhotocraftApp {
             crate::open_prompt::advance_memory(self);
             self.ui.chrome.home = None;
             return true;
+        } else if self.held_opens.iter().any(|h| h.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
+            // The file is read and waits for the answer to its profile or damage prompt, or for its turn to ask.
+            crate::open_prompt::advance(self);
         } else {
             return false;
         }
@@ -1166,6 +1195,61 @@ fn canonical(_path: &str) -> Option<std::path::PathBuf> {
 /// since it was opened only matches its old path as written.
 fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
+}
+
+/// How long a worker that has found its own file waits for the open files that have not answered yet.
+const OPEN_FILES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A path as written, and the file it was found to name.
+type Found = (String, Option<std::path::PathBuf>);
+
+/// The paths being resolved now, each with the workers that wait for its file. Workers share the one thread of a path, so
+/// opening many files next to documents from a server that is off does not add a thread per document for each.
+static RESOLVING: std::sync::Mutex<std::collections::BTreeMap<String, Vec<std::sync::mpsc::Sender<Found>>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Sends `path` and the file `resolve` finds there to `found`, from the path's own thread.
+fn resolve_apart(path: String, resolve: fn(&str) -> Option<std::path::PathBuf>, found: &std::sync::mpsc::Sender<Found>) {
+    let lock = || RESOLVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut resolving = lock();
+    if let Some(workers) = resolving.get_mut(&path) {
+        workers.push(found.clone());
+        return;
+    }
+    let asked = path.clone();
+    let work = move || {
+        let file = resolve(&asked);
+        for worker in lock().remove(&asked).unwrap_or_default() {
+            // A worker that stopped waiting has hung up.
+            let _ = worker.send((asked.clone(), file.clone()));
+        }
+    };
+    // Without a thread the path does not answer, as on a server that is off.
+    if std::thread::Builder::new().name("open-file-path".into()).spawn(work).is_ok() {
+        resolving.insert(path, vec![found.clone()]);
+    }
+}
+
+/// Which of the paths in `open` names the file at `path`, by where `resolve` finds them. Every path is resolved in a thread
+/// of its own, so a file on a server that is off does not hold up the others: it is not the file at `path` when that one
+/// has answered.
+fn already_open(path: &str, open: Vec<String>, resolve: fn(&str) -> Option<std::path::PathBuf>) -> Option<String> {
+    if open.is_empty() {
+        return None;
+    }
+    let (found, answers) = std::sync::mpsc::channel();
+    for open in open {
+        resolve_apart(open, resolve, &found);
+    }
+    drop(found);
+    let file = resolve(path)?;
+    let until = web_time::Instant::now() + OPEN_FILES_WAIT;
+    while let Ok((open, found)) = answers.recv_timeout(until.saturating_duration_since(web_time::Instant::now())) {
+        if found.as_ref() == Some(&file) {
+            return Some(open);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

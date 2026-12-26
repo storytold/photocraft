@@ -905,6 +905,19 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_reading(s, label, lock_document, source, work, apply)
+}
+
+/// [`run`] for a job that reads `source`: it fails when that document has pixels the scratch disk
+/// can't give back. `None` for a job that reads no open document.
+fn run_reading<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    lock_document: bool,
+    source: Option<Arc<photocraft_doc::Document>>,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
@@ -1191,6 +1204,10 @@ pub enum OpenSource {
     Path(String),
 }
 
+/// Asks whether the file of an open is open already, before it is read: the path its document or open goes by. It runs in
+/// the open's worker, so it may wait for a disk or a server.
+pub type AlreadyOpen = Box<dyn FnOnce() -> Option<String> + Send>;
+
 /// The command id open jobs report (there is no engine command: opening is the shell's).
 pub const OPEN_JOB: &str = "file.open";
 
@@ -1466,7 +1483,7 @@ impl Session {
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background)
+        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, None)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1479,20 +1496,27 @@ impl Session {
     /// result is `{held, name, warnings, color}` (`color` the question): take it with
     /// [`Session::take_held_open`] once answered.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_inner(name, source, false, false, None, None, true)
+        self.start_open_inner(name, source, false, false, None, None, true, None)
     }
 
     /// Interactive opening: hold a damaged PSD until the user answers a damage
     /// confirmation, without changing import or subsequent save behaviour.
     /// Headless callers keep using [`Self::start_open`].
     pub fn start_open_for_user(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_for_user_with_background(name, source, true)
+        self.start_open_for_user_with_background(name, source, true, None)
     }
 
     /// Interactive open with an explicit background/inline choice: damaged PSD content and
-    /// high-memory preflights wait for the user instead of opening non-interactively.
-    pub fn start_open_for_user_with_background(&mut self, name: &str, source: OpenSource, background: bool) -> Result<Started> {
-        self.start_open_inner(name, source, true, false, None, None, background)
+    /// high-memory preflights wait for the user instead of opening non-interactively. When `already_open` finds the file
+    /// open, it is not read and the result is `{alreadyOpen, name}`, `alreadyOpen` the path found.
+    pub fn start_open_for_user_with_background(
+        &mut self,
+        name: &str,
+        source: OpenSource,
+        background: bool,
+        already_open: Option<AlreadyOpen>,
+    ) -> Result<Started> {
+        self.start_open_inner(name, source, true, false, None, None, background, already_open)
     }
 
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
@@ -1526,6 +1550,7 @@ impl Session {
         approved_estimate: Option<u64>,
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
+        already_open: Option<AlreadyOpen>,
     ) -> Result<Started> {
         let label = format!("Opening {name}");
         let name_w = name.to_string();
@@ -1539,17 +1564,20 @@ impl Session {
         enum WorkResult {
             // The import, whether it is damaged, and what its Document Fonts folder gave.
             Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation),
+            AlreadyOpen(String),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
-        self.start_job_with_spawn(
+        self.start_job_reading_no_document(
             OPEN_JOB,
             json!({"name": name}),
             &label,
-            false,
             background,
             move |ctx| {
                 let _test_memory = test_memory_scope.enter();
                 ctx.progress(0.0, "Reading");
+                if let Some(path) = already_open.and_then(|open| open()) {
+                    return Ok(WorkResult::AlreadyOpen(path));
+                }
 
                 // An in-memory source's identity is its shared buffer, known before decoding. A
                 // path's identity can only come from the handle the verified import opens, so
@@ -1616,7 +1644,7 @@ impl Session {
                 };
 
                 match &outcome {
-                    WorkResult::PreflightNeeded { .. } => Ok(outcome),
+                    WorkResult::PreflightNeeded { .. } | WorkResult::AlreadyOpen(_) => Ok(outcome),
                     WorkResult::Decoded(imported, _) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
@@ -1630,6 +1658,7 @@ impl Session {
                 }
             },
             move |s, outcome| match outcome {
+                WorkResult::AlreadyOpen(path) => Ok(json!({"alreadyOpen": path, "name": name_a})),
                 WorkResult::PreflightNeeded { required, soft_limit, hard_limit, available_ram, source, fingerprint } => {
                     // The warning follows the capacity measured for this estimate: an unknown
                     // capacity carries no fabricated number, and above the threshold it also
@@ -1715,6 +1744,20 @@ impl Session {
         apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
     ) -> Result<Started> {
         self.start_registered(command, params, spawn, |s| run(s, label, lock_document, work, apply))
+    }
+
+    /// [`Self::start_job_with_spawn`] for a job that reads no open document, such as opening a
+    /// file: damaged pixels in the active one don't stop it.
+    fn start_job_reading_no_document<T: Send + 'static>(
+        &mut self,
+        command: &str,
+        params: Value,
+        label: &str,
+        spawn: bool,
+        work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+        apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+    ) -> Result<Started> {
+        self.start_registered(command, params, spawn, |s| run_reading(s, label, false, None, work, apply))
     }
 
     /// [`Session::start_job`] for [`StepWork`]: on a worker, or where the session is cooperative

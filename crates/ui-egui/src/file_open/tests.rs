@@ -1984,6 +1984,93 @@ fn opening_an_open_file_again_shows_its_tab() {
     }
 }
 
+/// Opening a file by another name while background opens are on: the worker finds that it is open, so the UI thread asks
+/// no disk or server about any path, and there is still one document per file.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_background_open_finds_the_open_file_by_another_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let spelled = |name: &str| {
+        let file = dir.path().join(name);
+        std::fs::write(&file, png_bytes(4, 4)).unwrap();
+        // Another letter case where that names the same file, a detour elsewhere.
+        let other = if cfg!(windows) { dir.path().join(name.to_uppercase()) } else { dir.path().join("..").join(dir.path().file_name().unwrap()).join(name) };
+        (file.to_string_lossy().into_owned(), other.to_string_lossy().into_owned())
+    };
+    let ((a, a_again), (b, b_again), (c, _)) = (spelled("a.png"), spelled("b.png"), spelled("c.png"));
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = egui::Context::default();
+    app.open_path(&a).unwrap();
+    app.open_path(&c).unwrap();
+    app.background_jobs = true;
+
+    app.open_path(&a_again).unwrap();
+    assert_eq!(app.jobs.opens.len(), 1, "left to the worker");
+    tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+    assert_eq!(doc_names(&app), ["a.png", "c.png"]);
+    assert_eq!(app.session.active_index(), Some(0), "the open document is shown");
+
+    // Two opens of one file that run side by side: the later one gives way.
+    app.open_path(&b).unwrap();
+    app.open_path(&b_again).unwrap();
+    assert_eq!(app.jobs.opens.len(), 2);
+    tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+    assert_eq!(doc_names(&app), ["a.png", "c.png", "b.png"]);
+    assert_eq!(app.session.documents()[2].path.as_deref(), Some(b.as_str()));
+
+    // Closed before the worker's answer arrives, the document does not stand in the way.
+    app.open_path(&a_again).unwrap();
+    app.session.close(0).unwrap();
+    tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+    assert_eq!(doc_names(&app).len(), 3);
+    assert!(app.session.documents().iter().any(|d| d.path.as_deref() == Some(a_again.as_str())), "opened after all");
+}
+
+/// A document from a server that is off says nothing about its file, which holds up neither the open of another file nor
+/// the search among the other documents.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_server_that_is_off_does_not_hold_up_the_search_for_an_open_file() {
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn resolve(path: &str) -> Option<std::path::PathBuf> {
+        if path == "off" {
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            loop {
+                std::thread::park();
+            }
+        }
+        (path != "gone").then(|| path.trim_start_matches("link to ").into())
+    }
+    let open = || ["off", "gone", "a", "b"].map(str::to_string).to_vec();
+    assert_eq!(super::already_open("link to b", open(), resolve).as_deref(), Some("b"));
+    assert_eq!(super::already_open("c", open(), resolve), None);
+    assert_eq!(super::already_open("gone", open(), resolve), None, "the open itself reports a missing file");
+    assert_eq!(ASKED.load(std::sync::atomic::Ordering::Relaxed), 1, "one thread waits for the server, however many files open");
+}
+
+/// Should one file be open twice after all, by two spellings, saving one document takes the file from the other (#6597):
+/// neither can overwrite the other unasked.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saving_one_of_two_documents_of_a_file_takes_it_from_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.psd");
+    std::fs::write(&file, b"x").unwrap();
+    let other = if cfg!(windows) { dir.path().join("A.PSD") } else { dir.path().join("..").join(dir.path().file_name().unwrap()).join("a.psd") };
+    let (file, other) = (file.to_str().unwrap(), other.to_str().unwrap());
+    let (mut app, written) = app_with(Vec::new());
+    for path in [file, other] {
+        app.open_file(path, b"x").unwrap();
+    }
+    assert_eq!(app.session.documents().len(), 2, "as when the open could not tell in time");
+    app.run("layer.new.layer", json!({})).unwrap();
+    menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap();
+    assert_eq!(written.borrow().iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), [other]);
+    let (first, second) = (&app.session.documents()[0], &app.session.documents()[1]);
+    assert_eq!((first.path.as_deref(), first.is_dirty()), (None, true), "its own Save asks for a name");
+    assert_eq!((second.path.as_deref(), second.is_dirty()), (Some(other), false));
+}
+
 // ---- Where a drop goes (#10492) ----
 
 /// The canvas of the web build's drop path: below the tab strip.

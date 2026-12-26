@@ -413,7 +413,12 @@ pub fn start_open(
         (OpenSource::Bytes(b), None) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    // Bytes come from no file of their own, and a template opens again as another Untitled.
+    let already_open = match &source {
+        OpenSource::Path(file) if app.background_jobs && !photocraft_engine::file_cmds::is_template(file) => Some(app.already_open(file)),
+        _ => None,
+    };
+    match app.session.start_open_for_user_with_background(name, source, app.background_jobs, already_open).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
@@ -1257,6 +1262,10 @@ fn finish_open_bytes(
     order: Option<OpenOrder>,
     OpenCompletion { value: v, bytes }: OpenCompletion<'_>,
 ) -> Result<(), String> {
+    if let Some(open) = v.get("alreadyOpen").and_then(Value::as_str) {
+        app.ui.status.clear();
+        return app.show_or_reopen(open, path.unwrap_or(name), slot, order);
+    }
     if let Some(preflight_id) = v.get("pendingPreflight").and_then(Value::as_u64) {
         let estimated = v.get("estimated").and_then(Value::as_u64).unwrap_or(0);
         let available = v.get("availableRam").and_then(Value::as_u64);

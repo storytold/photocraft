@@ -265,3 +265,27 @@ fn a_prompted_file_opens_with_effects_collapsed() {
     crate::open_prompt::answer(&mut app, Some("preserve")).unwrap();
     assert!(app.session.active().unwrap().fx_collapsed.contains(&id), "the effects list starts collapsed");
 }
+
+/// A file that waits at its profile prompt is open already, also for a second open of it by another name that started while
+/// the first was still reading.
+#[test]
+fn a_file_waiting_at_its_prompt_does_not_open_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.png");
+    std::fs::write(&file, adobe_png()).unwrap();
+    let again = if cfg!(windows) { dir.path().join("A.PNG") } else { dir.path().join("..").join(dir.path().file_name().unwrap()).join("a.png") };
+    let mut h = harness(true);
+    h.state_mut().open_path(file.to_str().unwrap()).unwrap();
+    h.state_mut().open_path(again.to_str().unwrap()).unwrap();
+    assert_eq!(h.state().jobs.opens.len(), 2);
+    settle(&mut h);
+    assert_eq!(h.state().held_opens.len(), 1, "the second open gave way to the prompt");
+    for path in [&file, &again] {
+        h.state_mut().open_path(path.to_str().unwrap()).unwrap();
+        settle(&mut h);
+        assert_eq!(h.state().held_opens.len(), 1, "{}", path.display());
+    }
+    crate::open_prompt::answer(h.state_mut(), Some("preserve")).unwrap();
+    settle(&mut h);
+    assert_eq!(docs(&h), ["a.png"]);
+}
