@@ -597,7 +597,7 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + self.leading_hang(line) + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
@@ -819,9 +819,10 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
-            match max.filter(|_| !tight.is_empty()) {
-                Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+            match max {
+                Some(max) if self.hangs_punctuation() => self.break_hanging(layout, max, tight),
+                Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
+                _ => layout.break_all_lines(max),
             }
             return (Vec::new(), false);
         };

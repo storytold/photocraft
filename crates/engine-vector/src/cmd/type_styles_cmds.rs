@@ -129,6 +129,7 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        hanging_punctuation: true,
         style_sheet: None,
         list: Some(photocraft_doc::text::ListStyle {
             tier: 7,

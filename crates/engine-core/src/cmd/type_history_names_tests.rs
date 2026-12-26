@@ -45,6 +45,11 @@ fn character_and_paragraph_style_changes_are_named_apart() {
         assert_eq!(step(&mut s, "type.setStyle", p.clone()), "Set Character Style", "{p}");
     }
     assert_eq!(step(&mut s, "type.setStyle", json!({"layer": id.0, "align": "center"})), "Set Paragraph Style");
+    // Off by default, and reported once it is on (#31472).
+    let hanging = |s: &mut Session| s.execute("type.info", json!({"layer": id.0})).unwrap()["paragraphs"][0]["style"]["hanging_punctuation"].clone();
+    assert_eq!(hanging(&mut s), false);
+    assert_eq!(step(&mut s, "type.setStyle", json!({"layer": id.0, "hangingPunctuation": true})), "Set Paragraph Style");
+    assert_eq!(hanging(&mut s), true);
     // Not measured: both kinds in one call keep today's name.
     assert_eq!(step(&mut s, "type.setStyle", json!({"layer": id.0, "size": 30, "align": "right"})), "Set Type Style");
 }
