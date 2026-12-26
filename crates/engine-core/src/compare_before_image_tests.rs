@@ -451,15 +451,15 @@ fn a_bitmap_conversion_resamples_before_as_it_does_the_document() {
     run(&mut s, "image.mode.grayscale", json!({}));
     run(&mut s, "image.mode.bitmap", json!({"method": "threshold", "resolution": dpi * 0.5}));
     let was = before(&s);
-    let resampled = |cmd: &str| {
+    let resampled = |cmd: &str, filter| {
         let mut doc = page();
         let Size { width, height } = was.size;
-        crate::image_cmds::resample_doc(&mut doc, cmd, width, height, photocraft_algo::resample::Resample::Bicubic).unwrap();
+        crate::image_cmds::resample_doc(&mut doc, cmd, width, height, filter).unwrap();
         photocraft_compose::flatten(&doc)
     };
     let shown = photocraft_compose::flatten(&was);
-    assert!(shown.px == resampled("image.mode.bitmap").px);
-    assert!(shown.px != resampled("image.imageSize").px, "the two differ at the layer's edge");
+    assert!(shown.px == resampled("image.mode.bitmap", photocraft_algo::resample::Resample::Nearest).px);
+    assert!(shown.px != resampled("image.imageSize", photocraft_algo::resample::Resample::Bicubic).px, "the two differ at the layer's edge");
 }
 
 /// A canvas change that moves no pixel copies none, so a large solid Background stays one shared tile.
