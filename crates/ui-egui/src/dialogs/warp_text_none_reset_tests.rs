@@ -36,6 +36,6 @@ fn a_style_picked_after_none_starts_from_the_defaults() {
     let id = open(h.state_mut(), "type.warpText").unwrap();
     h.run_steps(3);
     assert_eq!(pick(&mut h, id, "Squeeze"), json!(["squeeze", -20.0, 30.0, 10.0, "vertical"]), "another style keeps the values");
-    pick(&mut h, id, "None");
+    assert_eq!(pick(&mut h, id, "None"), json!(["none", 50.0, 0.0, 0.0, "horizontal"]));
     assert_eq!(pick(&mut h, id, "Arc"), json!(["arc", 50.0, 0.0, 0.0, "horizontal"]));
 }

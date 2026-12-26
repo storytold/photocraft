@@ -640,7 +640,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656); None resets the
+            // other values (#32426).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
                 p = warp_text_styles::style_row(p);
             }
