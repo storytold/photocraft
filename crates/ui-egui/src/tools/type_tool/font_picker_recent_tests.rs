@@ -10,7 +10,9 @@ use serde_json::json;
 use super::font_picker_first_style_tests::{scroll_until, shown_rows};
 use crate::{PhotocraftApp, Services};
 
-const SETTLE_STEPS: u64 = 64;
+/// The most passes a harness may take to settle. The list asks for a pass after each one while job threads read the
+/// rows' sample faces, so how many it takes depends on the machine: only a list that never settles reaches this.
+const SETTLE_STEPS: u64 = 4096;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
