@@ -162,7 +162,7 @@ fn panel_converter_of(app: &PhotocraftApp, target: PanelTarget) -> CmykConverter
     converter(app, &target)
 }
 
-/// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel, a
+/// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel and a
 /// layer mask were not measured and keep the stored view (Quick Mask: see `k_slider_view`).
 pub(crate) fn alpha_target(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
