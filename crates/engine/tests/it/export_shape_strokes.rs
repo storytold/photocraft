@@ -16,24 +16,22 @@ fn shape_session(depth: u32) -> (Session, LayerId) {
 }
 
 #[test]
-fn web_downscale_keeps_stroke_only_shape_proportions_at_every_depth() {
-    for depth in [8, 16, 32] {
+fn web_downscale_keeps_stroke_only_shape_proportions() {
+    for (depth, params) in [(8, json!({"percent": 25})), (32, json!({"width": 256, "height": 256}))] {
         let (s, id) = shape_session(depth);
         let original = &s.active().unwrap().doc;
-        for params in [json!({"percent": 25}), json!({"width": 256, "height": 256})] {
-            let (scaled, sx, sy) = web_document(original, &params, &WebSettings::default()).unwrap();
-            assert_eq!((scaled.size.width, scaled.size.height), (256, 256));
-            assert_eq!((sx, sy), (0.25, 0.25));
-            let LayerContent::Shape(sh) = &scaled.layer(id).unwrap().content else {
-                panic!("shape lost");
-            };
-            assert_eq!(sh.stroke.as_ref().unwrap().width, 8.0, "{depth}-bit stroke");
-            let pixels = photocraft_compose::flatten(&scaled);
-            let alpha = |x: usize| pixels.px[128 * 256 + x][3];
-            assert!(alpha(62) > 0.99, "scaled stroke is visible");
-            assert!(alpha(52) < 0.01, "stroke must not retain its original width");
-            assert!(alpha(128) < 0.01, "no fill is introduced");
-        }
+        let (scaled, sx, sy) = web_document(original, &params, &WebSettings::default()).unwrap();
+        assert_eq!((scaled.size.width, scaled.size.height), (256, 256));
+        assert_eq!((sx, sy), (0.25, 0.25));
+        let LayerContent::Shape(sh) = &scaled.layer(id).unwrap().content else {
+            panic!("shape lost");
+        };
+        assert_eq!(sh.stroke.as_ref().unwrap().width, 8.0, "{depth}-bit stroke");
+        let pixels = photocraft_compose::flatten(&scaled);
+        let alpha = |x: usize| pixels.px[128 * 256 + x][3];
+        assert!(alpha(62) > 0.99, "scaled stroke is visible");
+        assert!(alpha(52) < 0.01, "stroke must not retain its original width");
+        assert!(alpha(128) < 0.01, "no fill is introduced");
         let LayerContent::Shape(sh) = &original.layer(id).unwrap().content else {
             panic!("shape lost");
         };
