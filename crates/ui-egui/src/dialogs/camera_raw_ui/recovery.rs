@@ -133,7 +133,7 @@ pub(crate) struct Recovery {
     written: Option<Vec<Photo>>,
     /// When the record was last compared.
     at: Option<Instant>,
-    /// A failed write has been reported.
+    /// A failed write has been reported, and no record was written since.
     failed: bool,
 }
 
@@ -358,7 +358,13 @@ pub(super) fn save(app: &mut PhotocraftApp) {
     let now = photos.filter(|photos| !photos.is_empty());
     if now != app.raw_recovery.written {
         match write(&dir.join(LIVE), now.as_deref().unwrap_or_default()) {
-            Ok(()) => app.raw_recovery.written = now,
+            Ok(()) => {
+                // A record was written again: the next failure is another one, and is said. Removing one shows nothing.
+                if now.is_some() {
+                    app.raw_recovery.failed = false;
+                }
+                app.raw_recovery.written = now;
+            }
             Err(error) => {
                 log::warn!("{}: the unsaved RAW Develop changes could not be kept: {error}", dir.display());
                 if !app.raw_recovery.failed {

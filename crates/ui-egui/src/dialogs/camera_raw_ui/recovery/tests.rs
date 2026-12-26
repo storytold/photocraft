@@ -804,3 +804,32 @@ fn a_file_without_a_number_is_not_identified() {
     assert!(super::FileId::of(&file).is_some());
     assert_eq!(super::FileId::of(&photocraft_io::FileIdentity { windows_file_id: None, ..file }), None);
 }
+
+/// A record that can't be written is said once, until one has been written again: the next failure is said too.
+#[test]
+fn each_time_the_record_stops_being_kept_is_said_once() {
+    let (shoot, mut app, ctx) = Shoot::new("write-fails", 1);
+    shoot.review(&mut app, &ctx);
+    super::save(&mut app);
+    let live = shoot.folder().join(LIVE);
+    let save = |app: &mut PhotocraftApp, exposure: f32| {
+        ui(app, &ctx, json!({"set": {"exposure": exposure}})).unwrap();
+        super::save(app);
+        app.ui.notices.iter().filter(|notice| notice.title.contains("could not be kept for the next start")).count()
+    };
+    // A folder with the record's name is in its way.
+    std::fs::create_dir_all(&live).unwrap();
+    assert_eq!((save(&mut app, 0.5), save(&mut app, 0.6), save(&mut app, 0.7)), (1, 1, 1), "one failure is said once: {:?}", app.ui.notices);
+    std::fs::remove_dir(&live).unwrap();
+    assert_eq!(save(&mut app, 0.8), 1);
+    assert_eq!(shoot.record(LIVE).len(), 1, "the record is kept again");
+
+    std::fs::remove_file(&live).unwrap();
+    std::fs::create_dir(&live).unwrap();
+    assert_eq!((save(&mut app, 0.9), save(&mut app, 1.0)), (2, 2), "the second failure is said, once");
+    // Taking the edit back removes the record. That keeps nothing, so the failure is not over.
+    std::fs::remove_dir(&live).unwrap();
+    assert_eq!(save(&mut app, 0.0), 2);
+    std::fs::create_dir(&live).unwrap();
+    assert_eq!(save(&mut app, 1.1), 2);
+}
