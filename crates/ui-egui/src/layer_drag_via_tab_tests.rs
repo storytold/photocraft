@@ -225,3 +225,25 @@ fn a_layer_that_passes_a_tab_and_is_released_on_another_tiled_document_keeps_the
     assert_eq!(*docs[source].doc, *before, "the source document does not change");
     assert_grab_kept(copied(&docs[third].doc), [4.0, 6.0], [5.0, 7.0], at);
 }
+
+/// Only the last tab passed counts, the source's own included: a drag back over it and released on
+/// the tiled canvas of the document passed before keeps the grabbed point under the pointer.
+#[test]
+fn a_layer_that_passes_a_tab_and_then_its_own_tab_keeps_the_grabbed_point() {
+    let (mut h, _, _) = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
+    h.run_steps(3);
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
+    let (grab, drop) = (to_screen(&view(0), 5.0, 7.0), to_screen(&view(1), 25.0, 35.0));
+    let at = to_doc(&view(1), drop);
+    let (over_dest, over_source) = (tab(&h, "dest-doc"), tab(&h, "source-doc"));
+    let before = h.state().session.documents()[0].doc.clone();
+    drag_along(&mut h, &[grab, over_dest, over_source, drop], Modifiers::NONE);
+    let docs = h.state().session.documents();
+    assert_eq!(docs[1].doc.layers.len(), 2, "the layer is copied");
+    assert_eq!(*docs[0].doc, *before, "the source document does not change");
+    assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
+}

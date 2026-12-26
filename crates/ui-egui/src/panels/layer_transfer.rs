@@ -5,7 +5,7 @@
 //!
 //! Where the copies land: a Move-tool drag puts the pixel that was grabbed under the pointer, and
 //! a Layers panel drag centres the layers on it. A Move-tool drag of one whole layer released on
-//! the canvas of the document whose tab it passed also centres the layer on the drop point
+//! the canvas of the document whose tab it passed last also centres the layer on the drop point
 //! (#30970). With ⇧, or when released on the tab itself, they keep their place when both
 //! documents have the same pixel size and are centred otherwise (Photoshop's ⇧-drag).
 //! Dropping onto a floating window's frame centres the layers. With Window › Arrange tiling
@@ -359,8 +359,9 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
-    // The drag switches documents over this tab: remembered for a release on its canvas (`drop`).
-    if get(ctx).is_some_and(|t| t.source != view.doc) {
+    // The drag switches documents over this tab: remembered for a release on its canvas (`drop`). The source's own
+    // tab is remembered too, so that it replaces a tab passed before.
+    if get(ctx).is_some() {
         ctx.data_mut(|d| d.insert_temp(via_tab_key(), view.doc));
     }
     // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
@@ -642,7 +643,7 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     let mut p = json!({"document": dest, "source": src, "layers": t.layers});
     p["selectionOnly"] = json!(t.selection_only);
     // One whole layer (not selected pixels, several layers or a group: those keep the grabbed point) released on
-    // the canvas of the document whose tab it passed is centred on the drop point (#30970).
+    // the canvas of the document whose tab it passed last is centred on the drop point (#30970).
     let one_layer = matches!(t.layers.as_slice(), [one] if docs[src].doc.layer(LayerId(*one)).is_some_and(|l| !l.is_group()));
     let centre = via_tab == Some(to.doc.id) && !t.selection_only && one_layer;
     match target {
