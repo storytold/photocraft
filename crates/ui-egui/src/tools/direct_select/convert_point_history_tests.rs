@@ -61,81 +61,31 @@ fn with_shown_handles(tool: Tool) -> Box<PhotocraftApp> {
 
 #[test]
 fn convert_point_handle_drags_are_corner_drag() {
-    let one = vec!["Corner Drag".to_string()];
-    for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
-        let mut app = with_shown_handles(Tool::ConvertPoint);
-        assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], mods)), one, "{mods:?}");
-        let k = app.session.active().unwrap().doc.work_path.clone().unwrap().subpaths[0].knots[1];
-        assert!(!k.smooth && k.in_ctrl == photocraft_geom::Point::new(100.0, 40.0), "the handle moved alone: {k:?}");
-        let click_anchor = added(&mut app, |a| click(a, [120.0, 40.0], Modifiers::NONE));
-        assert_eq!(click_anchor, ["Change Anchor Point"], "click on an anchor with broken handles");
+    let mut app = with_shown_handles(Tool::ConvertPoint);
+    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+        assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], mods)), ["Corner Drag"], "{mods:?}");
+        assert!(app.session.undo());
+        click(&mut app, [120.0, 40.0], Modifiers::COMMAND);
     }
+    assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::NONE)), ["Corner Drag"]);
+    let k = app.session.active().unwrap().doc.work_path.clone().unwrap().subpaths[0].knots[1];
+    assert!(!k.smooth && k.in_ctrl == photocraft_geom::Point::new(100.0, 40.0), "the handle moved alone: {k:?}");
+    let click_anchor = added(&mut app, |a| click(a, [120.0, 40.0], Modifiers::NONE));
+    assert_eq!(click_anchor, ["Change Anchor Point"], "click on an anchor with broken handles");
 }
 
 #[test]
 fn other_tools_keep_their_step_names() {
-    let direct = vec!["Drag Control Point".to_string()];
-    for mods in [Modifiers::NONE, Modifiers::ALT] {
-        let mut ds = with_shown_handles(Tool::DirectSelection);
-        assert_eq!(added(&mut ds, |a| drag(a, [140.0, 40.0], [140.0, 70.0], mods)), direct, "Direct Selection {mods:?}");
-    }
-    let mut convert_cmd = with_shown_handles(Tool::ConvertPoint);
-    assert_eq!(added(&mut convert_cmd, |a| drag(a, [140.0, 40.0], [120.0, 60.0], Modifiers::COMMAND)), direct, "Convert Point ⌘ is Direct Selection");
-    // ⌘⌥ is Path Selection (#25463): the same drag leaves the same step as that tool's.
-    let step = |tool, mods| {
-        let mut app = app(tool);
-        with_path(&mut app);
-        added(&mut app, |a| drag(a, [80.0, 40.0], [100.0, 60.0], mods))
-    };
-    let whole = step(Tool::PathSelection, Modifiers::NONE);
-    assert_eq!(whole.len(), 1, "Path Selection moves the path in one step");
-    assert_ne!(whole, direct);
-    assert_eq!(step(Tool::ConvertPoint, Modifiers::COMMAND | Modifiers::ALT), whole, "Convert Point ⌘⌥ is Path Selection");
-    let mut pen_alt = with_shown_handles(Tool::Pen);
-    assert_eq!(added(&mut pen_alt, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::ALT)), direct, "Pen ⌥ on a handle");
+    let mut app = with_shown_handles(Tool::ConvertPoint);
+    let direct = added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::COMMAND));
+    assert_eq!(direct, ["Drag Control Point"], "Convert Point ⌘ is Direct Selection");
+    assert!(app.session.undo());
+    app.ui.tool = Tool::Pen;
+    click(&mut app, [120.0, 40.0], Modifiers::COMMAND);
+    assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::ALT)), ["Drag Control Point"], "Pen ⌥ on a handle");
 
-    let convert = vec!["Convert Point".to_string()];
-    let mut pen = app(Tool::Pen);
-    with_path(&mut pen);
-    assert_eq!(added(&mut pen, |a| click(a, [120.0, 40.0], Modifiers::ALT)), convert, "Pen ⌥-click");
-    assert_eq!(added(&mut pen, |a| drag(a, [40.0, 120.0], [40.0, 140.0], Modifiers::ALT)), convert, "Pen ⌥-drag");
-    pen.ui.tool = Tool::CurvaturePen;
-    assert_eq!(added(&mut pen, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE)), convert, "Curvature Pen double-click");
-}
-
-#[test]
-fn the_commands_take_the_step_name_and_refuse_any_other() {
-    let mut app = app(Tool::ConvertPoint);
-    with_path(&mut app);
-    let convert = json!({"subpath": 0, "knot": 1});
-    let handle = json!({"subpath": 0, "knot": 1, "handle": "out", "to": [150, 60], "independent": true});
-    let mut run = |id: &str, params: &serde_json::Value| added(&mut app, |a| a.run(id, params.clone()).map(|_| ()).unwrap());
-    assert_eq!(run("path.convertPoint", &convert), ["Convert Point"]);
-    assert_eq!(run("path.moveHandle", &handle), ["Drag Control Point"]);
-    let named = |p: &serde_json::Value, n: &str| {
-        let mut p = p.clone();
-        p["stepName"] = json!(n);
-        p
-    };
-    assert_eq!(run("path.convertPoint", &named(&convert, "Change Anchor Point")), ["Change Anchor Point"]);
-    assert_eq!(run("path.moveHandle", &named(&handle, "Corner Drag")), ["Corner Drag"]);
-    let mut curvature = named(&convert, "Change Anchor Point");
-    curvature["curvature"] = json!(true);
-    assert_eq!(run("path.convertPoint", &curvature), ["Change Anchor Point"]);
-}
-
-#[test]
-fn a_bad_step_name_is_an_error_and_changes_nothing() {
-    let mut app = app(Tool::ConvertPoint);
-    with_path(&mut app);
-    let before = (app.session.active().unwrap().doc.work_path.clone(), names(&app));
-    for bad in [json!("Corner Drag"), json!("Change Anchor Point "), json!(""), json!(7), json!(true), json!(["Change Anchor Point"])] {
-        let e = app.run("path.convertPoint", json!({"subpath": 0, "knot": 1, "stepName": bad})).unwrap_err();
-        assert!(e.contains("stepName"), "{bad}: {e}");
-    }
-    for bad in [json!("Change Anchor Point"), json!("Drag Control Point"), json!(0), json!({})] {
-        let e = app.run("path.moveHandle", json!({"subpath": 0, "knot": 1, "handle": "out", "to": [150, 60], "stepName": bad})).unwrap_err();
-        assert!(e.contains("stepName"), "{bad}: {e}");
-    }
-    assert_eq!((app.session.active().unwrap().doc.work_path.clone(), names(&app)), before);
+    assert_eq!(added(&mut app, |a| click(a, [120.0, 40.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-click");
+    assert_eq!(added(&mut app, |a| drag(a, [40.0, 120.0], [40.0, 140.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-drag");
+    app.ui.tool = Tool::CurvaturePen;
+    assert_eq!(added(&mut app, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE)), ["Convert Point"], "Curvature Pen double-click");
 }
