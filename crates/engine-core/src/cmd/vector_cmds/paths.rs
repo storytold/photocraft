@@ -443,14 +443,15 @@ fn end_lost_symmetry(named: &mut NamedPath) {
 }
 
 /// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
-/// named Rotate (#29734).
+/// named Rotate (#29734), and the box round one component of a path moves its anchors as Transform Path (#34025).
 fn transform_step_name(p: &Value) -> Result<&'static str> {
     let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
     match p.get("stepName") {
         None | Some(Value::Null) if anchors => Ok("Transform Points"),
         None | Some(Value::Null) => Ok("Transform Path"),
         Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
-        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => Ok(crate::transform_cmds::TRANSFORM_PATH),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
     }
 }
 
@@ -533,10 +534,27 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 None => Ok(default),
             }
         };
+        // A translation is a distance on the path's own plane, which work and saved paths let reach f32's
+        // range: scaling a far-off path about its centre needs a shift beyond 1000000 (#34025). A layer's
+        // shape or vector mask keeps the limit of 1000000, as its coordinates do. The mapped work or saved
+        // path is checked before it is stored, below.
+        let translation = |key: &str| -> Result<f64> {
+            match p.get(key) {
+                Some(value) if layer_id.is_none() => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= f64::from(f32::MAX))
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number representable as f32"))),
+                Some(value) => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= 1_000_000.0)
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number with magnitude at most 1000000"))),
+                None => Ok(0.0),
+            }
+        };
         if !["translateX", "translateY", "scaleX", "scaleY", "angle"].iter().any(|key| p.get(*key).is_some()) {
             return Err(bad(CMD, "pass `matrix`, `quad`, a warp (`style`, `mesh` or `warp`) or translate/scale/angle parameters"));
         }
-        let (tx, ty) = (number("translateX", 0.0)?, number("translateY", 0.0)?);
+        let (tx, ty) = (translation("translateX")?, translation("translateY")?);
         let (sx, sy) = (number("scaleX", 1.0)?, number("scaleY", 1.0)?);
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
@@ -585,7 +603,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     let follows = layer_id.is_none() && crate::symmetry_cmds::follows_path(s, source);
     s.edit(label, |doc, _| {
         let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
+        let mapped = match &anchors {
             Some(anchors) => map_selected_points(path, anchors, &map)?,
             None => match &map {
                 PathMap::Affine(a) => path.transform(a),
@@ -593,6 +611,12 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        // A work or saved path is checked as `path.set` checks it, so a far shift cannot leave one that a later
+        // edit refuses; the refusal leaves the path and History as they were.
+        if layer_id.is_none() {
+            vector::flatten::validate_path(&mapped).map_err(|e| bad(CMD, e))?;
+        }
+        *path = mapped;
         if layer_id.is_none()
             && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
         {
