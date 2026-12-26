@@ -1,7 +1,7 @@
 //! #12915: with the Pen (Path mode) a right-click on a part of the active CLOSED path heads the
 //! path menu with one entry above the separator and the usual Pen list: Add Anchor Point on a
 //! segment, Delete Anchor Point on an anchor; choosing it runs the engine command, one history
-//! step. On empty canvas, on an open subpath, while a path is being drawn, and in Shape or Pixels
+//! step. Open subpaths follow #27734. On empty canvas, while a path is being drawn, and in Shape or Pixels
 //! mode the menu keeps today's list with no top entry; with ⌥ held the row stays, as the menu does
 //! not read the click's modifiers (pinned below). The shared path document and menu assertions
 //! come from `delete_anchor_menu_tests` (#12771).
@@ -79,12 +79,22 @@ fn pen_right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes
     assert_eq!(&saved(h.state()), &original, "undo restores the whole path");
 }
 
-/// The click on an OPEN subpath is not measured: it keeps today's list (the guard for the
-/// closed-path gate in the menu's point entry).
+/// Right-click on empty canvas: today's list, no top row, and opening it records no step.
 #[test]
-fn pen_right_click_on_an_open_subpath_keeps_todays_list() {
-    let h = pen_right_clicked([550.0, 300.0]);
+fn pen_right_click_on_empty_canvas_keeps_todays_list() {
+    let mut h = harness(pen_setup());
+    let before = steps(h.state());
+    let p = screen_of(h.state(), [600.0, 100.0]);
+    right_click(&mut h, p, Modifiers::NONE);
     assert_no_top_entry(&h, Tool::Pen);
+    assert_eq!(steps(h.state()), before, "opening the menu records no history step");
+}
+
+/// #27734: a segment of an open subpath offers Add Anchor Point.
+#[test]
+fn pen_right_click_on_an_open_subpath_offers_add_anchor_point() {
+    let h = pen_right_clicked([550.0, 300.0]);
+    assert_top_entry(&h, Tool::Pen, "Add Anchor Point");
 }
 
 /// Auto Add/Delete off: the Pen's overlay then senses no part and reports no hit, and the menu

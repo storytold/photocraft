@@ -35,6 +35,13 @@ pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle
         }
         c.size_pt = if p.size_explicit { p.style.size_pt } else { size };
         c.baseline_shift_pt = if p.baseline_shift_explicit { p.style.baseline_shift_pt } else { shift };
+        apply_toggles(c, &p.toggles);
+    }
+}
+
+fn apply_toggles(style: &mut photocraft_doc::text::CharStyle, toggles: &serde_json::Map<String, serde_json::Value>) {
+    if !toggles.is_empty() {
+        photocraft_engine::type_cmds::apply_char_props(style, &serde_json::Value::Object(toggles.clone()));
     }
 }
 
@@ -51,13 +58,13 @@ fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut TypeInse
     let Some((mut style, _)) = styles_at(app) else { return false };
     let Some(st) = app.session.active() else { return false };
     let Some(t) = text_layer(&st.doc, LayerId(ed.layer)) else { return false };
-    let (show_run_font, size_explicit, baseline_shift_explicit) = if let Some(p) = pending(app) {
+    let (show_run_font, size_explicit, baseline_shift_explicit, toggles) = if let Some(p) = pending(app) {
         if p.show_run_font {
             keep_requested_font(&mut style, &p.style);
         }
-        (p.show_run_font, p.size_explicit, p.baseline_shift_explicit)
+        (p.show_run_font, p.size_explicit, p.baseline_shift_explicit, p.toggles.clone())
     } else {
-        (false, false, false)
+        (false, false, false, serde_json::Map::new())
     };
     let mut next = TypeInsertionStyle {
         document: st.doc.id.0,
@@ -69,6 +76,7 @@ fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut TypeInse
         show_run_font,
         size_explicit,
         baseline_shift_explicit,
+        toggles,
     };
     update(&mut next, t);
     app.ui.type_insertion_style = Some(next);
@@ -86,6 +94,11 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
         next.show_run_font = false;
         next.size_explicit |= props.get("size").is_some_and(serde_json::Value::is_number);
         next.baseline_shift_explicit |= props.get("baselineShift").is_some_and(serde_json::Value::is_number);
+        for (key, value) in &mut next.toggles {
+            if let Some(set) = props.get(key) {
+                value.clone_from(set);
+            }
+        }
     })
 }
 
@@ -107,6 +120,23 @@ pub(super) fn step_baseline_shift(app: &mut PhotocraftApp, by: f32) -> bool {
             (base + by).clamp(-photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT, photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT);
         next.baseline_shift_explicit = true;
     })
+}
+
+/// ⇧⌘K/U/B/I/ at a bare caret in non-empty text (#28585): flips the toggle for the characters typed next only.
+/// `flipped` gives the `type.edit` run key and value that turn it over in the caret's style.
+pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_doc::text::CharStyle) -> Option<(&'static str, serde_json::Value)>) {
+    update_caret_style(app, |next, _| {
+        if let Some((key, value)) = flipped(&next.style) {
+            next.toggles.insert(key.to_owned(), value);
+            apply_toggles(&mut next.style, &next.toggles);
+        }
+    });
+    // Flipped back to what the caret inherits, nothing is pending: typing joins the run it is in.
+    if let Some(next) = app.ui.type_insertion_style.take()
+        && styles_at(app).is_none_or(|(inherited, _)| inherited != next.style)
+    {
+        app.ui.type_insertion_style = Some(next);
+    }
 }
 
 fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &photocraft_doc::text::CharStyle) {
@@ -140,6 +170,9 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     } else if kept.baseline_shift_explicit {
         style.baseline_shift_pt = chosen.baseline_shift_pt;
     }
+    // A toggle the change set itself is in the document now; the other pending ones stay.
+    kept.toggles.retain(|key, _| props.get(key).is_none());
+    apply_toggles(&mut style, &kept.toggles);
     // An axis the change set itself wins over the chosen font's saved value; the others stay as chosen.
     if let Some(axes) = props.get("variations").and_then(serde_json::Value::as_object) {
         for (axis, value) in axes {
@@ -341,6 +374,9 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
     if p.baseline_shift_explicit {
         run["baselineShift"] = json!(p.style.baseline_shift_pt);
     }
+    for (key, value) in &p.toggles {
+        run[key] = value.clone();
+    }
     // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
     run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
     if let Some(face) = &p.style.postscript_name {
@@ -452,6 +488,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
             show_run_font: true,
             size_explicit: false,
             baseline_shift_explicit: false,
+            toggles: serde_json::Map::new(),
         });
         p.show_run_font = true;
     }
@@ -600,6 +637,10 @@ pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str
 #[cfg(test)]
 #[path = "paste_without_formatting_tests.rs"]
 mod paste_without_formatting_tests;
+
+#[cfg(test)]
+#[path = "bare_caret_toggle_keys_tests.rs"]
+mod bare_caret_toggle_keys_tests;
 
 #[cfg(test)]
 #[path = "styled_text_clipboard_tests.rs"]
