@@ -83,6 +83,9 @@ fn an_rgb_documents_blend_if_bars_ramp_to_the_picked_channels_colour() {
         assert_ramps_to(&h, end, name);
         assert_eq!(draft(h.state(), id).style.blending.blend_if, before, "picking {name} changes the view, not the ranges");
     }
+    // One colour per list entry, in the list's order: Red and Green are not picked above.
+    let rgb = |r, g, b| craft::theme::Srgba::rgb(r, g, b);
+    assert_eq!(super::blend_if_ramp_ends(ColorMode::Rgb), [craft::theme::Srgba::WHITE, rgb(1.0, 0.0, 0.0), rgb(0.0, 1.0, 0.0), rgb(0.0, 0.0, 1.0)]);
     // No ramp colours: the page draws every bar of the mode black to white (craft-libs' layer_style_blend_if_color).
     for mode in [ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
         assert!(super::blend_if_ramp_ends(mode).is_empty(), "{mode:?} keeps the black to white ramp");

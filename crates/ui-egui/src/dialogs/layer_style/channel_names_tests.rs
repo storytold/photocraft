@@ -61,11 +61,15 @@ fn open_page(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Page {
     Page { id, channels: checks.into_iter().map(|(_, l)| l).collect(), shown, entries: options.into_iter().map(|(_, l)| l).collect() }
 }
 
-/// The one check of the RGB Channels labels (the page reads them from `channel_names`); the RGB Blend If entries are
-/// in `blend_if_color_tests`.
+/// The one check of the RGB Channels labels and of the whole RGB Blend If list, each entry with the range it edits
+/// (the page reads them from `channel_names` and `blend_if_entries`).
 #[test]
 fn rgb_names_its_channels_r_g_b() {
-    assert_eq!(super::channel_names(photocraft_color::ColorMode::Rgb), ["R", "G", "B"]);
+    let mode = photocraft_color::ColorMode::Rgb;
+    assert_eq!(super::channel_names(mode), ["R", "G", "B"]);
+    let entry = |range: usize, name: &str| craft::ui::contract::Entry::new(range, name.to_string());
+    let entries = vec![entry(0, tl!("Gray")), entry(1, tl!("Red")), entry(2, tl!("Green")), entry(3, tl!("Blue"))];
+    assert_eq!(super::blend_if_entries(mode), Some(entries));
 }
 
 #[test]
