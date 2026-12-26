@@ -76,7 +76,7 @@ fn type_timing(h: &mut PrefsHarness, text: &str, key: Key) {
 #[test]
 fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     let mut h = preferences();
     assert!(timing_field(&h).is_some());
@@ -87,7 +87,26 @@ fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
 
     h.get_by_role_and_label(Role::CheckBox, "Spring-loaded Tool Shortcuts").click();
     h.run_steps(4);
-    assert!(timing_field(&h).is_some());
+    timing_field(&h).expect("the row is back").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    let track = h.get_by_role_and_label(Role::Slider, "Timing Sensitivity").rect();
+    let quarter = egui::pos2(track.left() + track.width() * 0.25, track.center().y);
+    h.hover_at(quarter);
+    h.drag_at(quarter);
+    h.run_steps(2);
+    h.hover_at(track.center());
+    h.run_steps(2);
+    h.drop_at(track.center());
+    h.run_steps(2);
+    let timing = timing_field(&h).unwrap().accesskit_node().numeric_value().unwrap();
+    assert!(timing > 500.0 && timing < 2000.0 && timing.fract() == 0.0, "the slider covers the range in whole milliseconds: {timing}");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Slider, "Timing Sensitivity").is_none());
+    assert!(crate::prefs::prefs_ui::window_open(h.state()), "closing the slider leaves Preferences open");
+
     type_timing(&mut h, "1500", Key::Tab);
     h.get_by_label("Cancel").click();
     h.run_steps(4);
@@ -103,8 +122,8 @@ fn timing_reports_an_invalid_number_without_rounding_a_fraction_into_the_draft()
     set(&mut h, TIMING, json!(1500));
     h.run_steps(4);
     // The fraction keeps the previous value; a number out of range lands on the nearest limit.
-    for (text, expected) in [(fraction.as_str(), 1500.0), ("5000", 2000.0)] {
-        type_timing(&mut h, text, Key::Tab);
+    for (text, key, expected) in [(fraction.as_str(), Key::Tab, 1500.0), ("50", Key::Enter, 200.0), ("5000", Key::Tab, 2000.0)] {
+        type_timing(&mut h, text, key);
         let alerts = h.state().framework.dialogs.open_dialogs();
         let messages: Vec<_> = alerts.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).collect();
         assert_eq!(messages.len(), 1, "{text}: one input validation alert");

@@ -1,5 +1,5 @@
-//! #2672 through the real key handling and canvas: a tapped tool letter switches for good, a held
-//! one (or one used on the canvas) springs back on release.
+//! #2672: a tapped tool letter switches for good, a held one (or one used on the canvas) springs back on release.
+//! The rules run on the app without a window, then real keys and the canvas in the whole app.
 
 use craft::ui::runtime::commands::{CommandRef, FirePhase, FireSource, Fired};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
@@ -224,9 +224,10 @@ fn a_hold_that_ended_early_takes_nothing_back() {
     letter_down(&mut app, Tool::Eraser, 11.0);
     assert!(app.ui.spring.is_some());
     app.run("prefs.set", json!({"path": "tools.springLoadedToolShortcuts", "value": false})).unwrap();
+    frame(&mut app);
+    assert_eq!(app.ui.spring, None, "switched off during the hold");
     letter_up(&mut app, Tool::Eraser, 12.0);
-    assert_eq!(app.ui.tool, Tool::Eraser, "switched off during the hold");
-    assert_eq!(app.ui.spring, None);
+    assert_eq!(app.ui.tool, Tool::Eraser);
 
     crate::tool_memory::select(&mut app, Tool::Brush);
     letter_down(&mut app, Tool::Eraser, 21.0);
@@ -281,6 +282,7 @@ fn choose_an_object_ends_with_a_switch_that_stands() {
     // Shift+letter never springs, however long it is held.
     start(&mut app);
     fire(&mut app, crate::shortcut_dispatch::next_in_group_id('E'), FirePhase::Press, 31.0);
+    fire(&mut app, crate::shortcut_dispatch::next_in_group_id('E'), FirePhase::Release, 32.0);
     assert_ne!(app.ui.tool, Tool::AdjustmentBrush);
     assert_eq!(app.ui.spring, None);
     assert!(!app.ui.tool_options.adjustment_brush_choose_object, "a letter with Shift");
@@ -299,6 +301,15 @@ fn a_held_letter_gives_the_previous_tool_back() {
     assert_eq!(h.state().ui.tool, Tool::Eraser, "the temporary tool is the tool shown meanwhile");
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.spring, None);
+
+    // Shift+E is a permanent switch, also where Shift is not needed to change tools.
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
+    wait(&mut h, LONG_HOLD_SECS);
+    key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
     assert_eq!(h.state().ui.spring, None);
 }
 
@@ -360,12 +371,11 @@ fn a_drag_keeps_the_temporary_tool_until_the_button_is_up() {
 }
 
 #[test]
-fn birds_eye_h_hold_from_hand_keeps_old_display_zoom_and_restores_after_mouse() {
-    let mut h = harness_sized(Tool::Hand, 3000, 2000);
+fn birds_eye_h_hold_from_brush_keeps_old_display_zoom_and_restores_after_mouse() {
+    let mut h = harness_sized(Tool::Brush, 3000, 2000);
     let original = h.state().ui.views[0].clone();
     let at = screen(&mut h, 1500.0, 1000.0);
     down(&mut h, Key::H);
-    assert!(h.state().ui.spring.is_some(), "H tracks a hold even with Hand selected");
     button(&mut h, at, true, Modifiers::NONE);
     h.run_steps(2);
     let overview = crate::canvas::tools::birds_eye_view(h.state(), 0).expect("H then mouse enters overview");
@@ -383,7 +393,7 @@ fn birds_eye_h_hold_from_hand_keeps_old_display_zoom_and_restores_after_mouse() 
     h.run_steps(3);
     assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none());
     assert_eq!(h.state().ui.views[0].zoom, original.zoom);
-    assert_eq!(h.state().ui.tool, Tool::Hand);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
     assert!(!h.state().session.active().unwrap().history.can_undo());
     assert!(overview.fitted().zoom < overview.original().zoom);
 }
@@ -393,7 +403,8 @@ fn birds_eye_h_hold_from_hand_keeps_old_display_zoom_and_restores_after_mouse() 
 #[test]
 fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distance() {
     const DRAG: f32 = 100.0;
-    let mut h = harness_sized(Tool::Brush, 3000, 2000);
+    // H tracks a hold even with Hand selected.
+    let mut h = harness_sized(Tool::Hand, 3000, 2000);
     // Without Overscroll the canvas keeps a document that is wholly in view centred.
     h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = true);
     h.state_mut().ui.views[0].zoom = 0.1;
