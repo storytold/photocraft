@@ -1807,6 +1807,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
 }
 
 #[cfg(test)]
+mod character_styles_empty_round_trip_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{ImportOptions, ImportPreflight, import, import_for_open, import_preflight, is_psd_input, is_svg_input};
     use craft_psd::{Compression, Version, testgen};

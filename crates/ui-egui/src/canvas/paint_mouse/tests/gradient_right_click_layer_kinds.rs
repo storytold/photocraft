@@ -1,7 +1,8 @@
 //! #17508: a right-click with the Gradient tool opens the gradient preset picker whatever the active layer is
 //! (Background, group, hidden, fully locked, type, smart object, solid colour fill), in both modes, with no alert and no
 //! history state; also with a selection (inside and outside it), with Alt held and on the pasteboard outside the
-//! image. Only a live gradient fill layer opens nothing. Bit depths that were not measured keep #12013's rule.
+//! image. Only a live gradient fill layer opens nothing. It opens in 16 bits, CMYK and
+//! Grayscale too (#32952); 32 bits were not measured and keep #12013's rule.
 
 use super::*;
 
@@ -140,20 +141,34 @@ fn a_live_gradient_fill_layer_opens_nothing_in_both_modes() {
     }
 }
 
-/// A 16-bit document was not measured: a group keeps opening nothing and the pasteboard keeps its colour menu, as
+/// Not only in 8-bit RGB (#32952).
+#[test]
+fn the_picker_opens_in_16_bit_cmyk_and_grayscale_documents() {
+    let mut h = gradient_harness(false, |_| {});
+    for command in ["image.mode.bits16", "image.mode.cmyk", "image.mode.grayscale"] {
+        h.state_mut().run(command, json!({})).unwrap();
+        h.run_steps(2);
+        opens_the_picker(&mut h, CENTRE, Modifiers::NONE, command);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().ui.gradient_picker.is_none(), "{command}: closed again");
+    }
+}
+
+/// A 32-bit document was not measured: a group keeps opening nothing and the pasteboard keeps its colour menu, as
 /// #12013 left them.
 #[test]
 fn an_unmeasured_bit_depth_keeps_the_earlier_behaviour() {
     let mut h = gradient_harness(false, |app| {
-        app.run("image.mode.bits16", json!({})).unwrap();
+        app.run("image.mode.bits32", json!({})).unwrap();
         app.run("layer.new.group", json!({})).unwrap();
     });
     let p = screen_of(&h, CENTRE);
     right_click_at(&mut h, p, Modifiers::NONE);
-    assert!(h.state().ui.gradient_picker.is_none(), "a group in 16 bit: no picker");
+    assert!(h.state().ui.gradient_picker.is_none(), "a group in 32 bit: no picker");
     let p = screen_of(&h, PASTEBOARD);
     right_click_at(&mut h, p, Modifiers::NONE);
-    assert!(h.state().ui.gradient_picker.is_none() && pasteboard_menu_open(&h), "16 bit pasteboard: its colour menu");
+    assert!(h.state().ui.gradient_picker.is_none() && pasteboard_menu_open(&h), "32 bit pasteboard: its colour menu");
 }
 
 #[test]

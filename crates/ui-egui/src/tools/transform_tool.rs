@@ -26,7 +26,7 @@ mod begin;
 mod clip;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
-pub(crate) use begin::{refuses_linked, video_layer_to_convert};
+pub(crate) use begin::{refuses_linked, video_canvas_frame, video_layer_to_convert};
 mod commit;
 mod draw;
 mod in_place;
