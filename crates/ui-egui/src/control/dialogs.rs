@@ -23,7 +23,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     ("newDocument", |app, _, _| Ok(crate::new_doc_ui::open(app))),
     ("about", open_about),
     ("colorPicker", open_color_picker),
-    ("layerStyle", |app, _, p| crate::layer_style::open(app, p.get("effect").and_then(Value::as_str)).ok_or_else(|| "no active layer".to_string())),
+    ("layerStyle", |app, _, p| crate::layer_style::open(app, p.get("effect").and_then(Value::as_str)).ok_or_else(|| crate::layer_style::refusal(app))),
     ("newCropPreset", |app, _, _| {
         crate::crop_presets::open_new(app).ok_or_else(|| "nothing to save: set W and H (W x H x Resolution) or a ratio first".to_string())
     }),
@@ -152,6 +152,18 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
     crate::dialogs::alerts::prompt_tagged::<T>(app) == Some(id)
 }
 
+/// The rasterize question of a filter on a type layer (its Alternate converts to a Smart Object).
+fn is_rasterize_filter(app: &PhotocraftApp, id: DialogId) -> bool {
+    is_prompt::<crate::dialogs::rasterize_prompt::Rasterize>(app, id)
+        && crate::dialogs::alerts::prompt_tag::<crate::dialogs::rasterize_prompt::Rasterize>(app).is_some_and(|tag| tag.is_filter())
+}
+
+/// The rasterize question of a painting tool (its Alternate, where offered, is Learn More).
+fn is_rasterize_painting(app: &PhotocraftApp, id: DialogId) -> bool {
+    is_prompt::<crate::dialogs::rasterize_prompt::Rasterize>(app, id)
+        && crate::dialogs::alerts::prompt_tag::<crate::dialogs::rasterize_prompt::Rasterize>(app).is_some_and(|tag| !tag.is_filter())
+}
+
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
     host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
@@ -252,17 +264,37 @@ fn liquify_backdrop(_: &Value, v: &Value) -> Vec<(String, Value)> {
 pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     FieldKey { which: Which::Is(is_vector_trash), from: "choice", to: "choice", values: &[("delete", "proceed"), CANCEL], with: None },
     prompt!(crate::dialogs::mask_trash_prompt::MaskTrash, &[("apply", "proceed"), ("delete", "alternate"), CANCEL]),
-    prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
+    // Alternate converts to a Smart Object on a filter's question and is Learn More on a painting tool's: each name
+    // maps only where it means that, so the other passes through and the prompt refuses it.
+    FieldKey {
+        which: Which::Is(is_rasterize_filter),
+        from: "choice",
+        to: "choice",
+        values: &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL],
+        with: None,
+    },
+    FieldKey {
+        which: Which::Is(is_rasterize_painting),
+        from: "choice",
+        to: "choice",
+        values: &[("rasterize", "proceed"), ("learnMore", "alternate"), CANCEL],
+        with: None,
+    },
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
+    prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
+    #[cfg(not(target_arch = "wasm32"))]
+    prompt!(crate::doc_watch::ReloadAsk, &[("reload", "proceed"), CANCEL]),
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[], with: None },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("saveAll", "save")], with: Some(save_all) },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("dontSaveAll", "dontSave")], with: Some(dont_save_all) },
@@ -330,10 +362,32 @@ fn hex_as_color(current: &Value, field: &str, value: Value) -> Value {
     }
 }
 
+/// Whether the prompt `id` holds Cancel as its answer.
+fn answers_cancel(app: &PhotocraftApp, id: DialogId) -> bool {
+    fields_of(app, id)["choice"] == "cancel"
+}
+
 /// The command a hosted dialog's confirm is judged as, with its params; `None` when it runs no command.
 fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String, Value)> {
     if is_unsaved(app, id) {
         return if choice == "cancel" { None } else { crate::discard_ui::pending_command(app) };
+    }
+    // Reload replaces the unsaved changes with the file, as File › Revert does.
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_prompt::<crate::doc_watch::ReloadAsk>(app, id) {
+        return (!answers_cancel(app, id)).then(|| ("file.revert".into(), json!({})));
+    }
+    // The grid change that OK on the Warp Grid question runs is judged as the command it stands for, by the answer the
+    // question holds (a choice the request gave is set by now, one it left out is the one set before).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
+    // change its OK runs.
+    if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
+        return Some(command);
     }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
@@ -347,6 +401,16 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// The command a hosted parameter dialog stands for, with its values: the dialog's key, when the key is a command (an
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    // Scratch Disk Preferences is judged as the preference change its OK runs.
+    if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
+        return Some(command);
+    }
+    // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
+    {
+        return Some(command);
+    }
     let key = key_of(app, id)?;
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
@@ -356,6 +420,16 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // New Channel opened by Alt on Save selection as channel runs `select.saveSelection`, so it is judged as that.
+    if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some()
+        && let Some(command) = crate::channel_options_ui::save_selection_command(app, &key, &fields_of(app, id))
+    {
+        return Some(command);
+    }
+    // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
+    if crate::transform_tool::owns_custom_grid(&key) {
+        return crate::transform_tool::custom_grid_command(fields_of(app, id));
     }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
@@ -441,6 +515,10 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
     // The history copy picker is chosen and confirmed in the editor; a control client may only close it.
     if req.method != "ui.dialog.cancel" && key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
         return Some(err("Choose and confirm the history copy in the editor; `ui.dialog.cancel` closes it."));
+    }
+    // Save as PDF writes the file the person picked, with their authority: they choose and confirm it.
+    if req.method != "ui.dialog.cancel" && crate::dialogs::pdf_options_ui::is_open_as(app, id) {
+        return Some(err("Choose and confirm Save as PDF in the editor; `ui.dialog.cancel` closes it and `app.save` takes the same choices."));
     }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
@@ -536,6 +614,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return super::control_error(error);
     }
+    // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
+    // question open with the refusal as the reply, as a command that fails does.
+    if !answers_cancel(app, id)
+        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
+    {
+        return err(refusal);
+    }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
     // it cannot close, so it writes nothing either.
@@ -549,10 +634,17 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);
+    // Custom Grid Size over an edited grid hands its answer on to the Warp Grid question: the reply names it.
+    let sizes_grid = key_of(app, id).is_some_and(|key| crate::transform_tool::owns_custom_grid(&key));
     super::run_waiting_command(app, wait_param(p), |app| {
         crate::dialogs::confirm(app, ctx, id)
             .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
-        Ok(if unsaved { json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}) } else { Value::Null })
+        let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
+        Ok(match question {
+            _ if unsaved => json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}),
+            Some(question) => json!({"dialog": question.value().to_string()}),
+            None => Value::Null,
+        })
     })
 }
 

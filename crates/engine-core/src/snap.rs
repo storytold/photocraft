@@ -28,6 +28,19 @@ pub fn target_rect_of(doc: &Document, l: &photocraft_doc::Layer) -> Option<[f64;
     snappable(l).then(|| crate::transform_cmds::whole_layer_bounds(doc, l)).and_then(to_rect)
 }
 
+/// The box a shape layer with a visible stroke snaps by, dragged or as a target: its path's,
+/// without the stroke's reach, as in the reference application (#28922). `None` for every other
+/// layer, and for a path without an area of its own (a straight line that is only stroked) or an
+/// inverted one: those snap by the bounds they show.
+pub fn stroked_path_rect(doc: &Document, l: &photocraft_doc::Layer) -> Option<[f64; 4]> {
+    let LayerContent::Shape(shape) = &l.content else { return None };
+    let stroked = shape.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0);
+    if !stroked || shape.path.inverted || l.frame.is_some() {
+        return None;
+    }
+    photocraft_compose::shape_path_frame(shape, doc.pixel_format(), doc.bounds()).and_then(to_rect)
+}
+
 /// Unrounded glyph bounds and the first baseline origin of upright horizontal point type.
 pub struct PointTypeGuides {
     pub glyphs: [f64; 4],

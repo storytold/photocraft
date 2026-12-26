@@ -305,22 +305,28 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
         None => Box::new(layout.decorations.iter()),
     };
     for d in decorations {
-        match warp {
-            Some(w) => {
-                let (x0, y0, x1, y1) = if layout.vertical {
-                    let Some((y0, y1)) = w.clip_decoration(d.y0 as f64, d.y1 as f64) else { continue };
-                    (d.x0 as f64, y0, d.x1 as f64, y1)
-                } else {
-                    let Some((x0, x1)) = w.clip_decoration(d.x0 as f64, d.x1 as f64) else { continue };
-                    (x0, d.y0 as f64, x1, d.y1 as f64)
-                };
-                // Its line's own baseline, not where the decoration sits after baseline shift.
-                let baseline = (!layout.vertical).then(|| f64::from((d.y0 + d.y1) / 2.0 + layout.run_shift(d.style as usize)));
-                let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform, baseline };
-                rect_to(&mut ws, &Xform::IDENTITY, x0, y0, x1, y1);
-            }
-            None => rect_to(sink, transform, d.x0 as f64, d.y0 as f64, d.x1 as f64, d.y1 as f64),
+        draw_decoration(layout, transform, sink, warp, d);
+    }
+}
+
+/// One underline or strikethrough of [`draw`] into `sink`: a closed outline, or nothing where the
+/// path of `warp` leaves no room for it.
+fn draw_decoration(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, warp: Option<&Warp>, d: &DecorationRect) {
+    match warp {
+        Some(w) => {
+            let (x0, y0, x1, y1) = if layout.vertical {
+                let Some((y0, y1)) = w.clip_decoration(d.y0 as f64, d.y1 as f64) else { return };
+                (d.x0 as f64, y0, d.x1 as f64, y1)
+            } else {
+                let Some((x0, x1)) = w.clip_decoration(d.x0 as f64, d.x1 as f64) else { return };
+                (x0, d.y0 as f64, x1, d.y1 as f64)
+            };
+            // Its line's own baseline, not where the decoration sits after baseline shift.
+            let baseline = (!layout.vertical).then(|| f64::from((d.y0 + d.y1) / 2.0 + layout.run_shift(d.style as usize)));
+            let mut ws = WarpSink { inner: sink, warp: w, post: *transform, baseline };
+            rect_to(&mut ws, &Xform::IDENTITY, x0, y0, x1, y1);
         }
+        None => rect_to(sink, transform, d.x0 as f64, d.y0 as f64, d.x1 as f64, d.y1 as f64),
     }
 }
 
@@ -1102,6 +1108,32 @@ pub fn glyph_outlines(layout: &TextLayout, transform: &Affine, warp: Option<&War
 /// approximation for curves.
 pub fn outlines(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Vec<Vec<PathEl>> {
     glyph_outlines(layout, transform, warp).into_iter().map(|g| g.elements).collect()
+}
+
+/// The start point of every line drawn into it: the corners of a closed outline.
+#[derive(Default)]
+struct Corners(Vec<[f64; 2]>);
+
+impl LineSink for Corners {
+    fn line(&mut self, p0: (f64, f64), _: (f64, f64)) {
+        self.0.push([p0.0, p0.1]);
+    }
+}
+
+/// The underlines and strikethroughs of `layout` in document space, one closed outline each, where
+/// the rendered text draws them. The companion of [`outlines`], which has the glyphs only.
+pub fn decoration_outlines(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Vec<Vec<PathEl>> {
+    let has_area = |d: &&DecorationRect| d.x0 != d.x1 && d.y0 != d.y1;
+    let outline = |d: &DecorationRect| {
+        let mut corners = Corners::default();
+        draw_decoration(layout, &Xform(transform.m), &mut corners, warp, d);
+        let (first, rest) = corners.0.split_first()?;
+        let mut elements = vec![PathEl::MoveTo(*first)];
+        elements.extend(rest.iter().map(|p| PathEl::LineTo(*p)));
+        elements.push(PathEl::Close);
+        Some(elements)
+    };
+    layout.decorations.iter().filter(has_area).filter_map(outline).collect()
 }
 
 #[cfg(test)]

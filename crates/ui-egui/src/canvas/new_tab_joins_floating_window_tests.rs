@@ -528,3 +528,39 @@ fn docking_a_window_of_tabs_while_one_of_its_tabs_closes_fronts_the_shown_docume
     assert!(state.ui.document_windows.floating.is_empty(), "the window docked in the same pass");
     assert_eq!(active(state), shown, "the document the window showed is in front");
 }
+
+/// #26017: a tab row that changes height on a window at its smallest height (a Large Tabs preview) and changes back
+/// leaves the window as it was. A change of its height in between, even one there and back, ends that, and a row that appears always
+/// grows the window.
+#[test]
+fn a_tab_row_resized_at_the_smallest_height_and_back_leaves_the_window_as_it_was() {
+    let mut app = app_with(&["N1"]);
+    invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
+    let window = window_of(&app, active(&app)).expect("the document floats");
+    let ctx = app.ctx().clone();
+    let resize = |app: &mut PhotocraftApp, height: f32| {
+        let rect = &mut app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window).unwrap().1;
+        rect.max.y = rect.min.y + height;
+    };
+    let fit = |app: &mut PhotocraftApp, row: f32| {
+        super::fit_tab_row(app, &ctx, window, row);
+        app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window).unwrap().1.height()
+    };
+    let (small, large, smallest) = (28.0, 34.0, super::MIN_SIZE.y);
+
+    fit(&mut app, large);
+    resize(&mut app, smallest);
+    assert_eq!(fit(&mut app, small), smallest, "the window cannot shrink");
+    assert_eq!(fit(&mut app, large), smallest, "the row's way back leaves the window as it was");
+
+    fit(&mut app, small);
+    for height in [smallest + 140.0, smallest] {
+        resize(&mut app, height);
+        fit(&mut app, small);
+    }
+    assert_eq!(fit(&mut app, large), smallest + (large - small), "a window resized there and back owes nothing");
+
+    resize(&mut app, smallest);
+    let gone = fit(&mut app, 0.0);
+    assert_eq!(fit(&mut app, large), gone + large, "a row that appears grows the window by its full height");
+}

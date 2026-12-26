@@ -141,6 +141,14 @@ fn picking_entries_stores_the_unchanged_pref_values() {
         open_list(&mut h);
         h.get_by_role_and_label(Role::ListBoxOption, label).click();
         h.run_steps(4);
+        if expected == CheckerColors::Custom {
+            // Custom… chooses two colors before it changes the setting.
+            for _ in 0..2 {
+                assert!(crate::color_picker_ui::window_picker_open(h.state(), crate::color_picker_ui::PickWindow::Preferences));
+                h.key_press(egui::Key::Enter);
+                h.run_steps(4);
+            }
+        }
         apply_window(h.state_mut()).unwrap();
         h.run_steps(3);
         let prefs = h.state().session.prefs();
@@ -148,3 +156,6 @@ fn picking_entries_stores_the_unchanged_pref_values() {
         assert_eq!(prefs.to_json()["transparencyAndGamut"]["gridColors"], json!(stored));
     }
 }
+
+#[path = "transparency_custom_grid_tests.rs"]
+mod transparency_custom_grid_tests;

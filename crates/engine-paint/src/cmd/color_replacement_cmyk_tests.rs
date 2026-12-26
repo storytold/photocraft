@@ -1,8 +1,7 @@
-//! #11918: in a CMYK document the Color mode of Color Replacement blends on the document's own ink
-//! channels, the non-separable rule of ISO 32000-1 11.3.5.3 (C, M and Y complemented, blended like
-//! RGB with SetLum / ClipColor, complemented back, K from the backdrop), and the foreground becomes
-//! the document's inks through the document's CMYK profile. Hue, Saturation and Luminosity in CMYK,
-//! and CMYK at 16 bits, were not measured and keep the RGB blend of [#11913]'s other items.
+//! #11918, #16876: in a CMYK document every mode of Color Replacement blends on the document's own
+//! ink channels, at 8 and 16 bits: the non-separable rule of ISO 32000-1 11.3.5.3 (C, M and Y
+//! complemented, blended like RGB, complemented back, K from the backdrop, and from the foreground
+//! in Luminosity). The foreground becomes the document's inks through the document's CMYK profile.
 
 use photocraft_color::BlendMode;
 use photocraft_color::blend::{blend_rgb, lum};
@@ -66,6 +65,20 @@ fn fill(s: &mut Session, x: i64, y: i64, w: i64, h: i64, rgb: [f32; 3]) {
     s.execute("select.deselect", json!({})).unwrap();
 }
 
+/// A document without a CMYK profile that holds the reference's backdrop inks where
+/// [`REFERENCE_ROWS`] clicks, with `fg` picked as the foreground's inks.
+fn reference_inks_document(depth: u32, fg: [f32; 4]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 320, "height": 120, "depth": depth, "background": "transparent"})).unwrap();
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    for (i, ((x, y, _), backdrop)) in REFERENCE_ROWS.iter().zip(REFERENCE_BACKDROPS).enumerate() {
+        let stand_in = format!("#{:06x}", 0x10_00_00 + 0x20_00 * i);
+        fill_inks(&mut s, (x - 30) as i64, (y - 30) as i64, 60, 60, backdrop, &stand_in);
+    }
+    s.execute("tools.setColors", json!({"foreground": "#0000ff", "foregroundCmyk": fg})).unwrap();
+    s
+}
+
 /// Fill a rectangle with the ink values `inks` as they stand in the document (#4196: a colour
 /// picked as CMYK fills a CMYK document with exactly those inks). `stand_in` is the sRGB colour the
 /// pick belongs to, so different picks don't overwrite each other.
@@ -108,20 +121,20 @@ fn click(s: &mut Session, x: i32, y: i32, mode: &str) {
     s.execute("paint.colorReplacement", json!({"points": [[x, y]], "size": 40, "hardness": 100, "mode": mode})).unwrap();
 }
 
-/// The ink-channel rule of ISO 32000-1 11.3.5.3 for Color, on ink values that already mean the
+/// The ink-channel rule of ISO 32000-1 11.3.5.3 for `mode`, on ink values that already mean the
 /// document's channels: complement C, M and Y, blend them like RGB (SetLum / ClipColor), complement
-/// back, K from the backdrop.
-fn ink_rule_on(backdrop: [f32; 4], fg: [f32; 4]) -> [f32; 4] {
+/// back, K from the backdrop, and from the foreground in Luminosity.
+fn ink_rule_on(mode: BlendMode, backdrop: [f32; 4], fg: [f32; 4]) -> [f32; 4] {
     let cb = [1.0 - backdrop[0], 1.0 - backdrop[1], 1.0 - backdrop[2]];
     let cs = [1.0 - fg[0], 1.0 - fg[1], 1.0 - fg[2]];
-    let r = blend_rgb(BlendMode::Color, cb, cs);
-    [1.0 - r[0], 1.0 - r[1], 1.0 - r[2], backdrop[3]]
+    let r = blend_rgb(mode, cb, cs);
+    [1.0 - r[0], 1.0 - r[1], 1.0 - r[2], if mode == BlendMode::Luminosity { fg[3] } else { backdrop[3] }]
 }
 
 /// The same rule where the `fg_rgb` foreground still has to become the document's inks: that
 /// conversion goes through the profile `space` is active, the backdrop keeps its channel values.
 fn ink_rule(space: Option<&std::sync::Arc<CmykSpace>>, backdrop: [f32; 4], fg_rgb: [f32; 3]) -> [f32; 4] {
-    with_cmyk_space(space, || ink_rule_on(backdrop, rgb_to_cmyk(fg_rgb)))
+    with_cmyk_space(space, || ink_rule_on(BlendMode::Color, backdrop, rgb_to_cmyk(fg_rgb)))
 }
 
 /// The luminosity the rule of 11.3.5.3 keeps: that of the C, M and Y channels complemented.
@@ -211,14 +224,7 @@ fn the_color_click_keeps_the_pixel_s_lightness() {
 /// ink channels alone.
 #[test]
 fn the_color_blend_follows_the_ink_rule_without_a_profile() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 320, "height": 120, "depth": 8, "background": "transparent"})).unwrap();
-    s.execute("image.mode.cmyk", json!({})).unwrap();
-    for (i, ((x, y, _), backdrop)) in REFERENCE_ROWS.iter().zip(REFERENCE_BACKDROPS).enumerate() {
-        let stand_in = format!("#{:06x}", 0x10_00_00 + 0x20_00 * i);
-        fill_inks(&mut s, (x - 30) as i64, (y - 30) as i64, 60, 60, backdrop, &stand_in);
-    }
-    s.execute("tools.setColors", json!({"foreground": "#0000ff", "foregroundCmyk": REFERENCE_FG})).unwrap();
+    let mut s = reference_inks_document(8, REFERENCE_FG);
     assert!(
         CmykSpace::for_profile(s.active().unwrap().doc.icc_profile.as_ref()).is_none(),
         "the fixture carries no CMYK profile of its own: the four clicks test the rule, not a profile"
@@ -229,7 +235,7 @@ fn the_color_blend_follows_the_ink_rule_without_a_profile() {
         click(&mut s, x, y, "color");
         assert_inks_within(&format!("click at ({x}, {y})"), &inks(&s, x, y), want);
         // And the stored inks are what the rule of 11.3.5.3 computes from those ink values.
-        let want_rule = ink_rule_on(REFERENCE_BACKDROPS[i], REFERENCE_FG);
+        let want_rule = ink_rule_on(BlendMode::Color, REFERENCE_BACKDROPS[i], REFERENCE_FG);
         assert_close_inks(&format!("the rule for {i}"), &inks(&s, x, y), &want_rule);
     }
 }
@@ -284,26 +290,39 @@ fn a_live_cmyk_stroke_previews_the_documents_cmyk_profile() {
     assert!(apart > 0.05, "the preview stored the built-in coated inks {coated:?}: the document's profile was not used");
 }
 
-/// A CMYK/16 document that carries a profile of its own goes through the same change: it stores the
-/// inks its own profile asks for, not the built-in coated ones. CMYK/16 is *not measured* in the
-/// issue, so the blend itself stays the RGB one; the golden values below were measured with the
-/// profile plumbing; `upstream/main` stored the untagged 16-bit values quoted there for the same
-/// clicks, whatever profile the document carried.
+/// One foreground and mode, with the inks in percent stored for each of [`REFERENCE_ROWS`].
+type ModeRow = ([f32; 4], &'static str, [[f32; 4]; 4]);
+
+/// #16876: the inks, in percent, the reference application stores at 8 bits for one click of every
+/// mode on the red, green and pink stripes and block 0, with pure blue and with a dark olive that
+/// carries black ink of its own as the foreground. Its 16-bit inks are within 1 point of these.
+const REFERENCE_MODES: [ModeRow; 8] = [
+    (REFERENCE_FG, "hue", [[89.41, 71.37, 0.0, 0.78], [42.35, 33.73, 0.0, 0.0], [55.69, 44.31, 0.0, 0.0], [88.63, 72.55, 8.24, 4.31]]),
+    (REFERENCE_FG, "saturation", [[3.53, 96.86, 93.33, 0.39], [74.12, 0.39, 93.73, 0.0], [0.0, 63.92, 42.35, 0.0], [5.88, 99.22, 90.98, 4.31]]),
+    (REFERENCE_FG, "color", [[89.02, 70.98, 0.0, 0.78], [42.35, 33.73, 0.0, 0.0], [55.29, 44.31, 0.0, 0.0], [89.8, 71.76, 0.0, 3.92]]),
+    (REFERENCE_FG, "luminosity", [[7.84, 100.0, 96.86, 0.0], [90.59, 57.25, 99.61, 0.0], [29.02, 94.12, 71.76, 0.0], [16.47, 96.86, 89.8, 0.0]]),
+    (REFERENCE_OLIVE, "hue", [[61.57, 67.06, 99.61, 0.78], [16.86, 28.63, 99.61, 0.0], [30.59, 40.0, 95.69, 0.0], [63.14, 68.24, 99.61, 4.31]]),
+    (REFERENCE_OLIVE, "saturation", [[34.9, 83.53, 81.57, 0.39], [54.51, 16.08, 64.71, 0.0], [10.59, 59.22, 42.75, 0.0], [36.47, 85.1, 80.78, 4.31]]),
+    (REFERENCE_OLIVE, "color", [[61.57, 67.06, 99.61, 0.78], [23.53, 30.59, 72.16, 0.0], [33.73, 40.78, 82.35, 0.0], [62.75, 67.84, 99.61, 3.92]]),
+    (REFERENCE_OLIVE, "luminosity", [[0.0, 81.18, 78.43, 54.9], [85.49, 34.12, 99.61, 54.9], [13.73, 78.82, 56.47, 54.9], [1.18, 81.57, 74.51, 54.9]]),
+];
+
+/// The dark olive (90, 70, 20) in the inks the reference picked.
+const REFERENCE_OLIVE: [f32; 4] = [0.475_2, 0.544_4, 0.959_3, 0.549_2];
+
+/// #16876: every mode at 8 and 16 bits stores the reference application's inks. The fixture holds
+/// the reference's own backdrop and foreground inks, so no profile's separation is in the way.
 #[test]
-fn a_tagged_cmyk_16_bit_document_blends_through_its_own_profile_too() {
-    let mut misses = Vec::new();
-    for (mode, want, coated) in [
-        ("color", [0.737_056_55, 0.603_967_37, 0.0, 0.0], [0.969_283_6, 1.0, 0.0, 0.0]),
-        ("luminosity", [0.357_015_34, 0.972_091_26, 0.872_770_25, 0.618_081_9], [0.261_341_27, 0.962_340_7, 0.863_279_16, 0.353_429_47]),
-    ] {
-        let mut s = cmyk_session(16);
-        tag_cmyk_profile(&mut s, craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
-        click(&mut s, 80, 30, mode);
-        misses.extend(pinned_miss(&format!("16-bit tagged {mode}"), &inks(&s, 80, 30), want, 1.0 / 65_535.0));
-        let apart = (0..4).map(|i| (inks(&s, 80, 30)[i] - coated[i]).abs()).fold(0.0f32, f32::max);
-        assert!(apart > 0.05, "16-bit {mode}: the tagged document stored the built-in coated inks {coated:?}");
+fn every_mode_stores_the_reference_inks_at_8_and_16_bits() {
+    for depth in [8, 16] {
+        for (fg, mode, rows) in REFERENCE_MODES {
+            let mut s = reference_inks_document(depth, fg);
+            for ((x, y, _), want) in REFERENCE_ROWS.into_iter().zip(rows) {
+                click(&mut s, x, y, mode);
+                assert_inks_within(&format!("CMYK/{depth} {mode}, foreground {fg:?}, click at ({x}, {y})"), &inks(&s, x, y), want.map(|v| v / 100.0));
+            }
+        }
     }
-    assert_no_misses(&misses);
 }
 
 /// Compare stored inks with a pinned golden value, to the quantum of the depth. The tests say which
@@ -348,43 +367,26 @@ fn the_color_click_in_the_working_colour_space_blends_on_the_ink_channels() {
     assert_inks_pinned("working-space color", &inks(&s, 80, 30), [0.745_098_05, 0.764_705_9, 0.0, 0.0], 0.5 / 255.0);
 }
 
-/// Neighbour, the three blend modes the issue leaves unmeasured, in a CMYK/8 document on the working
-/// colour space: they keep the RGB blend and the inks it stores. Guard test, passes both ways.
+/// A foreground picked as RGB becomes inks through the document's CMYK profile, or the built-in
+/// coated CMYK when it has none, and every mode blends those at 8 and 16 bits.
 #[test]
-fn the_unmeasured_cmyk_blend_modes_keep_todays_inks_in_the_working_colour_space() {
-    let mut misses = Vec::new();
-    for (mode, want) in [
-        ("hue", [0.968_627_45, 1.0, 0.0, 0.0]),
-        ("saturation", [0.0, 0.952_941_2, 0.996_078_43, 0.0]),
-        ("luminosity", [0.262_745_1, 0.960_784_3, 0.862_745_1, 0.352_941_2]),
-    ] {
-        let mut s = cmyk_session(8);
-        click(&mut s, 80, 30, mode);
-        misses.extend(pinned_miss(&format!("{mode} mode"), &inks(&s, 80, 30), want, 0.5 / 255.0));
+fn every_mode_follows_the_ink_rule_through_the_documents_profile() {
+    let olive = [90.0f32, 70.0, 20.0].map(|v| v / 255.0);
+    let modes = [("hue", BlendMode::Hue), ("saturation", BlendMode::Saturation), ("color", BlendMode::Color), ("luminosity", BlendMode::Luminosity)];
+    for (depth, tagged) in [(8, false), (8, true), (16, false), (16, true)] {
+        for (name, mode) in modes {
+            let mut s = cmyk_session(depth);
+            if tagged {
+                tag_cmyk_profile(&mut s, craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+            } else {
+                clear_profile(&mut s);
+            }
+            let space = CmykSpace::for_profile(s.active().unwrap().doc.icc_profile.as_ref());
+            assert_eq!(space.is_some(), tagged, "the document's own CMYK profile");
+            s.execute("tools.setColors", json!({"foreground": [olive[0], olive[1], olive[2], 1.0]})).unwrap();
+            let want = ink_rule_on(mode, inks(&s, 80, 30), with_cmyk_space(space.as_ref(), || rgb_to_cmyk(olive)));
+            click(&mut s, 80, 30, name);
+            assert_close_inks(&format!("CMYK/{depth} {name}, tagged {tagged}"), &inks(&s, 80, 30), &want);
+        }
     }
-    assert_no_misses(&misses);
-}
-
-/// Neighbour, an untagged CMYK document: no profile of its own, so the built-in coated conversions
-/// apply exactly as before. Guard test, passes both ways.
-#[test]
-fn an_untagged_cmyk_document_keeps_todays_inks() {
-    let mut s = cmyk_session(8);
-    clear_profile(&mut s);
-    assert!(CmykSpace::for_profile(s.active().unwrap().doc.icc_profile.as_ref()).is_none(), "untagged: the built-in CMYK applies");
-    click(&mut s, 80, 30, "luminosity");
-    assert_inks_pinned("untagged luminosity", &inks(&s, 80, 30), [0.262_745_1, 0.960_784_3, 0.862_745_1, 0.352_941_2], 0.5 / 255.0);
-}
-
-/// Neighbour, CMYK/16 (not measured in the issue): the RGB blend and the same inks, up to the finer
-/// quantum. Guard test, passes both ways.
-#[test]
-fn a_cmyk_16_bit_document_keeps_todays_inks() {
-    let mut misses = Vec::new();
-    for (mode, want) in [("color", [0.969_283_6, 1.0, 0.0, 0.0]), ("luminosity", [0.261_341_27, 0.962_340_7, 0.863_279_16, 0.353_429_47])] {
-        let mut s = cmyk_session(16);
-        click(&mut s, 80, 30, mode);
-        misses.extend(pinned_miss(&format!("16-bit {mode}"), &inks(&s, 80, 30), want, 1.0 / 65_535.0));
-    }
-    assert_no_misses(&misses);
 }

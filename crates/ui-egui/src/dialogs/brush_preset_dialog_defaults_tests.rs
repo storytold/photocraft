@@ -80,7 +80,7 @@ fn the_suggested_name_is_the_tip_the_size_and_a_free_number() {
     h.run_steps(2);
     let tools = &h.state().session.tools;
     assert_eq!(tools.current_preset.as_deref(), Some("Hard Round"), "the tip is Hard Round again");
-    let suggested = brush_preset_dialog::suggested_name(&tools.presets, tools.current_preset.as_deref(), tools.brush.size);
+    let suggested = brush_preset_dialog::suggested_name(&tools.presets, &tools.brush);
     assert_eq!(suggested, "Hard Round 40 2", "the first free number after the taken one");
 }
 
@@ -130,10 +130,10 @@ fn the_boxes_start_as_the_reference_leaves_them() {
     assert_eq!(checkbox(&h, "Capture Brush Size in Preset"), Toggled::False, "Capture Brush Size starts off");
     assert_eq!(checkbox(&h, "Include Tool Settings"), Toggled::True, "Include Tool Settings starts on");
     assert_eq!(checkbox(&h, "Include Color"), Toggled::False, "Include Color starts off");
-    // Include Color stays tied to Include Tool Settings: switching that off disables it.
+    // Include Color stays tied to Include Tool Settings: switching that off hides it (#28229).
     h.get_by_role_and_label(Role::CheckBox, "Include Tool Settings").click();
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::CheckBox, "Include Color").accesskit_node().is_disabled(), "Include Color follows Include Tool Settings");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Include Color").is_none(), "Include Color follows Include Tool Settings");
 }
 
 #[test]

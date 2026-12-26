@@ -211,7 +211,14 @@ fn a_save_keeps_every_dynamic_key_and_value() {
     let mut odd_offsets = circle(CENTER, "CounterClockwise", "Center");
     odd_offsets[4].1 = D::Double(0.5);
     odd_offsets[5].1 = D::Double(3.0);
-    let cases = [("block", block(0.25, 0.37)), ("circle", odd_offsets), ("arch", arch()), ("bow", bow()), ("fit off", fit_off())];
+    let cases = [
+        ("block", block(0.25, 0.37)),
+        ("negative line gap", block(-0.5, 1.0)),
+        ("circle", odd_offsets),
+        ("arch", arch()),
+        ("bow", bow()),
+        ("fit off", fit_off()),
+    ];
     for (name, keys) in cases {
         let tysh = tysh_with(&keys);
         let opened = open(&tysh);
@@ -235,6 +242,28 @@ fn a_new_direction_keeps_the_file_offsets_of_the_same_layout() {
     let mut want = keys.clone();
     want[2].1 = enumv("textDynamicPathDirection", "CounterClockwise");
     assert_eq!(summary(&dynamic_items(&save(&layer))), keys_summary(&want));
+}
+
+/// #27278: the range is 0 to 200 %, and a new conversion has 25 %.
+#[test]
+fn a_line_gap_below_zero_opens_as_zero_and_a_missing_one_as_the_default() {
+    let gap = |keys: &Keys| open(&tysh_with(keys)).dynamic.map(|d| d.line_spacing);
+    assert_eq!(gap(&block(-0.5, 1.0)), Some(0.0));
+    let missing: Keys = block(0.5, 1.0).into_iter().filter(|(k, _)| *k != "textDynamicLineGap").collect();
+    assert_eq!(gap(&missing), Some(0.25));
+}
+
+/// A word-spacing edit keeps the line gap below zero that the file stores; a line-spacing edit replaces it.
+#[test]
+fn a_word_spacing_edit_keeps_a_stored_line_gap_below_zero() {
+    let mut layer = open(&tysh_with(&block(-0.25, 1.0)));
+    let mut next = layer.dynamic.expect("opens as Block");
+    next.word_spacing = 1.5;
+    layer.dynamic = Some(next);
+    assert_eq!(summary(&dynamic_items(&save(&layer))), keys_summary(&block(-0.25, 1.5)));
+    next.line_spacing = 0.5;
+    layer.dynamic = Some(next);
+    assert_eq!(summary(&dynamic_items(&save(&layer))), keys_summary(&block(0.5, 1.5)));
 }
 
 #[test]

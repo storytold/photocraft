@@ -23,7 +23,11 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
     let files = files.map(|files| -> Arc<dyn craft::host::Files> { files });
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files, ..Default::default() });
+    batch_app(crate::Services { files, ..Default::default() })
+}
+
+fn batch_app(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
     app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
@@ -31,7 +35,10 @@ fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
 }
 
 fn harness(files: Option<Arc<ScriptedFiles>>) -> H {
-    let app = app(files);
+    harness_for_app(app(files))
+}
+
+fn harness_for_app(app: Box<PhotocraftApp>) -> H {
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 900.0))
         .with_max_steps(64)
@@ -711,4 +718,42 @@ fn logged_batch_with_no_successful_input_keeps_the_previous_output_folder() {
 
     let id = open(&mut h);
     assert_eq!(params(&h, id)["output"], json!(previous), "logging every failed input does not make the folder successful");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn successful_interactive_batch_output_folder_survives_a_settings_store_restart() {
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+
+    let (temp, input, output) = source(false);
+    let config = temp.path().join("settings");
+    let reopen = || {
+        let options = OpenOptions::new(Location::Dir(config.clone())).debounce(Duration::ZERO);
+        let mut app = batch_app(crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() });
+        let ctx = app.ctx().clone();
+        // The desktop raw-input hook supplies the runtime host and synchronizes its saved sections.
+        app.framework_before_input(&ctx);
+        harness_for_app(app)
+    };
+
+    let mut first = reopen();
+    first.state_mut().background_jobs = false;
+    let ctx = first.ctx.clone();
+    let id = open(&mut first);
+    assert_ne!(params(&first, id)["output"], json!(output), "the new folder is not the default");
+    set(&mut first, id, "input", json!(input));
+    set(&mut first, id, "output", json!(output));
+    crate::dialogs::confirm(first.state_mut(), &ctx, id).unwrap();
+    first.run_steps(4);
+    assert!(std::path::Path::new(&output).join("a.png").is_file(), "the Batch wrote its output");
+    let id = open(&mut first);
+    assert_eq!(params(&first, id)["output"], json!(output), "the correct folder reached the running dialog");
+    crate::dialogs::cancel(first.state_mut(), &ctx, id).unwrap();
+    first.state_mut().framework_before_input(&ctx);
+    crate::tool_memory::save_on_exit(first.state_mut()).unwrap();
+    drop(first);
+
+    let mut next = reopen();
+    let id = open(&mut next);
+    assert_eq!(params(&next, id)["output"], json!(output), "a fresh app reads the last successful folder from settings");
 }

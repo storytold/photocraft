@@ -439,7 +439,8 @@ pub(super) fn dynamic_text(text: &Descriptor) -> Option<DynamicText> {
         return dynamic_path(text, d);
     }
     let word_spacing = dynamic_spacing(text, "textDynamicWordGapV2", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX)?;
-    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX)?;
+    // Files with gaps down to -50 % were accepted before; such a gap opens as the smallest one.
+    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, -0.5, DynamicText::LINE_SPACING_MAX)?.max(DynamicText::LINE_SPACING_MIN);
     Some(DynamicText { word_spacing, line_spacing, ..d })
 }
 

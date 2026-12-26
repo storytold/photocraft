@@ -1226,6 +1226,7 @@ fn every_mapped_command_exports_and_imports_back() {
             json!({"background":"custom","color":[0.25,0.5,0.75],"recordedPreset":"","guideIDs":[],"recordedRect":[2,2,6,6],"changeSizes":8,"changeBackground":1}),
         ),
         ("layer.new.layerViaCopy", json!({})),
+        ("layer.new.layerViaCopy", json!({"pixels": true})),
         ("layer.newFillLayer.solidColor", json!({"color": "#336699"})),
         ("layer.newAdjustmentLayer.hueSaturation", json!({})),
         ("layer.newAdjustmentLayer.threshold", json!({"level": 77})),
@@ -2888,13 +2889,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather, Contract and Smooth (and Expand) with Apply Effect at Canvas Bounds, and
-/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase, can't be
-/// written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
+/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
+/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.contract", "select.modify.smooth"] {
+    for id in ["select.modify.feather", "select.modify.smooth"] {
         assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
         let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
         let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -3313,6 +3314,8 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     assert!(export("Audit5", &[&in_place], &[], false).is_err());
     let (_, skipped) = export("Audit5", &[&in_place], &[], true).unwrap();
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "layer.duplicate".into() }]);
+    let to_board = Action { name: "Board".into(), steps: vec![ActionStep::new("layer.duplicate", json!({"artboard": "One"}))], ..Default::default() };
+    assert!(export("Audit5", &[&to_board], &[], false).is_err(), "nor is one into another artboard");
     for params in [json!({}), json!({"inPlace": false})] {
         let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("layer.duplicate", params)], ..Default::default() };
         let (bytes, skipped) = export("Audit5", &[&plain], &[], false).unwrap();
@@ -3670,6 +3673,26 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
     for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [1, 0, 0, 1, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
         assert!(transform_to("edit.transform", &form).is_none());
     }
+}
+
+/// A relative transform that takes the Background along (#28318) has no `Trnf` field for it: exporting it
+/// would drop the key, so the step stays a kept one instead.
+#[test]
+fn transform_with_background_is_not_exported_without_it() {
+    let relative = json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"});
+    let with = |flag: Value| {
+        let mut p = relative.clone();
+        p["withBackground"] = flag;
+        p
+    };
+    assert!(transform_to("edit.transform", &with(json!(true))).is_none());
+    for off in [json!(false), Value::Null] {
+        assert!(transform_to("edit.transform", &with(off)).is_some());
+    }
+    let a = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.transform", with(json!(true)))], ..Default::default() };
+    assert!(export("Targets", &[&a], &[], false).is_err());
+    let (_, skipped) = export("Targets", &[&a], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.transform".into() }]);
 }
 
 /// Apply Image's optional blending mask has no `.atn` mapping: a strict export must refuse the
@@ -4249,8 +4272,6 @@ fn save_as_that_cannot_be_mapped_stops_playback_instead_of_saving_over_the_file(
     // action was played on.
     let file = one_action(vec![
         item("save", "Save", Some(save_as("PNGF", "/out/folder"))),
-        // Save a Copy into a folder under the document's own name has no PhotoCraft step.
-        item("save", "Save", Some(save_as("PNGF", "/out").with("DIDr", D::Boolean(true)).with("Cpy ", D::Boolean(true)))),
         item("save", "Save", Some(save_as("Not a format", "/out").with("DIDr", D::Boolean(true)))),
         item("save", "Save", Some(save_as("PNGF", "/out/result.webp"))),
         item("save", "Save", Some(save_as("GIFf", "/out/result.gif"))),
@@ -4263,7 +4284,7 @@ fn save_as_that_cannot_be_mapped_stops_playback_instead_of_saving_over_the_file(
     ]);
     let imp = import(&atn::write(&file).unwrap()).unwrap();
     let ids: Vec<&str> = imp.actions[0].steps.iter().map(|st| st.command.as_str()).collect();
-    assert_eq!(ids, [PHOTOSHOP_STEP; 9]);
+    assert_eq!(ids, [PHOTOSHOP_STEP; 8]);
     assert!(imp.actions[0].disabled.is_empty(), "kept saves stay on, so playback stops on them");
     // The kept steps are written back byte for byte.
     let a = &imp.actions[0];
@@ -4301,11 +4322,9 @@ fn save_as_into_a_folder_imports_as_a_folder_step_and_saves_back() {
         }
     }
     assert_eq!(import(&bytes).unwrap().actions[0].steps, steps);
-    // A folder step without its extension, or as a copy, has no Photoshop event.
+    // A folder step without its extension has no Photoshop event.
     let odd = Action::new("B", vec![ActionStep::new("file.saveAs", json!({"folder": "/out"}))]);
     assert!(export("Saves", &[&odd], &[], false).is_err());
-    let copy = Action::new("C", vec![ActionStep::new("file.saveACopy", json!({"folder": "/out", "extension": "png"}))]);
-    assert!(export("Saves", &[&copy], &[], false).is_err());
 }
 
 #[test]
@@ -4315,7 +4334,7 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
     let file = one_action(vec![
         item("save", "Save", Some(save_as("Google WebPShop", "C:\\out\\"))),
         item("save", "Save", Some(save_as("PNGF", "/out/web/"))),
-        // As a Copy stays kept, as it does with `DIDr`.
+        // As a Copy is the same folder form of Save a Copy (#17197).
         item("save", "Save", Some(save_as("PNGF", "C:\\out\\").with("Cpy ", D::Boolean(true)))),
     ]);
     let imp = import(&atn::write(&file).unwrap()).unwrap();
@@ -4327,7 +4346,31 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
             ActionStep::new("file.saveAs", json!({"folder": "/out/web/", "extension": "png"})),
         ]
     );
-    assert_eq!(steps[2].command, PHOTOSHOP_STEP);
+    assert_eq!(steps[2], ActionStep::new("file.saveACopy", json!({"folder": "C:\\out\\", "extension": "png"})));
+    assert!(imp.unsupported.is_empty());
+    // Exported again, the copy keeps its folder and `Cpy`, and imports back as the same step.
+    let (bytes, skipped) = export("Saves", &[&imp.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let back = atn::parse(&bytes).unwrap();
+    let copy = back.actions[0].items[2].descriptor.as_ref().unwrap();
+    assert_eq!(get_bool(copy, "Cpy "), Some(true));
+    assert_eq!(get_bool(copy, "DIDr"), Some(true));
+    assert_eq!(import(&bytes).unwrap().actions[0].steps[2], steps[2]);
+}
+
+/// The folder form carries only the folder and the format: a Save a Copy with another save option (a layered TIFF)
+/// is not exported as a plain copy that would play back without it (#17197).
+#[test]
+fn a_folder_copy_with_save_options_is_not_exported_without_them() {
+    use super::steps_doc::save_to;
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif", "tiffLayers": true})).is_none());
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif"})).is_some(), "the option-free copy still round-trips");
+    // The descriptor plays back with the format's first extension: a copy with another suffix would come back changed.
+    for ext in ["tiff", "jpeg", "PNG"] {
+        assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": ext})).is_none(), "{ext}");
+    }
+    // A recorded Save As into a folder carries its format options and still exports, as it did before (#17197).
+    assert!(save_to("file.saveAs", &json!({"folder": "/out", "extension": "png", "interlaced": true})).is_some());
 }
 
 #[test]
@@ -4644,7 +4687,8 @@ fn channel_and_color_steps_load_and_save_back() {
             ActionStep::new("channel.split", json!({})),
             ActionStep::new("channel.mergeSpot", json!({})),
             ActionStep::new("image.trap", json!({"width": 2})),
-            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25})),
+            // No `selection` key: Ignore Selection when Applying Adjustment was checked (#25767).
+            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25, "ignoreSelection": true})),
         ]
     );
     let saved = s.execute("actions.save", json!({"action": "Inks"})).unwrap();
@@ -4679,7 +4723,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
         Mapped::Steps(s) => s[0].1.clone(),
         Mapped::Unsupported { .. } => panic!("kept"),
     };
-    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0}));
+    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     assert!(kept(from("matchColor", desc("null").with("noReference", D::Boolean(false)))));
@@ -4853,7 +4897,13 @@ fn trap_step_without_a_width_saves_back_the_same() {
 fn match_color_recorded_with_source_none_saves() {
     let none = json!({"source": -1, "luminance": 100.0, "intensity": 100.0, "fade": 0.0, "neutralize": false, "useSelectionInSource": false, "useSelectionInTarget": false});
     let d = export_item("image.adjustments.matchColor", &none, "S").unwrap().descriptor.unwrap();
-    let expected = desc("null").with("Lght", D::Integer(100)).with("ClrR", D::Integer(100)).with("Fade", D::Integer(0)).with("noReference", D::Boolean(true));
+    // The selection option at its default (unchecked) is written as `selection` true (#25767).
+    let expected = desc("null")
+        .with("Lght", D::Integer(100))
+        .with("ClrR", D::Integer(100))
+        .with("Fade", D::Integer(0))
+        .with("noReference", D::Boolean(true))
+        .with("selection", D::Boolean(true));
     assert_eq!(d.items, expected.items);
     assert!(export_item("image.adjustments.matchColor", &json!({"source": -1, "sourceLayer": 4}), "S").is_some());
     for source in [json!({"source": 0}), json!({"source": 0, "sourceLayer": 4}), json!({"source": "x"}), json!({"source": -1, "neutralize": true})] {
@@ -5247,14 +5297,14 @@ fn mapped_shape_creation_is_kept_with_its_geometry_and_stroke() {
 /// Copy and Cut retain all recorded layer options, including labels and fractional opacity.
 #[test]
 fn mapped_copy_cut_layer_options_survive_export() {
-    for (copy, id) in [(true, "layer.new.layerViaCopy"), (false, "layer.new.layerViaCut")] {
+    for (copy, id, params) in [(true, "layer.new.layerViaCopy", json!({"pixels": true})), (false, "layer.new.layerViaCut", json!({}))] {
         let options = desc("Lyr ").with("Nm  ", text("Extracted")).with("Md  ", enm("BlnM", "Mltp")).with("Opct", pct(37.5)).with("Clr ", enm("Clr ", "Bl  "));
         let d = desc("null").with("Nw  ", D::Descriptor(options)).with("Usng", enm("ArSl", "Slct")).with("Cpy ", D::Boolean(copy));
         let loaded = mapped_recording("Mk  ", d);
         assert_eq!(
             loaded.actions[0].steps,
             vec![
-                ActionStep::new(id, json!({})),
+                ActionStep::new(id, params),
                 ActionStep::new("layer.setLabelColor", json!({"color":"blue"})),
                 ActionStep::new("layer.setProps", json!({"name":"Extracted","blend":"Multiply","opacity":0.375}))
             ]
@@ -7576,6 +7626,62 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+#[test]
+fn image_size_atn_records_and_replays_reduce_noise() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.execute("actions.record", json!({"name":"Resize"})).unwrap();
+    session.execute("image.imageSize", json!({"resample":"preserveDetails","percent":200,"noise":40})).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let saved = session.execute("actions.save", json!({"action":"Resize"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let descriptor = file.actions[0].items[0].descriptor.as_ref().unwrap();
+    assert_eq!(descriptor.get("Nose"), Some(&pct(40.0)));
+
+    let mut playback = crate::session();
+    playback.execute("file.new", json!({"width":6,"height":6})).unwrap();
+    playback.execute("actions.load", json!({"data":saved["data"]})).unwrap();
+    let step = playback.execute("actions.get", json!({"action":"Resize"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(step["noise"], 40);
+    assert_eq!(step["resample"], "preserveDetails");
+    playback.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(playback.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn image_size_atn_keeps_noise_independent_of_playback_size() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":40}),
+        json!({"percent":100,"resample":"preserveDetails","noise":40}),
+        json!({"percent":200,"resample":"bicubic","noise":40}),
+        json!({"width":80,"resolution":72,"resample":"none","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":0}),
+    ] {
+        assert_eq!(image_size_round_trip(&params).unwrap()["noise"], params["noise"]);
+    }
+}
+
+#[test]
+fn image_size_atn_does_not_silently_drop_malformed_noise() {
+    let params = json!({"percent":200,"resample":"preserveDetails"});
+    assert!(image_size_round_trip(&params).unwrap().get("noise").is_none());
+    for bad in [json!(-1), json!(101), json!(0.5), json!("40"), Value::Null] {
+        let mut invalid = params.clone();
+        invalid["noise"] = bad;
+        assert!(image_size_round_trip(&invalid).is_none());
+    }
+    let item = export_item("image.imageSize", &params, "S").unwrap();
+    let event = event_for(&item.event).unwrap();
+    let descriptor = item.descriptor.unwrap();
+    for bad in [pct(-1.0), pct(101.0), pct(0.5), pct(f64::NAN), px(40.0), D::Boolean(true)] {
+        assert!(matches!((event.from)(&descriptor.clone().with("Nose", bad)), Mapped::Unsupported { harmless: false }));
+    }
+}
 
 #[test]
 fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {

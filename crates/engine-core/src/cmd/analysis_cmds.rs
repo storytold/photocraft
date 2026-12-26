@@ -199,6 +199,7 @@ pub struct Checkpoint {
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    provisional_names: std::collections::HashSet<LayerId>,
 }
 
 impl Checkpoint {
@@ -223,6 +224,9 @@ impl Checkpoint {
             samplers: st.color_samplers.clone(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            // A convert or commit among the steps ends a type layer's provisional name (#12047):
+            // taken back with it, or the layer would follow its text in the middle of its first edit.
+            provisional_names: st.provisional_names.clone(),
         })
     }
 
@@ -240,6 +244,7 @@ impl Checkpoint {
         st.color_samplers = self.samplers;
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.provisional_names = self.provisional_names;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
@@ -262,7 +267,7 @@ impl Checkpoint {
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let checkpoint = Checkpoint::of(s)?;
-    let r = f(s);
+    let r = s.with_inline_jobs(f);
     let v = match r {
         Ok(v) => v,
         Err(e) => {
@@ -270,7 +275,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -281,7 +286,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.history.add_current_visibility(&changes);
     st.trim_history();
     st.coalesce = None;
-    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
+    st.note_moved_samplers(&samplers);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }

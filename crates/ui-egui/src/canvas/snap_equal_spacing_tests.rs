@@ -66,6 +66,19 @@ fn equal_gaps_in_a_row_get_a_line_and_a_label_each() {
 }
 
 #[test]
+fn gap_labels_use_the_regions_decimal_sign() {
+    for (region, label) in [("de-DE", "3,53 cm"), ("en-US", "3.53 cm")] {
+        let mut app = row(true, true);
+        app.framework.use_number_region(region);
+        let input = craft::ui::runtime::frame::FrameInput::new(craft::ui::runtime::env::RootEnv::default()).host(std::sync::Arc::clone(app.framework.host()));
+        craft::ui::runtime::frame::set_input(app.ctx(), input);
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "cm"})).unwrap();
+        let measures = drag_b_into_the_row(&mut app, 0.0, egui::Modifiers::NONE);
+        assert!(measures.len() == 2 && measures.iter().all(|m| m.label.as_deref() == Some(label)), "{region}: {measures:?}");
+    }
+}
+
+#[test]
 fn unequal_gaps_get_no_lines() {
     let mut app = row(true, true);
     let measures = drag_b_into_the_row(&mut app, 40.0, egui::Modifiers::NONE);

@@ -364,6 +364,7 @@ impl Tokens {
             Palette::ProMedium => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(83, 83, 83),
+                canvas: Color32::from_rgb(40, 40, 40),
                 dock: Color32::from_rgb(66, 66, 66),
                 card: Color32::from_rgb(83, 83, 83),
                 card_border: Color32::from_rgb(66, 66, 66),
@@ -377,7 +378,7 @@ impl Tokens {
                 icon: Color32::from_rgb(226, 226, 226),
                 accent_soft: Color32::from_rgb(110, 110, 110),
                 separator: Color32::from_rgb(62, 62, 62),
-                tab_strip: Color32::from_rgb(74, 74, 74),
+                tab_strip: Color32::from_rgb(66, 66, 66),
                 row_selected: Color32::from_rgb(107, 107, 107),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -385,8 +386,8 @@ impl Tokens {
             Palette::ProLightGray => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(184, 184, 184),
-                canvas: Color32::from_rgb(160, 160, 160),
-                dock: Color32::from_rgb(168, 168, 168),
+                canvas: Color32::from_rgb(108, 108, 108),
+                dock: Color32::from_rgb(163, 163, 163),
                 card: Color32::from_rgb(184, 184, 184),
                 card_border: Color32::from_rgb(160, 160, 160),
                 field: Color32::from_rgb(214, 214, 214),
@@ -401,7 +402,7 @@ impl Tokens {
                 accent_text: Color32::from_rgb(0, 66, 150),
                 separator: Color32::from_rgb(158, 158, 158),
                 shadow: Color32::from_black_alpha(70),
-                tab_strip: Color32::from_rgb(170, 170, 170),
+                tab_strip: Color32::from_rgb(163, 163, 163),
                 row_selected: Color32::from_rgb(212, 212, 212),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -409,8 +410,8 @@ impl Tokens {
             Palette::ProLight => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(240, 240, 240),
-                canvas: Color32::from_rgb(214, 214, 214),
-                dock: Color32::from_rgb(226, 226, 226),
+                canvas: Color32::from_rgb(147, 147, 147),
+                dock: Color32::from_rgb(219, 219, 219),
                 card: Color32::from_rgb(240, 240, 240),
                 card_border: Color32::from_rgb(214, 214, 214),
                 field: Color32::WHITE,
@@ -425,15 +426,15 @@ impl Tokens {
                 accent_text: Color32::from_rgb(16, 98, 196),
                 separator: Color32::from_rgb(214, 214, 214),
                 shadow: Color32::from_black_alpha(50),
-                tab_strip: Color32::from_rgb(226, 226, 226),
+                tab_strip: Color32::from_rgb(219, 219, 219),
                 row_selected: Color32::from_rgb(204, 204, 204),
                 ..Tokens::for_palette(Palette::Pro)
             },
             Palette::Pro => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(50, 50, 50),
-                canvas: Color32::from_rgb(40, 40, 40),
-                dock: Color32::from_rgb(30, 30, 30),
+                canvas: Color32::from_rgb(25, 25, 25),
+                dock: Color32::from_rgb(38, 38, 38),
                 card: Color32::from_rgb(50, 50, 50),
                 card_border: Color32::from_rgb(30, 30, 30),
                 field: Color32::from_rgb(36, 36, 36),
@@ -961,6 +962,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     install_font_stack(ctx, &fonts);
 }
 
+/// Apply a committed language to this context. Font caches are rebuilt only on a language
+/// change, so Han glyphs follow the selected script even when the previous font covered them.
+pub(crate) fn sync_language(ctx: &egui::Context, language: &str) {
+    if crate::i18n::set_context_language(ctx, language) {
+        install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
 /// PhotoCraft's faces as the craft framework's font stack: Inter for the interface with its
 /// `medium` and `semibold` families, JetBrains Mono for numbers. The framework puts egui's default
 /// faces after them, for symbols Inter lacks, and orders the craft-fonts faces this build embeds
@@ -1265,6 +1275,10 @@ pub fn canvas_bg(t: &Tokens) -> Color32 {
     t.canvas
 }
 
+#[cfg(test)]
+mod pasteboard_per_theme_tests;
+#[cfg(test)]
+mod pro_shades_tests;
 #[cfg(test)]
 mod tests;
 

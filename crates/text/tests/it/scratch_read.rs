@@ -28,11 +28,15 @@ fn imported_type_is_classified_by_its_pixels_again_after_a_scratch_read_recovers
     // With no layout to compare, pixels that show are off it; unreadable pixels show nothing.
     assert!(!photocraft_text::warp::shown_off_layout(&layer, None), "unreadable pixels read as clear");
     assert!(!photocraft_text::warp::shown_off_layout(&layer, None), "and still do while they stay unreadable");
+    for _ in 0..2 {
+        assert!(!photocraft_text::warp::covers_imported_line(&layer, None, 5.0, 5.0), "unreadable pixels have no line bands");
+    }
     assert!(spill::check_integrity().is_err());
 
     file.seek(SeekFrom::Start(0)).unwrap();
     file.write_all(&good).unwrap();
     file.sync_all().unwrap();
+    assert!(photocraft_text::warp::covers_imported_line(&layer, None, 5.0, 5.0), "bands scanned while unreadable are not kept");
     for (_, tile) in layer.cache.as_ref().unwrap().tiles() {
         tile.try_bytes().unwrap();
     }

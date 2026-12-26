@@ -248,6 +248,12 @@ fn object(base: &Value) -> Map<String, Value> {
 // ---------------------------------------------------------------------------------------------
 // Params -> value
 
+/// Light's slider keys (engine params), in row order.
+pub const LIGHT_KEYS: [&str; 6] = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"];
+
+/// Grain's slider keys (engine params), in row order.
+pub const GRAIN_KEYS: [&str; 3] = ["amount", "size", "roughness"];
+
 /// Why [`from_params`] refuses a CMYK document's Channel Mixer (cyan, magenta, yellow and black outputs, #8047).
 pub const CMYK_MIXER_UNAVAILABLE: &str =
     "Editing a CMYK Channel Mixer (cyan, magenta, yellow and black outputs) is not available in this editor yet; the mixer is kept as it is";
@@ -300,6 +306,10 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             use_legacy: flag(&v, "useLegacy", false),
         },
         "posterize" => AdjustValue::Posterize { values: vec![number(&v, "levels", 4.0)] },
+        "grain" => {
+            let (amount, size, roughness) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            AdjustValue::Grain { values: vec![number(&v, "amount", amount.into()), number(&v, "size", size.into()), number(&v, "roughness", roughness.into())] }
+        }
         "hueSaturation" => AdjustValue::HueSaturation { value: read_hue_saturation(&v) },
         "colorBalance" => AdjustValue::ColorBalance {
             value: ColorBalance::new(
@@ -334,6 +344,8 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             let method = if v.get("method").and_then(Value::as_str) == Some("absolute") { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
+        "light" => AdjustValue::Light { values: LIGHT_KEYS.iter().map(|key| number(&v, key, 0.0)).collect() },
+        "clarityDehaze" => AdjustValue::ClarityDehaze { values: vec![number(&v, "clarity", 0.0), number(&v, "dehaze", 0.0)] },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
 }
@@ -481,6 +493,7 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Exposure { .. } => "exposure",
         AdjustValue::Vibrance { .. } => "vibrance",
         AdjustValue::Posterize { .. } => "posterize",
+        AdjustValue::Grain { .. } => "grain",
         AdjustValue::HueSaturation { .. } => "hueSaturation",
         AdjustValue::ColorBalance { .. } => "colorBalance",
         AdjustValue::BlackWhite { .. } => "blackWhite",
@@ -489,6 +502,8 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Threshold { .. } => "threshold",
         AdjustValue::GradientMap { .. } => "gradientMap",
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
+        AdjustValue::ClarityDehaze { .. } => "clarityDehaze",
+        AdjustValue::Light { .. } => "light",
     }
 }
 
@@ -546,6 +561,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert("levels".into(), json!(levels.round()));
             }
         }
+        AdjustValue::Grain { values } => {
+            for (key, x) in GRAIN_KEYS.into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
+            }
+        }
         AdjustValue::HueSaturation { value } => {
             out.insert("hue".into(), json!(value.hue));
             out.insert("saturation".into(), json!(value.saturation));
@@ -598,6 +618,16 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             out.insert("method".into(), json!(if value.method == SelectiveMethod::Absolute { "absolute" } else { "relative" }));
             for (key, row) in photocraft_engine::adjust_cmds::RANGES.iter().zip(value.ranges) {
                 out.insert((*key).into(), json!(row));
+            }
+        }
+        AdjustValue::Light { values } => {
+            for (key, x) in LIGHT_KEYS.into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
+            }
+        }
+        AdjustValue::ClarityDehaze { values } => {
+            for (key, x) in ["clarity", "dehaze"].into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
             }
         }
     }

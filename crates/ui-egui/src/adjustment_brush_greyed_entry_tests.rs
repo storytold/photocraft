@@ -33,7 +33,7 @@ fn unavailable_adjustment_stays_visible_refuses_the_click_and_can_be_replaced() 
         let mut h = app_harness(app);
 
         if label == "Grain" {
-            // Main lists Grain but does not create Grain layers yet. Supply the stored choice.
+            // Supply the stored choice before switching to Grayscale.
             h.state_mut().ui.tool_options.adjustment_brush_kind = "grain".into();
         } else {
             h.get_by_role_and_label(Role::ComboBox, OPTIONS).click();

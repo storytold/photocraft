@@ -250,7 +250,7 @@ fn the_pen_path_being_drawn_stays_visible_while_space_pans() {
         painted_paths(&h).iter().any(|pts| pts.first().is_some_and(|p| near(p, a)) && pts.last().is_some_and(|p| near(p, b))),
         "the Pen path from {a:?} to {b:?} is drawn while panning"
     );
-    // The host paints the Hand's cursor, closed while the button is down (#2196).
+    // The host paints the Hand's cursor (#2196), open while it pans (#27168).
     let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone());
     assert_eq!(cursor, Some(Cursor::Painted(PaintedCursor::Hand)), "the Hand's cursor while panning (#2196)");
     release(&mut h, 190.0, 230.0, Modifiers::NONE);
@@ -508,6 +508,7 @@ fn cmd_drag_with_the_zoom_tool_moves_the_layer_and_does_not_zoom() {
 #[test]
 fn remove_keeps_cmd_alt_drag_for_subtracting_from_the_pending_area() {
     let mut h = harness(Tool::Remove);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     h.state_mut().ui.tool_options.remove_after_each_stroke = false;
     let id = with_layer(&mut h);
     let st = h.state().session.active().unwrap();
@@ -726,6 +727,25 @@ fn cmd_after_committing_type_moves_and_duplicates_the_text_layer() {
         assert_eq!(text_offset(&h, copy2), (cx + 40.0, cy + 20.0), "{tool:?}: the new copy moved");
         assert!(h.state().ui.text_edit.is_none(), "{tool:?}");
         assert_eq!(h.state().ui.tool, tool, "{tool:?}: the tool stays");
+    }
+}
+
+/// ⌘-arrows nudge the layer once per press with a tool that lends the Move stand-in its keys while ⌘ is held (#28294).
+#[test]
+fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
+    for tool in [Tool::Type, Tool::Brush, Tool::Count] {
+        let mut h = harness(tool);
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        // A press gives the canvas the keys; with ⌘ it is the Move tool's, so it starts no text, stroke or count.
+        click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+        let (x0, y0) = text_offset(&h, id);
+        hold_mods(&mut h, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, false, Modifiers::COMMAND);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0), "{tool:?}");
     }
 }
 
@@ -1200,3 +1220,53 @@ mod rotate_view_label_scrub_tests;
 
 #[path = "../../space_hand_focus_tests.rs"]
 mod space_hand_focus_tests;
+
+/// Whether every colour channel is shown, or none is, and the target.
+fn channels_shown(h: &Harness<'static, Box<PhotocraftApp>>) -> (Vec<bool>, serde_json::Value) {
+    let list = photocraft_engine::channel_cmds::channels_json(h.state().session.active().unwrap());
+    (list["colors"].as_array().unwrap().iter().map(|c| c["visible"] == true).collect(), list["target"].clone())
+}
+
+/// #29289: with an alpha channel active the key left of 1 shows the picture under it and hides it again; the alpha
+/// stays active and history gets no step. The Brush keeps the key for erasing.
+#[test]
+fn the_key_left_of_1_toggles_the_picture_under_an_active_alpha() {
+    let mut h = harness(Tool::Move);
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    h.run_steps(2);
+    let (before, alpha) = channels_shown(&h);
+    assert_eq!(before, [false; 3], "only the alpha is shown");
+    let steps = h.state().session.active().unwrap().history.past_len();
+    for shown in [true, false, true] {
+        tap(&mut h, Key::Backtick, Modifiers::NONE);
+        assert_eq!(channels_shown(&h), (vec![shown; 3], alpha.clone()));
+    }
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
+
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(1);
+    tap(&mut h, Key::Backtick, Modifiers::NONE);
+    assert_eq!(channels_shown(&h), (vec![true; 3], alpha.clone()), "the Brush's key erases");
+
+    // Once the user changes the keys of either command, the erase key's keys only erase.
+    h.state_mut().ui.tool = Tool::Move;
+    for (change, pressed) in [
+        (json!({"set": {"tools.temporary.erase": "F9"}}), Key::F9),
+        (json!({"alternates": {"tools.temporary.erase": ["F9"]}}), Key::F9),
+        (json!({"set": {"channel.toggleColors": ""}}), Key::Backtick),
+        (json!({"set": {"channel.toggleColors": "F9"}}), Key::Backtick),
+        (json!({"alternates": {"channel.toggleColors": ["F9"]}}), Key::Backtick),
+    ] {
+        h.state_mut().run("edit.keyboardShortcuts", json!({"reset": true})).unwrap();
+        h.state_mut().run("edit.keyboardShortcuts", change.clone()).unwrap();
+        h.run_steps(2);
+        tap(&mut h, pressed, Modifiers::NONE);
+        assert_eq!(channels_shown(&h), (vec![true; 3], alpha.clone()), "{change}");
+    }
+    // With the default keys back, the key toggles again.
+    h.state_mut().run("edit.keyboardShortcuts", json!({"reset": true})).unwrap();
+    h.run_steps(2);
+    tap(&mut h, Key::Backtick, Modifiers::NONE);
+    assert_eq!(channels_shown(&h), (vec![false; 3], alpha));
+}

@@ -138,6 +138,18 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// `Err` when a glow's params carry non-empty `opacityStops` without `stops` and the glow is (or
+/// starts as) a colour: a colour glow has no transparency stops, so the command refuses them
+/// instead of reporting success and dropping them. `stored_gradient` is true when the glow being
+/// edited already holds a gradient, which takes the stops on its own.
+pub(crate) fn check_glow_opacity_stops(kind: &str, p: &Value, stored_gradient: bool, cmd: &str) -> Result<()> {
+    let non_empty = p.get("opacityStops").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()));
+    if matches!(kind, "outerGlow" | "innerGlow") && !stored_gradient && non_empty && p.get("stops").is_none() {
+        return Err(bad(cmd, "\"opacityStops\" needs \"stops\" on a colour glow"));
+    }
+    Ok(())
+}
+
 /// Most stops a gradient parameter may carry.
 pub const MAX_STOPS: usize = 256;
 
@@ -831,8 +843,25 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
 
 fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_common(&mut g.common, p);
-    if let Some(c) = color_of(p, "color") {
-        g.paint = FxPaint::Color(c);
+    // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
+    // stops win over a colour given with them, and a colour alone puts the colour back. A gradient glow already there
+    // takes new `stops` or `opacityStops` on its own gradient, keeping the one not given.
+    let gradient_given = p.get("stops").is_some() || p.get("opacityStops").is_some();
+    match &mut g.paint {
+        FxPaint::Gradient(existing) if gradient_given => {
+            if let Some(stops) = stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.stops = stops;
+            }
+            if let Some(opacity_stops) = opacity_stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.opacity_stops = opacity_stops;
+            }
+        }
+        _ if p.get("stops").is_some() => g.paint = FxPaint::Gradient(gradient(p)),
+        _ => {
+            if let Some(c) = color_of(p, "color") {
+                g.paint = FxPaint::Color(c);
+            }
+        }
     }
     if let Some(t) = p.get("technique").and_then(Value::as_str) {
         g.technique = if t == "precise" { GlowTechnique::Precise } else { GlowTechnique::Softer };
@@ -1222,6 +1251,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 check_gradient_params(&params, CMD)?;
+                let stored_gradient = matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, FxPaint::Gradient(_)));
+                check_glow_opacity_stops(kind, &params, stored_gradient, CMD)?;
                 if kind == "stroke" {
                     check_stroke_style(&params, CMD)?;
                 }
@@ -1232,6 +1263,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => {
                 check_gradient_params(&params, CMD)?;
+                check_glow_opacity_stops(kind, &params, false, CMD)?;
                 if kind == "stroke" {
                     check_stroke_style(&params, CMD)?;
                 }
@@ -1331,6 +1363,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
+    check_glow_opacity_stops(kind, p, false, &format!("layer.layerStyle.{kind}"))?;
     if kind == "stroke" {
         check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
     }
@@ -1471,12 +1504,12 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1550,13 +1583,27 @@ pub fn specs() -> Vec<CommandSpec> {
                     return delete_effect(s, p, effect);
                 }
                 let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    let blending = l.blend != BlendMode::Normal
+                        || l.opacity != 1.0
+                        || l.fill_opacity != 1.0
+                        || !l.advanced.is_default()
+                        || !l.blend_if.is_default()
+                        || l.excluded_channels != 0;
                     !l.effects.items.is_empty()
-                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                        || (!l.is_group() && (blending || l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
                 })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+                        if !l.is_group() {
+                            l.blend = BlendMode::Normal;
+                            l.opacity = 1.0;
+                            l.fill_opacity = 1.0;
+                            l.advanced = Default::default();
+                            l.blend_if = Default::default();
+                            l.excluded_channels = 0;
+                        }
                         // A legacy block kept beside the modern style would bring a cleared bevel back on export.
                         discard_preserved_style_blocks(l);
                     }
@@ -1614,6 +1661,9 @@ mod outer_glow_defaults_tests;
 mod outer_glow_jitter_tests;
 
 #[cfg(test)]
+mod glow_gradient_tests;
+
+#[cfg(test)]
 mod inner_glow_jitter_tests;
 
 #[cfg(test)]
@@ -1650,3 +1700,7 @@ fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "layer_style_clear_blending_tests.rs"]
+mod layer_style_clear_blending_tests;
