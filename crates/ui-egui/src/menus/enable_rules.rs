@@ -307,10 +307,6 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
-    // The Vector Mask entries that convert the Background work on it alone; several selected layers were not measured.
-    if selected.len() > 1 && active.is_some_and(|l| adds_vector_mask_to_background(doc, l, id)) {
-        return true;
-    }
     let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
@@ -689,6 +685,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
     {
+        return true;
+    }
+    // The Vector Mask entries that convert the Background work on it alone; several selected layers were not measured.
+    if st.selected_layers().len() > 1 && active.is_some_and(|l| adds_vector_mask_to_background(&st.doc, l, id)) {
         return true;
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.

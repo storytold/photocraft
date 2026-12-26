@@ -43,6 +43,7 @@ fn it_stays_greyed_in_other_modes_locked_and_with_several_layers() {
     for steps in [
         vec![("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({}))],
         vec![("image.mode.indexedColor", json!({}))],
+        vec![("image.mode.multichannel", json!({}))],
         vec![("layer.lockLayers", json!({"all": true}))],
         vec![("select.editInQuickMaskMode", json!({"on": true}))],
     ] {
