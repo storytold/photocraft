@@ -2,7 +2,8 @@
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
 //! pixels. With the layer hidden or Lock All on, only Free Transform greys, and Remove background still runs (#23448).
 //! A group around the layer locks or hides it as well, and a targeted Quick Mask or unlinked mask keeps Free Transform
-//! live. Free Transform on the bar takes the same path as Edit › Free Transform.
+//! live. Free Transform on the bar takes the same path as Edit › Free Transform. A plain pixel layer or smart object
+//! locked in place or hidden greys it too (#29037).
 
 use craft::behavior::kurbo::Point;
 use craft::ui::dialog::DialogId;
@@ -268,16 +269,59 @@ fn a_held_video_layer_keeps_free_transform_only_for_an_unlinked_mask() {
     }
 }
 
+/// #29037: a plain pixel layer or a smart object, locked in place or hidden, greys Free Transform alone.
 #[test]
-fn lock_all_or_hiding_a_plain_pixel_layer_keeps_free_transform() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
+fn a_lock_in_place_or_hiding_a_plain_layer_greys_free_transform_alone() {
+    for smart in [false, true] {
+        for held in [json!({"locks": {"all": true}}), json!({"locks": {"position": true}}), json!({"visible": false})] {
+            let mut app = document();
+            add_pixels(&mut app);
+            if smart {
+                app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+                app.sync_views();
+            }
+            let state = app.session.active().unwrap();
+            let layer = state.active_layer.unwrap();
+            assert_eq!(matches!(state.doc.layer(layer).unwrap().content, LayerContent::Smart(_)), smart);
+            let mut h = harness(app);
+            assert!(!greyed(&h, FREE_TRANSFORM), "smart {smart}: Free Transform starts live");
+
+            set_props(&mut h, layer, &held);
+            assert!(greyed(&h, FREE_TRANSFORM), "smart {smart}, {held}: Free Transform greys");
+            for label in [REMOVE_BACKGROUND, SELECT_SUBJECT, ADD_IMAGE] {
+                assert!(!greyed(&h, label), "smart {smart}, {held}: {label} stays live");
+            }
+            h.get_by_label(FREE_TRANSFORM).click();
+            h.run_steps(4);
+            assert!(h.state().ui.transform.is_none(), "smart {smart}, {held}: a click opens no box");
+        }
+    }
+}
+
+#[test]
+fn locking_image_pixels_alone_keeps_free_transform() {
+    let mut app = document();
+    let pixels = add_pixels(&mut app);
+    let mut h = harness(app);
+    set_props(&mut h, pixels, &json!({"locks": {"pixels": true}}));
+    assert!(!greyed(&h, FREE_TRANSFORM));
+}
+
+/// A locked group holds the layers in it. A plain layer that only its group hides was not measured: it keeps the control.
+#[test]
+fn a_locked_group_greys_free_transform_on_a_plain_pixel_layer() {
+    for (held, greys) in [(json!({"locks": {"all": true}}), true), (json!({"visible": false}), false)] {
         let mut app = document();
-        add_video(&mut app, true);
         let pixels = add_pixels(&mut app);
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap();
+        assert_ne!(group, pixels, "the new group is active");
+        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+        app.sync_views();
         let mut h = harness(app);
-        set_props(&mut h, pixels, &held);
+        set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixels));
-        assert!(!greyed(&h, FREE_TRANSFORM), "{held}: a plain pixel layer keeps Free Transform, as before");
+        assert_eq!(greyed(&h, FREE_TRANSFORM), greys, "{held} on the group");
     }
 }
 

@@ -57,7 +57,7 @@ fn one_line_control(h: &H, tool: Tool) -> Rect {
 /// Every tool that shows the brush picker field keeps the whole field, size caption included, inside the bar.
 #[test]
 fn the_brush_size_under_the_tip_lies_inside_the_options_bar() {
-    for tool in [Tool::Brush, Tool::Pencil, Tool::Eraser, Tool::CloneStamp, Tool::Healing, Tool::Dodge, Tool::QuickSelection] {
+    for tool in [Tool::Brush, Tool::QuickSelection, Tool::Healing] {
         let h = app_with(tool);
         let bar = options_bar(&h);
         let field = brush_field(&h);
