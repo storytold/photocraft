@@ -413,9 +413,6 @@ struct OverHidden {
     group: Arc<Tracked<BTreeSet<PanelKey>>>,
     /// The name field a rename opened in the group has not given its focus back yet ([`release_renamed_rows`]).
     renaming: bool,
-    /// The name field's widget id and rect, once a pass has seen it focused: only a press in that field keeps the wait.
-    /// Tab in the field goes on in the next row's, which takes the place of the record ([`release_renamed_rows`]).
-    field: Option<(egui::Id, egui::Rect)>,
 }
 
 impl Default for DockModel {
@@ -439,7 +436,7 @@ pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), 
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     show_panel(app, panel, Some(true))?;
     // The next dock pass drops it again when nothing is hidden.
-    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default(), renaming: false, field: None });
+    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default(), renaming: false });
     Ok(())
 }
 
@@ -452,56 +449,27 @@ pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::Layer
 
 /// Gives up the focus a name field hands to the Layers rows as it closes, while the panel shows over the hidden ones: the
 /// next Tab then brings the other panels back instead of moving on in the panel. `started`: this pass opened the field;
-/// `rows`: the rows have the focus. A press outside the name field (in another field too) takes the focus itself, so it
-/// ends the wait; one inside the name field only moves its caret. Tab in the field goes on in the next row's field, which
-/// the wait follows.
-pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context, started: bool, rows: bool) {
+/// `rows`: the rows' widget; `focused`: it has the focus. A press outside the name field (in another field too) takes the
+/// focus itself, so it ends the wait; one inside the name field only moves its caret. The only fields among the rows are
+/// name fields, so this also holds once Tab in the field went on to another row's.
+pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context, started: bool, rows: egui::Id, focused: bool) {
     let Some(over) = app.dock_model.over_hidden.as_mut() else { return };
-    let edit = || {
-        let id = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused())?;
-        Some((id, ctx.read_response(id)?.rect))
-    };
-    let pressed = ctx.input(|i| i.pointer.any_pressed());
-    if over.renaming && !started && !pressed {
-        match over.field {
-            // The pass that opens the field may not have its focus yet: take it from the first pass that has it.
-            None => over.field = edit(),
-            Some((id, rect)) => match edit() {
-                // The field keeps its place while the panel is laid out again.
-                Some((now, at)) if now == id => over.field = Some((now, at)),
-                // A rename that goes on in another row's field: a field of the rows is as tall as the one it follows
-                // and ends where it does, which the panel's other fields (the filter, the numbers) do not.
-                Some((now, at)) if !ctx.viewport(|v| v.this_pass.widgets.contains(id)) && same_column(rect, at) => over.field = Some((now, at)),
-                _ => {}
-            },
-        }
-    }
     if started {
         over.renaming = true;
-        over.field = edit();
-    } else if over.renaming && pressed {
-        // A press in the open name field only moves its caret: the rename goes on. A press in another field, or one
-        // while another field has the focus, leaves the rename.
+    } else if over.renaming && ctx.input(|i| i.pointer.any_pressed()) {
         let at = ctx.input(|i| i.pointer.press_origin());
-        let in_field =
-            edit().filter(|(id, _)| over.field.is_some_and(|(field, _)| field == *id)).is_some_and(|(_, field)| at.is_some_and(|at| field.contains(at)));
-        if !in_field {
-            over.renaming = false;
-        }
-    } else if over.renaming && rows && !ctx.text_edit_focused() {
+        let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
+        let rows = ctx.read_response(rows);
+        let in_name = at.zip(field).zip(rows).is_some_and(|((at, field), rows)| field.rect.contains(at) && rows.rect.contains(field.rect.center()));
+        over.renaming = in_name;
+    } else if over.renaming && focused && !ctx.text_edit_focused() {
         over.renaming = false;
-        over.field = None;
         ctx.memory_mut(|memory| {
             if let Some(focus) = memory.focused() {
                 memory.surrender_focus(focus);
             }
         });
     }
-}
-
-/// Whether two name fields of the Layers rows may be: the same height, ending at the same edge.
-fn same_column(a: egui::Rect, b: egui::Rect) -> bool {
-    (a.height() - b.height()).abs() < 0.5 && (a.right() - b.right()).abs() < 0.5
 }
 
 /// Whether [`show_over_hidden`] keeps `id`'s group on screen while the panels are hidden.

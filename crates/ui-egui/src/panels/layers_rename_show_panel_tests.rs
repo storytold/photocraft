@@ -149,20 +149,28 @@ fn next_field(h: &H) -> Option<egui_kittest::Node<'_>> {
 }
 
 /// Tab in the name field goes on to the next layer's name: a click in that field only moves its caret, and the Enter
-/// after it still gives the focus back, so the next Tab brings the other panels back.
+/// after it still gives the focus back, so the next Tab brings the other panels back. The next layer's lock icon makes its
+/// field narrower than the first.
 #[test]
 fn a_click_in_the_next_layers_field_after_tab_keeps_the_rename() {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Next name"})).unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
     s.execute("layer.new.layer", json!({"name": NAME})).unwrap();
     let mut h = harness(s);
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(!layers_drawn(&h) && !tab_drawn(&h, "Properties"));
     rename(&mut h);
     assert!(field_open(&h), "the name field is open");
+    let right = |h: &H, name: &str| {
+        let mut fields = h.query_all_by_role(Role::TextInput);
+        fields.find(|node| node.accesskit_node().value().as_deref() == Some(name)).unwrap().rect().right()
+    };
+    let first = right(&h, NAME);
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(next_field(&h).is_some() && !field_open(&h), "Tab goes on to the next layer's name");
+    assert!(right(&h, "Next name") < first, "the lock icon narrows the field");
     next_field(&h).unwrap().click();
     h.run_steps(6);
     assert!(next_field(&h).is_some(), "the click keeps the field open");
