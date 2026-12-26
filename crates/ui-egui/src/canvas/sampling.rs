@@ -154,21 +154,24 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
+    // Each plane, and whether it stores ink (a spot channel) rather than the grey it shows.
     let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
     {
-        Some(&channel.surface)
+        Some((&channel.surface, false))
     } else if mask_source && let Some((mask, _)) = shown_mask {
-        Some(&mask.surface)
+        Some((&mask.surface, false))
     } else {
         match view.target {
-            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| &channel.surface),
-            ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface),
+            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| (&channel.surface, channel.spot.is_some())),
+            ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| (&mask.surface, false)),
             _ => None,
         }
     };
-    if let Some(plane) = plane {
-        return sample_gray_plane(plane, st.doc.bounds(), at, size).map(|gray| (gray, None));
+    if let Some((plane, ink)) = plane {
+        // Ink is picked as the tone it reads and paints as: solid ink is black (#28466).
+        let tone = |v: f32| if ink { (1.0 - v).clamp(0.0, 1.0) } else { v };
+        return sample_gray_plane(plane, st.doc.bounds(), at, size).map(|gray| (gray.map(tone), None));
     }
     if matches!(view.target, ChannelTarget::Alpha(_) | ChannelTarget::VectorMask) {
         return None;
