@@ -171,7 +171,7 @@ pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter, off: bool)
     }
     let Some(st) = app.session.active() else { return true };
     let Some(active) = st.active_layer else { return true };
-    match filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, filter, false, None)) {
+    match filter.deselect_hidden(&super::layers_tree::PhotoLayers::committed(app, st, filter, None)) {
         None => true,
         Some(select) => matches!(select.change, SelectionChange::Set(layers) if layers.last() == Some(&active)),
     }
@@ -188,8 +188,8 @@ pub(crate) fn deselect_hidden(app: &mut PhotocraftApp) -> Result<(), String> {
     let Some(st) = app.session.active() else { return Ok(()) };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    let pick_hidden = picked.is_some() && super::layers_tree::PhotoLayers::new(app, st, &filter, false, picked).selected_filter().is_none();
-    let select = filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, &filter, false, None));
+    let pick_hidden = picked.is_some() && super::layers_tree::PhotoLayers::committed(app, st, &filter, picked).selected_filter().is_none();
+    let select = filter.deselect_hidden(&super::layers_tree::PhotoLayers::committed(app, st, &filter, None));
     if let Some(select) = select {
         let mut actions = Vec::new();
         super::layers_events::selection_actions(select.change, st.selected_layers(), &mut actions);

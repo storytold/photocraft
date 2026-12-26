@@ -44,6 +44,11 @@ pub(crate) struct Session {
     target: Target,
     opened: PatternFillOptions,
     preview: Option<Preview>,
+    /// The new layer as the Layers and Properties panels list it while a creation dialog is open (#25825).
+    listed: Option<Listed>,
+    /// The [`listed_key`] whose preview failed and the pattern library it failed with ([`library_key`]), so the same
+    /// values are not previewed again on every pass; a pattern added or replaced since is tried again.
+    unlisted: Option<(ListedKey, u64)>,
     /// The swatches' textures. The picker paints them by id and doesn't ask the texture cache again, so the dialog
     /// owns them until it closes: a cached texture would be freed once the cache is full (#16252).
     _swatch_textures: Vec<egui::TextureHandle>,
@@ -70,6 +75,23 @@ pub(crate) struct Preview {
     key: u64,
 }
 
+/// The document as OK would leave it, kept for the panels while a creation dialog is open: the Layers panel lists the
+/// new layer, selected, above the layer it is inserted over, and Properties shows it, as in the reference
+/// application (#25825). Nothing reaches the session or its history before OK.
+pub(crate) struct Listed {
+    document: DocId,
+    revision: u64,
+    serial: u64,
+    params: Value,
+    /// The document with the new layer, not converted for display.
+    pub(crate) doc: Arc<Document>,
+    /// The new layer (or the empty pixel layer the fill would take over).
+    pub(crate) layer: LayerId,
+}
+
+/// What a listing is built from: the document, its revision, the dialog's opening and the params OK would send.
+type ListedKey = (DocId, u64, u64, Value);
+
 /// Opens the dialog over `options` and records its session.
 fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, options: PatternFillOptions) -> DialogId {
     app.pattern_fill.opens += 1;
@@ -87,7 +109,8 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
+    app.pattern_fill.session =
+        Some(Session { serial, document, target, opened: options, preview: None, listed: None, unlisted: None, _swatch_textures: swatch_textures });
     id
 }
 
@@ -127,7 +150,9 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let pattern = photocraft_engine::pattern_cmds::default_new_fill_id(&app.session).ok_or("no patterns")?;
     // The command inserts above the active layer. It is frozen here so a later layer change cannot
     // silently move the insertion point.
-    Ok(start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern)))
+    let id = start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern));
+    refresh_listed(app);
+    Ok(id)
 }
 
 /// The command and its params: the target plus the values. An edit sends only the keys that differ from
@@ -277,7 +302,10 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
 
 /// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
-    let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
+    let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else {
+        refresh_listed(app);
+        return;
+    };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result
         && let Some(session) = session
@@ -301,6 +329,73 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     }
     let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
+}
+
+/// What the panels' listing of a creation dialog's new layer is built from: the target document, its revision, the
+/// dialog's opening and the params OK would send. `None` for an edit, or while the document or insertion layer moved.
+fn listed_key(app: &PhotocraftApp) -> Option<ListedKey> {
+    let session = app.pattern_fill.session.as_ref()?;
+    if !matches!(session.target, Target::Create { .. }) || !context_ok(app, session) {
+        return None;
+    }
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let (cmd, params) = command(app, session, options)?;
+    let st = app.session.active()?;
+    (cmd == cmds::CREATE).then_some((st.doc.id, st.revision, session.serial, params))
+}
+
+/// The new layer as the panels list it while the creation dialog is open: `None` with no such dialog, for an edit,
+/// and while the kept listing is not of the dialog's current values (the panels then show the document as it is).
+pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Listed> {
+    let (document, revision, serial, params) = listed_key(app)?;
+    let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
+    (l.document == document && l.revision == revision && l.serial == serial && l.params == params).then_some(l)
+}
+
+/// Builds the panels' listing again when the dialog's values, the document or the insertion layer changed since it
+/// was built. Runs after every host pass ([`take`]) and when the dialog opens, so the panels read it as they draw.
+/// Values whose preview failed are tried once, not on every pass.
+fn refresh_listed(app: &mut PhotocraftApp) {
+    if listed(app).is_some() {
+        return;
+    }
+    let key = listed_key(app).map(|key| (key, library_key(app)));
+    if key.is_some() && app.pattern_fill.session.as_ref().is_some_and(|s| s.unlisted == key) {
+        return;
+    }
+    let built = key.clone().and_then(|((document, revision, serial, params), _)| {
+        let st = app.session.active()?;
+        // Out-of-range values typed by automation list no layer; OK reports them.
+        let doc = cmds::preview(&app.session, cmds::CREATE, &params).ok()?;
+        // The command inserts a layer the document did not have, or fills an empty pixel layer in place.
+        let layer = doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| st.doc.layer(*id).is_none()).or(st.active_layer)?;
+        Some(Listed { document, revision, serial, params, doc: Arc::new(doc), layer })
+    });
+    if let Some(session) = app.pattern_fill.session.as_mut() {
+        session.unlisted = if built.is_none() { key } else { None };
+        session.listed = built;
+    }
+}
+
+/// The pattern library a preview reads, as far as a failed one could differ on a later pass: the patterns it holds,
+/// their replaced pixels and the saved ones not read yet. The document's own patterns move its revision.
+fn library_key(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let patterns = &app.session.patterns;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for pattern in &patterns.items {
+        pattern.id.hash(&mut hasher);
+    }
+    (patterns.pixels_rev, patterns.stored.len()).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the Layers and Properties panels show of the kept listing, for their versions (`region_versions::panel`): the
+/// listing is built, replaced and dropped with no command and no input to the panels. `None` once Cancel or OK ends
+/// the dialog. The document and its revision are in every panel version already.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64)> {
+    let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
+    Some((l.serial, l.params.to_string(), l.layer.0))
 }
 
 /// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
@@ -345,3 +440,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_preview_layer_tests.rs"]
+mod preview_layer_tests;
