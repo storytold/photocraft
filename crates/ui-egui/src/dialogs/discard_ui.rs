@@ -57,8 +57,6 @@ pub struct Prompt {
     target: Option<DocId>,
     /// Save may temporarily activate an inactive target; its close keeps the request's original active document and tool.
     origin: CloseOrigin,
-    /// The tab active when the question came up, which `ask` switches away from: not `origin`'s once a waiting close asks again.
-    original_active: Option<DocId>,
     /// `ask` made the document asked about the active tab.
     shown: bool,
     /// The tab the main window showed before that: not the active document's while that one floats.
@@ -268,7 +266,6 @@ fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: Clo
         params: params.clone(),
         target,
         origin,
-        original_active: app.session.active().map(|state| state.doc.id),
         shown: false,
         original_tab: crate::canvas::tabs::main_canvas_key(app),
         original_focus: app.jobs.focus,
@@ -401,7 +398,7 @@ fn edit_open(app: &PhotocraftApp) -> bool {
 /// Gives the tab `ask` switched away from back, before the tab it showed closes.
 fn show_original(app: &mut PhotocraftApp, doc: DocId) {
     let Some((active, tab, focus)) =
-        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab, p.original_focus))
+        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.origin.active, p.original_tab, p.original_focus))
     else {
         return;
     };
