@@ -399,6 +399,8 @@ pub(crate) struct DockModel {
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    /// The layer the flyout was last drawn in ([`Panels`]).
+    flyout_layer: Option<egui::Id>,
     toolbar_extra: u16,
 }
 
@@ -410,6 +412,7 @@ impl Default for DockModel {
             drops_toolbar: Arc::default(),
             flyout_requested: false,
             flyout_focus: None,
+            flyout_layer: None,
             toolbar_extra: 0,
         }
     }
@@ -639,6 +642,10 @@ impl DockPanels<String> for Panels<'_> {
     /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         self.app.framework.windows.note(panel, ui);
+        // Here and not in the body, which may be replayed.
+        if self.app.ui.flyout.as_ref() == Some(panel) {
+            self.app.dock_model.flyout_layer = overlay::drawing_parent(ui.ctx());
+        }
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
@@ -894,6 +901,13 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
+}
+
+/// The layer of the open flyout while it stays open whatever is clicked beside it, as a docked panel does: `None` with
+/// auto-collapse, which closes it when the focus leaves it.
+pub(crate) fn standing_flyout(app: &PhotocraftApp) -> Option<egui::Id> {
+    let stands = app.ui.flyout.is_some() && !app.session.prefs().workspace.auto_collapse_icon_panels;
+    app.dock_model.flyout_layer.filter(|_| stands)
 }
 
 /// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
