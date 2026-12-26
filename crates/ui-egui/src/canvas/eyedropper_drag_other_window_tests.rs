@@ -216,6 +216,43 @@ fn an_alt_drag_onto_another_window_puts_its_colour_in_the_background() {
     }
 }
 
+/// A colour waiting for B's frame belongs to the swatch it was released for: with Quick Mask on by the time the frame
+/// arrives, or the colour model the swatch was picked as changed, the same RGBA is another swatch and stays as it is.
+#[test]
+fn a_waiting_colour_leaves_a_swatch_of_another_bank_or_model_alone() {
+    for quick_mask in [false, true] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
+        let a = desktop.at(false, [250.0, 200.0]);
+        desktop.event(false, Event::PointerMoved(a));
+        let viewport = desktop.viewport(false);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+        desktop.event(false, button(a, true));
+        let b = desktop.at(true, [150.0, 150.0]);
+        let from_a = desktop.in_a(b);
+        desktop.event(false, Event::PointerMoved(from_a));
+        desktop.event(false, button(from_a, false));
+        desktop.steps(2);
+        let background = desktop.h.state().session.tools.background;
+        if quick_mask {
+            desktop.h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        } else {
+            let [r, g, b, _] = background;
+            desktop.h.state_mut().run("tools.setColors", json!({"background": [r, g, b, 1.0], "backgroundHsb": [0.0, 0.0, 50.0]})).unwrap();
+        }
+        let swatches = |desktop: &Desktop| {
+            let tools = &desktop.h.state().session.tools;
+            (tools.foreground, tools.background, tools.model_roles)
+        };
+        let kept = swatches(&desktop);
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        assert_eq!(swatches(&desktop), kept, "the waiting colour is dropped (Quick Mask {quick_mask})");
+    }
+}
+
 /// A quick release over the drag's own scroll bar comes before any frame of its window: the colour lands once it arrives.
 #[test]
 fn a_quick_release_outside_the_image_area_takes_the_colour_once_the_frame_arrives() {

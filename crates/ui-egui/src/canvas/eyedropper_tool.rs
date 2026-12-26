@@ -123,7 +123,33 @@ struct Landing {
     /// Whether the colour goes to the background (Alt) instead of the foreground.
     background: bool,
     /// That swatch at the release: one changed since then is left alone.
-    swatch: [f32; 4],
+    swatch: Swatch,
+}
+
+/// A foreground or background swatch with what identifies it: the bank it is in (Quick Mask's pair, the layer mask's or
+/// alpha channel's, the pixels') and the model values and inks it was picked as. A colour that equals the one at the
+/// release, but sits in another bank or was picked again as CMYK, HSB or Lab since, is another swatch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Swatch {
+    color: [f32; 4],
+    quick_mask: bool,
+    mask_bank: bool,
+    model: Option<([f32; 3], photocraft_engine::RoleModel, [f32; 3])>,
+    inks: Option<([f32; 3], [f32; 4])>,
+}
+
+impl Swatch {
+    /// The background (`background`) or foreground swatch of `app`'s tools now.
+    fn of(app: &PhotocraftApp, background: bool) -> Self {
+        let (tools, role) = (&app.session.tools, usize::from(background));
+        Self {
+            color: if background { tools.background } else { tools.foreground },
+            quick_mask: tools.quick_mask_on,
+            mask_bank: tools.mask_swatches_active(),
+            model: tools.model_roles[role],
+            inks: tools.cmyk_roles[0][role],
+        }
+    }
 }
 
 /// What a drag outside the image area sees of the app's windows under the pointer.
@@ -239,8 +265,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _respo
     }
     let Some(grabbed) = state.frame_slot.as_ref().and_then(ScreenshotSlot::take) else { return };
     state.end_frame();
-    let (key, swatch) = if landing.background { ("background", app.session.tools.background) } else { ("foreground", app.session.tools.foreground) };
-    if swatch != landing.swatch {
+    let key = if landing.background { "background" } else { "foreground" };
+    if Swatch::of(app, landing.background) != landing.swatch {
         return;
     }
     if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(app, landing.display, &frame, landing.pixels_per_point, landing.at))
@@ -471,7 +497,7 @@ impl<'a> PcEyedropper<'a> {
                 pixels_per_point,
                 display: crate::monitor_status::window_display(app, ctx, viewport),
                 background,
-                swatch: if background { app.session.tools.background } else { app.session.tools.foreground },
+                swatch: Swatch::of(app, background),
             })
         });
         self.state.landing.is_some()
