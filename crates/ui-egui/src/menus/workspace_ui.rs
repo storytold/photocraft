@@ -732,6 +732,16 @@ fn not_deletable(app: &PhotocraftApp, picked: &Picked) -> Option<String> {
     }
 }
 
+/// Why the automation policy refuses a deletion that a synthetic key or click asked for; `None` for the user's own input.
+/// A control request is judged before it gets here.
+fn synthetic_refusal(app: &PhotocraftApp, picked: &Picked) -> Option<String> {
+    if !app.automation_input || not_deletable(app, picked).is_some() {
+        return None;
+    }
+    let authorize = app.services.automation_command.as_ref()?;
+    authorize("window.workspace.deleteWorkspace", &picked.params(app)).err().map(|error| error.to_string())
+}
+
 /// Deletes what a dialog picked, a workspace or all saved ones; a refusal shows in the status.
 fn delete_picked(app: &mut PhotocraftApp, picked: &Picked) {
     let deleted = match (not_deletable(app, picked), picked) {
@@ -752,15 +762,9 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
         open_delete(app, Some(&picked));
         return true;
     }
-    // A Yes that automation gives with a synthetic key or click is judged as the deletion; a control request is judged
-    // before it gets here. Refused, the question is asked again.
-    let params = picked.params(app);
-    if app.automation_input
-        && not_deletable(app, &picked).is_none()
-        && let Some(authorize) = app.services.automation_command.as_ref()
-        && let Err(error) = authorize("window.workspace.deleteWorkspace", &params)
-    {
-        crate::dialogs::alerts::report_error(app, error.to_string());
+    // Refused, the question is asked again.
+    if let Some(refusal) = synthetic_refusal(app, &picked) {
+        crate::dialogs::alerts::report_error(app, refusal);
         ask_delete(app, picked);
         return true;
     }
@@ -849,11 +853,14 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             let _ = save_keeping(app, &name, keeps);
         }
     }
+    // Alt held at the click on OK skips the question (#30181).
+    let skips_question = HostedDeleteWorkspace::<String>::take_alt_click(&mut app.framework.dialogs);
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
             let picked = Picked::new(app, id);
             match not_deletable(app, &picked) {
                 Some(refusal) => crate::dialogs::alerts::report_error(app, refusal),
+                None if skips_question && synthetic_refusal(app, &picked).is_none() => delete_picked(app, &picked),
                 None => ask_delete(app, picked),
             }
         }
@@ -1471,6 +1478,10 @@ mod delete_workspace_nothing_left_tests;
 #[cfg(test)]
 #[path = "delete_workspace_all_custom_tests.rs"]
 mod delete_workspace_all_custom_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_alt_skip_tests.rs"]
+mod delete_workspace_alt_skip_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_confirm_tests.rs"]
