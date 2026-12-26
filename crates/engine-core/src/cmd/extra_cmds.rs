@@ -1053,6 +1053,26 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The layers Hide Layers acts on: the named one, else every selected layer.
+fn hide_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    if crate::layer_multi_cmds::multi(s, p) { Ok(crate::layer_multi_cmds::selected(s)) } else { Ok(vec![layer_param(s, p)?]) }
+}
+
+/// `admit` hook: the Index layer of a transparent Indexed Color document can't be hidden (#26992).
+/// Refused here, before a floating selection drops, so the piece stays floating.
+pub(crate) fn admit_hiding_index_layer(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(doc) = s.active().map(|st| &st.doc).filter(|doc| is_transparent_index(doc)) else { return Ok(()) };
+    let targets = match id {
+        "layer.hideLayers" => hide_targets(s, p)?,
+        "layer.setProps" if p.get("visible").and_then(Value::as_bool) == Some(false) => crate::cmd::table::model::layer_menu::prop_targets(s, p)?,
+        _ => return Ok(()),
+    };
+    if doc.background().is_some_and(|layer| layer.visible && targets.contains(&layer.id)) {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: "the Index layer cannot be hidden".into() });
+    }
+    Ok(())
+}
+
 fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
     if crate::layer_multi_cmds::multi(s, p) {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
@@ -1069,7 +1089,7 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
 /// hidden, as Photoshop's item does (it reads Show Layers then), so ⌘, toggles.
 fn hide_or_show(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let targets = if crate::layer_multi_cmds::multi(s, p) { crate::layer_multi_cmds::selected(s) } else { vec![layer_param(s, p)?] };
+    let targets = hide_targets(s, p)?;
     let all_hidden = targets.iter().all(|id| st.doc.layer(*id).is_some_and(|l| !l.visible));
     set_visible(s, p, all_hidden)
 }

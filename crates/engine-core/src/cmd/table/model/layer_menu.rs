@@ -600,9 +600,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let background = doc.background().map(|layer| layer.id);
         let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
-            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
-                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
-            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
@@ -625,7 +622,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
-fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+pub(crate) fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
         Some(Value::String(target)) if target == "selectedNonBackground" => {
