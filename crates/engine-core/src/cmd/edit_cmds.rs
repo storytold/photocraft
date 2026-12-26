@@ -1532,7 +1532,8 @@ const MAX_GUIDE_PX: f64 = 1_000_000.0;
 /// A guide `position` in document pixels: a number of pixels, or text with a unit as in Photoshop's
 /// New Guide dialog ("50%", "2.5 cm", "12 pt"). Percent is of the document's width for a vertical
 /// guide and its height for a horizontal one; points and picas follow Units & Rulers › Point Size.
-/// `None` when there is no `position`.
+/// With `artboard_origin` it counts from the left or top edge of the one selected artboard, else from the document's
+/// corner. `None` when there is no `position`.
 fn guide_position(s: &Session, p: &Value, vertical: bool, artboard_origin: bool) -> Result<Option<f64>> {
     let Some(v) = p.get("position") else { return Ok(None) };
     let mut px = match (v.as_f64(), v.as_str()) {

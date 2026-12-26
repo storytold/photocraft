@@ -38,3 +38,28 @@ fn new_guide_uses_the_selected_board_origin_but_document_percentages() {
         assert_eq!(s.active().unwrap().doc.guides.vertical.last(), Some(&50.0));
     }
 }
+
+#[test]
+fn new_guide_uses_each_edge_of_one_board_and_the_document_for_several() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [10, 20, 80, 90]})).unwrap();
+    let first = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [200, 120, 80, 90]})).unwrap();
+    let place = |s: &mut crate::Session| {
+        for orientation in ["vertical", "horizontal"] {
+            s.execute("view.newGuide", json!({"orientation": orientation, "position": 5, "origin": "artboard"})).unwrap();
+        }
+        let guides = &s.active().unwrap().doc.guides;
+        (guides.vertical.last().copied(), guides.horizontal.last().copied())
+    };
+    assert_eq!(place(&mut s), (Some(205.0), Some(125.0)));
+    s.execute("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+    assert_eq!(place(&mut s), (Some(5.0), Some(5.0)));
+
+    let before = s.active().unwrap().doc.guides.clone();
+    for origin in [json!("canvas"), json!(1)] {
+        assert!(s.execute("view.newGuide", json!({"orientation": "vertical", "position": 5, "origin": origin})).is_err());
+    }
+    assert_eq!(s.active().unwrap().doc.guides, before);
+}
