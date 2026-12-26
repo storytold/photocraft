@@ -41,9 +41,17 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
 
 /// Drags along the square, one move to each corner, and lets go at its start.
 fn drag_square(app: &mut PhotocraftApp) {
+    drag_square_in(app, 1);
+}
+
+/// `drag_square` with `moves` moves to each corner.
+fn drag_square_in(app: &mut PhotocraftApp, moves: usize) {
     testing::press(app, SQUARE[0], Modifiers::NONE);
-    for corner in &SQUARE[1..] {
-        testing::move_to(app, *corner, Modifiers::NONE);
+    for side in SQUARE.windows(2) {
+        for k in 1..=moves {
+            let t = k as f64 / moves as f64;
+            testing::move_to(app, [side[0][0] + (side[1][0] - side[0][0]) * t, side[0][1] + (side[1][1] - side[0][1]) * t], Modifiers::NONE);
+        }
     }
     testing::release(app, SQUARE[4], Modifiers::NONE);
 }
@@ -52,7 +60,8 @@ fn drag_square(app: &mut PhotocraftApp) {
 fn a_closed_drag_fills_the_inside_in_one_step_without_selecting() {
     let mut app = app();
     let before = past(&app);
-    drag_square(&mut app);
+    // A few pixels per move, as a slow hand gives them.
+    drag_square_in(&mut app, 20);
     assert!(!white(&px(&app, 80, 65)), "the inside takes the foreground: {:?}", px(&app, 80, 65));
     assert!(white(&px(&app, 20, 20)), "outside stays white");
     assert!(white(&px(&app, 150, 120)), "outside stays white");
@@ -103,8 +112,8 @@ fn an_alt_click_outline_fills_when_alt_is_let_go_or_on_enter() {
         assert!(!app.canvas_tools.outline_fill.outline_open(), "Enter {enter}");
         assert!(!white(&px(&app, 80, 65)), "Enter {enter}");
         assert!(white(&px(&app, 20, 20)), "Enter {enter}");
-        assert_eq!(past(&app), before + 1, "Enter {enter}");
         testing::modifiers(&mut app, Modifiers::NONE);
+        assert_eq!(past(&app), before + 1, "Enter {enter}: one fill, also once Alt is up");
         app.run("edit.undo", json!({})).unwrap();
     }
 }
@@ -119,10 +128,15 @@ fn escape_another_tool_or_another_shape_drops_an_open_outline() {
         assert!(app.canvas_tools.outline_fill.outline_open(), "{case}");
         match case {
             "Escape" => testing::key(&mut app, Key::Escape, Modifiers::ALT),
-            "tool" => app.ui.tool = Tool::Brush,
-            _ => app.ui.tool_options.outline_fill_shape = "rectangle".into(),
+            "tool" => {
+                app.ui.tool = Tool::Brush;
+                testing::frame(&mut app);
+            }
+            _ => {
+                app.ui.tool_options.outline_fill_shape = "rectangle".into();
+                testing::frame(&mut app);
+            }
         }
-        testing::frame(&mut app);
         assert!(!app.canvas_tools.outline_fill.outline_open(), "{case}");
         testing::modifiers(&mut app, Modifiers::NONE);
         assert!(white(&px(&app, 100, 50)), "{case}");
@@ -157,10 +171,19 @@ fn clear_with_new_layer_checked_is_refused_at_the_press_on_a_hidden_layer() {
 }
 
 #[test]
-fn average_on_an_empty_layer_says_so_until_all_layers_reads_the_image() {
+fn average_reads_the_layer_or_the_image_and_says_so_on_an_empty_layer() {
     let mut app = app();
-    app.run("layer.new.layer", json!({})).unwrap();
+    // The square's left half black on the white Background: the mean inside it is a middle grey.
+    app.run("select.rect", json!({"x": 40, "y": 30, "width": 40, "height": 70, "antiAlias": false})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     app.ui.tool_options.outline_fill_average = true;
+    let grey = |p: &[f32]| p[3] > 0.99 && p[..3].iter().all(|v| (v - 0.5).abs() < 0.03);
+    drag_square(&mut app);
+    assert!(grey(&px(&app, 60, 65)), "Average fills with the mean inside: {:?}", px(&app, 60, 65));
+    app.run("edit.undo", json!({})).unwrap();
+
+    app.run("layer.new.layer", json!({})).unwrap();
     let before = past(&app);
     drag_square(&mut app);
     assert_eq!(past(&app), before, "nothing to average: no state");
@@ -172,7 +195,7 @@ fn average_on_an_empty_layer_says_so_until_all_layers_reads_the_image() {
     app.ui.tool_options.outline_fill_all_layers = true;
     drag_square(&mut app);
     let q = px(&app, 60, 65);
-    assert!(q[3] > 0.99 && white(&q), "All Layers averages the white below, not the black foreground: {q:?}");
+    assert!(grey(&q), "All Layers averages the image below: {q:?}");
 }
 
 /// A straight marquee drag from `a` to `b`.

@@ -167,5 +167,6 @@ fn a_secondary_click_opens_the_held_zooms_menu_but_not_for_the_hands_own_zoom() 
     h.run_steps(2);
     let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the pasteboard menu stays open on the next passes");
     assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::Pasteboard);
+    assert_eq!(menu.tool, Tool::Zoom, "the menu is the held Zoom's");
     assert_eq!(h.state().ui.tool, Tool::Move, "the shortcut leaves the selected tool alone");
 }
