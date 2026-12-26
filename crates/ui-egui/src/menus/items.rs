@@ -164,6 +164,19 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Layer › Layer Mask's last two entries say in one word what a pick does to the active layer's mask; without one they
+/// read Enable and Unlink, greyed (#30526). The Layers panel's menus keep their longer labels.
+fn name_layer_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref());
+    let enable = if mask.is_some_and(|m| m.enabled) { tl_en!("Disable") } else { tl_en!("Enable") };
+    let link = if mask.is_none_or(|m| m.linked) { tl_en!("Unlink") } else { tl_en!("Link") };
+    for (id, label) in [("layer.layerMask.enabled", enable), ("layer.layerMask.linked", link)] {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+        }
+    }
+}
+
 /// Layer › Vector Mask names what a pick does to the active layer's mask; without one it reads Enable and Unlink,
 /// greyed (#27091).
 fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
@@ -305,11 +318,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     crate::plugin_ui::rows(app, &mut rows);
-    if let Some(mask) = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref())
-        && let Some(item) = find(&mut rows, "layer.layerMask.enabled")
-    {
-        item.label = crate::layer_menu_ui::mask_toggle_label(mask.enabled).into();
-    }
+    name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
@@ -832,6 +841,10 @@ mod quick_mask_shortcut_text_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "show_all_menu_items_tests.rs"]
 mod show_all_menu_items_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_labels_tests.rs"]
+mod layer_mask_labels_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop
