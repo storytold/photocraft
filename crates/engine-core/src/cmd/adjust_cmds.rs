@@ -998,12 +998,12 @@ pub(crate) fn selective_color_enabled(s: &Session) -> std::result::Result<(), St
 
 /// Selective Color's precondition for a call with `p`, its target filled in from the Channels
 /// panel, as the reference application has it (#26545): it works only in RGB and CMYK documents,
-/// so it is greyed in Lab, Grayscale, Indexed, Bitmap and Multichannel ones, and on a targeted
+/// so it is greyed in Lab, Grayscale, Duotone, Indexed, Bitmap and Multichannel ones, and on a targeted
 /// layer mask, a single targeted colour channel and a hidden pixel layer (the active one or the one
 /// `"layer"` names); otherwise the adjustability check on the layer the call edits. An alpha
 /// channel or Quick Mask target keeps [`has_adjustable`] alone, as before; `None` for a smart
-/// object's filter mask, which keeps its own check. Duotone, several targeted colour channels, a
-/// layer inside a hidden group and a hidden smart object keep today's behaviour (not measured).
+/// object's filter mask, which keeps its own check. Several targeted colour channels, a layer
+/// inside a hidden group and a hidden smart object keep today's behaviour (not measured).
 pub(crate) fn selective_color_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     use photocraft_color::ColorMode;
@@ -1013,7 +1013,10 @@ pub(crate) fn selective_color_enabled_with(s: &Session, p: &Value) -> Option<std
         Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
         Target::Pixels => {
             let d = s.active()?;
-            if matches!(d.doc.mode, ColorMode::Lab | ColorMode::Grayscale | ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel) {
+            if matches!(
+                d.doc.mode,
+                ColorMode::Lab | ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel
+            ) {
                 return Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into()));
             }
             if crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1) {
