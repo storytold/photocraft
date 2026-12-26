@@ -1064,7 +1064,7 @@ fn nudge_bundling_preferences() {
     assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 5000);
 }
 
-/// #3665: Photoshop's second default keys (F2/F3/F4, Shift+F7, Cmd++) are a command's
+/// #3665: Photoshop's second default keys (F2/F3/F4, Shift+F7, Cmd+=) are a command's
 /// alternates, beside the main key its menu shows.
 #[test]
 fn commands_have_photoshops_alternate_keys() {
@@ -1078,7 +1078,7 @@ fn commands_have_photoshops_alternate_keys() {
     assert_eq!(main("select.inverse"), Some("Cmd+Shift+I"));
     assert_eq!(p.alternates("select.inverse", main("select.inverse")), ["Shift+F7"]);
     assert_eq!(p.alternates("edit.fill", main("edit.fill")), ["Shift+Backspace"]);
-    assert_eq!(p.alternates("view.zoomIn", Some("Cmd+=")), ["Cmd++"]);
+    assert_eq!(p.alternates("view.zoomIn", Some("Cmd++")), ["Cmd+="]);
     assert!(p.alternates("edit.undo", main("edit.undo")).is_empty());
     // No alternate is another command's main key or another command's alternate.
     let mut seen = std::collections::HashMap::new();

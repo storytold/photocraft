@@ -154,7 +154,7 @@ pub const ALTERNATE_SHORTCUTS: &[(&str, &str)] = &[
     ("edit.paste", "F4"),
     ("edit.fill", "Shift+Backspace"),
     ("select.inverse", "Shift+F7"),
-    ("view.zoomIn", "Cmd++"),
+    ("view.zoomIn", "Cmd+="),
     ("view.actualPixels", "Cmd+Alt+0"),
     ("window.panel.actions", "F9"),
     // Cmd+Alt held together with Space: Zoom Out, as the Alt that turns a held Cmd+Space Zoom In around.
