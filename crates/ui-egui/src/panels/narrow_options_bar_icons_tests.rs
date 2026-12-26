@@ -21,7 +21,7 @@ fn narrow_move_options_keep_their_state_and_make_room_for_alignment() {
     });
     h.run_steps(5);
     let align_left = |h: &Harness<'_, Box<PhotocraftApp>>| {
-        h.query_all_by_label("Align Left Edges").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's align strip").rect().left()
+        h.query_all_by_label("Align left edges").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's align strip").rect().left()
     };
     for (label, state) in [("Auto-Select:", Toggled::True), ("Show Transform Controls", Toggled::False)] {
         assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(state));

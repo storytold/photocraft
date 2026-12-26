@@ -3,7 +3,7 @@ use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
-use craft::ui::contract::overlay::{Anchor, Place};
+use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
@@ -11,11 +11,12 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
+use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::request_first_in;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -65,12 +66,21 @@ mod toolbar_short_window_tests;
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
 #[cfg(test)]
+#[path = "toolbar_tool_card_delay_tests.rs"]
+mod toolbar_tool_card_delay_tests;
+#[cfg(test)]
 #[path = "toolbar_two_column_swatches_tests.rs"]
 mod toolbar_two_column_swatches_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_groups_on_hover_tests.rs"]
+mod toolbar_groups_on_hover_tests;
+#[cfg(test)]
 #[path = "toolbar_measure_tests.rs"]
 mod toolbar_measure_tests;
+#[cfg(test)]
+#[path = "../toolbar_triangle_hover_pref_tests.rs"]
+mod toolbar_triangle_hover_pref_tests;
 
 // ----------------------------------------------------------------------------- toolbar
 
@@ -197,12 +207,16 @@ fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[T
 /// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.
 pub(crate) fn cells(app: &PhotocraftApp) -> usize {
-    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
+    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(shown(app).0)
 }
 
 /// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
-/// button, Screen Mode button and "Add or generate images" button.
-fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
+/// button, Screen Mode button and "Add or generate images" button. While Customize Toolbar is open its Show row
+/// decides them (#28257), else the stored preferences.
+pub(super) fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
+    if let Some(live) = crate::prefs_ui::customize_toolbar_live_show(app) {
+        return live.into();
+    }
     let toolbar = &app.session.prefs().toolbar;
     (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
 }
@@ -283,46 +297,100 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
-/// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
-/// corner mark and that tooltip. A left or a right click opens its flyout to the button's right, holding the
+/// Whether the pointer over a toolbar button opens its flyout (#28430): Preferences › Tools › Show Tool Groups on Hover
+/// in the Toolbar.
+fn opens_on_hover(app: &PhotocraftApp) -> bool {
+    app.session.prefs().tools.show_tool_groups_on_hover_in_toolbar
+}
+
+/// Which toolbar buttons draw the small corner triangle (#28431): none while the pointer opens their flyouts, else every
+/// tool's, a one-tool slot's too, with the "…", Screen Mode and "Add or generate images" buttons. Quick Mask never does.
+fn corner_marks(on_hover: bool) -> FlyoutMarks {
+    if on_hover { FlyoutMarks::None } else { FlyoutMarks::Every }
+}
+
+/// The flyout of the "Add or generate images" button between passes.
+#[derive(Clone, Copy, Default)]
+struct AddImageFlyout {
+    open: bool,
+    /// How the open flyout follows the pointer, while the preference opens it on hover.
+    hover: HoverOpen,
+    /// The flyout's layer, once it has shown.
+    layer: Option<egui::Id>,
+    /// The press under way closed the flyout the pointer had opened, so its click does not open it again.
+    closed_by_press: bool,
+}
+
+/// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyouts'
+/// corner mark, while they have one ([`corner_marks`]), and that tooltip. A left or a right click opens its flyout to the button's right, holding the
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
-/// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
-/// row is. The ticket marks a shortcut not measured, so the button has none.
+/// Escape or a click outside closes the flyout and changes nothing. While the preference
+/// [`opens_on_hover`] is on (the default), the pointer alone opens the flyout and it closes once the pointer has
+/// left; a left click on a flyout the pointer opened closes it and does not open it again, while a right click
+/// opens it to stay. The open flyout takes the tooltip's place, so the tooltip is only there while the flyout is
+/// closed or the preference is off. The entry is disabled while the File menu's row is. The ticket marks a
+/// shortcut not measured, so the button has none.
 ///
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
 /// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
 fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
-    let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
-        .label(tip.to_owned())
-        .tooltip(tip.to_owned())
-        .popup(PopupKind::Menu)
-        .popup_mark(PopupMark::ToolGroup)
-        .show(ui)
-        .response;
+    let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
+    let mark = if corner_marks(opens_on_hover(app)) == FlyoutMarks::None { PopupMark::None } else { PopupMark::ToolGroup };
+    let button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(mark);
+    // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place. The empty
+    // tooltip says so: a button without any shows its label.
+    let covered = flyout.open && opens_on_hover(app);
+    let button = button.tooltip(if covered { String::new() } else { tip.to_owned() }).show(ui).response;
     if measuring {
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
     }
-    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let mut open = flyout.open;
     // The button only senses the primary button; the right click reads the frame's pointer.
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
-    if clicked(&button) || right {
+    let click = clicked(&button);
+    let mut step = None;
+    if opens_on_hover(app) {
+        let pressed = button.is_pointer_button_down_on() || click || right;
+        let seen = HoverOpener::new(button.id, flyout.layer).pointer(button.hovered(), pressed).open(open);
+        step = flyout.hover.follow(ui.ctx(), &seen);
+        match step {
+            Some(HoverStep::Open) => open = true,
+            Some(HoverStep::Close) => {
+                open = false;
+                flyout.closed_by_press = pressed;
+            }
+            _ => {}
+        }
+    } else {
+        // The preference went off under an open flyout: from here on it is one a click opened.
+        flyout.hover = HoverOpen::default();
+    }
+    // A right click on a flyout the pointer opened, which the press above closed, opens it to stay.
+    if right || (click && !flyout.closed_by_press) {
         open = !open;
+    }
+    if !button.is_pointer_button_down_on() {
+        flyout.closed_by_press = false;
     }
     let mut ran = false;
     if open {
         let entry = [Entry::new(0_u8, tl!("Add from device")).checked(true).enabled(crate::menus::is_enabled(app, PLACE_IMAGE))];
-        let shown = Popover::new(tip.to_owned(), Bind::bound(&mut open))
+        let popover = Popover::new(tip.to_owned(), Bind::bound(&mut open))
             .opened_by(&button)
-            .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, FLYOUTS_OPEN, Align::Start)))
-            .show(ui, |ui, _| Menu::inline(tip.to_owned()).pick(ui, &entry).picked);
+            .overlay(|overlay| flyout.hover.layer(overlay.place(Place::anchored(Anchor::Response, FLYOUTS_OPEN, Align::Start))));
+        let ctx = ui.ctx().clone();
+        let show = || popover.show(ui, |ui, _| Menu::inline(tip.to_owned()).pick(ui, &entry).picked);
+        let shown = if step == Some(HoverStep::Enter) { request_first_in(&ctx, show).0 } else { show() };
+        flyout.layer = Some(shown.output.response.id);
         if shown.inner.flatten().is_some() {
             (ran, open) = (true, false);
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(key, open));
+    flyout.open = open;
+    ui.ctx().data_mut(|d| d.insert_temp(key, flyout));
     if ran {
         let ctx = ui.ctx().clone();
         if let Err(e) = crate::menus::invoke(app, &ctx, PLACE_IMAGE, json!({})) {
@@ -339,7 +407,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
 const FLYOUTS_OPEN: Side = Side::End;
 
 /// The rail over `slots`, with the Extra Tools slot over `extras` in the Edit Toolbar button's cell while it holds tools
-/// (#14620), its flyouts opening on `opens`, and the "…" slot when `show_more` asks for it.
+/// (#14620), its flyouts opening on `opens`, under the pointer and without the corner triangles with `on_hover`, and the "…" slot when `show_more` asks for it.
 fn rail<'a>(
     slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
     extras: &'a Tracked<ToolSlot<Tool>>,
@@ -347,10 +415,12 @@ fn rail<'a>(
     remembered: &'a Tracked<LastUsed<Tool>>,
     opens: Side,
     show_more: bool,
+    on_hover: bool,
 ) -> ToolRail<'a, Tool> {
     // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
     // Zoom and Rotate View keep their view actions below as well.
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).flyout_marks(corner_marks(on_hover)).double_click_flyouts();
+    let rail = if on_hover { rail.hover_flyouts() } else { rail };
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The "…" button is drawn selected while its pseudo-tool is current (#17833).
@@ -382,8 +452,7 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
 }
 
 /// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
-/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The flags live in the preferences, whose
-/// revision the footer's version holds.
+/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The footer's version holds the flags.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
     let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
     // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
@@ -391,7 +460,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     // with its flyout closed.
     let flyout_key = ui.scope_id().with("add-image-flyout");
     if !show_add_images {
-        ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
+        ui.ctx().data_mut(|d| d.remove_temp::<AddImageFlyout>(flyout_key));
     }
     if show_colors {
         color_chips(app, ui, columns);
@@ -401,7 +470,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
             crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
@@ -424,7 +493,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             }
             if show_screen_mode {
                 row().show(ui, |ui, _| {
-                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    let button =
+                        ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
                     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
@@ -436,7 +506,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
 }
 
 /// What the rail's measured height depends on: the width and room it is laid out in, the slots (the same `Arc` while
-/// the preferences are the same), where its flyouts open, and the scale, direction and resolved
+/// the preferences are the same), the Show flags, where its flyouts open, and the scale, direction and resolved
 /// tokens (theme, density, text size) it is drawn with. The current and remembered tools change which icon a button
 /// shows, not its size, and the footer's buttons keep their sizes whatever they show.
 #[derive(Clone)]
@@ -444,6 +514,8 @@ struct MeasureKey {
     width: u32,
     room: [u32; 2],
     slots: super::tool_commands::RailSlots,
+    /// The Show flags, which the open Customize Toolbar dialog changes without a new `slots` (#28257).
+    shown: (bool, bool, bool, bool, bool),
     opens: Side,
     pixels_per_point: u32,
     rtl: bool,
@@ -452,7 +524,8 @@ struct MeasureKey {
 
 impl PartialEq for MeasureKey {
     fn eq(&self, other: &Self) -> bool {
-        (self.width, self.room, self.opens, self.pixels_per_point, self.rtl) == (other.width, other.room, other.opens, other.pixels_per_point, other.rtl)
+        (self.width, self.room, self.shown, self.opens, self.pixels_per_point, self.rtl)
+            == (other.width, other.room, other.shown, other.opens, other.pixels_per_point, other.rtl)
             && std::sync::Arc::ptr_eq(&self.slots, &other.slots)
             && std::sync::Arc::ptr_eq(&self.tokens, &other.tokens)
     }
@@ -484,6 +557,7 @@ fn measure_key(app: &PhotocraftApp, ui: &egui::Ui, width: f32) -> MeasureKey {
         width: width.to_bits(),
         room: [room.x.to_bits(), room.y.to_bits()],
         slots: app.toolbar_slots.get(&app.session.prefs),
+        shown: shown(app),
         opens: FLYOUTS_OPEN,
         pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
         rtl: env.direction.is_rtl(),
@@ -534,7 +608,7 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
-    rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+    rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
 /// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
@@ -566,7 +640,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    let out =
+        rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
     crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
@@ -629,20 +704,33 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
 }
 
-/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
-/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129), as in the reference application;
-/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// The foreground and background as the chips draw them. In a Bitmap or 8-bit Grayscale document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129); the stored colours keep their RGB
+/// values. Other modes, and Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
+/// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
+/// a component above 1.0 keeps its stored value.
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
+    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    if mask || crate::panels::color::alpha_target(app) {
+        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
+        if mask && rgb8 && !crate::panels::color::alpha_target(app) {
+            return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+        }
         return colors.map(|c| {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
         });
+    }
+    // An 8-bit Grayscale document draws the greys a Bitmap document draws (#27767).
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8) {
+        return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
     }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
     // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
@@ -654,14 +742,21 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     if one_channel {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
     }
+    // Two targeted channels keep the stored colours.
+    let linear = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32)
+        && photocraft_engine::color_channels::selected(&app.session).is_none();
+    if linear {
+        let encode = |v: f32| if v > 1.0 { v } else { photocraft_color::convert::linear_to_srgb(v) };
+        return colors.map(|[r, g, b, a]| [encode(r), encode(g), encode(b), a]);
+    }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
     }
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
 }
 
-/// What a one-channel target shows for a tool colour (#17567): the flat 8-bit grey level a brush writes into a
-/// colour channel (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
+/// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
+/// writes there (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
 /// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
 /// `None` when a conversion fails.
 fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
@@ -757,8 +852,16 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 mod toolbar_bitmap_swatch_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
+mod toolbar_mask_swatch_grey_level_tests;
+
+#[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_32_bit_swatch_tests.rs"]
+mod toolbar_32_bit_swatch_tests;
 
 #[cfg(test)]
 #[path = "../screen_mode_button_shift_click_tests.rs"]
@@ -824,3 +927,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_grayscale_swatch_tests.rs"]
+mod toolbar_grayscale_swatch_tests;

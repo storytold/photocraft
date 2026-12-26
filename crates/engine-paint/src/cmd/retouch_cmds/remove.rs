@@ -32,6 +32,9 @@ const CMD: &str = "paint.remove";
 /// progress keep the command's label.
 const HISTORY: &str = "Remove Tool";
 
+/// The refusal in an Indexed Color document (#32973), as the interface's alert says it.
+const INDEXED: &str = "Could not use the remove tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
 /// Largest stroke, in pixels of its bounding box (as the Patch Tool's and Content-Aware Move's).
 /// Checked before the stroke's coverage is rendered, which allocates its whole bounding box, also
 /// where it leaves the canvas.
@@ -159,7 +162,16 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
     Ok((strokes, subtracts, id))
 }
 
+/// An Indexed Color image is refused before anything changes (#32973), at admission (before a floating selection drops)
+/// and again in planning. A mask or channel target there, and Bitmap,
+/// Duotone and Multichannel images, were not measured and keep running.
+pub(crate) fn refuse_indexed(s: &Session, p: &Value) -> Result<()> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Indexed);
+    if indexed && targets_pixels(p) { Err(EngineError::Other(INDEXED.into())) } else { Ok(()) }
+}
+
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    refuse_indexed(s, p)?;
     let (strokes, subtracts, id) = parse_strokes(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();

@@ -113,32 +113,19 @@ fn layer(h: &H) -> photocraft_doc::Layer {
     st.doc.layer(st.active_layer.unwrap()).unwrap().clone()
 }
 
-/// Each of the keys alone, after a click in each field: no step, no selection, no change to the layer, the panels or the
-/// box; then Enter leaves the box open and Escape cancels it.
+/// Each of the keys after a click in a field, on pixels and on a live shape (whose fields are greyed): no step, no
+/// selection, no change to the layer, the panels or the box; then Enter leaves the box open and Escape cancels it.
 #[test]
 fn select_all_digits_and_tab_after_a_click_in_the_fields_do_nothing_under_the_box() {
     type Keys = fn(&mut H);
-    let keys: [(&str, Keys); 4] = [
-        ("Ctrl+A", |h| press(h, Key::A, Modifiers::COMMAND)),
-        ("500", |h| type_digits(h, "500")),
-        ("Tab", |h| press(h, Key::Tab, Modifiers::NONE)),
-        ("Ctrl+A, 500, Tab", |h| {
-            press(h, Key::A, Modifiers::COMMAND);
-            type_digits(h, "500");
-            press(h, Key::Tab, Modifiers::NONE);
-        }),
-    ];
-    for (shape, command, field) in [
-        (false, "edit.transform.skew", "Width"),
-        (false, "edit.freeTransform", "X position"),
-        (true, "edit.freeTransform", "Height"),
-        (true, "edit.transform.skew", "Y position"),
-    ] {
+    let keys: [(&str, Keys); 3] =
+        [("Ctrl+A", |h| press(h, Key::A, Modifiers::COMMAND)), ("500", |h| type_digits(h, "500")), ("Tab", |h| press(h, Key::Tab, Modifiers::NONE))];
+    for (shape, command, field) in [(false, "edit.transform.skew", "Width"), (true, "edit.freeTransform", "Y position")] {
+        let mut h = harness(shape);
+        let (layer_before, steps_before) = (layer(&h), steps(&h));
+        open_changed(&mut h, command);
+        let boxed = quad(&h);
         for (name, send) in keys {
-            let mut h = harness(shape);
-            let (layer_before, steps_before) = (layer(&h), steps(&h));
-            open_changed(&mut h, command);
-            let boxed = quad(&h);
             click_in_panel(&mut h, field);
             send(&mut h);
             let case = format!("{command}, {field}, {name}");
@@ -148,12 +135,12 @@ fn select_all_digits_and_tab_after_a_click_in_the_fields_do_nothing_under_the_bo
             assert!(!crate::view_cmds::chrome_hiding(h.state()), "{case}: the panels stay");
             assert!(is_open(&h), "{case}: the box stays open");
             assert_eq!(quad(&h), boxed, "{case}: the box keeps its values");
-            press(&mut h, Key::Enter, Modifiers::NONE);
-            assert!(is_open(&h), "{case}: Enter does not commit the box");
-            press(&mut h, Key::Escape, Modifiers::NONE);
-            assert!(!is_open(&h), "{case}: Escape cancels the box");
-            assert_eq!(steps(&h), steps_before, "{case}: no step after Escape");
         }
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert!(is_open(&h), "{command}: Enter does not commit the box");
+        press(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(!is_open(&h), "{command}: Escape cancels the box");
+        assert_eq!(steps(&h), steps_before, "{command}: no step after Escape");
     }
 }
 

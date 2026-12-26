@@ -27,6 +27,11 @@ const TITLE: &str = "PhotoCraft";
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
 /// is up adds nothing: the open alert's id comes back.
 pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
+    show_under(app, alert, None)
+}
+
+/// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
+pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
     let dialog = HostedAlert::new(alert);
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
@@ -35,7 +40,10 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
     {
         return open.id();
     }
-    host.open(dialog)
+    match parent {
+        Some(parent) => host.open_child(dialog, parent),
+        None => host.open(dialog),
+    }
 }
 
 /// An alert titled "PhotoCraft" with `message` and OK; see [`show`] for the one-per-message rule.
@@ -103,25 +111,27 @@ pub(crate) fn restored(app: &PhotocraftApp, pref: &str) -> bool {
     app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true)
 }
 
-/// Confirms the immediate reset independently of the Preferences window's draft.
-pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
+/// Confirms the immediate reset independently of the Preferences window's draft. Over the open window `parent` it shows in
+/// that window, which covers the main one (#30994).
+pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<DialogId>) {
     let prompt = StandardPrompt::custom(tl!("Show previously dismissed warning dialogs again?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .tag(ResetWarningDialogs);
-    let _ = open_prompt(app, prompt);
+    let _ = open_prompt_under(app, prompt, parent);
 }
 
-pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp) {
+/// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
+pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
     let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .tag(ResetPreferencesOnQuit);
-    let _ = open_prompt(app, prompt);
+    let _ = open_prompt_under(app, prompt, parent);
 }
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
@@ -141,6 +151,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
+    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
+        Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
@@ -151,6 +163,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
         Some(convert_layers_filters_prompt::PREF)
+    } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
+        Some(super::flatten_hidden_alert::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
@@ -207,7 +221,8 @@ pub(crate) fn preferences_warning_once(app: &mut PhotocraftApp, message: impl In
 }
 
 /// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the
-/// questions drawn outside the dialog host, which [`feed_restored_warning`] does not reach.
+/// questions drawn outside the dialog host, which [`feed_restored_warning`] does not reach, and for an answer that
+/// arrives before that feed ran.
 pub(crate) fn take_restored(app: &mut PhotocraftApp, pref: &str) -> bool {
     let restored = app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true);
     if restored {
