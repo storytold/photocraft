@@ -1606,8 +1606,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 }
 
 /// The filter whose dialog Last Filter opens instead of running at once: the active layer is a smart object, which the
-/// filter would be added to as a smart filter (#30211). `None` runs it at once: a layer with pixels, a targeted mask or
-/// channel, a filter without a dialog, one with a workspace of its own (not measured), and one that is refused.
+/// filter would be added to as a smart filter (#30211). `None` runs it at once: a layer with pixels, a targeted layer
+/// mask, filter mask or channel, a filter without a dialog, one with its own window (not measured), and one that is
+/// refused.
 fn last_filter_asking(app: &PhotocraftApp) -> Option<String> {
     const LAST: &str = "filter.lastFilter";
     let st = app.session.active()?;
@@ -1620,10 +1621,12 @@ fn last_filter_asking(app: &PhotocraftApp) -> Option<String> {
         return None;
     }
     let (filter, _) = photocraft_engine::filters::last_filter(&app.session)?;
-    let asks = crate::filter_dialog::has_dialog(&filter)
-        && !crate::filter_dialog::menu_runs_at_once(&filter)
-        && !crate::distort_ui::WORKSPACES.contains(&filter.as_str());
-    (asks && app.session.is_enabled(&filter)).then_some(filter)
+    // The last three have a window of their own in the reference application, a schema dialog here.
+    let own_window = crate::distort_ui::WORKSPACES.contains(&filter.as_str())
+        || matches!(filter.as_str(), "filter.lensCorrection" | "filter.render.lightingEffects")
+        || filter.starts_with("filter.blurGallery.");
+    let asks = crate::filter_dialog::has_dialog(&filter) && !crate::filter_dialog::menu_runs_at_once(&filter);
+    (asks && !own_window && app.session.is_enabled(&filter)).then_some(filter)
 }
 
 /// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance
