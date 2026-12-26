@@ -331,9 +331,9 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     }
 }
 
-/// The rating and the label of `raw`, each when it differs from what it opened with. Labels are
+/// The rating (a reject is one) and the label of `raw`, each when it differs from what it opened with. Labels are
 /// compared as the filmstrip shows them, so one it has no swatch for is left in the file.
-fn changed_marks(raw: &RawOpen) -> (Option<u8>, Option<Option<&str>>) {
+fn changed_marks(raw: &RawOpen) -> (Option<i8>, Option<Option<&str>>) {
     let (now, read) = (shown_marks(&raw.marks), shown_marks(&raw.read_marks));
     let rating = (now.rating != read.rating).then_some(raw.marks.rating);
     let label = (now.label != read.label).then_some(raw.marks.label.as_deref());
@@ -344,7 +344,7 @@ fn changed_marks(raw: &RawOpen) -> (Option<u8>, Option<Option<&str>>) {
 /// or none.
 fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
     let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
-    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.min(5), label }
+    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.clamp(photocraft_io::camera_raw_xmp::REJECTED, 5), label }
 }
 
 /// What [`store_sidecar`] did.

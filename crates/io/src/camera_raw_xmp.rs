@@ -174,18 +174,21 @@ pub struct LoadReport {
     pub marks: Marks,
 }
 
+/// The `xmp:Rating` of a rejected photo (Adobe XMP Specification, XMP basic namespace: -1 is "rejected", 0 "unrated").
+pub const REJECTED: i8 = -1;
+
 /// A photo's star rating (`xmp:Rating`) and colour label (`xmp:Label`), which a raw file's
 /// sidecar carries beside its settings (RAW Develop's Done writes them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// The stars, 0 to 5 (a reject rating other applications write reads as none).
-    pub rating: u8,
+    /// The stars, 0 to 5, or [`REJECTED`]: `xmp:Rating` is one value, so a reject takes the place of the stars.
+    pub rating: i8,
     /// The label's name as written (`Select`, `Second`, …).
     pub label: Option<String>,
 }
 
 impl Marks {
-    /// No rating and no label.
+    /// No rating, no reject and no label.
     pub fn is_empty(&self) -> bool {
         self.rating == 0 && self.label.is_none()
     }
@@ -290,7 +293,7 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
             next.grade_blending = 100.0;
         }
     }
-    report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
+    report.marks = Marks { rating: settings.rating.unwrap_or(0), label: settings.label.clone() };
     match settings.crop() {
         CropState::None => {}
         CropState::Crop(c) => {
@@ -345,10 +348,10 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 }
 
 /// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
-/// Done writes it. A rating of 0 and no label write neither.
+/// Done writes it. A rating of 0 and no label write neither; a reject is written as -1.
 pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
     let mut settings = settings_of(params);
-    settings.rating = (marks.rating > 0).then(|| marks.rating.min(5) as i8);
+    settings.rating = (marks.rating != 0).then(|| marks.rating.clamp(REJECTED, 5));
     settings.label = marks.label.clone().filter(|label| !label.trim().is_empty());
     if let Some(c) = crop {
         settings.set_crop(c);
@@ -392,7 +395,7 @@ fn settings_of(params: &CameraRaw) -> Settings {
 ///
 /// A setting is written when `params` differs from what the file holds and, given `opened` (the
 /// settings the edit started from), from that too, so one the user didn't touch keeps the file's
-/// value. `rating` and `label` are `Some` when the user changed them. The crop is never touched.
+/// value. `rating` ([`Marks::rating`]) and `label` are `Some` when the user changed them. The crop is never touched.
 ///
 /// `seen` is what the sidecar held when the photo was opened (`None`: there was none). A property
 /// that would be written or removed, including those an edit brings with it, but no longer holds
@@ -403,7 +406,7 @@ pub fn merge_sidecar(
     seen: Option<&[u8]>,
     opened: Option<&CameraRaw>,
     params: &CameraRaw,
-    rating: Option<u8>,
+    rating: Option<i8>,
     label: Option<Option<&str>>,
 ) -> Result<Vec<u8>, String> {
     merge_changes(existing, seen, opened, params, rating, label, true)
@@ -411,7 +414,7 @@ pub fn merge_sidecar(
 
 /// `seen`, what the sidecar held when the photo was opened, with the user's changes in it where the file was found to
 /// hold them already: nothing was written, so it gets none of the marks (`HasSettings`, versions) an edit brings along.
-pub fn note_held(seen: &[u8], opened: Option<&CameraRaw>, params: &CameraRaw, rating: Option<u8>, label: Option<Option<&str>>) -> Result<Vec<u8>, String> {
+pub fn note_held(seen: &[u8], opened: Option<&CameraRaw>, params: &CameraRaw, rating: Option<i8>, label: Option<Option<&str>>) -> Result<Vec<u8>, String> {
     merge_changes(seen, Some(seen), opened, params, rating, label, false)
 }
 
@@ -420,7 +423,7 @@ fn merge_changes(
     seen: Option<&[u8]>,
     opened: Option<&CameraRaw>,
     params: &CameraRaw,
-    rating: Option<u8>,
+    rating: Option<i8>,
     label: Option<Option<&str>>,
     marks: bool,
 ) -> Result<Vec<u8>, String> {
@@ -465,8 +468,7 @@ fn merge_changes(
             }
         }
     }
-    // A reject (-1) reads as no stars, and clearing it is still a change to the file.
-    let rating = rating.map(|stars| stars.min(5)).filter(|stars| have.rating.map_or(0, i64::from) != i64::from(*stars));
+    let rating = rating.map(|stars| stars.clamp(REJECTED, 5)).filter(|stars| have.rating.unwrap_or(0) != *stars);
     let label = label.map(|label| label.map(str::trim).filter(|label| !label.is_empty())).filter(|label| *label != have.label.as_deref());
     // The plain defaults chosen over other starting settings (Auto's) leave no value to write: the file still has to say
     // that it has settings, or the photo would start with those others again.
@@ -518,7 +520,7 @@ fn merge_changes(
     }
     if !owned.is_empty() {
         let fresh = craft_metadata::write_xmp(&Metadata {
-            rating: rating.filter(|stars| *stars > 0).and_then(|stars| i8::try_from(stars).ok()),
+            rating: rating.filter(|stars| *stars != 0),
             label: label.flatten().map(str::to_string),
             ..Metadata::default()
         });
@@ -1015,9 +1017,44 @@ mod tests {
         assert!(tan.contains("Tan") && !tan.contains(" Tan "), "{tan}");
     }
 
+    /// `xmp:Rating="-1"` in both forms XMP allows, over no rating and over stars, and back.
+    #[test]
+    fn a_reject_is_written_and_read_as_the_rating_minus_one() {
+        let plain = CameraRaw::default();
+        let marks = |bytes: &[u8]| load(&mut CameraRaw::default(), bytes).unwrap().marks;
+        let rejected = Marks { rating: REJECTED, label: Some("Select".into()) };
+        assert!(!Marks { rating: REJECTED, label: None }.is_empty());
+        let fresh = save_sidecar(&plain, None, &rejected);
+        assert!(fresh.contains("xmp:Rating=\"-1\""), "{fresh}");
+        assert_eq!(marks(fresh.as_bytes()), rejected);
+
+        let packet = |inside: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:UserComment="keep-me" crs:HasSettings="True"{inside}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            )
+            .into_bytes()
+        };
+        let merge = |now: &[u8], rating: i8| merge_sidecar(now, Some(now), Some(&plain), &plain, Some(rating), None).unwrap();
+        for held in [">", " xmp:Rating=\"4\">", "><xmp:Rating>4</xmp:Rating>"] {
+            let out = merge(&packet(held), REJECTED);
+            let text = String::from_utf8(out.clone()).unwrap();
+            assert_eq!(marks(&out).rating, REJECTED, "{text}");
+            assert!(text.contains("keep-me") && !text.contains("\"4\"") && !text.contains(">4<"), "the one rating there is: {text}");
+            assert_eq!(merge(&out, REJECTED), out, "a reject it holds already writes nothing");
+        }
+        for held in [" xmp:Rating=\"-1\">", "><xmp:Rating>-1</xmp:Rating>"] {
+            let seen = packet(held);
+            assert_eq!(marks(&seen).rating, REJECTED);
+            assert_eq!((marks(&merge(&seen, 0)).rating, marks(&merge(&seen, 3)).rating), (0, 3), "taken back, and stars in its place");
+            // Another program rejected the photo since it was opened: stars do not go over that.
+            let error = merge_sidecar(&seen, Some(&packet(">")), Some(&plain), &plain, Some(3), None).unwrap_err();
+            assert!(error.contains("Rating"), "{error}");
+        }
+    }
+
     #[test]
     fn a_property_changed_by_another_program_since_opening_is_not_overwritten() {
-        let packet = |exposure: &str, contrast: &str, rating: u8, label: &str| {
+        let packet = |exposure: &str, contrast: &str, rating: i8, label: &str| {
             format!(
                 r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}" xmp:Label="{label}" crs:Exposure2012="{exposure}" crs:Contrast2012="{contrast}" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#
             )

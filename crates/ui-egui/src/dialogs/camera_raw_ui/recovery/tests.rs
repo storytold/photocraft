@@ -276,6 +276,28 @@ fn opening_a_photo_without_choosing_reopen_gives_nothing_back() {
     assert_eq!(shoot.record(OFFERED).len(), 3, "the record stays");
 }
 
+/// A reject is an unsaved change as stars are, and so is one that was taken off a photo whose sidecar holds it.
+#[test]
+fn a_reject_and_one_taken_back_are_recorded_and_given_back() {
+    let (shoot, mut app, ctx) = Shoot::new("reject", 2);
+    let rejected = Marks { rating: xmp::REJECTED, label: None };
+    std::fs::write(sidecar_path(&shoot.raws[1]), xmp::save_sidecar(&CameraRaw::default(), None, &rejected)).unwrap();
+    shoot.review(&mut app, &ctx);
+    super::save(&mut app);
+    assert!(!shoot.folder().join(LIVE).exists(), "the reject the sidecar holds is no change");
+    ui(&mut app, &ctx, json!({"set": {"rejected": true}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rejected": false}})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).iter().map(|photo| (photo.read_rating, photo.rating)).collect::<Vec<_>>(), [(0, -1), (-1, 0)]);
+    drop(app);
+
+    let (mut app, _ctx) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.iter().map(|held| held.raw.marks.rating).collect::<Vec<_>>(), [-1, 0]);
+}
+
 #[test]
 fn a_photo_or_sidecar_changed_since_gets_nothing_back_and_keeps_its_record() {
     let shoot = Shoot::crashed("changed");
@@ -858,7 +880,7 @@ fn interrupted_twice_at_one_path(tag: &str, next: Next) -> (Shoot, PathBuf) {
 }
 
 /// The photos of a record as (path, exposure of an edit, rating, delete mark), in order.
-fn told(photos: &[Photo]) -> Vec<(String, Option<f32>, u8, bool)> {
+fn told(photos: &[Photo]) -> Vec<(String, Option<f32>, i8, bool)> {
     let mut told: Vec<_> =
         photos.iter().map(|photo| (photo.path.clone(), photo.settings.as_ref().map(|edited| edited.to.exposure), photo.rating, photo.delete)).collect();
     told.sort_by(|a, b| (&a.0, a.2).cmp(&(&b.0, b.2)));
@@ -1526,7 +1548,7 @@ fn crashed_over(shoot: &Shoot, at: usize, changes: Value) {
 }
 
 /// Each photo of the offered record by its place in the shoot, with its exposure and rating.
-fn on_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, u8)> {
+fn on_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, i8)> {
     let place = |photo: &Photo| shoot.raws.iter().position(|raw| *raw == photo.path).unwrap();
     app.raw_recovery.offered.iter().map(|photo| (place(photo), photo.settings.as_ref().map_or(0.0, |edited| edited.to.exposure), photo.rating)).collect()
 }
@@ -1600,7 +1622,7 @@ fn waits_with_a_later_exposure(tag: &str) -> Shoot {
 }
 
 /// [`on_offer`] in the order of the shoot.
-fn sorted_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, u8)> {
+fn sorted_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, i8)> {
     let mut offered = on_offer(shoot, app);
     offered.sort_by_key(|(at, ..)| *at);
     offered

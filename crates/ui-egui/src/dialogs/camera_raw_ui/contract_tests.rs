@@ -1096,7 +1096,7 @@ fn an_edited_dng_that_cannot_be_saved_is_refused_with_no_marks() {
 #[test]
 fn a_marked_photo_is_saved_on_disk_before_its_move() {
     // One entry a call, so that a second move of a file shows.
-    type Found = Vec<(String, (u8, Option<String>, f32))>;
+    type Found = Vec<(String, (i8, Option<String>, f32))>;
     for commit in [true, false] {
         let mut shoot = Shoot::new(&format!("saved-first-{commit}"), "nef", &[Seed::Nothing; 3]);
         // What each sidecar held at the moment of the move: rating, label, exposure.
@@ -2717,7 +2717,7 @@ fn put_another_photograph(shoot: &Shoot, raw: &str, how: &str) -> impl FnOnce() 
 /// Done or Open saves them once the photo that was opened is back. `packet` is the sidecar another program made after
 /// the photo opened, with `stars`. What was saved is read by an app that never saw the photo, with Auto on.
 #[cfg(not(target_arch = "wasm32"))]
-fn defaults_over_auto_are_refused_then_saved(tag: &str, packet: Option<&str>, stars: u8) {
+fn defaults_over_auto_are_refused_then_saved(tag: &str, packet: Option<&str>, stars: i8) {
     let mut c = Clauses::default();
     for commit in [false, true] {
         for raw_is in ["the same", "rewritten", "replaced"] {
@@ -2786,4 +2786,98 @@ fn defaults_chosen_over_auto_make_no_sidecar_beside_another_photograph() {
 fn defaults_chosen_over_auto_keep_the_stars_of_a_sidecar_made_since() {
     const RATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#;
     defaults_over_auto_are_refused_then_saved("auto-to-defaults-rated", Some(RATED), 4);
+}
+
+/// `xmp:Rating` of the sidecar beside photo `i`, in the folder or where `moving_trash` puts it.
+fn rating_on_disk(shoot: &Shoot, folder: &str, i: usize) -> Option<i64> {
+    let sidecar = sidecar_path(&shoot.raws[i]);
+    let bytes = std::fs::read(shoot.dir.join(folder).join(crate::file_open::display_name(&sidecar))).ok()?;
+    Some(i64::from(xmp::load(&mut CameraRaw::default(), &bytes).ok()?.marks.rating))
+}
+
+/// Set as Reject is saved as `xmp:Rating="-1"`, the value the XMP specification gives a rejected file, by Done and by
+/// Open: in a new sidecar, in ours, in another program's and over stars. A photo also marked for deletion takes it along.
+/// The next dialog shows it, and taking it back is saved too.
+#[test]
+fn a_reject_is_saved_shown_again_and_taken_back() {
+    let mut c = Clauses::default();
+    for commit in [false, true] {
+        let case = format!("Open: {commit}");
+        let mut shoot = Shoot::new(&format!("reject-{commit}"), "nef", &[Seed::Nothing, Seed::Ours, Seed::Foreign, Seed::Nothing, Seed::Nothing]);
+        let moved = moving_trash(&mut shoot);
+        let photos = |rejected: bool, marked: bool| -> Vec<Value> {
+            (0..5)
+                .map(|i| json!({"rating": if i == 1 { 4 } else { 0 }, "label": null, "rejected": rejected && i != 4, "markedForDeletion": marked && i == 3}))
+                .collect()
+        };
+        shoot.ui(json!({"set": {"photos": photos(true, true)}}));
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        c.check(reply.is_ok(), "it completes", format!("{case}: {reply:?}"));
+        land(&mut shoot);
+        for i in 0..3 {
+            let found = rating_on_disk(&shoot, "", i);
+            c.check(found == Some(-1), "a reject is saved", format!("{case}: {i} {found:?}"));
+        }
+        let foreign = std::fs::read_to_string(sidecar_path(&shoot.raws[2])).unwrap_or_default();
+        c.check(foreign.matches("Rating").count() <= 2, "one rating is left in another program's sidecar", &foreign);
+        let found = rating_on_disk(&shoot, "trash", 3);
+        c.check(calls(&moved).contains(&shoot.raws[3]) && found == Some(-1), "a marked photo's reject goes with it", format!("{case}: {found:?}"));
+        c.check(!std::path::Path::new(&sidecar_path(&shoot.raws[4])).exists(), "an untouched photo gets no sidecar", &case);
+
+        // The next dialog.
+        let (raws, dng) = (shoot.raws[..3].to_vec(), shoot.dng.clone());
+        for path in &raws {
+            open_read(&mut shoot.app, path, &dng);
+        }
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        crate::canvas::testing::frame(&mut shoot.app);
+        let mut tiles = super::describe(&shoot.app)["photos"].clone();
+        for i in 0..3 {
+            c.check(
+                tiles[i]["rejected"] == json!(true) && tiles[i]["rating"] == json!(0),
+                "the next dialog shows the reject",
+                format!("{case}: {i} {}", tiles[i]),
+            );
+            tiles[i]["rejected"] = json!(false);
+        }
+        let before: Vec<Stamp> = raws.iter().map(|raw| stamp(&sidecar_path(raw))).collect();
+        assert!(shoot.done().is_ok());
+        let after: Vec<Stamp> = raws.iter().map(|raw| stamp(&sidecar_path(raw))).collect();
+        c.check(before == after, "a reject nobody touched writes nothing", &case);
+        for path in &raws {
+            open_read(&mut shoot.app, path, &dng);
+        }
+        filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+        crate::canvas::testing::frame(&mut shoot.app);
+        shoot.ui(json!({"set": {"photos": tiles}}));
+        assert!(shoot.done().is_ok());
+        for (i, raw) in raws.iter().enumerate() {
+            let text = std::fs::read_to_string(sidecar_path(raw)).unwrap_or_default();
+            c.check(
+                !text.is_empty() && !text.contains("-1<") && !text.contains("Rating=\"-1\""),
+                "a reject taken back is saved",
+                format!("{case}: {i} {text}"),
+            );
+        }
+    }
+    c.finish();
+}
+
+/// A reject that no sidecar can keep, beside a DNG without one or with sidecars ignored, is refused as stars are: it is
+/// not lost with a success reported.
+#[test]
+fn a_reject_that_cannot_be_saved_refuses_done_and_open() {
+    for (extension, ignore) in [("dng", false), ("nef", true)] {
+        for commit in [false, true] {
+            let case = format!("{extension}, ignored: {ignore}, Open: {commit}");
+            let mut shoot = Shoot::new(&format!("reject-unsaved-{extension}-{commit}"), extension, &[Seed::Nothing; 2]);
+            if ignore {
+                shoot.app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true}})).unwrap();
+            }
+            shoot.ui(json!({"set": {"rejected": true}}));
+            let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+            assert!(reply.is_err() && shoot.app.raw.is_some(), "{case}: {reply:?}");
+            assert_eq!(super::describe(&shoot.app)["photos"][0]["rejected"], json!(true), "{case}");
+        }
+    }
 }

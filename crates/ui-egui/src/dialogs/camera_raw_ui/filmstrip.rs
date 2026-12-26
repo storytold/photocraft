@@ -13,6 +13,7 @@ use super::{
 };
 use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_io::camera_raw_xmp::REJECTED;
 
 /// Long side of a filmstrip thumbnail, in pixels.
 const THUMB_SIDE: usize = 240;
@@ -109,11 +110,12 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
     (acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect(), tw, th)
 }
 
-/// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
+/// The filmstrip tile of `raw`: its name, its sidecar's rating (or reject) and label, its deletion mark, and
 /// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
 pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
     let mut item = RawFilmItem::new(raw.name.clone());
-    item.rating = raw.marks.rating.min(5);
+    item.rating = raw.marks.rating.clamp(0, 5).unsigned_abs();
+    item.rejected = raw.marks.rating == REJECTED;
     item.label = raw.marks.label.as_deref().and_then(RawLabel::from_xmp);
     item.delete = raw.trash;
     let Some(doc) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i)).map(|st| &st.doc) else {
@@ -168,10 +170,11 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     }
 }
 
-/// The rating and label tile `item` gives a raw that has `marks`.
+/// The rating and label tile `item` gives a raw that has `marks`. A tile can show stars on a rejected photo, but a
+/// sidecar has one value for both: the reject is the one kept.
 pub(super) fn tile_marks(marks: &photocraft_io::camera_raw_xmp::Marks, item: &RawFilmItem) -> photocraft_io::camera_raw_xmp::Marks {
     let mut marks = marks.clone();
-    marks.rating = item.rating.min(5);
+    marks.rating = if item.rejected { REJECTED } else { item.rating.min(5).cast_signed() };
     // A label the tile has no colour for shows as none there: it stays until another one is chosen.
     if marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
         marks.label = item.label.map(|label| label.xmp_name().to_owned());
@@ -1364,7 +1367,7 @@ fn marks_changed(raw: &RawOpen) -> bool {
 
 /// [`marks_changed`] of any two ratings and labels.
 pub(super) fn marks_differ(a: &photocraft_io::camera_raw_xmp::Marks, b: &photocraft_io::camera_raw_xmp::Marks) -> bool {
-    let shown = |marks: &photocraft_io::camera_raw_xmp::Marks| (marks.rating.min(5), marks.label.as_deref().and_then(RawLabel::from_xmp));
+    let shown = |marks: &photocraft_io::camera_raw_xmp::Marks| (marks.rating.clamp(REJECTED, 5), marks.label.as_deref().and_then(RawLabel::from_xmp));
     shown(a) != shown(b)
 }
 

@@ -122,7 +122,7 @@ fn open_keeps_a_rating_given_without_changing_any_setting() {
 }
 
 /// PhotoCraft's sidecar text for contrast `contrast`, rating `rating` and label `label`.
-fn own_sidecar(contrast: f32, rating: u8, label: Option<&str>) -> String {
+fn own_sidecar(contrast: f32, rating: i8, label: Option<&str>) -> String {
     let mut settings = CameraRaw::default();
     settings.contrast = contrast;
     photocraft_io::camera_raw_xmp::save_sidecar(&settings, None, &photocraft_io::camera_raw_xmp::Marks { rating, label: label.map(str::to_owned) })

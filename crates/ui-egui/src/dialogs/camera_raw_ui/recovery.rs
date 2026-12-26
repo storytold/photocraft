@@ -118,10 +118,10 @@ pub(crate) struct Photo {
     /// differs from them is the user's. `None` when they are the ones `settings` started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) opened: Option<CameraRaw>,
-    /// The rating and label the photo opened with, and the ones the dialog showed.
-    pub(super) read_rating: u8,
+    /// The rating (-1: rejected) and label the photo opened with, and the ones the dialog showed.
+    pub(super) read_rating: i8,
     pub(super) read_label: Option<String>,
-    pub(super) rating: u8,
+    pub(super) rating: i8,
     pub(super) label: Option<String>,
     /// Marked for deletion.
     pub(super) delete: bool,
@@ -151,7 +151,7 @@ impl Photo {
     }
 
     /// The rating, when it was changed.
-    fn new_rating(&self) -> Option<u8> {
+    fn new_rating(&self) -> Option<i8> {
         (self.rating != self.read_rating).then_some(self.rating)
     }
 
@@ -1229,7 +1229,7 @@ fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> Given {
         return Given::Nothing;
     }
     let Some(held) = app.raw_shelf.get_mut(index) else { return Given::Nothing };
-    held.raw.marks = Marks { rating: photo.rating.min(5), label: photo.label.clone() };
+    held.raw.marks = Marks { rating: photo.rating.clamp(photocraft_io::camera_raw_xmp::REJECTED, 5), label: photo.label.clone() };
     held.raw.trash = photo.delete && marked_file;
     if photo.delete && !marked_file { Given::NoDeleteMark } else { Given::All }
 }
