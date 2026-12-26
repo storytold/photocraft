@@ -129,6 +129,7 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        every_line_composer: true,
         style_sheet: None,
         list: Some(photocraft_doc::text::ListStyle {
             tier: 7,
@@ -801,6 +802,11 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
     Ok((st, id))
 }
 
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
+}
+
 /// Apply Style Options to an isolated document, using exactly the command's resolution and
 /// rendering logic. The source document and the caller's session/history remain untouched.
 pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Document> {
@@ -1141,6 +1147,10 @@ pub fn specs() -> Vec<CommandSpec> {
 mod character_styles_history_names_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../paragraph_style_composition_tests.rs"]
+mod paragraph_style_composition_tests;
 
 #[cfg(test)]
 #[path = "../paragraph_style_set_invalid_values_tests.rs"]
