@@ -1269,6 +1269,38 @@ fn guides_are_undoable() {
     assert!(s.execute("view.moveGuide", json!({"orientation": "vertical", "index": 3, "position": 1})).is_err());
 }
 
+/// A wrong-typed or misspelled `orientation` must not silently act on the horizontal guides:
+/// deleting with `"vertikal"` used to delete horizontal guide 0 and report success. An omitted
+/// `orientation` still defaults to horizontal, matching `view.editGuide`.
+#[test]
+fn guide_commands_refuse_a_bad_orientation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.execute("view.newGuide", json!({"orientation": "vertical", "position": 40})).unwrap();
+    s.execute("view.newGuide", json!({"orientation": "horizontal", "position": 12.5})).unwrap();
+    let before = s.active().unwrap().doc.guides.clone();
+    for bad in [json!(null), json!(1), json!(true), json!("vertikal"), json!("Vertical"), json!("diagonal")] {
+        for (cmd, mut p) in
+            [("view.newGuide", json!({"position": 5})), ("view.moveGuide", json!({"index": 0, "position": 5})), ("view.deleteGuide", json!({"index": 0}))]
+        {
+            p["orientation"] = bad.clone();
+            let err = s.execute(cmd, p).unwrap_err().to_string();
+            assert!(err.contains("`orientation` must be"), "{cmd} {bad}: {err}");
+        }
+    }
+    assert_eq!(s.active().unwrap().doc.guides, before, "no guide created, moved or deleted");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Guide"), "no history step recorded");
+    // Omitting `orientation` defaults to horizontal for new/move/delete, as in `view.editGuide`.
+    s.execute("view.newGuide", json!({"position": 5})).unwrap();
+    s.execute("view.moveGuide", json!({"index": 1, "position": 7})).unwrap();
+    s.execute("view.deleteGuide", json!({"index": 0})).unwrap();
+    let g = &s.active().unwrap().doc.guides;
+    assert_eq!((g.vertical.clone(), g.horizontal.clone()), (vec![40.0], vec![7.0]));
+    // Clearing takes no orientation and still works.
+    s.execute("view.clearGuides", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.guides.horizontal.is_empty());
+}
+
 /// #5034: Move Guide turns a guide with `toOrientation` (⌥ while dragging it), in one undo
 /// step, taking its colour along; a % position is of the new axis.
 #[test]
