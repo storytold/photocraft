@@ -196,3 +196,32 @@ fn a_group_dragged_over_a_tab_keeps_the_grabbed_point() {
     assert_eq!(r.size(), vec2(10.0, 10.0));
     assert_grab_kept(r, [4.0, 6.0], [5.0, 7.0], at);
 }
+
+/// A drag that passes another document's tab but is released on the canvas of a third, tiled
+/// document keeps the grabbed point under the pointer: only the document whose tab was passed
+/// centres the layer.
+#[test]
+fn a_layer_that_passes_a_tab_and_is_released_on_another_tiled_document_keeps_the_grabbed_point() {
+    let (mut h, _, _) = harness();
+    h.state_mut().run("file.new", json!({"width": 60, "height": 50, "name": "third-doc"})).unwrap();
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.threeUpVertical", json!({})).unwrap();
+    h.run_steps(4);
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    let index = |h: &Harness<'_, Box<PhotocraftApp>>, name: &str| h.state().session.documents().iter().position(|d| d.doc.name == name).unwrap();
+    let (source, third) = (index(&h, "source-doc"), index(&h, "third-doc"));
+    let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
+    let (grab, drop) = (to_screen(&view(source), 5.0, 7.0), to_screen(&view(third), 25.0, 35.0));
+    let at = to_doc(&view(third), drop);
+    let over_tab = tab(&h, "dest-doc");
+    let before = h.state().session.documents()[source].doc.clone();
+    drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+    let docs = h.state().session.documents();
+    assert_eq!(docs[index(&h, "dest-doc")].doc.layers.len(), 1, "nothing is copied into the document whose tab was passed");
+    assert_eq!(docs[third].doc.layers.len(), 2, "the layer is copied into the document released on");
+    assert_eq!(*docs[source].doc, *before, "the source document does not change");
+    assert_grab_kept(copied(&docs[third].doc), [4.0, 6.0], [5.0, 7.0], at);
+}
