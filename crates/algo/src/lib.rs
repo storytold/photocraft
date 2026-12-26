@@ -2028,6 +2028,8 @@ mod oil_relief_tests;
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
+#[cfg(test)]
+mod reduce_noise_sharpen_tests;
 
 #[cfg(test)]
 mod deinterlace_interpolation_tests;

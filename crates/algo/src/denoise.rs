@@ -22,6 +22,8 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
+/// Sharpen Details adds back most of a difference in luma of up to about this size and little of a much larger one.
+const SHARPEN_LIMIT: f32 = 35.0 / 255.0;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
 pub(crate) fn reach() -> f32 {
@@ -166,12 +168,15 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         let eps = (0.01 + 0.05 * col).powi(2);
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
-    // Sharpen Details: unsharp mask on luma.
+    // Sharpen Details: unsharp mask on luma, fitted to the values measured for #31741. The strength is gentle up to the
+    // default and steep towards 100 %, and an edge gets less of it than noise, so its halo stays light.
     if sh > 0.0 {
+        let strength = 1.94 * sh + 9.06 * sh.powi(4);
         let mut bl = yv.clone();
         gauss_blur_n(&mut bl, ww, wh, 1, 1.0);
         for (v, b) in yv.iter_mut().zip(bl) {
-            *v += (*v - b) * sh * 1.2;
+            let detail = *v - b;
+            *v += detail * strength * (-(detail / SHARPEN_LIMIT).powi(2)).exp();
         }
     }
     let mut res = src.crop(out);

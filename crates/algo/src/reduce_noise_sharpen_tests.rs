@@ -1,0 +1,106 @@
+//! #31741: Sharpen Details in Reduce Noise is gentle at the default and strong at 100 %, as measured in the reference
+//! application.
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{FilterParams, apply, apply_tiled};
+
+const AREA: Rect = Rect { x0: 0, y0: 0, x1: 240, y1: 160 };
+/// The first light column beside the dark part, and the flat gray part.
+const EDGE: i32 = 80;
+const GRAY: Rect = Rect { x0: 170, y0: 10, x1: 230, y1: 150 };
+
+fn filter(sharpen_details: f32) -> FilterParams {
+    FilterParams::ReduceNoise { strength: 0.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details, remove_jpeg_artifact: false }
+}
+
+fn defaults(sharpen_details: f32) -> FilterParams {
+    FilterParams::ReduceNoise { strength: 6.0, preserve_details: 60.0, reduce_color_noise: 45.0, sharpen_details, remove_jpeg_artifact: false }
+}
+
+/// The measured picture: dark (30) beside light (220) beside gray, with 10 % Gaussian noise in each channel.
+fn picture() -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let mut seed = 7u64;
+    let mut uniform = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as f32 + 0.5) / 2f32.powi(31)
+    };
+    for y in AREA.y0..AREA.y1 {
+        for x in AREA.x0..AREA.x1 {
+            let level = if x < EDGE {
+                30.0
+            } else if x < 160 {
+                220.0
+            } else {
+                128.0
+            };
+            let px = [0; 3].map(|_| {
+                let noise = (-2.0 * uniform().ln()).sqrt() * (std::f32::consts::TAU * uniform()).cos();
+                ((level + 25.5 * noise) / 255.0).clamp(0.0, 1.0)
+            });
+            s.write_pixel(x, y, &px);
+        }
+    }
+    s
+}
+
+/// The brightness of the pixels in `area`, 0 to 255.
+fn brightness(s: &Surface, area: Rect) -> Vec<f32> {
+    s.read_region(area).as_chunks::<3>().0.iter().map(|px| (0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2]) * 255.0).collect()
+}
+
+fn mean(v: &[f32]) -> f32 {
+    v.iter().sum::<f32>() / v.len() as f32
+}
+
+/// The standard deviation of the brightness in the gray part.
+fn noise(s: &Surface) -> f32 {
+    let v = brightness(s, GRAY);
+    let middle = mean(&v);
+    mean(&v.iter().map(|v| (v - middle).powi(2)).collect::<Vec<_>>()).sqrt()
+}
+
+/// The mean brightness of the column `x`.
+fn column(s: &Surface, x: i32) -> f32 {
+    mean(&brightness(s, Rect::new(x, 10, x + 1, 150)))
+}
+
+fn run(s: &Surface, params: &FilterParams) -> Surface {
+    apply(s, params, AREA, AREA, None)
+}
+
+#[test]
+fn the_full_setting_amplifies_the_noise_as_measured() {
+    let before = picture();
+    assert!((noise(&before) - 17.5).abs() < 1.0, "the measured picture has 17.5: {}", noise(&before));
+    let after = run(&before, &filter(100.0));
+    assert!((noise(&after) - 98.7).abs() < 5.0, "{}, not 98.7", noise(&after));
+    let change = mean(&before.read_region(AREA).iter().zip(after.read_region(AREA)).map(|(a, b)| (a - b).abs() * 255.0).collect::<Vec<_>>());
+    assert!((change - 69.11).abs() < 10.0, "the image changes by {change} levels, not 69.11");
+}
+
+#[test]
+fn the_default_keeps_the_noise_and_a_light_halo() {
+    let after = run(&picture(), &defaults(25.0));
+    assert!((noise(&after) - 20.7).abs() < 2.0, "{}, not 20.7", noise(&after));
+    let (dark, light) = (column(&after, EDGE - 1), column(&after, EDGE));
+    assert!(dark > 29.0 - 2.0 && light < 228.0 + 2.0, "a halo no stronger than 29 and 228: {dark} and {light}");
+}
+
+#[test]
+fn the_effect_grows_steadily_from_nothing() {
+    let before = picture();
+    let noises: Vec<f32> = [0.0, 5.0, 25.0, 50.0, 75.0, 100.0].map(|sharpen| noise(&run(&before, &filter(sharpen)))).into();
+    assert_eq!(noises[0], noise(&before), "0 % changes nothing");
+    assert!(noises.windows(2).all(|pair| pair[0] < pair[1]), "{noises:?}");
+}
+
+#[test]
+fn the_size_of_the_tiles_does_not_show() {
+    let before = picture();
+    let tiled = |tile: i32| apply_tiled(&before, &defaults(100.0), AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
+    assert!(tiled(64).iter().zip(tiled(256)).all(|(a, b)| (a - b).abs() < 1.5 / 255.0));
+}
