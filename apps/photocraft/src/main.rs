@@ -19,6 +19,9 @@
 //! `--in-window-menus` (or `PHOTOCRAFT_IN_WINDOW_MENUS=1`) keeps the menus inside the window on
 //! macOS instead of the macOS menu bar (`photocraft_ui_egui::native_menu`).
 //!
+//! `--no-update-check` (or `PHOTOCRAFT_NO_UPDATE_CHECK=1`) starts without the update checker, for a
+//! managed install (`photocraft_ui_egui::updates_ui::turn_off_at_start`).
+//!
 //! `--control <port>` (or `PHOTOCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server.
 //! The first line must authenticate; subsequent request lines get reply lines.
 //! `{"id":1,"ok":true,"result":…}`. See `photocraft_ui_egui::control` for the methods.
@@ -616,6 +619,7 @@ fn main() -> eframe::Result {
         frame_latency,
         stroke_trace,
         control: control_port,
+        no_update_check,
         auth,
         automation,
         mut launch_options,
@@ -958,6 +962,10 @@ fn main() -> eframe::Result {
                 app.services.agent_tools = Some(services::agent_tools());
             }
 
+            // Before the first pass, which is where the check at start would begin.
+            if no_update_check {
+                photocraft_ui_egui::updates_ui::turn_off_at_start(&mut app);
+            }
             #[cfg(target_os = "macos")]
             {
                 app.services.os_events = Some(apple_events.connect(&cc.egui_ctx));

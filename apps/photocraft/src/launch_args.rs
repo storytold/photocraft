@@ -54,6 +54,12 @@ pub(crate) struct LaunchArgs {
     /// Start the localhost JSON-lines control server on this port
     #[arg(long, value_name = "PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
+    /// For a managed install, one that is updated outside PhotoCraft (a site deployment, a
+    /// package manager, a pipeline): no check for updates at start, and no update is offered
+    /// (the variable: 0, false, no or off is off; empty is unset). Help › Check for Updates is
+    /// then unavailable. It acts on the PhotoCraft this launch starts, not on one already running
+    #[arg(long, env = "PHOTOCRAFT_NO_UPDATE_CHECK", value_parser = FalseyValueParser::new())]
+    pub(crate) no_update_check: bool,
     #[command(flatten)]
     pub(crate) auth: ControlArgs,
     #[command(flatten)]
@@ -318,6 +324,7 @@ mod tests {
             "Mailbox",
             "--frame-latency",
             "1",
+            "--no-update-check",
             "photo.psd",
         ])
         .unwrap();
@@ -326,7 +333,7 @@ mod tests {
         assert_eq!(parsed.auth.control_token_file, None);
         assert_eq!(parsed.automation.automation_read_root, vec![std::path::PathBuf::from("/r")]);
         assert_eq!(parsed.automation.automation_write_root.as_deref(), Some(std::path::Path::new("/w")));
-        assert!(parsed.safe_gpu && parsed.in_window_menus && parsed.new_instance);
+        assert!(parsed.safe_gpu && parsed.in_window_menus && parsed.new_instance && parsed.no_update_check);
         assert_eq!(parsed.present_mode, Some(PresentMode::AutoNoVsync));
         assert_eq!(parsed.frame_latency, Some(1));
         assert_eq!(parsed.stroke_trace.as_deref(), Some("stderr"));
@@ -337,6 +344,10 @@ mod tests {
         let parsed = parse_args(&["--control-token-file", "/tmp/token", "--new-instance"]).unwrap();
         assert_eq!(parsed.auth.control_token_file.as_deref(), Some(std::path::Path::new("/tmp/token")));
         assert!(parsed.launch_options.is_empty() && !parsed.in_window_menus, "{:?}", parsed.launch_options);
+        assert!(!parsed.no_update_check, "update checks stay on unless a launch turns them off");
+        // It says nothing about where files open, so such a launch still hands them to the PhotoCraft already running.
+        let parsed = parse_args(&["--no-update-check", "photo.psd"]).unwrap();
+        assert!(parsed.no_update_check && parsed.launch_options.is_empty(), "{:?}", parsed.launch_options);
     }
 
     #[test]

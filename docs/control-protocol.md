@@ -468,6 +468,14 @@ desktop startup's single check (enabled by default). Manual checks still work wh
 `ui.inspect` includes `updates` and `updatesOpen`; `ui.set {"updatesOpen": false}` closes
 the non-modal update window.
 
+The offer of a release at start is a prompt that holds back other commands until it is answered,
+so a client that drives a fresh launch can meet it. A managed install (updated by a deployment
+tool, a package manager or a pipeline) is started with `--no-update-check` (or
+`PHOTOCRAFT_NO_UPDATE_CHECK=1`): that launch runs no check, offers no release, has Help › Check for
+Updates unavailable and reports `supported: false` in `updates.status` and `ui.inspect`, whatever the
+preference says. The option acts on the process the launch starts: a launch that hands its files to
+a PhotoCraft already running leaves that one as it is.
+
 ## Snapping
 
 With View › Snap on, tool gestures snap to the View › Snap To targets (guides and grid while they
