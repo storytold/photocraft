@@ -666,6 +666,9 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     let (a, b) = (path[0], path[path.len() - 1]);
                     (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0
                 };
+                // A path drawn as a loop repeats its first point exactly, so wrapping needs an
+                // exact match; the 1 px tolerance above only decides how the starts are spaced.
+                let wraps = path.len() > 2 && path[0] == path[path.len() - 1];
                 let count = if spec.adjust_interval_for_loops && closed {
                     let c = (total / interval).round();
                     if c.is_finite() && c > 1.0 { (c as usize).min(2048) } else { 1 }
@@ -681,7 +684,7 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     let s = k as f32 * step;
                     // Without interval adjustment a loop gets a start at its end, the same
                     // place as its first; a wrapping Along Path flame there would repeat it.
-                    if closed && spec.flame_type == FlameType::MultipleFlamesAlongPath && k > 0 && total - s < 0.5 * step.min(1.0) {
+                    if wraps && spec.flame_type == FlameType::MultipleFlamesAlongPath && k > 0 && total - s < 0.5 * step.min(1.0) {
                         continue;
                     }
                     let ((x, y), (dx, dy)) = spine.at(s);
@@ -692,7 +695,7 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         // a bend instead of continuing along the initial tangent.
                         // A closed loop has no visible end, so the flame carries on past the
                         // start and keeps its full length; an open path stops at its end.
-                        path_section(&spine, s, l, closed)
+                        path_section(&spine, s, l, wraps)
                     } else {
                         let dir = if spec.flame_type == FlameType::MultipleFlamesOneDirection {
                             let a = spec.angle.to_radians();
@@ -1659,6 +1662,25 @@ mod tests {
         // A start before the end is kept: 650 round, a start at 600.
         let long = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 250.0), (100.0, 250.0), (100.0, 50.0)];
         assert_ne!(flame(&spec(600.0), std::slice::from_ref(&long)), flame(&spec(1000.0), std::slice::from_ref(&long)));
+    }
+
+    #[test]
+    fn an_open_path_with_ends_under_a_pixel_apart_does_not_wrap() {
+        // The flame based at 540 reaches 60 px on before the end of the path, then 90 px more
+        // if it wraps: along the top edge, past x = 150, where the first flame is not drawn.
+        let spec =
+            FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval: 540.0, width: 10.0, adjust_interval_for_loops: false, ..Default::default() };
+        let reach = |last: (f32, f32)| {
+            let path = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), last];
+            let first = flame(&FlameSpec { interval: 1000.0, ..spec.clone() }, std::slice::from_ref(&path));
+            let both = flame(&spec, std::slice::from_ref(&path));
+            assert!(both.len() > first.len());
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+            composite(&mut surface, &both[first.len()..], Rect::new(0, 0, 400, 300), None);
+            surface.content_bounds()
+        };
+        assert!(reach((100.0, 50.0)).x1 > 150, "closed");
+        assert!(reach((100.0, 49.6)).x1 < 150, "open");
     }
 
     #[test]
