@@ -214,6 +214,8 @@ struct LastRecord {
     undo_or_redo_before: bool,
     /// [`History::stand_in_for_current`] added a state after it, which a rollback takes off again.
     stand_in: bool,
+    /// The documents [`History::replace_state_documents`] took off the listed states since, by state id.
+    replaced: Vec<(u64, Arc<Document>)>,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -430,6 +432,7 @@ impl History {
             kept_source_before,
             undo_or_redo_before,
             stand_in: false,
+            replaced: Vec::new(),
         });
     }
 
@@ -1086,7 +1089,17 @@ impl History {
             color_samplers,
             undo_or_redo_before,
             stand_in,
+            replaced,
         } = self.last_record.take()?;
+        // States whose document was rewritten for the step read as they did before it (tiles stay as counted: the
+        // rewrite kept the pixels).
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        for state in listed.chain(cleared) {
+            if let Some((_, original)) = replaced.iter().find(|(id, _)| *id == state.id) {
+                state.doc = original.clone();
+            }
+        }
         self.end_legacy();
         self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
@@ -1313,14 +1326,20 @@ impl History {
 
     /// [`History::replace_documents`] for a step whose own earlier state is meant to read differently from the
     /// document the step replaced: the states change, but [`History::rollback`] of the last record still gives back
-    /// the replaced document and the states it dropped, exactly.
+    /// the replaced document and the states it dropped, exactly, and every state this changed has its own document
+    /// again (by state id, so states that shared a document each get it back).
     pub fn replace_state_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
         let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
-        for doc in listed.chain(cleared).map(|s| &mut s.doc) {
-            if let Some(new) = replacement(doc) {
-                *doc = new;
+        let mut replaced = Vec::new();
+        for state in listed.chain(cleared) {
+            if let Some(new) = replacement(&state.doc) {
+                replaced.push((state.id, std::mem::replace(&mut state.doc, new)));
             }
+        }
+        // Every state that took another document gets its own back with the rollback, those that shared one included.
+        if let Some(held) = &mut self.last_record {
+            held.replaced.extend(replaced);
         }
         self.changed();
     }

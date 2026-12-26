@@ -176,6 +176,18 @@ fn taking_back_the_delete_in_non_linear_history_leaves_the_list_as_it_was() {
 }
 
 #[test]
+fn taking_back_the_delete_gives_every_state_that_shared_the_document_its_own_back() {
+    let (mut s, _, style) = session();
+    // A Color Sampler step is a state of its own that leaves the document, which an earlier state also holds, as it is.
+    s.edit_color_samplers("Add Color Sampler", vec![[1.0, 1.0]]).unwrap();
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    assert!(s.rollback());
+    assert!(listed(&s, style));
+    assert!(s.undo());
+    assert!(listed(&s, style), "the state the rollback left behind still has the style");
+}
+
+#[test]
 fn a_new_style_in_a_text_edit_is_part_of_the_edits_state() {
     let (mut s, layer, _) = session();
     let (before, list) = (entries(&s).len(), s.active().unwrap().doc.text_styles.clone());
