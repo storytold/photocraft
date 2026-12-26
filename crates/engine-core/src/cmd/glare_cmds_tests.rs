@@ -158,3 +158,41 @@ fn a_smart_filter_keeps_the_documents_transfer_curve() {
     let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
     assert_eq!(sm.smart_filters[0].params["encodingGamma"], json!(1.0));
 }
+
+#[test]
+fn a_smart_filter_keeps_the_colour_under_transparent_pixels_outside_the_selection() {
+    let mut s = scene(true);
+    let hidden = Rect::new(W - 8, H - 8, W, H);
+    s.edit("clear", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(hidden, &[1.0, 0.0, 0.0, 0.0].repeat(64));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": W / 2, "height": H})).unwrap();
+    let selection = s.active().unwrap().doc.selection.clone().unwrap();
+    let (surface, canvas) = (active_surface(&s), Rect::new(0, 0, W, H));
+    let out = crate::filters::apply_filter_to_surface(REDUCE_GLARE, &json!({"amount": 100}), &surface, canvas, Some(&selection), canvas).unwrap().unwrap();
+    assert_eq!(out.read_region(hidden), surface.read_region(hidden));
+}
+
+#[test]
+fn a_selection_with_no_glare_in_it_is_reported_as_unchanged() {
+    let mut s = scene(true);
+    let black = Rect::new(W - 16, H - 16, W, H);
+    s.edit("paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(black, &[0.0, 0.0, 0.0, 1.0].repeat(256));
+        Ok(())
+    })
+    .unwrap();
+    let before = pixels(&active_surface(&s));
+    s.execute("select.rect", json!({"x": black.x0, "y": black.y0, "width": 16, "height": 16})).unwrap();
+    let result = s.execute(REDUCE_GLARE, json!({"amount": 100})).unwrap();
+    assert_eq!(result["lightSource"], true);
+    assert_eq!(result["changed"], false);
+    assert_eq!(pixels(&active_surface(&s)), before);
+    // With the glare selected too, the same run is a change.
+    s.execute("select.all", json!({})).unwrap();
+    assert_eq!(s.execute(REDUCE_GLARE, json!({"amount": 100})).unwrap()["changed"], true);
+}

@@ -75,6 +75,12 @@ fn glare_surface(surf: &Surface, area: Rect, p: &Value) -> Result<(Surface, u8)>
     Ok((out, CHANGED))
 }
 
+/// Whether `out`, mixed over `surf` by the selection's coverage, still changes a stored value.
+fn changes_inside(surf: &Surface, out: &Surface, sel: &Surface) -> bool {
+    let area = surf.content_bounds().union(&out.content_bounds());
+    lens_cmds::mix_by_selection(surf, out, sel).read_region(area) != surf.read_region(area)
+}
+
 fn too_large(area: Rect) -> EngineError {
     EngineError::BadParams {
         cmd: REDUCE_GLARE.into(),
@@ -113,6 +119,7 @@ fn reduce_glare(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(too_large(area));
     }
     let settings = stored.clone();
+    let sel = d.doc.selection.clone();
     let found = Arc::new(AtomicU8::new(UNKNOWN));
     let seen = Arc::clone(&found);
     lens_cmds::run_filter(
@@ -126,6 +133,11 @@ fn reduce_glare(s: &mut Session, p: &Value) -> Result<Value> {
         move |surf, canvas| {
             // The size was checked above; a layer that grew since is left as it is.
             let (out, did) = glare_surface(surf, canvas.union(&surf.content_bounds()), &settings).unwrap_or_else(|_| (surf.clone(), UNKNOWN));
+            // What the selection leaves out is not a change.
+            let did = match &sel {
+                Some(sel) if did == CHANGED && !changes_inside(surf, &out, sel) => UNCHANGED,
+                _ => did,
+            };
             seen.store(did, Ordering::Relaxed);
             out
         },
