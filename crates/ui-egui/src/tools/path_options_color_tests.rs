@@ -47,7 +47,7 @@ fn picker(h: &H) -> Option<craft::ui::dialog::DialogId> {
 
 #[test]
 fn the_color_swatch_opens_the_picker_and_ok_stores_the_colour() {
-    for tool in [Tool::PathSelection, Tool::Pen] {
+    for tool in [Tool::PathSelection, Tool::DirectSelection, Tool::Pen] {
         let mut h = harness(tool);
         assert_eq!(h.state().ui.tool_options.path_options.color, None, "{tool:?}: the theme's colour at first");
         click_swatch(&mut h);

@@ -120,8 +120,19 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
         for node in size.iter().chain([&stroke[0], &stroke[1], &menus[3]]) {
             assert_eq!(node.accesskit_node().is_disabled(), !live, "{case}: {:?}", node.accesskit_node().label());
         }
-        assert!(live || bar_node(h, "Fill:").accesskit_node().is_disabled(), "{case}: Fill greyed");
-        assert_eq!(menus[0].accesskit_node().is_disabled(), !ops, "{case}: Path operations");
+        let select = bar_node(h, "Select:").rect();
+        assert!(select.right() <= stroke[0].rect().left(), "{case}: Select {select:?} first");
+        if !live {
+            let paints = ["Fill:", "Stroke:"].map(|l| bar_node(h, l));
+            assert!(paints.iter().all(|n| n.accesskit_node().is_disabled()), "{case}: Fill and Stroke greyed");
+            let (fill, paint) = (paints[0].rect(), paints[1].rect());
+            assert!(select.right() <= fill.left() && fill.right() <= paint.left(), "{case}: Select, Fill {fill:?}, Stroke {paint:?}");
+            assert!(paint.right() <= stroke[0].rect().left(), "{case}: Stroke before its width");
+            assert_greyed_size_cells(h, case);
+        }
+        for node in &menus[..3] {
+            assert_eq!(node.accesskit_node().is_disabled(), !ops, "{case}: {:?}", node.accesskit_node().label());
+        }
         assert!(!menus[4].accesskit_node().is_disabled(), "{case}: the gear always applies");
         assert!(h.query_by_label("Constrain Path Dragging").is_none(), "{case}: not built for this tool (#13214)");
     };
@@ -151,6 +162,10 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
     h.state_mut().ui.selected_path = Some("Path 1".into());
     h.run_steps(4);
     check(&h, "saved path targeted", false, true);
+    h.state_mut().run("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    h.state_mut().ui.selected_path = Some("work".into());
+    h.run_steps(4);
+    check(&h, "work path targeted", false, true);
 }
 
 /// #33507: a W typed on a rounded rectangle keeps its corner radius and the anchor picked on it.
@@ -159,9 +174,11 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     use crate::direct_select::{DirectSelection, Owner, PathRef, still_valid};
     let mut h = harness(Tool::DirectSelection);
     h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 40], "radii": 10, "fill": "#2050c0"})).unwrap();
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    // Moved: the path and the live rectangle each round their own sum, so they no longer agree to the last bit.
+    h.state_mut().run("shape.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 0.1, 0.0]})).unwrap();
     h.run_steps(4);
     let app = h.state_mut();
-    let layer = app.session.active().unwrap().active_layer.unwrap().0;
     let picked = vec![[0, 5]];
     let owner = Owner::current(app);
     app.ui.direct_selection = DirectSelection { target: Some(PathRef::Layer(layer)), anchors: picked.clone(), owner, ..Default::default() };
@@ -169,7 +186,7 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     assert_eq!(h.state().ui.direct_selection.anchors, picked, "one anchor picked");
     type_into(&mut h, W, "120");
     let Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) = live_shape(&h) else { panic!("still a live rectangle") };
-    assert_eq!((rect, radii), ([10.0, 10.0, 120.0, 40.0], [10.0; 4]));
+    assert_eq!((rect, radii), ([10.1, 10.0, 120.0, 40.0], [10.0; 4]));
     let app = h.state();
     let st = app.session.active().unwrap();
     let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
@@ -379,4 +396,32 @@ fn a_diagonal_arrow_greys_w_and_h_so_its_arrow_settings_stay() {
     type_into(&mut h, W, "160");
     assert!(matches!(live_shape(&h), Some(photocraft_doc::LiveShape::ArrowLine { .. })), "the horizontal arrow stays live");
     assert_eq!(shown(&h, W), 160.0, "and takes the new width");
+    let before = live_shape(&h);
+    type_into(&mut h, W, "1");
+    assert_eq!(live_shape(&h), before, "a width too small for the arrowhead is refused");
+    assert!(h.state().ui.status_error, "and says why");
+}
+
+/// A unit typed into W stays on the field, as on the Line tool's bar (#28400), and a component picked with Path
+/// Selection stays picked when W scales the shape.
+#[test]
+fn a_typed_unit_stays_and_the_picked_component_too() {
+    use crate::direct_select::{DirectSelection, Owner, PathRef, path_of, still_valid};
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let picked = PathRef::Layer(layer);
+    let app = h.state_mut();
+    let signature = path_of(app, &picked).map(|p| crate::path_components::selection_signature(&p));
+    let (owner, anchors) = (Owner::current(app), (0..4).map(|k| [0, k]).collect());
+    app.ui.direct_selection = DirectSelection { target: Some(picked), anchors, owner, signature, ..Default::default() };
+    h.run_steps(4);
+    type_into(&mut h, W, "1 in");
+    let ppi = f64::from(h.state().session.active().unwrap().doc.resolution_dpi);
+    assert!((live_rect(&h)[2] - ppi).abs() < 0.01, "one inch wide: {:?}", live_rect(&h));
+    let text = bar_field(&h, W).accesskit_node().value().unwrap_or_default();
+    assert!(text.contains("in"), "W shows inches, got {text:?}");
+    let app = h.state();
+    assert_eq!(app.ui.direct_selection.target, Some(picked));
+    assert!(still_valid(app, &app.ui.direct_selection), "the component is still picked");
 }

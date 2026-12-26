@@ -203,7 +203,7 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
         }
     } else {
         if direct {
-            Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui));
+            Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui, false));
         }
         greyed_stroke_cells(ui);
         greyed_size_cells(ui, direct);
@@ -215,8 +215,10 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
         Row::new().enabled(has_path).show(ui, |ui, _| path_operations_menu(app, ui));
     }
     if direct {
-        path_alignment_menu(app, ui);
-        path_arrangement_menu(app, ui);
+        Row::new().enabled(has_path).show(ui, |ui, _| {
+            path_alignment_menu(app, ui);
+            path_arrangement_menu(app, ui);
+        });
     }
     Divider::vertical().show(ui);
     path_selection_cells(app, ui, tool, target, open);
@@ -273,7 +275,7 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, 
     }
 }
 
-/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// The Path Options gear and its popover (the Pen's, Path Selection's and Direct Selection's), bound to the
 /// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
@@ -322,7 +324,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if app.ui.tool_options.vector_mode == VectorMode::Shape {
         // #12907: the row leads with the Fill and Stroke swatches, the shape tools' chips with
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
-        crate::shape_options::pen_paint_swatches(app, ui);
+        crate::shape_options::pen_paint_swatches(app, ui, true);
         let ppi = document_ppi(app);
         crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What

@@ -307,13 +307,15 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     }
 }
 
-/// A Line tool field that shows its length in a unit typed into it (#28400). The unit lasts until the app closes:
+/// A field of the Line tool's bar, or of the Path Selection and Direct Selection bars, that shows its length in a unit typed into it (#28400). The unit lasts until the app closes:
 /// whether it outlives a restart was not measured, so it is not saved with the tool options.
 #[derive(Clone, Copy)]
 enum LineField {
     Weight,
     W,
     H,
+    PathW,
+    PathH,
 }
 
 impl LineField {
@@ -322,6 +324,8 @@ impl LineField {
             LineField::Weight => "line-weight-unit",
             LineField::W => "line-w-unit",
             LineField::H => "line-h-unit",
+            LineField::PathW => "path-selection-w-unit",
+            LineField::PathH => "path-selection-h-unit",
         })
     }
 
@@ -367,10 +371,11 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
     let shown_in = |ui: &egui::Ui, which: LineField| if size.is_some() { which.unit(ui.ctx()) } else { UnitKind::Pixels };
     Divider::vertical().show(ui);
     let unit = shown_in(ui, LineField::W);
-    let (w_events, w_range, w_invalid, w_unit) = size_field(ui, "line-w", tl!("W:"), w, unit, ppi);
+    let edited = live.as_ref().map(|(doc, layer, _)| (*doc, *layer));
+    let (w_events, w_range, w_invalid, w_unit) = size_field(ui, "line-w", edited, tl!("W:"), w, unit, ppi);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
     let unit = shown_in(ui, LineField::H);
-    let (h_events, h_range, h_invalid, h_unit) = size_field(ui, "line-h", tl!("H:"), h, unit, ppi);
+    let (h_events, h_range, h_invalid, h_unit) = size_field(ui, "line-h", edited, tl!("H:"), h, unit, ppi);
     let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
     for (axis, events, which, typed_unit) in [("w", w_events, LineField::W, w_unit), ("h", h_events, LineField::H, h_unit)] {
@@ -413,11 +418,12 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
 }
 
 /// A W or H field of the options bar: `caption` with a scrubbing label, `value` in pixels, shown in `unit`, 1 to
-/// 300000 px. Returns this pass's edits, the range alert of a value typed past the range, the alert of text it cannot
+/// 300000 px. A value being typed is dropped when `edited`, the layer it is for, changes. Returns this pass's edits, the range alert of a value typed past the range, the alert of text it cannot
 /// read (#28395) and the bar unit typed into it (#28400).
 fn size_field(
     ui: &mut egui::Ui,
     key: &str,
+    edited: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
     caption: &str,
     value: f64,
     unit: UnitKind,
@@ -448,6 +454,7 @@ fn size_field(
                 // Only the region's decimal mark reads, and unreadable text is an invalid entry (#28395).
                 .strict_decimal()
                 .invalid_entries()
+                .edit_target(edited)
                 .show(ui);
             (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
         })
@@ -455,9 +462,10 @@ fn size_field(
         .unwrap_or_default()
 }
 
-/// The box of a shape layer's outline, `[x0, y0, x1, y1]`: a curve counts, a handle that reaches past it does not.
+/// The box of a shape layer's outline, `[x0, y0, x1, y1]`: a curve counts, a handle that reaches past it does not. `None` for an
+/// inverted path, whose painted area is the outside of that box.
 fn shape_box(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<[f64; 4]> {
-    crate::dialogs::shape_dialog::outline_box(shape_path(app, layer)?).map(|b| [b.x0, b.y0, b.x1, b.y1])
+    crate::dialogs::shape_dialog::outline_box(shape_path(app, layer).filter(|path| !path.inverted)?).map(|b| [b.x0, b.y0, b.x1, b.y1])
 }
 
 /// The path of the shape layer `layer`.
@@ -468,9 +476,19 @@ fn shape_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<&ph
     }
 }
 
-/// Whether the layer's path is the one `live` draws.
+/// Whether the layer's path is the one `live` draws. A move shifts the path and the live settings each by themselves, so
+/// their coordinates may differ by rounding.
 fn draws_its_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId, live: &photocraft_doc::LiveShape) -> bool {
-    shape_path(app, layer).is_some_and(|path| *path == photocraft_vector::shapes::live_path(live))
+    let Some(path) = shape_path(app, layer) else { return false };
+    let mut drawn = photocraft_vector::shapes::live_path(live);
+    for (a, b) in drawn.subpaths.iter_mut().flat_map(|s| &mut s.knots).zip(path.subpaths.iter().flat_map(|s| &s.knots)) {
+        for (a, b) in [(&mut a.anchor, b.anchor), (&mut a.in_ctrl, b.in_ctrl), (&mut a.out_ctrl, b.out_ctrl)] {
+            if (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6 {
+                *a = b;
+            }
+        }
+    }
+    drawn == *path
 }
 
 /// How many anchors each subpath of the layer's path has.
@@ -511,11 +529,32 @@ fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
     probe.live.is_some()
 }
 
+/// Runs `edit`, a `shape.edit` that resizes `layer`, and keeps what is picked with `tool`: Path Selection's components,
+/// and Direct Selection's anchors unless corners that met or parted renumber them.
+fn resize_keeping_picked(app: &mut PhotocraftApp, tool: Tool, layer: photocraft_doc::LayerId, edit: Value) -> Result<(), String> {
+    use crate::direct_select::PathRef;
+
+    let resized = PathRef::Layer(layer.0);
+    if !crate::direct_select::still_valid(app, &app.ui.direct_selection) {
+        return app.run("shape.edit", edit).map(|_| ());
+    }
+    let picked_here = app.ui.direct_selection.target == Some(resized);
+    if tool == Tool::PathSelection && picked_here {
+        return crate::path_components::run_move(app, resized, |app| app.run("shape.edit", edit));
+    }
+    let knots = knot_counts(app, layer);
+    let applied = crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", edit));
+    if picked_here && knot_counts(app, layer) != knots {
+        crate::path_components::deselect_components(app);
+    }
+    applied
+}
+
 /// The Path Selection and Direct Selection bars' W, link and H for the selected live shape (#22745): the size of the
 /// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit`, one step per
 /// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
 /// nothing, as the Line tool's. Each takes 1 to 300000 px; a value past that becomes the closest end and the range
-/// alert shows. On Path Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W
+/// alert shows. A field keeps showing the unit typed into it, as the Line tool's (#28400). On Path Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W
 /// and H, as before). Direct Selection keeps the cells there: moving one anchor turns a live shape into a plain path
 /// (#33507).
 /// Returns whether the cells were drawn.
@@ -534,21 +573,33 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     };
     let (w_on, h_on) = (sizable("w", w), sizable("h", h));
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
-    let (w_events, w_range, w_invalid, _) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", tl!("W:"), w, UnitKind::Pixels, ppi)).inner;
+    let edited = Some((target.doc, target.layer));
+    let unit = LineField::PathW.unit(ui.ctx());
+    let (w_events, w_range, w_invalid, w_unit) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", edited, tl!("W:"), w, unit, ppi)).inner;
     ui.add_enabled_ui(w_on || h_on, |ui| {
         let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
     });
-    let (h_events, h_range, h_invalid, _) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", tl!("H:"), h, UnitKind::Pixels, ppi)).inner;
+    let unit = LineField::PathH.unit(ui.ctx());
+    let (h_events, h_range, h_invalid, h_unit) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", edited, tl!("H:"), h, unit, ppi)).inner;
     if let Some(entry) = w_invalid.or(h_invalid) {
         crate::option_cells::invalid_entry_alert(app, ui, &entry);
     }
     if let Some(alert) = w_range.or(h_range) {
         crate::option_cells::range_alert(app, ui, &alert);
     }
-    'axes: for (axis, events) in [("w", w_events), ("h", h_events)] {
+    for (axis, events, which, typed_unit) in [("w", w_events, LineField::PathW, w_unit), ("h", h_events, LineField::PathH, h_unit)] {
+        // A refused size leaves the field in the unit it had.
+        let (mut refused, mut applied) = (false, false);
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
             let Some(m) = box_axis_scale(bb, axis, value) else { continue };
+            // The fields are live for an arrow line that takes a scale; this size may still be too small for its head.
+            if target.live.as_ref().is_some_and(|live| !scale_keeps_live(live, m)) {
+                app.ui.status = tl!("This size is too small for the line's arrowheads.").into();
+                app.ui.status_error = true;
+                refused = true;
+                continue;
+            }
             let key = crate::history_keys::coalesce(&format!("path-selection-size-{:?}-{}-{axis}", target.doc, target.layer.0), event);
             // A rounded rectangle takes its new box, as from Properties: a transform would stretch its corners. One whose
             // path no longer is what its live settings draw (flipped, stretched before) is scaled as it is.
@@ -559,23 +610,20 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
                 }
                 _ => json!({"layer": target.layer.0, "transform": m, "coalesce": key}),
             };
-            // The anchors picked with Direct Selection stay picked, unless corners that met or parted renumber them.
-            let applied = if tool == Tool::DirectSelection {
-                let knots = knot_counts(app, target.layer);
-                let applied = crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", edit));
-                if knot_counts(app, target.layer) != knots {
-                    crate::path_components::deselect_components(app);
-                }
-                applied
-            } else {
-                app.run("shape.edit", edit).map(|_| ())
-            };
-            if let Err(e) = applied {
+            if let Err(e) = resize_keeping_picked(app, tool, target.layer, edit) {
                 app.ui.status = e;
                 app.ui.status_error = true;
+                refused = true;
             }
-            // The first value applied changes the shape: later events of this pass would scale from a stale box.
-            break 'axes;
+            applied = true;
+            break;
+        }
+        if let Some(unit) = typed_unit.filter(|_| !refused) {
+            which.keep(ui.ctx(), unit);
+        }
+        // The first value applied changes the shape: later events of this pass would scale from a stale box.
+        if applied {
+            break;
         }
     }
     true
@@ -888,8 +936,10 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
 /// stroke defaults — the paints `vector_ui::shapes` gives the next Pen shape. With a shape layer
 /// selected the swatches show its paints and a pick edits it too, as the Shape tools' bar does
 /// (#26846, measured).
-pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let target = selected_shape(&app.session);
+///
+/// With `edits_shape` off they show the tool's own paints, for a bar whose target is not the selected shape.
+pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui, edits_shape: bool) {
+    let target = selected_shape(&app.session).filter(|_| edits_shape);
     let o = &app.ui.tool_options;
     let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     let (fill, stroke) = shown_paints(o, target.as_ref());
