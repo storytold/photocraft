@@ -644,6 +644,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
                 p = warp_text_styles::style_row(p);
             }
+            // OK over an emptied Warp Text number shows the invalid-entry alert and leaves the dialog open (#32429).
+            if command == "type.warpText" && matches!(p.key.as_str(), "bend" | "horizontalDistortion" | "verticalDistortion") {
+                p = p.alert_when_empty();
+            }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -3320,6 +3324,9 @@ mod define_custom_shape_path_tests;
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
+#[cfg(test)]
+#[path = "warp_text_empty_field_tests.rs"]
+mod warp_text_empty_field_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
