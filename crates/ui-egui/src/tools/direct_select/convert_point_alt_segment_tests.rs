@@ -31,15 +31,18 @@ fn alt_on_a_segment_selects_its_subpath_and_an_alt_drag_copies_it() {
     assert_eq!(path(&app), before);
 
     // Dragged back to where it began: no copy, and the source is selected, not the copy that is not there.
-    let back = added(&mut app, |a| {
-        testing::press(a, BOTTOM_EDGE, Modifiers::ALT);
-        testing::move_to(a, DROP, Modifiers::ALT);
-        testing::move_to(a, BOTTOM_EDGE, Modifiers::ALT);
-        testing::release(a, BOTTOM_EDGE, Modifiers::ALT);
-    });
-    assert!(back.is_empty(), "{back:?}");
-    assert_eq!(path(&app), before);
-    assert_eq!(selected(&app), square(0));
+    // The same with ⌘ pressed after the press.
+    for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::COMMAND] {
+        let back = added(&mut app, |a| {
+            testing::press(a, BOTTOM_EDGE, Modifiers::ALT);
+            testing::move_to(a, DROP, mods);
+            testing::move_to(a, BOTTOM_EDGE, mods);
+            testing::release(a, BOTTOM_EDGE, mods);
+        });
+        assert!(back.is_empty(), "{mods:?}: {back:?}");
+        assert_eq!(path(&app), before);
+        assert_eq!(selected(&app), square(0), "{mods:?}");
+    }
 }
 
 /// The Pen's ⌥ gives the overlay Convert Point's tool, but was not measured on a segment: it keeps doing nothing.

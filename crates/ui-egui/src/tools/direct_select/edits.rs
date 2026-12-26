@@ -355,7 +355,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             let params = json!({"anchors": &anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"});
             let copied = moved(by.x, by.y) && command_ask(app, r, tool, "path.moveAnchors", params).is_some();
             // The overlay selected the copy and shows only its anchors: without one the source stays selected.
-            if convert_tool && !copied {
+            // It chose so at the press, so ⌘ pressed since then does not matter here.
+            if tool == Tool::ConvertPoint && !copied {
                 app.ui.direct_selection.anchors = anchors;
                 app.ui.direct_selection.shown = Some(vec![*subpath]);
             }
