@@ -184,6 +184,9 @@ fn actual_target_depth_and_tool_route_isolate_the_cached_alignment() {
     assert!(paint_format(&app).is_none());
     assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
     app.ui.tool = Tool::Eraser;
+    // Erase to History applies only while its source has the targeted mask (#28521).
+    let snapshot = app.run("history.newSnapshot", json!({"name": "Source"})).unwrap()["snapshot"].clone();
+    app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
     app.ui.tool_options.erase_to_history = true;
     sync_tip(&mut app);
     assert!(paint_format(&app).is_none());

@@ -72,6 +72,19 @@ fn with_a_document_each_item_needs_something_to_show() {
     assert!(!on(&app, "artboardGuides"), "a canvas guide is no artboard guide");
 }
 
+/// #26787: only a guide inside a board is an artboard guide; one on the board's edge or beside it is not.
+#[test]
+fn artboard_guides_is_enabled_only_with_a_guide_on_an_artboard() {
+    let mut app = with_document();
+    app.run("layer.new.artboard", json!({"rect": [50, 50, 100, 50]})).unwrap();
+    for (position, enabled) in [(20, false), (50, false), (80, true)] {
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+        assert_eq!(on(&app, "artboardGuides"), enabled, "with a guide at {position}");
+    }
+    app.run("view.clearSelectedArtboardGuides", json!({})).unwrap();
+    assert!(!on(&app, "artboardGuides") && on(&app, "canvasGuides"), "only canvas guides are left");
+}
+
 #[test]
 fn target_path_needs_a_targeted_path_not_just_one() {
     let mut app = with_document();

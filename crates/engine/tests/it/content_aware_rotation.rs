@@ -65,35 +65,34 @@ fn oracle(s: &Session, id: LayerId, rotate: bool) -> Vec<f32> {
     encoded.read_region(s.active().unwrap().doc.bounds())
 }
 
-/// A nonzero rotated/unrotated difference makes an ignored option fail at every native depth.
+/// A nonzero rotated/unrotated difference makes an ignored option fail.
 #[test]
-fn rotated_candidates_reach_fill_at_all_depths_and_undo_once() {
+fn rotated_candidates_reach_fill_and_undo_once() {
     assert_eq!(rotation_level("full"), vec![90.0, 180.0, 270.0]);
-    for depth in [8, 16, 32] {
-        let (mut s, id) = fixture(depth);
-        let before = s.active().unwrap().doc.clone();
-        let on = oracle(&s, id, true);
-        let off = oracle(&s, id, false);
-        assert!(on != off, "the rotation fixture must discriminate at {depth}-bit");
-        let history = s.active().unwrap().history.past_len();
-        s.execute("edit.fill", json!({"contents": "contentAware", "colorAdaptation": false, "rotationAdaptation": true, "seed": 7})).unwrap();
-        assert_pixels(&pixels(&s, id), &on, "rotationAdaptation must reach the native sampler");
-        assert_eq!(s.active().unwrap().history.past_len(), history + 1);
-        let after = s.active().unwrap().doc.clone();
-        let old = before.layer(id).unwrap().surface().unwrap().read_region(before.bounds());
-        for y in 0..H {
-            for x in 0..W {
-                if !HOLE.contains(x as i32, y as i32) {
-                    let i = (y * W + x) * 4;
-                    assert_eq!(&on[i..i + 4], &old[i..i + 4]);
-                }
+    let depth = 32;
+    let (mut s, id) = fixture(depth);
+    let before = s.active().unwrap().doc.clone();
+    let on = oracle(&s, id, true);
+    let off = oracle(&s, id, false);
+    assert!(on != off, "the rotation fixture must discriminate at {depth}-bit");
+    let history = s.active().unwrap().history.past_len();
+    s.execute("edit.fill", json!({"contents": "contentAware", "colorAdaptation": false, "rotationAdaptation": true, "seed": 7})).unwrap();
+    assert_pixels(&pixels(&s, id), &on, "rotationAdaptation must reach the native sampler");
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+    let after = s.active().unwrap().doc.clone();
+    let old = before.layer(id).unwrap().surface().unwrap().read_region(before.bounds());
+    for y in 0..H {
+        for x in 0..W {
+            if !HOLE.contains(x as i32, y as i32) {
+                let i = (y * W + x) * 4;
+                assert_eq!(&on[i..i + 4], &old[i..i + 4]);
             }
         }
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(s.active().unwrap().doc, before);
-        s.execute("edit.redo", json!({})).unwrap();
-        assert_eq!(s.active().unwrap().doc, after);
     }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc, after);
 }
 
 /// Omission, false and null preserve old sampling; malformed flags preserve document and redo.

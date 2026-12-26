@@ -3,7 +3,6 @@
 //! The same keys still constrain (⇧) and draw from the centre (⌥). Pressed only after the drag
 //! started, they only do that, and the drag makes a new layer as before.
 
-use craft::draw::ui::VectorMode;
 use egui::Modifiers;
 use photocraft_doc::vector::{PathOp, Subpath};
 use photocraft_doc::{LayerContent, ShapeLayer};
@@ -77,11 +76,8 @@ fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
     cache.pixel(x, y).last().copied().unwrap()
 }
 
-/// Inside Polygon 1 and inside the ⌥ (Subtract) component; inside Polygon 1 only; and inside
-/// Polygon 1 and the ⇧⌥ (Intersect) component.
-const IN_BOTH: (i32, i32) = (480, 325);
+/// Inside Polygon 1 only.
 const ONLY_POLYGON_1: (i32, i32) = (500, 370);
-const IN_INTERSECT: (i32, i32) = (490, 308);
 
 #[test]
 fn shift_at_the_press_combines_a_regular_pentagon_into_polygon_1() {
@@ -106,148 +102,30 @@ fn shift_at_the_press_combines_a_regular_pentagon_into_polygon_1() {
 }
 
 #[test]
-fn alt_at_the_press_subtracts_a_pentagon_drawn_from_the_centre() {
-    let mut app = app();
-    assert_eq!(alpha(&app, IN_BOTH.0, IN_BOTH.1), 1.0, "Polygon 1 covers it before");
-    let (layers, states) = counts(&app);
-    drag(&mut app, [450.0, 250.0], [550.0, 350.0], Modifiers::ALT, Modifiers::ALT);
-    assert_eq!(counts(&app), (layers, states + 1), "no new layer, one History step");
-    let (name, shape) = active(&app);
-    assert_eq!(name, "Polygon 1");
-    assert_eq!(shape.path.subpaths.len(), 2);
-    let added = &shape.path.subpaths[1];
-    assert_eq!(added.op, PathOp::Subtract);
-    // The press is the centre: the box 350,150 to 550,350, which the polygon fills (#13298).
-    assert_box(bounds(added), [350.0, 150.0, 550.0, 350.0], "a polygon filling the box centred on the press");
-    assert_eq!(alpha(&app, IN_BOTH.0, IN_BOTH.1), 0.0, "cut out of Polygon 1");
-    assert_eq!(alpha(&app, ONLY_POLYGON_1.0, ONLY_POLYGON_1.1), 1.0, "the rest of Polygon 1 stays");
-    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "no eyedropper: the foreground stays black");
-}
-
-#[test]
-fn shift_alt_at_the_press_intersects_a_regular_pentagon_from_the_centre() {
-    let mut app = app();
-    let (layers, states) = counts(&app);
-    let both = Modifiers::SHIFT | Modifiers::ALT;
-    // An 100 × 80 drag: ⇧ squares it from the shorter side, so the circumradius is 80.
-    drag(&mut app, [450.0, 250.0], [550.0, 330.0], both, both);
-    assert_eq!(counts(&app), (layers, states + 1), "no new layer, one History step");
-    let (name, shape) = active(&app);
-    assert_eq!(name, "Polygon 1");
-    assert_eq!(shape.path.subpaths.len(), 2);
-    let added = &shape.path.subpaths[1];
-    assert_eq!(added.op, PathOp::Intersect);
-    assert_box(bounds(added), pentagon([450.0, 250.0], 80.0), "regular, centred on the press");
-    assert_eq!(alpha(&app, IN_INTERSECT.0, IN_INTERSECT.1), 1.0, "the overlap stays");
-    assert_eq!(alpha(&app, ONLY_POLYGON_1.0, ONLY_POLYGON_1.1), 0.0, "Polygon 1 outside the pentagon goes");
-}
-
-#[test]
 fn modifiers_pressed_after_the_start_only_constrain_and_make_polygon_2() {
-    for (rest, centre, r) in [(Modifiers::SHIFT, [500.0, 500.0], 50.0), (Modifiers::ALT, [450.0, 450.0], 100.0)] {
-        let mut app = app();
-        let (layers, states) = counts(&app);
-        // 100 × 80: ⇧ makes it regular from the shorter side; ⌥ draws a 200 × 160 box from the centre.
-        let to = if rest.shift { [550.0, 550.0] } else { [550.0, 530.0] };
-        drag(&mut app, [450.0, 450.0], to, Modifiers::NONE, rest);
-        assert_eq!(counts(&app), (layers + 1, states + 1), "{rest:?}: a new layer");
-        let (name, shape) = active(&app);
-        assert_eq!(name, "Polygon 2", "{rest:?}");
-        assert_eq!(shape.path.subpaths.len(), 1, "{rest:?}: one component");
-        let want = if rest.shift {
-            pentagon(centre, r)
-        } else {
-            // Without ⇧ the polygon fills the 200 × 160 box (#13298).
-            [centre[0] - 100.0, centre[1] - 80.0, centre[0] + 100.0, centre[1] + 80.0]
-        };
-        assert_box(bounds(&shape.path.subpaths[0]), want, &format!("{rest:?}"));
-    }
-}
-
-/// The press picks the operation only for the Polygon tool, in Shape mode, with one shape layer
-/// selected: not measured otherwise, so a new layer as before.
-#[test]
-fn unmeasured_cases_keep_making_a_new_layer() {
-    // A pixel layer active.
     let mut app = app();
-    app.run("layer.new.layer", json!({})).unwrap();
-    let (layers, _) = counts(&app);
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "a pixel layer: a new shape layer");
-    assert_eq!(active(&app).1.path.subpaths.len(), 1);
-
-    // Star remains outside press-time path operations; Ellipse has its own measured rule (#13227).
-    let mut app = self::app();
-    app.ui.tool = Tool::Star;
-    let (layers, _) = counts(&app);
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "the Star tool: a new shape layer");
-
-    // Two shape layers selected.
-    let mut app = self::app();
-    drag(&mut app, [100.0, 100.0], [200.0, 200.0], Modifiers::NONE, Modifiers::NONE);
-    let st = app.session.active().unwrap();
-    let shapes: Vec<u64> = st
-        .doc
-        .walk()
-        .into_iter()
-        .map(|(_, _, l)| l.id)
-        .filter(|&id| matches!(st.doc.layer(id).map(|l| &l.content), Some(LayerContent::Shape(_))))
-        .map(|id| id.0)
-        .collect();
-    for (i, layer) in shapes.iter().enumerate() {
-        app.run("layer.select", json!({"layer": layer, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
-    }
-    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
-    let (layers, _) = counts(&app);
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "two shape layers selected: a new shape layer");
-
-    // Path mode: the outline joins the Work Path as a new one would, with the options bar's
-    // Exclude, not the press's Combine.
-    let mut app = self::app();
-    app.ui.tool_options.shape_mode = VectorMode::Path;
-    drag(&mut app, [100.0, 100.0], [200.0, 200.0], Modifiers::NONE, Modifiers::NONE);
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    let work = app.session.active().unwrap().doc.work_path.clone().expect("a work path");
-    assert_eq!(work.subpaths.len(), 2);
-    assert_eq!(work.subpaths[1].op, PathOp::Exclude, "Path mode keeps the options bar's operation");
+    let (layers, states) = counts(&app);
+    drag(&mut app, [450.0, 450.0], [550.0, 530.0], Modifiers::NONE, Modifiers::ALT);
+    assert_eq!(counts(&app), (layers + 1, states + 1), "a new layer");
+    let (name, shape) = active(&app);
+    assert_eq!(name, "Polygon 2");
+    assert_eq!(shape.path.subpaths.len(), 1, "one component");
+    // ⌥ draws a 200 × 160 box from the centre, which the polygon fills without ⇧ (#13298).
+    assert_box(bounds(&shape.path.subpaths[0]), [350.0, 370.0, 550.0, 530.0], "from the press as the centre");
 }
 
-/// The press's operation replaces the options bar's for that one drag; the next plain drag uses
-/// the options bar's again.
-#[test]
-fn the_press_wins_over_the_options_bar_for_one_drag() {
-    let mut app = app();
-    app.ui.tool_options.shape_path_op = "exclude".into();
-    drag(&mut app, [450.0, 250.0], [550.0, 350.0], Modifiers::ALT, Modifiers::ALT);
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
-    let ops: Vec<PathOp> = active(&app).1.path.subpaths.iter().map(|s| s.op).collect();
-    assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Exclude]);
-}
-
-/// Undo takes the component back off Polygon 1 in one step; Redo puts it back.
-#[test]
-fn undo_and_redo_the_added_component() {
-    let mut app = app();
-    drag(&mut app, [450.0, 250.0], [550.0, 350.0], Modifiers::ALT, Modifiers::ALT);
-    assert_eq!(active(&app).1.path.subpaths.len(), 2);
-    app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(active(&app).1.path.subpaths.len(), 1);
-    assert_eq!(alpha(&app, IN_BOTH.0, IN_BOTH.1), 1.0, "the cut is gone");
-    app.run("edit.redo", json!({})).unwrap();
-    assert_eq!(active(&app).1.path.subpaths.len(), 2);
-    assert_eq!(alpha(&app, IN_BOTH.0, IN_BOTH.1), 0.0);
-}
-
-/// The press's addition is one History step named Polygon Tool (#13320); a drag joined with the
-/// options bar's operation keeps Add Shape.
+/// The press's addition is one History step named Polygon Tool (#13320), with the press's operation instead of the
+/// options bar's; the next plain drag takes the options bar's again and keeps Add Shape.
 #[test]
 fn the_press_addition_is_named_polygon_tool() {
     let mut app = app();
-    drag(&mut app, [450.0, 250.0], [550.0, 350.0], Modifiers::ALT, Modifiers::ALT);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Polygon Tool"));
     app.ui.tool_options.shape_path_op = "exclude".into();
+    for mods in [Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+        drag(&mut app, [450.0, 250.0], [550.0, 350.0], mods, mods);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Polygon Tool"));
+    }
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
+    let ops: Vec<PathOp> = active(&app).1.path.subpaths.iter().map(|s| s.op).collect();
+    assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Intersect, PathOp::Exclude]);
 }

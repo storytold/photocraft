@@ -15,6 +15,8 @@ mod render_video_scratch;
 mod scratch_disk;
 mod scratch_pause;
 mod scratch_release;
+#[cfg(not(target_arch = "wasm32"))]
+mod scratch_resize_noise;
 mod shape_kernel_budget;
 mod smart_source_cache;
 mod smart_source_peak;

@@ -324,6 +324,7 @@ fn captured(prefs: &Preferences, keeps: WorkspaceKeeps) -> Map<String, Value> {
     let mut out = Map::new();
     if keeps.shortcuts {
         out.insert("shortcuts".into(), json!(prefs.shortcuts));
+        out.insert("alternateShortcuts".into(), json!(prefs.alternate_shortcuts));
     }
     if keeps.menus {
         out.insert("menus".into(), serde_json::to_value(&prefs.menus).unwrap_or_default());
@@ -340,9 +341,14 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     let Some(extras) = app.session.prefs().workspace_extras.get(id).cloned() else { return };
     let take = |key: &str, on: bool| on.then(|| extras.get(key).cloned()).flatten();
     let (shortcuts, menus, toolbar) = (take("shortcuts", keeps.shortcuts), take("menus", keeps.menus), take("toolbar", keeps.toolbar));
+    // Saved with the main keys; a workspace without them leaves the further keys alone.
+    let alternates = take("alternateShortcuts", keeps.shortcuts);
     app.session.prefs.edit(|p| {
         if let Some(v) = shortcuts.and_then(|v| serde_json::from_value(v).ok()) {
             p.shortcuts = v;
+        }
+        if let Some(v) = alternates.and_then(|v| serde_json::from_value(v).ok()) {
+            p.alternate_shortcuts = v;
         }
         if let Some(v) = menus.and_then(|v| serde_json::from_value(v).ok()) {
             p.menus = v;
@@ -360,12 +366,14 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
+    let before = app.ui.docking.clone();
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
+    panel_docking::keep_layers_name(app, before);
     restore_extras(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
     keep_options_shown(app, left);
@@ -441,7 +449,9 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
 /// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
+    let before = app.ui.docking.clone();
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
+    panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
             let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
@@ -477,10 +487,44 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     Ok(if command == WorkspaceCommands::Lock { json!({"locked": app.workspaces.set.locked}) } else { json!({"workspace": app.workspaces.set.current}) })
 }
 
+/// Refuses a `name` that is there but is not a string: read as missing, it would open the command's dialog.
+fn check_name_type(params: &Value) -> Result<(), String> {
+    match params.get("name") {
+        Some(name) if !name.is_string() => Err("`name` must be a string".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a New Workspace field it does not know, a `name` that is not a string and a capture flag that is not a
+/// boolean.
+fn check_new_params(params: &Value) -> Result<(), String> {
+    for (key, value) in params.as_object().into_iter().flatten() {
+        match key.as_str() {
+            "name" => check_name_type(params)?,
+            "keyboardShortcuts" | "menus" | "toolbar" if value.is_boolean() => {}
+            "keyboardShortcuts" | "menus" | "toolbar" => return Err(format!("`{key}` must be true or false")),
+            _ => return Err(format!("unknown field `{key}`")),
+        }
+    }
+    Ok(())
+}
+
 /// Runs the workspace command `command` and says what it did; `None` when it is not a workspace command. New and
-/// Delete with a `name` param act on it at once (the control protocol's form); without one they ask.
+/// Delete with a `name` param act on it at once (the control protocol's form); without one they ask. Wrong params of
+/// either are refused before anything runs.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<Value, String>> {
     let parsed = WorkspaceCommands::from_ref(command)?;
+    let checked = match parsed {
+        WorkspaceCommands::New | WorkspaceCommands::Delete if !(command.params.is_object() || command.params.is_null()) => {
+            Err("params must be a JSON object".into())
+        }
+        WorkspaceCommands::New => check_new_params(&command.params),
+        WorkspaceCommands::Delete => check_name_type(&command.params),
+        _ => Ok(()),
+    };
+    if let Err(message) = checked {
+        return Some(Err(message));
+    }
     let name = command.params.get("name").and_then(Value::as_str).map(str::to_owned);
     let flag = |key: &str| command.params.get(key).and_then(Value::as_bool).unwrap_or(false);
     Some(match (parsed, name) {
@@ -543,25 +587,43 @@ impl SwitcherPick {
     }
 }
 
-/// The rows of the options bar's workspace switcher, as in the reference application: the built-in workspaces sorted
-/// by name with the current one checked, the saved ones after them as Window › Workspace lists them, then Reset with
-/// the current workspace's name, New Workspace… and Delete Workspace…. Lock Workspace and Keyboard Shortcuts stay in
-/// the Window menu.
+/// The saved workspaces in the order both workspace lists show them: by name, ignoring case. Display only.
+pub(crate) fn saved_by_name(set: &WorkspaceSet<String>) -> Vec<&NamedWorkspace<String>> {
+    let mut saved: Vec<&NamedWorkspace<String>> = set.saved.iter().collect();
+    saved.sort_by_cached_key(|w| w.name.to_lowercase());
+    saved
+}
+
+/// The rows of the options bar's workspace switcher: the saved workspaces and a separator, as Window › Workspace lists
+/// them, the built-in workspaces sorted by name, then Reset with the current workspace's name, New Workspace… and
+/// Delete Workspace…. The current workspace is checked. Lock Workspace and Keyboard Shortcuts stay in the Window menu.
 pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
     let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
     builtin.sort_by_cached_key(|w| w.name.to_lowercase());
-    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(row).collect();
-    if !set.saved.is_empty() {
+    let mut rows: Vec<Entry<SwitcherPick>> = saved_by_name(set).into_iter().map(row).collect();
+    if !rows.is_empty() {
         rows.push(Entry::separator());
-        rows.extend(set.saved.iter().map(row));
     }
+    rows.extend(builtin.into_iter().map(row));
     rows.push(Entry::separator());
     let current = set.find(&set.current).map_or("", |w| w.name.as_str());
     rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
     rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
     rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));
     rows
+}
+
+/// Window › Workspace's reset entry: the English label with the active built-in workspace's name (#27190). `None` for a
+/// saved workspace, whose name in the entry was not measured: the entry keeps "Reset Workspace".
+pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
+    reset_name(set).map(|name| format!("Reset {name}"))
+}
+
+/// The English name of the active workspace when it is a built-in one, which Window › Workspace's reset entry names. The
+/// menu translates it when it is built, so a change of language shows in the entry.
+pub(crate) fn reset_name(set: &WorkspaceSet<String>) -> Option<&'static str> {
+    BUILTIN.iter().find(|(id, _)| *id == set.current).map(|&(_, english)| english)
 }
 
 /// The state of each workspace command, for the command source. Reset stays enabled on an unchanged layout, where
@@ -846,6 +908,38 @@ fn short_factor(factor: f32) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label
+/// before translation; it and the command ids keep the dot.
+pub(crate) fn region_par_label(app: &PhotocraftApp, english: &str, mut shown: String) -> String {
+    let factor = english.strip_suffix(')').and_then(|label| label.rsplit_once('(')).and_then(|(_, factor)| factor.split_once('.'));
+    let Some((whole, decimals)) = factor else { return shown };
+    let Some(format) = app.framework.host().i18n().map(|i18n| i18n.format()) else { return shown };
+    let Ok(value) = format!("{whole}.{decimals}").parse::<f64>() else { return shown };
+    // A translation may write the factor with a comma. The last occurrence counts: a saved ratio's name can hold the
+    // same digits. Digits and decimal mark both come from the number format, so a region with its own digits gets no mix.
+    let written = ['.', ','].map(|mark| format!("{whole}{mark}{decimals}"));
+    if let Some((at, len)) = written.iter().filter_map(|text| shown.rfind(text.as_str()).map(|at| (at, text.len()))).max() {
+        shown.replace_range(at..at + len, &format.number_ungrouped(value, decimals.len()));
+    }
+    shown
+}
+
+/// The Delete dialog's Preset choices: each entry's key and its label as the submenu shows it.
+pub(crate) fn delete_par_options(app: &PhotocraftApp, entries: &[ParEntry]) -> Vec<(String, String)> {
+    let lang = crate::i18n::current();
+    entries
+        .iter()
+        .map(|e| {
+            let shown = match (e.key.as_str(), &e.saved) {
+                (SQUARE, _) => tl!("Square Pixels").to_owned(),
+                (_, Some(_)) => region_par_label(app, &e.label, e.label.clone()),
+                (_, None) => region_par_label(app, &e.label, crate::i18n::tr_id(lang, &e.command, &e.label).to_owned()),
+            };
+            (e.key.clone(), shown)
+        })
+        .collect()
+}
+
 /// The catalog's label of the factory entry `id`.
 fn factory_label(id: &str) -> String {
     let command = format!("view.pixelAspectRatio.{id}");
@@ -960,18 +1054,7 @@ fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
 fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let entries = pixel_aspect_entries(app);
     let first = entries.iter().find(|e| e.key != SQUARE).map(|e| e.key.clone()).ok_or_else(|| tl!("Only Square Pixels is left.").to_owned())?;
-    let lang = crate::i18n::current();
-    let options: Vec<(String, Label)> = entries
-        .iter()
-        .map(|e| {
-            let shown = match (e.key.as_str(), &e.saved) {
-                (SQUARE, _) => tl!("Square Pixels").to_owned(),
-                (_, Some(_)) => e.label.clone(),
-                (_, None) => crate::i18n::tr_id(lang, &e.command, &e.label).to_owned(),
-            };
-            (e.key.clone(), Label::from(shown))
-        })
-        .collect();
+    let options: Vec<(String, Label)> = delete_par_options(app, &entries).into_iter().map(|(key, shown)| (key, Label::from(shown))).collect();
     let fields = DialogFields::from_pairs([("preset", FieldValue::Text(first.clone()))]);
     let params = vec![Param::new("preset", tl!("Preset:"), ParamKind::choice(options, Some(first))).disabled_options([SQUARE]).choice_submits_on_enter(true)];
     let id = crate::dialogs::params::open_param_unsaved(app, DELETE_PAR, fields, Value::Null, move |fields| {
@@ -1077,6 +1160,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_automation_params_tests.rs"]
+mod workspace_automation_params_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
@@ -1285,7 +1372,7 @@ mod tests {
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
         let items = par_items(&app);
-        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.dvcproHd1080").unwrap();
         // The menu and Delete dialog use the same uninterrupted list of ratios.
         let menu_keys: Vec<_> = crate::menus::menu_rows(&app)
             .into_iter()
