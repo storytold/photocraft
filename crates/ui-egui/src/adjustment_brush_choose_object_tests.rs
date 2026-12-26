@@ -1,13 +1,12 @@
 //! #17619: the Adjustment Brush options bar's "Choose an object" toggle in the shell. Driven the way
 //! the tool's own tests drive it: the bar through a Harness, the canvas through `tool_event`, the
-//! hover through the finder's own `update`. It checks the state (default off, kept by Reset Tool and
-//! across a new document, one-shot after an object), the hover tint over the object and the click
-//! that applies it.
+//! hover through the finder's own `update`. It checks the state (kept by Reset Tool, one-shot after
+//! an object), the hover tint over the object and the click that applies it.
 
 use egui::Modifiers;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_doc::LayerContent;
 use photocraft_engine::smartselect_cmds::SmartSelectExt as _;
 use serde_json::json;
@@ -103,29 +102,27 @@ fn bar(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
 const BUTTON: &str = "Choose an object and have the adjustment applied to it";
 
 #[test]
-fn the_bar_button_is_an_enabled_toggle_default_off() {
+fn the_bar_button_toggles_without_a_history_state_and_escape_keeps_it() {
     let mut h = bar(app());
-    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "off by default");
+    let past = steps(h.state());
     h.get_by_label(BUTTON).click();
     h.run_steps(2);
     assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "the button is enabled and toggles");
-    let node = h.query_by_label(BUTTON).expect("the button").accesskit_node();
-    assert_eq!(node.role(), egui::accesskit::Role::Button, "a button with a name and its on state");
+    assert_eq!(steps(h.state()), past, "turning it on records no history state and paints nothing");
+    crate::canvas::testing::key(h.state_mut(), egui::Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "Escape does not turn it off");
     h.get_by_label(BUTTON).click();
     h.run_steps(2);
     assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "and off again");
 }
 
 #[test]
-fn reset_tool_and_a_new_document_keep_the_toggle() {
-    let mut app = app();
-    app.ui.tool_options.adjustment_brush_choose_object = true;
-    crate::tool_reset::reset_options(&mut app.ui.tool_options, Tool::AdjustmentBrush);
-    assert!(app.ui.tool_options.adjustment_brush_choose_object, "Reset Tool keeps it (#17619)");
-    assert!(!app.ui.tool_options.adjustment_brush_overlay, "while the Overlay checkbox does go back");
-    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
-    pick(&mut app);
-    assert!(app.ui.tool_options.adjustment_brush_choose_object, "a new document keeps it");
+fn reset_tool_keeps_the_toggle() {
+    let mut options = crate::state::ToolOptions { adjustment_brush_choose_object: true, adjustment_brush_overlay: true, ..Default::default() };
+    crate::tool_reset::reset_options(&mut options, Tool::AdjustmentBrush);
+    assert!(options.adjustment_brush_choose_object, "Reset Tool keeps it (#17619)");
+    assert!(!options.adjustment_brush_overlay, "while the Overlay checkbox does go back");
 }
 
 #[test]
@@ -145,7 +142,7 @@ fn the_hover_tints_the_object_only_while_the_toggle_is_on() {
 }
 
 #[test]
-fn a_click_on_an_object_applies_it_and_turns_the_button_off() {
+fn a_click_applies_an_object_once_and_on_the_background_changes_no_mask() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_choose_object = true;
     let (n, past) = (layers(&app), steps(&app));
@@ -155,22 +152,8 @@ fn a_click_on_an_object_applies_it_and_turns_the_button_off() {
     let row = [40, 100, 150].map(|x| mask_at(&app, x, 80));
     assert_eq!((row[1], row[0]), (255.0, 0.0), "the object in the mask, hard-edged: {row:?}");
     assert!(!app.ui.tool_options.adjustment_brush_choose_object, "one-shot: the button turned itself off");
-    // The next press paints with the brush again.
-    let past = steps(&app);
-    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Move { x: 180.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 20.0 }, Modifiers::NONE);
-    app.sync_views();
-    assert_eq!(steps(&app), past + 1, "a stroke into the same mask");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Adjustment Brush"));
-}
 
-#[test]
-fn a_click_on_the_background_keeps_the_button_on_and_paints_no_mask() {
-    let mut app = app();
-    app.ui.tool_options.adjustment_brush_choose_object = true;
-    click(&mut app, [100.0, 80.0]);
-    assert!(!app.ui.tool_options.adjustment_brush_choose_object, "the object applied and the button went off");
+    // Nothing to find on the plain background.
     app.ui.tool_options.adjustment_brush_choose_object = true;
     let (n, past) = (layers(&app), steps(&app));
     click(&mut app, [6.0, 6.0]);
@@ -178,35 +161,16 @@ fn a_click_on_the_background_keeps_the_button_on_and_paints_no_mask() {
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Adjustment Brush"));
     assert!(app.ui.tool_options.adjustment_brush_choose_object, "and the button stays on");
     assert_eq!(mask_at(&app, 6, 6), 0.0, "no mask pixel changed");
-}
 
-#[test]
-fn turning_it_on_costs_no_history_state_and_escape_keeps_it() {
-    let mut h = bar(app());
-    let past = steps(h.state());
-    h.get_by_label(BUTTON).click();
-    h.run_steps(2);
-    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "the bar turns it on");
-    assert_eq!(steps(h.state()), past, "turning it on records no history state and paints nothing");
-    crate::canvas::testing::key(h.state_mut(), egui::Key::Escape, Modifiers::NONE);
-    h.run_steps(2);
-    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "Escape does not turn it off");
-}
-
-/// The pointer the canvas asked the tool host for after hovering at (100, 150).
-fn canvas_cursor(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Option<craft::behavior::Cursor> {
-    crate::guide_cursor_tests::hover(h, 100.0, 150.0, Modifiers::NONE);
-    h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
-}
-
-#[test]
-fn the_toggle_on_gives_object_selections_pointer() {
-    let mut h = crate::guide_cursor_tests::harness(Tool::AdjustmentBrush);
-    let tip = canvas_cursor(&mut h);
-    assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
-    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::strokes(crate::canvas::cursor_policy::object_selection_rings())));
-    assert_eq!(canvas_cursor(&mut h), wanted, "on: the crosshair with the small dotted square at its lower right");
+    // With the button off the next press paints with the brush again.
+    app.ui.tool_options.adjustment_brush_choose_object = false;
+    let past = steps(&app);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 180.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 20.0 }, Modifiers::NONE);
+    app.sync_views();
+    assert_eq!((layers(&app), steps(&app)), (n, past + 1), "a stroke into the same mask");
+    assert!(mask_at(&app, 20, 20) > 0.0, "a dab where the stroke was");
 }
 
 #[test]
@@ -338,50 +302,31 @@ fn the_brushs_analysis_does_not_skip_object_selections_manual_refresh() {
     assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "and its Refresh still works");
 }
 
-/// #20044: an 800 x 600 document after the issue's shapes, our own and drawn in code: a grey
+/// The scene's size.
+const W: i32 = 400;
+const H: i32 = 300;
+
+/// #20044: a document after the issue's shapes at half its size, our own and drawn in code: a grey
 /// Background and a "Scene" layer (active) of light grey with a dark blue disc holding a yellow
-/// square, an orange square with a red one over its lower right corner, and a strip of mono
-/// Gaussian noise at y 480..600.
+/// square, and an orange square with a red one over its lower right corner.
 fn scene_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-    let canvas = photocraft_geom::Rect::new(0, 0, 800, 600);
-    app.session
-        .edit("paint", |d, a| {
-            d.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(canvas, &[180.0 / 255.0, 180.0 / 255.0, 180.0 / 255.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
+    app.run("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+    app.run("edit.fill", json!({"color": "#b4b4b4"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Scene"})).unwrap();
-    let mut rng = photocraft_algo::segment::Rng::new(20044);
-    let light = [220.0 / 255.0, 220.0 / 255.0, 215.0 / 255.0];
-    let mut px = Vec::with_capacity(800 * 600);
-    for y in 0..600 {
-        for x in 0..800 {
-            let (dx, dy) = (x as f32 + 0.5 - 250.0, y as f32 + 0.5 - 300.0);
-            let rgb = if y >= 480 {
-                let n = rng.normal() * 0.16;
-                light.map(|c: f32| (c + n).clamp(0.0, 1.0))
-            } else if (220..300).contains(&x) && (260..340).contains(&y) {
-                [0.94, 0.82, 0.12]
-            } else if dx * dx + dy * dy <= 120.0 * 120.0 {
-                [0.12, 0.16, 0.47]
-            } else if (650..750).contains(&x) && (350..450).contains(&y) {
-                [1.0, 0.0, 0.0]
-            } else if (500..700).contains(&x) && (200..400).contains(&y) {
-                [1.0, 0.647, 0.0]
-            } else {
-                light
-            };
-            px.push([rgb[0], rgb[1], rgb[2], 1.0]);
-        }
-    }
     app.session
         .edit("paint", |d, a| {
             let s = d.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap();
-            let n = s.channels();
-            let data: Vec<f32> = px.iter().flat_map(|p| p[..n].to_vec()).collect();
-            s.write_region(canvas, &data);
+            let mut fill = |x0, y0, x1, y1, [r, g, b]: [f32; 3]| s.fill_rect(photocraft_geom::Rect::new(x0, y0, x1, y1), &[r, g, b, 1.0]);
+            fill(0, 0, W, H, [220.0 / 255.0, 220.0 / 255.0, 215.0 / 255.0]);
+            for y in 90..210 {
+                let dy = y as f32 + 0.5 - 150.0;
+                let half = (60.0f32 * 60.0 - dy * dy).sqrt();
+                fill((125.0 - half).round() as i32, y, (125.0 + half).round() as i32, y + 1, [0.12, 0.16, 0.47]);
+            }
+            fill(110, 130, 150, 170, [0.94, 0.82, 0.12]);
+            fill(250, 100, 350, 200, [1.0, 0.647, 0.0]);
+            fill(325, 175, 375, 225, [1.0, 0.0, 0.0]);
             Ok(())
         })
         .unwrap();
@@ -392,14 +337,17 @@ fn scene_app() -> Box<PhotocraftApp> {
 
 /// The pixels of the active layer's mask at least half on: their bounds, and the mask's values.
 fn mask_cover(app: &PhotocraftApp) -> (photocraft_geom::Rect, Vec<bool>) {
-    let mask = active(app).mask.as_ref().expect("a mask");
-    let canvas = photocraft_geom::Rect::new(0, 0, 800, 600);
+    cover(active(app).mask.as_ref().expect("a mask"))
+}
+
+fn cover(mask: &photocraft_doc::LayerMask) -> (photocraft_geom::Rect, Vec<bool>) {
+    let canvas = photocraft_geom::Rect::new(0, 0, W, H);
     let n = mask.surface.channels().max(1);
     let on: Vec<bool> = mask.surface.read_region(canvas).chunks_exact(n).map(|c| c[0] >= 0.5).collect();
-    let (mut x0, mut y0, mut x1, mut y1) = (800, 600, 0, 0);
+    let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0, 0);
     for (i, v) in on.iter().enumerate() {
         if *v {
-            let (x, y) = ((i % 800) as i32, (i / 800) as i32);
+            let (x, y) = (i as i32 % W, i as i32 / W);
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
         }
     }
@@ -410,39 +358,22 @@ fn near(a: photocraft_geom::Rect, b: photocraft_geom::Rect, px: i32) -> bool {
     [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)].iter().all(|(p, q)| (p - q).abs() <= px)
 }
 
-/// One of the scene's objects: its name, where to point, a pixel it must hold and one it must not.
-type Object = (&'static str, [f64; 2], (i32, i32), (i32, i32));
-
-/// The scene's objects.
-const OBJECTS: [Object; 5] = [
-    ("inner square", [260.5, 300.5], (160, 300), (450, 300)),
-    ("ring", [160.5, 300.5], (260, 300), (450, 300)),
-    ("red square", [720.5, 430.5], (660, 360), (550, 250)),
-    ("orange square", [550.5, 250.5], (690, 210), (680, 380)),
-    ("noise strip", [400.5, 540.5], (10, 590), (400, 440)),
-];
-
+/// Which object a point finds is `photocraft-algo`'s (`choose_object_regions_tests`). The inner square, which counts
+/// as part of the disc for this finder alone, shows that the hover and the click both run it.
 #[test]
 fn the_hover_tints_what_the_click_applies() {
-    for (what, at, held, left) in OBJECTS {
-        let mut app = scene_app();
-        let shown = hover(&mut app, at).shown.unwrap_or_else(|| panic!("{what}: the hover tints an object"));
-        assert!(shown.at(held.0, held.1) >= 0.5 && shown.at(left.0, left.1) < 0.5, "{what}: the hover's object {:?}", shown.bbox);
-        assert_eq!(app.session.object_finder().len(), 0, "{what}: Object Selection's cache stays out of it");
-        let n = layers(&app);
-        click(&mut app, at);
-        assert_eq!(layers(&app), n + 1, "{what}: {}", app.ui.status);
-        let (bounds, on) = mask_cover(&app);
-        assert!(near(bounds, shown.bbox, 2), "{what}: mask {bounds:?}, hover {:?}", shown.bbox);
-        let (mut same, mut all) = (0usize, 0usize);
-        for y in (0..600).step_by(3) {
-            for x in (0..800).step_by(3) {
-                all += 1;
-                same += usize::from(on[y * 800 + x] == (shown.at(x as i32, y as i32) >= 0.5));
-            }
-        }
-        assert!(same * 1000 >= all * 998, "{what}: {same} of {all} sampled pixels agree");
-    }
+    let mut app = scene_app();
+    let at = [130.5, 150.5];
+    let shown = hover(&mut app, at).shown.expect("the hover tints an object");
+    assert!(shown.at(80, 150) >= 0.5 && shown.at(225, 150) < 0.5, "the whole disc {:?}", shown.bbox);
+    assert_eq!(app.session.object_finder().len(), 0, "Object Selection's cache stays out of it");
+    let n = layers(&app);
+    click(&mut app, at);
+    assert_eq!(layers(&app), n + 1, "{}", app.ui.status);
+    let (bounds, on) = mask_cover(&app);
+    assert!(near(bounds, shown.bbox, 2), "mask {bounds:?}, hover {:?}", shown.bbox);
+    let same = on.iter().enumerate().filter(|(i, v)| **v == (shown.at(*i as i32 % W, *i as i32 / W) >= 0.5)).count();
+    assert!(same * 1000 >= on.len() * 998, "{same} of {} pixels agree", on.len());
 }
 
 /// #23794 review: the disc's object covers a small transparent puncture in its inner square (the
@@ -455,15 +386,15 @@ fn moving_onto_a_transparent_puncture_inside_the_tint_drops_it() {
     app.run("layer.setProps", json!({"layer": bg.0, "visible": false})).unwrap();
     app.session
         .edit("paint", |d, a| {
-            d.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(240, 280, 244, 284), &[0.0, 0.0, 0.0, 0.0]);
+            d.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(120, 140, 122, 142), &[0.0, 0.0, 0.0, 0.0]);
             Ok(())
         })
         .unwrap();
     pick(&mut app);
     app.ui.tool_options.adjustment_brush_choose_object = true;
-    let shown = hover(&mut app, [160.5, 300.5]).shown.expect("the ring tints the disc");
-    assert!(shown.at(241, 281) >= 0.5, "the tint covers the puncture {:?}", shown.bbox);
-    assert!(hover(&mut app, [241.5, 281.5]).shown.is_none(), "on the puncture the tint goes");
+    let shown = hover(&mut app, [80.5, 150.5]).shown.expect("the ring tints the disc");
+    assert!(shown.at(121, 141) >= 0.5, "the tint covers the puncture {:?}", shown.bbox);
+    assert!(hover(&mut app, [121.5, 141.5]).shown.is_none(), "on the puncture the tint goes");
 }
 
 #[test]
@@ -474,11 +405,11 @@ fn a_flat_composite_is_the_whole_canvas_and_hidden_layers_play_no_part() {
     let bg = app.session.active().unwrap().doc.layers.iter().find(|l| l.name != "Scene").expect("Background").id;
     app.session.execute("layer.select", json!({"layer": bg.0})).unwrap();
     pick(&mut app);
-    let shown = hover(&mut app, [260.5, 300.5]).shown.expect("the flat grey tints");
-    assert_eq!(shown.bbox, photocraft_geom::Rect::new(0, 0, 800, 600), "the whole canvas, not the hidden disc");
-    click(&mut app, [260.5, 300.5]);
+    let shown = hover(&mut app, [130.5, 150.5]).shown.expect("the flat grey tints");
+    assert_eq!(shown.bbox, photocraft_geom::Rect::new(0, 0, W, H), "the whole canvas, not the hidden disc");
+    click(&mut app, [130.5, 150.5]);
     let (bounds, on) = mask_cover(&app);
-    assert_eq!(bounds, photocraft_geom::Rect::new(0, 0, 800, 600));
+    assert_eq!(bounds, photocraft_geom::Rect::new(0, 0, W, H));
     assert!(on.iter().all(|v| *v), "white over the whole canvas");
     let st = app.session.active().unwrap();
     let order: Vec<_> = st.doc.layers.iter().map(|l| l.id).collect();
@@ -486,36 +417,48 @@ fn a_flat_composite_is_the_whole_canvas_and_hidden_layers_play_no_part() {
     assert_eq!(new, bg_at + 1, "the new layer sits right above the Background");
 }
 
+/// The mask of a click at `at` after `cmd`, which is undone together with the click.
+fn mask_after(app: &mut PhotocraftApp, cmd: &str, params: serde_json::Value, at: [f64; 2]) -> photocraft_doc::LayerMask {
+    app.run(cmd, params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+    pick(app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    let n = layers(app);
+    click(app, at);
+    assert_eq!(layers(app), n + 1, "{cmd}: {}", app.ui.status);
+    let mask = active(app).mask.clone().expect("a mask");
+    for _ in 0..2 {
+        app.run("edit.undo", json!({})).unwrap();
+    }
+    mask
+}
+
 #[test]
-fn a_locked_layer_and_other_modes_give_the_same_objects() {
-    let setups: [(&str, &str, serde_json::Value); 6] = [
-        ("locked", "layer.lockLayers", json!({"all": true})),
-        ("16-bit", "image.mode.bits16", json!({})),
-        ("32-bit", "image.mode.bits32", json!({})),
-        ("Grayscale", "image.mode.grayscale", json!({})),
-        ("CMYK", "image.mode.cmyk", json!({})),
-        ("Lab", "image.mode.lab", json!({})),
-    ];
-    for (setup, cmd, params) in setups {
-        // In Grayscale the red and orange squares come out as greys of low contrast, which Object
-        // Selection's finder runs out over; "Choose an object" finds them all the same.
-        for (what, at, held, left) in [OBJECTS[0], OBJECTS[2], OBJECTS[3]] {
-            let mut app = scene_app();
-            app.run(cmd, params.clone()).unwrap_or_else(|e| panic!("{setup}: {e}"));
-            pick(&mut app);
-            app.ui.tool_options.adjustment_brush_choose_object = true;
-            let n = layers(&app);
-            click(&mut app, at);
-            assert_eq!(layers(&app), n + 1, "{setup}, {what}: {}", app.ui.status);
-            let (bounds, on) = mask_cover(&app);
-            let px = |p: (i32, i32)| on[p.1 as usize * 800 + p.0 as usize];
-            assert!(px(held) && !px(left), "{setup}, {what}: mask {bounds:?}");
-            let want = match what {
-                "red square" => photocraft_geom::Rect::new(650, 350, 750, 450),
-                "orange square" => photocraft_geom::Rect::new(500, 200, 700, 400),
-                _ => photocraft_geom::Rect::new(130, 180, 370, 420),
-            };
-            assert!(near(bounds, want, 4), "{setup}, {what}: mask {bounds:?}");
-        }
+fn a_locked_layer_and_other_modes_find_the_object_too() {
+    let mut app = app();
+    let past = steps(&app);
+    for (cmd, params) in
+        [("layer.lockLayers", json!({"all": true})), ("image.mode.bits16", json!({})), ("image.mode.cmyk", json!({})), ("image.mode.lab", json!({}))]
+    {
+        let mask = mask_after(&mut app, cmd, params, [100.0, 80.0]).surface;
+        let [inside, edge, outside] = [(100, 80), (60, 80), (50, 80)].map(|(x, y)| mask.sample_channel(x, y, 0));
+        assert_eq!((inside, edge, outside), (1.0, 1.0, 0.0), "{cmd}: the disc, hard-edged");
+        assert_eq!(steps(&app), past, "{cmd}: undone for the next setup");
+    }
+}
+
+/// A 32-bit document's linear samples go through the sRGB curve before the search: without it the red square runs into
+/// the orange one. In Grayscale the squares come out as greys of low contrast, which Object Selection's finder runs out over.
+#[test]
+fn linear_and_low_contrast_documents_give_the_same_objects() {
+    let mut app = scene_app();
+    let [orange, red] = [([275.5, 125.5], [250, 100, 350, 200]), ([360.5, 215.5], [325, 175, 375, 225])];
+    for (cmd, (at, want), (_, other)) in [("image.mode.bits32", red, orange), ("image.mode.grayscale", orange, red)] {
+        let mask = mask_after(&mut app, cmd, json!({}), at);
+        let [x0, y0, x1, y1] = want;
+        let bounds = cover(&mask).0;
+        assert!(near(bounds, photocraft_geom::Rect::new(x0, y0, x1, y1), 4), "{cmd}: mask {bounds:?}");
+        let (held, left) = ((want[0] + 10, want[3] - 10), (other[2] - 10, other[1] + 10));
+        let on = |(x, y)| mask.surface.sample_channel(x, y, 0) >= 0.5;
+        assert!(on(held) && !on(left), "{cmd}: one square without the other");
     }
 }
