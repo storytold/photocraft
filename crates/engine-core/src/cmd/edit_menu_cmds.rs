@@ -265,7 +265,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
-                    s.presets().tool_presets.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset)).cloned().collect()
+                    let all = &s.presets().tool_presets;
+                    // Import tells the presets of one name and tool apart by their order (#28405), so an unchanged
+                    // built-in goes into the file when another preset has its name and tool.
+                    let shared = |preset: &crate::presets::tools::ToolPreset| {
+                        all.iter().filter(|other| other.name == preset.name && other.tool.eq_ignore_ascii_case(&preset.tool)).count() > 1
+                    };
+                    all.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset) || shared(preset)).cloned().collect()
                 } else {
                     Vec::new()
                 },

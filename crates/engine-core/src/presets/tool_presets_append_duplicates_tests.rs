@@ -68,8 +68,10 @@ fn an_action_on_one_of_two_same_named_presets_leaves_the_other_alone() {
         assert_eq!(rows(&s), [ink(20.0), ink(80.0)], "converting changes no row");
 
         s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Ink", "occurrence": at, "name": "Quill"})).unwrap();
-        assert_eq!(rows(&s)[at], ToolPreset { name: "Quill".into(), ..ink(size) });
-        assert_eq!(rows(&s)[1 - at], other);
+        // A rename moves the row to its name's place among its tool's rows.
+        let named = |name: &str| rows(&s).into_iter().filter(|p| p.name == name).collect::<Vec<_>>();
+        assert_eq!(named("Quill"), [ToolPreset { name: "Quill".into(), ..ink(size) }]);
+        assert_eq!(named("Ink"), std::slice::from_ref(&other));
 
         let mut s = two_inks();
         s.execute("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": at})).unwrap();
@@ -127,6 +129,23 @@ fn the_list_gives_the_occurrence_that_addresses_each_row_also_when_filtered() {
             let picked = s.execute("tool.presets.select", json!({"preset": row["name"], "occurrence": row["occurrence"]})).unwrap();
             assert_eq!(picked["tool"], tool, "{row}");
         }
+    }
+}
+
+#[test]
+fn a_built_in_that_shares_its_name_and_tool_is_exported_with_its_namesake() {
+    let id = "edit.presets.exportImportPresets";
+    let stock = builtin().remove(0);
+    let mut custom = stock.clone();
+    custom.options = json!({});
+    for pair in [[stock.clone(), custom.clone()], [custom, stock.clone()], [stock.clone(), stock.clone()]] {
+        let mut source = crate::session();
+        source.presets_mut().tool_presets = pair.to_vec();
+        let data = source.execute(id, json!({"action": "export", "kinds": ["tools"]})).unwrap()["data"].clone();
+        let mut s = crate::session();
+        s.presets_mut().tool_presets = vec![stock.clone()];
+        s.execute(id, json!({"action": "import", "kinds": ["tools"], "data": data})).unwrap();
+        assert_eq!(rows(&s), pair);
     }
 }
 

@@ -337,8 +337,8 @@ struct BeforePick {
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
-    /// The Tool Presets highlight, which a pick of another preset clears (#25428).
-    tool_preset: Option<String>,
+    /// The Tool Presets highlight and its row, which a pick of another preset clears (#25428).
+    tool_preset: Option<crate::preset_panels::tool_presets::ToolSelection>,
 }
 
 fn before_pick_id() -> egui::Id {
@@ -346,7 +346,8 @@ fn before_pick_id() -> egui::Id {
 }
 
 /// Notes the brush before the first pick of an opening, replacing the note of an earlier opening.
-fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
+fn remember_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let tool_preset = crate::preset_panels::tool_presets::snapshot_selection(app);
     let tools = &app.session.tools;
     let before = BeforePick {
         brush: (*tools.brush).clone(),
@@ -355,7 +356,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
-        tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
+        tool_preset,
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
 }
@@ -421,8 +422,8 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         }
     }
     // The brush the tool preset applied is back, and so is its highlight.
-    if let Some(name) = before.tool_preset {
-        app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+    if let Some(selection) = before.tool_preset {
+        crate::preset_panels::tool_presets::restore_selection(app, selection);
     }
 }
 

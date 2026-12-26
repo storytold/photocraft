@@ -513,7 +513,7 @@ fn delayed_duplicate_actions_check_the_ordered_library() -> Result<(), String> {
             if change {
                 assert_eq!(names, vec!["Print Size"; 2], "a shifted identical row is not mutated");
             } else if rename {
-                assert_eq!(names, vec!["Print Size", "Renamed", "Print Size"]);
+                assert_eq!(names, vec!["Print Size", "Print Size", "Renamed"]);
             } else {
                 assert_eq!(names, vec!["Print Size"; 2]);
             }

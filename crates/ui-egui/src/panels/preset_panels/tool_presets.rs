@@ -101,6 +101,20 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
     }
 }
 
+/// The highlight and the row it is on, for [`restore_selection`].
+pub(crate) fn snapshot_selection(app: &mut PhotocraftApp) -> Option<ToolSelection> {
+    reconcile_selection(app);
+    app.ui.presets_ui.tool_selection.clone()
+}
+
+/// Puts a highlight back on the row it was on, not on the row that now has its occurrence: it follows the row through
+/// changes made meanwhile, and stays off when the row can't be told apart ([`reconcile_selection`]).
+pub(crate) fn restore_selection(app: &mut PhotocraftApp, selection: ToolSelection) {
+    app.ui.presets_ui.selected.insert("toolPresets".into(), selection.key.clone());
+    app.ui.presets_ui.tool_selection = Some(selection);
+    reconcile_selection(app);
+}
+
 /// A menu can be invoked before the next paint reconciles a changed library.
 pub(crate) fn selection_is_current(app: &PhotocraftApp) -> bool {
     let observed = revision(app);
