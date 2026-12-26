@@ -143,8 +143,9 @@ fn read_all_with(reader: &mut impl Read, size_hint: u64, chunk: usize, max: u64)
     Ok(buf)
 }
 
-/// The error for a file over the `max` bytes a read may return.
-fn too_large(max: u64) -> io::Error {
+/// The error for a file over the `max` bytes a read may return. Public so a picker that refuses a
+/// file by its size before reading it (the web's) says the same as this read.
+pub fn too_large(max: u64) -> io::Error {
     io::Error::new(io::ErrorKind::FileTooLarge, format!("the file is larger than {} and was not read", size_text(max)))
 }
 

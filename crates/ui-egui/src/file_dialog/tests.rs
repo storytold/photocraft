@@ -2158,3 +2158,48 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
     assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
     assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }
+
+/// #26449: a file picked for a read limited to `max` bytes is refused with [`too_large`]'s message,
+/// the one the web's picker now gives before it reads a larger file; one within the limit is read.
+#[test]
+fn a_limited_pick_refuses_a_larger_file_with_the_shared_message() {
+    type Got = Option<Result<(String, Vec<u8>), String>>;
+    let (mut app, files, _) = app();
+    let got: Rc<RefCell<Got>> = Rc::default();
+    for (bytes, fits) in [(vec![0u8; 101], false), (vec![0u8; 100], true)] {
+        let g = got.clone();
+        let _ = app.pick_file_bytes_limited(&["tbr"], 100, move |_, file| {
+            *g.borrow_mut() = Some(file);
+            Ok(Value::Null)
+        });
+        answer(&files, Picked::Contents(vec![("Huge.tbr".into(), bytes)]));
+        app.poll_file_dialog();
+        let result = got.borrow_mut().take().expect("the pick answered");
+        if fits {
+            assert_eq!(result.map(|(_, b)| b.len()), Ok(100));
+        } else {
+            assert_eq!(result, Err(too_large("Huge.tbr", 100)));
+            // The words a limited read gives on the desktop, after the file's name.
+            let desktop = photocraft_format::read::too_large(100).to_string();
+            assert_eq!(too_large("Huge.tbr", 100), format!("Huge.tbr: {desktop}"));
+            assert!(desktop.ends_with("and was not read"), "{desktop}");
+        }
+    }
+    // The web's picker refuses a larger file before reading it: the caller hears the refusal, so
+    // its own alert shows it, and a cancelled pick stays silent.
+    for (picked, heard) in [(Picked::Failed(too_large("Huge.tbr", 100)), true), (Picked::Cancelled, false)] {
+        let g = got.clone();
+        let _ = app.pick_file_bytes_limited(&["tbr"], 100, move |_, file| {
+            *g.borrow_mut() = Some(file);
+            Ok(Value::Null)
+        });
+        answer(&files, picked);
+        app.poll_file_dialog();
+        let result = got.borrow_mut().take();
+        if heard {
+            assert_eq!(result, Some(Err(too_large("Huge.tbr", 100))), "the caller hears the refusal");
+        } else {
+            assert_eq!(result, None, "a cancelled pick stays silent");
+        }
+    }
+}
