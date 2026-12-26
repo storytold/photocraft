@@ -76,8 +76,8 @@ fn ratio(w: f32, h: f32) -> impl FnOnce(&mut ToolOptions) {
 
 #[test]
 fn proportional_draws_the_largest_box_of_its_ratio_inside_the_drag() {
-    // D3.
-    assert_eq!(drawn(Tool::Rectangle, ratio(2.0, 1.0), [400.0, 300.0], [600.0, 500.0], Modifiers::NONE), [400.0, 300.0, 600.0, 400.0]);
+    // D3b. Neither side is the 1 the ratio fields start at, so both have to reach the drag.
+    assert_eq!(drawn(Tool::Rectangle, ratio(1.5, 2.5), [100.0, 100.0], [400.0, 400.0], Modifiers::NONE), [100.0, 100.0, 280.0, 400.0]);
 }
 
 #[test]

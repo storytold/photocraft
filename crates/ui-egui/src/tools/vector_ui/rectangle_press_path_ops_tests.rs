@@ -218,7 +218,8 @@ fn operation_override_is_per_drag_and_undo_redo_restore_the_component() {
 }
 
 /// The rule is one per kind (`press_path_op`, `ellipse_press_op`, `triangle_press_op`), so every kind is asked:
-/// ⌘ or Ctrl at the press, two selected shape layers, a pixel layer and Path mode are not measured, nor is the Star.
+/// ⌘ or Ctrl at the press, two selected shape layers, a pixel layer, Pixels mode and Path mode are not measured, nor is
+/// the Star.
 #[test]
 fn unmeasured_presses_keep_the_options_bar_rule_for_every_shape() {
     let rect = Rect::new(450.0, 250.0, 550.0, 350.0);
@@ -248,6 +249,17 @@ fn unmeasured_presses_keep_the_options_bar_rule_for_every_shape() {
     }
     let star = ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 0.5 };
     new_layer(&mut app, ShapeKind::Star, &star, shift, "not measured");
+
+    // Pixels mode, with one shape layer active: a press adds with the options bar's operation.
+    app.run("layer.select", json!({"layer": layer})).unwrap();
+    app.ui.tool_options.shape_mode = VectorMode::Pixels;
+    app.ui.tool_options.shape_path_op = "exclude".into();
+    for (kind, geometry) in &kinds {
+        let layers = counts(&app).0;
+        super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, shift);
+        assert_eq!(counts(&app).0, layers, "{kind:?} in Pixels mode");
+        assert_eq!(active(&app).1.path.subpaths.last().map(|s| s.op), Some(PathOp::Exclude), "{kind:?} in Pixels mode");
+    }
 
     // Path mode: the first component of a Work Path always combines, the later ones take the options bar's operation.
     app.ui.tool_options.shape_mode = VectorMode::Path;
