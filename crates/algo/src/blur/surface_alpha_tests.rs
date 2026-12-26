@@ -70,6 +70,24 @@ fn hidden_colours_and_nearly_opaque_donors() {
     assert!(pixels(&feathered).any(|(_, px)| px[3] > 0.0), "pixels stay visible");
 }
 
+/// Strong donors that have left the window leave nothing behind in the colour of a pixel that only a very faint donor makes visible.
+#[test]
+fn a_faint_donor_keeps_its_colour_after_strong_ones_left_the_window() {
+    let mut shapes = layer(SampleType::F32);
+    // Shares and colours that are not exact in f32, so that running sums round.
+    for x in 0..10 {
+        shapes.fill_rect(Rect::new(x, 0, x + 1, 40), &[1.0 - x as f32 * 0.0137, 0.0, 0.0, 0.21 + x as f32 * 0.0373]);
+    }
+    shapes.fill_rect(Rect::new(28, 0, 29, 40), &[0.0, 1.0, 0.0, 1.0 - f32::EPSILON / 2.0]);
+    let out = blurred(&shapes, 8.0, 102.0);
+    // Their windows (17 px wide) hold the faint donor and no strong one.
+    for x in (20..28).chain(29..37) {
+        let px = out.pixel(x, 20);
+        assert!(px[3] > 0.0, "x {x}: {px:?}");
+        assert!(px[0].abs() < 1e-4 && (px[1] - 1.0).abs() < 1e-4 && px[2].abs() < 1e-4, "x {x}: {px:?}");
+    }
+}
+
 /// 8 bits take a histogram and the other depths ranked sums at a large radius, and all of them the direct sum at a small one.
 #[test]
 fn all_depths_agree_on_soft_edges() {

@@ -731,9 +731,10 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
     let alpha = surface_colours(&plane, out, &Ctx { alpha: false, ..*ctx }, radius, threshold);
     // A pixel that was empty takes the colour of the neighbours that make it visible, each as much as it does so.
     let limit = surface_limit(threshold);
-    // The colours are weighted by hand (and the box blur runs without alpha), so that the share of a neighbour is
-    // divided out by the sum of the shares, however small, and a colour stored in a pixel without a share (empty,
-    // possibly not finite) never reaches the result.
+    // The colours are weighted by hand and summed over the window (in f64 prefix sums, so that no rounding of a strong
+    // neighbour that left the window skews a faint one), so that the share of a neighbour is divided out by the sum of
+    // the shares, however small, and a colour stored in a pixel without a share (empty, possibly not finite) never
+    // reaches the result.
     let mut lent = src.clone();
     for px in lent.data.chunks_exact_mut(n) {
         let (colour, a) = px.split_at_mut(n - 1);
@@ -741,7 +742,7 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
         colour.iter_mut().for_each(|c| *c = if share > 0.0 { *c * share } else { 0.0 });
         a[0] = share;
     }
-    let lent = boxed(&lent, out, &Ctx { alpha: false, ..*ctx }, radius.max(0.0).round());
+    let lent = window_sums(&lent, out, radius.max(0.0).round().min(MAX_BOX_RADIUS) as usize);
     for ((px, lent), a) in res.chunks_exact_mut(n).zip(lent.chunks_exact(n)).zip(alpha) {
         if px[n - 1] <= 0.0 && a > 0.0 {
             let total = lent[n - 1];
@@ -751,6 +752,63 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
         px[n - 1] = a;
     }
     res
+}
+
+/// The sums, not the means, of `src` over the square windows of `2 * r + 1` pixels around each pixel
+/// of `out`, edges repeated as [`box_blur`] does. Each window sum comes from prefix sums in f64, so
+/// the rounding of a strong neighbour that has left the window cannot linger in the sum of a faint
+/// one, as it does in the f32 running sums of [`box_pass`].
+fn window_sums(src: &Image, out: Rect, r: usize) -> Vec<f32> {
+    let n = src.ch;
+    let (sw, sh) = (src.rect.width() as usize, src.rect.height() as usize);
+    let (ow, oh) = (out.width() as usize, out.height() as usize);
+    let mut res = vec![0.0f32; ow * oh * n];
+    if n == 0 || sw == 0 || sh == 0 || ow == 0 || oh == 0 {
+        return res;
+    }
+    let mut prefix = Vec::new();
+    // Along each row: `mid` holds the sums for the columns of `out`, over all rows of `src`.
+    let mut mid = vec![0.0f32; ow * sh * n];
+    let first = i64::from(out.x0) - i64::from(src.rect.x0);
+    for y in 0..sh {
+        for c in 0..n {
+            let row = src.data[y * sw * n..(y + 1) * sw * n].iter().skip(c).step_by(n).copied();
+            lane_sums(row, sw, first, r, ow, &mut prefix, |ox, s| mid[(y * ow + ox) * n + c] = s);
+        }
+    }
+    // Along each column of `mid`, for the rows of `out`.
+    let first = i64::from(out.y0) - i64::from(src.rect.y0);
+    for ox in 0..ow {
+        for c in 0..n {
+            let column = (0..sh).map(|y| mid[(y * ow + ox) * n + c]);
+            lane_sums(column, sh, first, r, oh, &mut prefix, |oy, s| res[(oy * ow + ox) * n + c] = s);
+        }
+    }
+    res
+}
+
+/// The sums of `2 * r + 1` samples of a lane of `len` samples centred on `first`, `first + 1`, ... for
+/// `count` positions, the lane's end samples repeated beyond it, handed to `put` with the position.
+fn lane_sums(lane: impl Iterator<Item = f32>, len: usize, first: i64, r: usize, count: usize, prefix: &mut Vec<f64>, mut put: impl FnMut(usize, f32)) {
+    prefix.clear();
+    prefix.push(0.0);
+    let (mut head, mut tail) = (0.0f64, 0.0f64);
+    for (i, v) in lane.enumerate() {
+        let v = f64::from(v);
+        if i == 0 {
+            head = v;
+        }
+        tail = v;
+        prefix.push(prefix[i] + v);
+    }
+    let (len, r) = (len as i64, r as i64);
+    for i in 0..count {
+        let (a, b) = (first + i as i64 - r, first + i as i64 + r + 1);
+        let (lo, hi) = (a.clamp(0, len) as usize, b.clamp(0, len) as usize);
+        let before = (b.min(0) - a).max(0) as f64;
+        let after = (b - a.max(len)).max(0) as f64;
+        put(i, (before * head + (prefix[hi] - prefix[lo]) + after * tail) as f32);
+    }
 }
 
 /// Despeckle: a Surface Blur of 2 px and 12 levels that leaves alpha alone.
@@ -781,7 +839,11 @@ fn surface_colours(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f3
 }
 
 /// Radius from which [`surface_ranked`] beats [`surface_direct`] (measured by `surface_timing`).
-const RANKED_MIN_RADIUS: i32 = 10;
+pub(crate) const RANKED_MIN_RADIUS: i32 = 10;
+
+/// Bytes [`surface_ranked`] holds per pixel of its window for one channel, at most: the sample, its
+/// sorted copy, its rank, a tree node (count, Σv, Σv²) per distinct value and the flag of its pixel.
+pub(crate) const RANKED_BYTES_PER_SAMPLE: u64 = (2 * size_of::<f32>() + size_of::<usize>() + size_of::<[f64; 3]>() + size_of::<bool>()) as u64;
 
 /// Fenwick tree over value ranks, each node holding (count, Σv, Σv²) of its range.
 struct RankSums(Vec<[f64; 3]>);

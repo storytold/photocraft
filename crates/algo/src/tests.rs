@@ -83,25 +83,31 @@ fn radius_filter_admission_counts_three_tile_buffers() {
 }
 
 /// Surface Blur also holds an alpha plane and a weighted copy of its source window per worker
-/// (#32136), which the admission counts on top of the three tile buffers.
+/// (#32136), which the admission counts on top of the three tile buffers. From radius 10 on the alpha
+/// plane may also run the ranked sums, whose workspace (41 bytes per window sample) it counts instead
+/// of the weighted copy, which is made after it is freed.
 #[test]
 fn surface_blur_admission_counts_its_alpha_buffers() {
     let area = Rect::new(0, 0, 6000, 4000);
-    let surface = FilterParams::SurfaceBlur { radius: 20.0, threshold: 30.0 };
-    let box_blur = FilterParams::BoxBlur { radius: 20.0 };
-    let tile = auto_tile(&surface, area) as u64;
-    assert_eq!(tile, auto_tile(&box_blur, area) as u64);
-    let tiles = 6000u64.div_ceil(tile) * 4000u64.div_ceil(tile);
-    let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
-    let Halo::Radius(reach) = surface.halo_for(area) else { panic!("Surface Blur has a radius halo") };
-    let window = tile + 2 * reach as u64;
-    let extra = window * window * (4 + 1) * 4 * workers;
-    assert_eq!(working_bytes(&surface, area, area, 4), working_bytes(&box_blur, area, area, 4) + extra);
+    // The window pixel bytes beyond the float windows: a plane and a copy of 4 channels, or the plane and the ranked workspace.
+    for (radius, per_pixel) in [(5.0, (4 + 1) * 4), (20.0, 4 + 41)] {
+        let surface = FilterParams::SurfaceBlur { radius, threshold: 30.0 };
+        let box_blur = FilterParams::BoxBlur { radius };
+        let tile = auto_tile(&surface, area) as u64;
+        assert_eq!(tile, auto_tile(&box_blur, area) as u64);
+        let tiles = 6000u64.div_ceil(tile) * 4000u64.div_ceil(tile);
+        let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
+        let Halo::Radius(reach) = surface.halo_for(area) else { panic!("Surface Blur has a radius halo") };
+        let window = tile + 2 * reach as u64;
+        let extra = window * window * per_pixel * workers;
+        assert_eq!(working_bytes(&surface, area, area, 4), working_bytes(&box_blur, area, area, 4) + extra, "radius {radius}");
+    }
 }
 
 /// The public tiled check for a source window counts the alpha plane and weighted copy Surface Blur
 /// holds with alpha (#32136): a window of 9200 px square RGBA is 339 M samples for the read alone,
-/// under the 512 Mi-sample limit, and over it with the 5 more samples per pixel. It is refused
+/// under the 512 Mi-sample limit, and over it with the 12 more samples per pixel (the plane and the
+/// ranked workspace, 45 bytes, at this radius). It is refused
 /// before anything is read.
 #[test]
 fn surface_blur_source_window_check_counts_its_alpha_buffers() {

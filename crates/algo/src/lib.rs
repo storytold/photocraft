@@ -1335,13 +1335,25 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
         .max(relight::prepared_bytes(params, area, bounds, channels as u64))
 }
 
-/// What Surface Blur holds beyond the float windows when alpha varies: while it keeps the colour
-/// result, each worker also holds the alpha plane of its window and a weighted copy of the window.
+/// Bytes per window pixel Surface Blur holds beyond the float windows when alpha varies, for a
+/// window reach of `reach` pixels. While it keeps the colour result, a worker holds the alpha plane
+/// of its window and later a weighted copy of it (`channels + 1` floats). Between them, from
+/// [`blur::RANKED_MIN_RADIUS`] on, the alpha plane may run the ranked sums, whose workspace comes
+/// on top of the plane.
+fn surface_blur_pixel_bytes(channels: u64, reach: u64) -> u64 {
+    let copy = channels.saturating_add(1).saturating_mul(4);
+    if reach < blur::RANKED_MIN_RADIUS as u64 {
+        return copy;
+    }
+    copy.max(blur::RANKED_BYTES_PER_SAMPLE.saturating_add(4))
+}
+
+/// What Surface Blur holds beyond the float windows when alpha varies (see [`surface_blur_pixel_bytes`]).
 fn surface_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
     let FilterParams::SurfaceBlur { .. } = params else { return 0 };
     let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };
     let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
-    side.saturating_mul(side).saturating_mul(channels.saturating_add(1)).saturating_mul(4).saturating_mul(threads)
+    side.saturating_mul(side).saturating_mul(surface_blur_pixel_bytes(channels, r.max(0) as u64)).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
@@ -1439,12 +1451,11 @@ fn coverage_operation(params: &FilterParams) -> Option<coverage::Operation<'_>> 
 
 /// Working-copy samples per pixel a filter holds beside the source read. A Filter Gallery stack
 /// holds 12, none for an empty stack, which returns the cropped source. Surface Blur on a layer with
-/// alpha may hold the alpha plane (one sample) and a weighted copy of the window (`channels`
-/// samples), as [`surface_blur_bytes`] charges.
-fn working_samples(params: &FilterParams, channels: usize, alpha: bool) -> usize {
+/// alpha holds what [`surface_blur_pixel_bytes`] gives for a window reach of `reach`, in samples.
+fn working_samples(params: &FilterParams, channels: usize, alpha: bool, reach: i32) -> usize {
     match params {
         FilterParams::FilterGallery { effects } if !effects.is_empty() => 12,
-        FilterParams::SurfaceBlur { .. } if alpha => channels.saturating_add(1),
+        FilterParams::SurfaceBlur { .. } if alpha => surface_blur_pixel_bytes(channels as u64, reach.max(0) as u64).div_ceil(4) as usize,
         _ => 0,
     }
 }
@@ -1536,7 +1547,7 @@ fn apply_tiled_with_impl(
         // three-channel copies and a plane or gradient set, 12 samples per pixel however many effects there
         // are. An empty stack makes no working window (it returns the cropped source), so it is not charged.
         // Surface Blur with alpha also holds the alpha plane and a weighted copy of the window.
-        let per_pixel = fmt.channels().checked_add(working_samples(params, fmt.channels(), fmt.alpha))?;
+        let per_pixel = fmt.channels().checked_add(working_samples(params, fmt.channels(), fmt.alpha, reach))?;
         let read_samples = w.checked_add(2 * reach as usize)?.checked_mul(h.checked_add(2 * reach as usize)?)?.checked_mul(per_pixel)?;
         let tile_count = u64::from(area.width()).div_ceil(tile as u64).checked_mul(u64::from(area.height()).div_ceil(tile as u64))?;
         // Reject hostile source-window sizes before Image::read allocates them.
