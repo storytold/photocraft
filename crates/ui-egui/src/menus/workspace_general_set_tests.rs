@@ -18,15 +18,19 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) {
     menus::invoke(app, &ctx, id, params).unwrap();
 }
 
-/// Gives the brush the key `key` and Edit › Fill the menu colour `color`.
+/// Gives the brush the key `key` and Edit › Fill the menu colour `color`, each saved as a set of that name.
 fn edit(app: &mut PhotocraftApp, key: &str, color: &str) {
     app.run("prefs.set", json!({"values": {"shortcuts.tools.select.brush": key, "menus.colors.edit.fill": color}})).unwrap();
+    app.run("edit.keyboardShortcuts", json!({"saveSet": key})).unwrap();
+    app.run("edit.menus", json!({"saveSet": color})).unwrap();
 }
 
-/// The brush's key and the colour of Edit › Fill ("" for none).
+/// The brush's key and the colour of Edit › Fill ("" for none). The names of the sets in use must go with them.
 fn now(app: &PhotocraftApp) -> (String, String) {
     let p = app.session.prefs();
-    (p.shortcuts.get("tools.select.brush").cloned().unwrap_or_default(), p.menus.colors.get("edit.fill").cloned().unwrap_or_default())
+    let shown = (p.shortcuts.get("tools.select.brush").cloned().unwrap_or_default(), p.menus.colors.get("edit.fill").cloned().unwrap_or_default());
+    assert_eq!((&p.shortcut_set, &p.menu_set), (&shown.0, &shown.1), "the sets in use");
+    shown
 }
 
 fn pair(key: &str, color: &str) -> (String, String) {
@@ -80,17 +84,21 @@ fn sets_in_use_before_there_was_a_general_one_are_kept_and_a_reset_clears_it() {
         edit(&mut app, "N", "red");
         invoke(&mut app, "workspace.new", json!({"name": name, "keyboardShortcuts": true, "menus": true}));
     }
-    // An earlier version left the edits only in the live settings.
+    // An earlier version left the edits only in the live settings; they become general as the app starts.
     edit(&mut app, "U", "blue");
     app.session.prefs.edit(|p| p.workspace_general = WorkspaceSets::default());
+    crate::workspace_ui::load(&mut app);
+    edit(&mut app, "I", "green");
     invoke(&mut app, "window.workspace.first", json!({}));
     invoke(&mut app, "window.workspace.painting", json!({}));
     assert_eq!(now(&app), pair("U", "blue"), "general after the update");
 
-    // Reset All Preferences in a capturing workspace resets the general sets too.
+    // Reset All Preferences in a capturing workspace resets the general sets too, and the edits kept with Second.
     invoke(&mut app, "window.workspace.first", json!({}));
     app.run("prefs.reset", json!({})).unwrap();
-    edit(&mut app, "I", "green");
+    edit(&mut app, "N", "red");
     invoke(&mut app, "window.workspace.painting", json!({}));
     assert_eq!(now(&app), pair("", ""));
+    invoke(&mut app, "window.workspace.second", json!({}));
+    assert_eq!(now(&app), pair("N", "red"), "as captured");
 }

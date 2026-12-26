@@ -2424,6 +2424,10 @@ impl std::ops::Deref for ToolColors {
     }
 }
 
+/// The key of an entry of [`Preferences::workspace_extras`] that holds the shortcuts and menus its workspace was left
+/// with, as far as it captured them: a [`WorkspaceSets`].
+pub const WORKSPACE_EDITED: &str = "edited";
+
 /// The shortcuts and menus in use, set aside while another workspace is active: the general ones, or those of a
 /// workspace that captured its own (#29138). `None`: not set aside.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2559,7 +2563,7 @@ pub struct Preferences {
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
     /// The shortcuts and menus shared by every workspace that captured none, as they were when the shell last left
-    /// one. While such a workspace is active, the live ones above count instead.
+    /// one. While such a workspace is active this copy is out of date and the live ones above count.
     pub workspace_general: WorkspaceSets,
     /// The live panel layout (dock group heights, order, collapsed groups, open panels), saved
     /// as the user changes it and restored at launch when Workspace › Remember Workspace
@@ -2777,6 +2781,10 @@ impl Preferences {
     /// Reset one section (or one dotted path), or all preferences while retaining saved workspaces with `None`.
     pub fn reset(&mut self, path: Option<&str>) -> std::result::Result<(), String> {
         let Some(path) = path.filter(|p| !p.is_empty()) else {
+            // A saved workspace stays as it was saved; the edits made to its shortcuts and menus since are reset.
+            for extras in self.workspace_extras.values_mut().filter_map(Value::as_object_mut) {
+                extras.remove(WORKSPACE_EDITED);
+            }
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
