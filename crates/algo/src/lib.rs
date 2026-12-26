@@ -280,7 +280,7 @@ pub enum FilterParams {
     Median {
         radius: f32,
     },
-    /// Median on a layer whose transparency is locked.
+    /// The kernel `Median` runs on a layer whose transparency is locked. Command results still say `Median`.
     MedianLocked {
         radius: f32,
     },

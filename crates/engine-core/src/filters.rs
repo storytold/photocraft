@@ -662,10 +662,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let FilterParams::Blur { transparency_locked } = &mut fp {
                 *transparency_locked = locks.transparency;
             }
-            if locks.transparency && surf.format().alpha && let FilterParams::Median { radius } = fp {
-                fp = FilterParams::MedianLocked { radius };
-            }
             prepare_kernel(&mut fp)?;
+            // Locked transparency changes only the kernel that runs: the command still reports Median.
+            let locked_median = match fp {
+                FilterParams::Median { radius } if locks.transparency && surf.format().alpha => Some(FilterParams::MedianLocked { radius }),
+                _ => None,
+            };
+            let kernel = locked_median.as_ref().unwrap_or(&fp);
             if let Some(colors) = colors {
                 if changes_alpha {
                     return Err(EngineError::Other("this filter requires composite channels".into()));
@@ -687,7 +690,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                *surf = filter(surf, kernel, area, frame, selection.as_ref(), extent)?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
@@ -698,7 +701,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
-            *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+            *surf = filter(surf, kernel, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
                 keep_alpha(before, surf, &|| ctx.cancelled())?;
             }
