@@ -268,6 +268,25 @@ fn a_layer_picked_in_the_first_snapshot_refreshes_the_open_document_it_is_again(
     assert!(st.revision > rev);
 }
 
+/// A redraw queued while the document was busy is for that open document: a saved copy opened
+/// after it closed can have the same IDs, and keeps the pixels its file came with.
+#[test]
+fn closing_a_document_drops_its_queued_type_redraws() {
+    let mut s = session();
+    let id = LayerId(s.execute("type.create", json!({"text": "Hello", "size": 24})).unwrap()["layer"].as_u64().unwrap());
+    let mut copy = (*s.active().unwrap().doc).clone();
+    let Some(Layer { content: LayerContent::Text(t), .. }) = copy.layer_mut(id) else { panic!("not a type layer") };
+    t.cache = None;
+    let doc_id = copy.id;
+    s.stale_type_layers.push(crate::TypeLayerRef { doc: doc_id, layer: id, first_snapshot: false });
+    let open = s.active_index().unwrap();
+    s.close(open);
+    s.add_document(copy, None);
+    assert_eq!(s.active().unwrap().doc.id, doc_id, "the copy keeps its ID");
+    s.retry_stale_type_layers();
+    assert!(text_layer(&s, id.0).cache.is_none(), "the copy's layer is not redrawn");
+}
+
 #[test]
 fn create_renders_and_is_undoable() {
     let mut s = session();
