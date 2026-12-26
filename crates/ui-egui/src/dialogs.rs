@@ -800,6 +800,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    manage_plugins::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
     // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
@@ -1236,6 +1237,7 @@ mod levels_preview_alt_p_tests;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
+pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;

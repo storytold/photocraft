@@ -332,6 +332,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
+        // Its rows grey with `plugin.run`; a plug-in is also installed and removed without a command of the panel.
+        super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), app.session.is_enabled("plugin.run"))),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,

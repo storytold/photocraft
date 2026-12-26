@@ -93,6 +93,9 @@ mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
+pub(crate) mod plugins_panel;
+#[cfg(test)]
+mod plugins_panel_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;
