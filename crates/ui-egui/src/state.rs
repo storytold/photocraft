@@ -911,6 +911,7 @@ impl Default for UiState {
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
+            drawn_work_path: None,
             hidden_work_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
