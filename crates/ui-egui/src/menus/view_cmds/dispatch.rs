@@ -397,8 +397,8 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
     id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
-/// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
-/// options bar and Properties show: the one being edited, else the active or a selected type layer.
+/// Type checkmarks follow the edited layer. Outside an edit, Orientation follows the topmost
+/// selected type layer, while anti-aliasing and OpenType follow the options bar.
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -407,7 +407,17 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(t.is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
-        return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
+        let orientation = if app.ui.text_edit.is_some() {
+            t.map(|text| text.orientation)
+        } else {
+            app.session.active().and_then(|state| {
+                state.selected_layers().iter().rev().find_map(|&id| match &state.doc.layer(id)?.content {
+                    photocraft_doc::LayerContent::Text(text) => Some(text.orientation),
+                    _ => None,
+                })
+            })
+        };
+        return Some(orientation.is_some_and(|o| (o == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
     // The reference shows Justification Alternates unchecked in every state measured, also with
     // `jalt` on (#18313).
@@ -946,3 +956,7 @@ mod snap_to_none_tests;
 #[cfg(test)]
 #[path = "../view_show_enabled_states_tests.rs"]
 mod view_show_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "../type_orientation_check_tests.rs"]
+mod type_orientation_check_tests;
