@@ -87,6 +87,7 @@ impl PhotocraftApp {
             self.session.authorize = gate;
         }
         // Undoing a note deletion selects the restored note (#31274).
+        crate::tools::analysis::retire_closed_note_records(self);
         let notes_before = crate::tools::analysis::note_count(self);
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).

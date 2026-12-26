@@ -532,6 +532,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
             }
             NoteEvent::Select { index } => {
                 app.ui.analysis.note_selected = Some(index);
+                app.ui.analysis.restored_note = None;
                 let _ = crate::panel_docking::show_panel(app, "notes", Some(true));
                 show_note_options(app, index);
             }

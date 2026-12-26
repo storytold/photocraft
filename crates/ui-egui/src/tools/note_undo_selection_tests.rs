@@ -225,3 +225,44 @@ fn legacy_undo_of_a_deletion_selects_the_restored_note() {
     app.run("edit.toggleLastState", json!({})).unwrap();
     assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(1)));
 }
+
+#[test]
+fn an_unrelated_undo_between_two_deletion_undos_does_not_suppress_the_selection() {
+    let mut app = app_with_notes();
+    delete_quietly(&mut app, 0);
+    delete_quietly(&mut app, 0);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    app.run("layer.new.layer", json!({"name": "More ink"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(0)), "the undo after the layer's selects the note again");
+}
+
+#[test]
+fn picking_a_note_between_two_deletion_undos_does_not_suppress_the_selection() {
+    let mut h = panel_harness();
+    delete_quietly(h.state_mut(), 0);
+    delete_quietly(h.state_mut(), 0);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    // Note 2 (index 0 of two) is selected; the arrows step to note 3 and back to it.
+    h.run_steps(3);
+    h.get_by_label("Next note").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.analysis.note_selected, Some(1));
+    h.get_by_label("Previous note").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.analysis.note_selected, Some(0));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(h.state()), h.state().ui.analysis.note_selected), (3, Some(0)), "the picked note does not count as a run");
+}
+
+#[test]
+fn closing_a_document_forgets_its_deletions() {
+    let mut app = app_with_notes();
+    delete_quietly(&mut app, 0);
+    assert!(!app.ui.analysis.deleted_notes.is_empty());
+    app.session.close(0);
+    app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
+    assert!(app.ui.analysis.deleted_notes.is_empty(), "a reopened document's History must not meet the old records");
+}
