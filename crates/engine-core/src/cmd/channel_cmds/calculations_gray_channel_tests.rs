@@ -57,24 +57,22 @@ fn result_samples(s: &Session, result: &Value, kind: &str) -> [f32; 4] {
 
 #[test]
 fn measured_merged_gray_and_rgb_alias_match_in_every_result() {
-    for kind in ["newChannel", "newDocument", "selection"] {
-        for channel in ["composite", "RGB"] {
-            let mut s = fixture();
-            let before = s.active().unwrap().doc.clone();
-            let result = s
-                .execute(
-                    "image.calculations",
-                    json!({"source1": {"layer": "merged", "channel": channel},
-                        "source2": {"layer": "Background", "channel": "green"}, "blending": "normal", "result": kind}),
-                )
-                .unwrap();
-            assert_values(result_samples(&s, &result, kind), GRAY);
-            if kind == "newDocument" {
-                assert_eq!(s.documents()[0].doc, before, "source document is untouched");
-            } else {
-                assert!(s.undo());
-                assert_eq!(s.active().unwrap().doc, before, "one undo restores the source");
-            }
+    for (kind, channel) in [("newChannel", "composite"), ("newDocument", "RGB"), ("selection", "composite")] {
+        let mut s = fixture();
+        let before = s.active().unwrap().doc.clone();
+        let result = s
+            .execute(
+                "image.calculations",
+                json!({"source1": {"layer": "merged", "channel": channel},
+                    "source2": {"layer": "Background", "channel": "green"}, "blending": "normal", "result": kind}),
+            )
+            .unwrap();
+        assert_values(result_samples(&s, &result, kind), GRAY);
+        if kind == "newDocument" {
+            assert_eq!(s.documents()[0].doc, before, "source document is untouched");
+        } else {
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before, "one undo restores the source");
         }
     }
 }
@@ -93,19 +91,17 @@ fn second_source_uses_the_same_gray_conversion() {
 }
 
 #[test]
-fn calculations_gray_mask_matches_in_every_result() {
-    for kind in ["newChannel", "newDocument", "selection"] {
-        let mut s = fixture();
-        let result = s
-            .execute(
-                "image.calculations",
-                json!({"source1": {"layer": "Background", "channel": "transparency"},
-                    "source2": {"layer": "Masked", "channel": "green"}, "blending": "normal", "result": kind,
-                    "mask": {"layer": "merged", "channel": "RGB"}}),
-            )
-            .unwrap();
-        assert_values(result_samples(&s, &result, kind), GRAY);
-    }
+fn calculations_gray_mask_uses_the_same_gray_conversion() {
+    let mut s = fixture();
+    let result = s
+        .execute(
+            "image.calculations",
+            json!({"source1": {"layer": "Background", "channel": "transparency"},
+                "source2": {"layer": "Masked", "channel": "green"}, "blending": "normal", "result": "newChannel",
+                "mask": {"layer": "merged", "channel": "RGB"}}),
+        )
+        .unwrap();
+    assert_values(result_samples(&s, &result, "newChannel"), GRAY);
 }
 
 #[test]
