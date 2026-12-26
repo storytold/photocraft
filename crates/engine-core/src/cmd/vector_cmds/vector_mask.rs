@@ -211,6 +211,10 @@ pub(super) fn vector_mask_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     s.edit("Delete Vector Mask", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        // Only the layer's own Lock All: a lock its group holds was not measured (#30653).
+        if l.locks.all {
+            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+        }
         l.vector_mask.take().map(|_| ()).ok_or_else(|| EngineError::Other("layer has no vector mask".into()))
     })?;
     Ok(Value::Null)
