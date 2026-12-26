@@ -1066,9 +1066,12 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+/// Pressure for Size replaces the size control and its Tilt Scale (#28482); flat and sampled tips
+/// were not measured with it and still stretch.
 fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
-    if !sd.enabled || sd.size.control != Control::PenTilt {
+    let replaced = b.pressure_size && b.roundness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round);
+    if !sd.enabled || sd.size.control != Control::PenTilt || replaced {
         return 1.0;
     }
     let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
@@ -1082,7 +1085,10 @@ fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
         // Half a pixel would step over pixels the small square covers.
         return f64::from(brush.size * brush.spacing).max(MIN_BLOCK_STEP);
     }
-    nominal_step_len(brush, p, step).max(0.5)
+    // The reference lays the square dabs of a 1 px tip a pixel apart, however small Spacing is
+    // (#31954): closer ones would darken the second row of a line between two pixel rows.
+    let square = crate::render::one_pixel_tip(brush) && tilt_height(brush, p) == 1.0;
+    nominal_step_len(brush, p, step).max(if square { 1.0 } else { 0.5 })
 }
 
 fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
