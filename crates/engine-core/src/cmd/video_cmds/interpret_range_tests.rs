@@ -87,3 +87,19 @@ fn legacy_out_of_range_rates_open_unchanged() {
         assert_eq!(reopened.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, fps);
     }
 }
+
+#[test]
+fn invalid_interpret_rate_preserves_floating_selection() {
+    let mut s = session();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 5, "height": 5})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+    assert_eq!(crate::float_cmds::floating(before).unwrap().offset, (2, 0));
+    assert!(s.execute("layer.videoLayers.interpretFootage", json!({"fps": 0.5})).is_err());
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc));
+    assert_eq!(after.history.past_len(), history);
+    assert_eq!(crate::float_cmds::floating(after).unwrap().offset, (2, 0));
+}
