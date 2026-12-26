@@ -314,3 +314,37 @@ fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
         assert_eq!(app.ui.status_error, refused, "{}", app.ui.status);
     }
 }
+
+/// #33348: in non-linear history the rasterize step moves the later states below itself, so an Undo after a refusal
+/// would land on one of them (here the layer rasterized earlier) and not on the Smart Object.
+#[test]
+fn a_refused_move_in_non_linear_history_keeps_the_smart_object_and_the_later_state() {
+    for in_job in [false, true] {
+        let mut app = type_app_with_selection();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        // The job refuses a move that lands nothing on the canvas; an empty area is refused right away.
+        let (select, from, offset) = if in_job {
+            (json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true}), [20.0, 30.0], [-47, -45])
+        } else {
+            (json!({"x": 90, "y": 50, "width": 20, "height": 20}), [100.0, 60.0], [-10, -5])
+        };
+        app.run("select.rect", select).unwrap();
+        app.session.active_mut().unwrap().history.non_linear = true;
+        app.run(Kind::SmartObject.command(), json!({})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        let before = past(&app);
+        app.background_jobs = in_job;
+        drag(&mut app, from, [from[0] - 10.0, from[1] - 5.0]);
+        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
+        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = offset;
+        confirm(&mut app, id);
+        assert_eq!(app.session.has_jobs(), in_job);
+        let ctx = app.ctx().clone();
+        while app.session.has_jobs() {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!((active_content(&app), past(&app)), ("Smart Object", before), "refused in a job: {in_job}");
+        assert!(app.session.active().unwrap().history.can_redo(), "the later state stays later: {in_job}");
+    }
+}
