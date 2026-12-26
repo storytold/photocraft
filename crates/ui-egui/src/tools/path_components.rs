@@ -309,14 +309,21 @@ pub(crate) fn copy(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
         selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or_else(|| EngineError::Other(tl!("no path components are selected").into()))?;
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
-    settle_older_copies(app)?;
+    // An image copied in another app before now is older than these components: read it first, so Paste
+    // does not take it for a newer copy. A failed read leaves nothing to order against, and Copy removes
+    // nothing, so it still copies (Paste reads again and pastes the components when they were copied last);
+    // but a pixel Copy job still running finishes after these components and would win Paste: wait.
+    if let Some(why) = app.session.clipboard_busy() {
+        return Err(EngineError::Other(why));
+    }
+    let _ = app.import_os_clipboard();
     app.run_typed("path.copyComponents", params)
 }
 
-/// An image copied in another app before now is older than the components about to be copied: read it
-/// first, so Paste does not take it for a newer copy. A read that fails for now is an error, as the image
-/// would be read, and win, at Paste; with no clipboard to read at all there is nothing to order against.
-/// A pixel Copy job still running finishes after these components and would win Paste too: wait.
+/// As [`copy`] orders its copy after an image copied in another app before now, but for Cut, which removes the
+/// anchors from the path: an image that cannot be read for now would be read, and win, at Paste, and the cut
+/// components would not come back with it. So a read that fails for now is an error; with no clipboard to
+/// read at all there is nothing to order against. A pixel Copy job still running would win Paste too: wait.
 fn settle_older_copies(app: &mut PhotocraftApp) -> EngineResult<()> {
     if let Some(why) = app.session.clipboard_busy() {
         return Err(EngineError::Other(why));

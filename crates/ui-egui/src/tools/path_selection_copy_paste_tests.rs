@@ -237,3 +237,29 @@ fn cut_is_refused_while_the_system_clipboard_cannot_be_read() {
         assert_eq!(app.session.active().unwrap().doc.paths[0].path.components().len(), components, "no clipboard at all: {gone}, unmirrored: {unmirrored}");
     }
 }
+
+/// #7321: Copy removes nothing, so an image from another app that can't be read for now does not stop it, as before Cut
+/// existed; Paste then pastes the components.
+#[test]
+fn copy_still_copies_while_the_system_clipboard_cannot_be_read() {
+    for gone in [false, true] {
+        let services = crate::Services {
+            clipboard_get_image: Some(Box::new(|| Err("clipboard is busy".into()))),
+            clipboard_unreadable: Some(Box::new(move || gone)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.run("select.all", json!({})).unwrap();
+        app.session.execute("edit.copy", json!({})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500]]}]}})).unwrap();
+        app.sync_views();
+        app.ui.selected_path = Some("Path 1".into());
+        app.ui.tool = Tool::DirectSelection;
+        crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.copy", json!({})).unwrap_or_else(|e| panic!("Copy is not refused (no clipboard at all: {gone}): {e}"));
+        assert!(photocraft_engine::path_edit_cmds::components_copied_last(&app.session), "the components are the copy (no clipboard at all: {gone})");
+    }
+}

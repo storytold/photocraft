@@ -194,8 +194,8 @@ impl PhotocraftApp {
     }
 
     /// As [`Self::import_os_clipboard`], but a read that fails for now is an error also while an unmirrored
-    /// internal copy could still be pasted: for a caller that orders a new copy against what other apps
-    /// copied before it. Without a clipboard to read at all there is nothing to order against.
+    /// internal copy could still be pasted: for a caller that cuts something away and orders its copy against
+    /// what other apps copied before it. Without a clipboard to read at all there is nothing to order against.
     pub(crate) fn import_os_clipboard_before_copy(&mut self) -> Result<bool, String> {
         self.import_os_clipboard_state(true).map(|(changed, _)| changed)
     }
