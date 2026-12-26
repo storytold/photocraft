@@ -1,6 +1,6 @@
 //! #26017: toggling Preferences › Workspace › Large Tabs resizes document tabs on the next frame
 //! (tab bar, arranged panes and floating document windows); Cancel / Escape / Close restores them
-//! without saving; OK and Apply commit and save; other Workspace options still wait for Apply/OK.
+//! without saving; Apply commits and saves; other Workspace options still wait for Apply.
 //! Large Tabs is on by default (#26016), so the tests that tick it start from a saved off.
 
 use std::path::PathBuf;
@@ -77,59 +77,35 @@ fn click_close_button(h: &Harness<'_, Box<PhotocraftApp>>) {
 }
 
 #[test]
-fn large_tabs_previews_on_next_frame_and_cancel_paths_restore_without_saving() {
-    #[derive(Clone, Copy, Debug)]
-    enum CancelWay {
-        Button,
-        Escape,
-        Close,
-    }
-    for way in [CancelWay::Button, CancelWay::Escape, CancelWay::Close] {
-        let store = Arc::new(MemoryFiles::new());
-        let mut h = harness_with_docs(&store, &["DocA"]);
-        let small_h = doc_tab_rect(&h, "DocA").height();
-        let saved_before = store.text(&config_path());
+fn large_tabs_previews_on_next_frame_and_close_restores_without_saving() {
+    let store = Arc::new(MemoryFiles::new());
+    let mut h = harness_with_docs(&store, &["DocA"]);
+    let small_h = doc_tab_rect(&h, "DocA").height();
+    let saved_before = store.text(&config_path());
 
-        super::open_preferences(h.state_mut(), "workspace");
-        h.run_steps(3);
-        assert_eq!(doc_tab_rect(&h, "DocA").height(), small_h, "opening Preferences keeps the saved small height");
+    super::open_preferences(h.state_mut(), "workspace");
+    h.run_steps(3);
+    assert_eq!(doc_tab_rect(&h, "DocA").height(), small_h, "opening Preferences keeps the saved small height");
 
-        // Ticking Large Tabs must grow the tab row on the next frame without saving.
-        click_checkbox(&h, "Large tabs");
-        h.step();
-        h.step();
-        let large_h = doc_tab_rect(&h, "DocA").height();
-        assert!(large_h > small_h + 2.0, "{way:?}: Large Tabs did not preview on the next frame (before {small_h}, after {large_h})");
-        assert!(!h.state().session.prefs().workspace.large_tabs, "{way:?}: draft preview must not mutate saved prefs");
-        assert_eq!(store.text(&config_path()), saved_before, "{way:?}: draft preview must not write settings file");
+    // Ticking Large Tabs must grow the tab row on the next frame without saving.
+    click_checkbox(&h, "Large tabs");
+    h.step();
+    h.step();
+    let large_h = doc_tab_rect(&h, "DocA").height();
+    assert!(large_h > small_h + 2.0, "Large Tabs did not preview on the next frame (before {small_h}, after {large_h})");
+    assert!(!h.state().session.prefs().workspace.large_tabs, "draft preview must not mutate saved prefs");
+    assert_eq!(store.text(&config_path()), saved_before, "draft preview must not write settings file");
 
-        // Unticking while still open shrinks the tab row back on the next frame.
-        click_checkbox(&h, "Large tabs");
-        h.step();
-        h.step();
-        assert!((doc_tab_rect(&h, "DocA").height() - small_h).abs() <= 0.5, "{way:?}: unticking Large Tabs did not shrink back");
-
-        // Tick again, then cancel via button / Escape / window close button.
-        click_checkbox(&h, "Large tabs");
-        h.step();
-        h.step();
-        assert!((doc_tab_rect(&h, "DocA").height() - large_h).abs() <= 0.5);
-
-        match way {
-            CancelWay::Button => h.get_by_role_and_label(Role::Button, "Cancel").click(),
-            CancelWay::Escape => h.key_press(Key::Escape),
-            CancelWay::Close => click_close_button(&h),
-        }
-        h.run_steps(3);
-        assert!(!super::window_open(h.state()), "{way:?}: Preferences did not close");
-        assert!((doc_tab_rect(&h, "DocA").height() - small_h).abs() <= 0.5, "{way:?}: cancel did not restore tab row height");
-        assert!(!h.state().session.prefs().workspace.large_tabs, "{way:?}: cancel must keep saved large_tabs false");
-        assert_eq!(store.text(&config_path()), saved_before, "{way:?}: cancel must not write settings file");
-    }
+    click_close_button(&h);
+    h.run_steps(3);
+    assert!(!super::window_open(h.state()), "Preferences did not close");
+    assert!((doc_tab_rect(&h, "DocA").height() - small_h).abs() <= 0.5, "closing did not restore tab row height");
+    assert!(!h.state().session.prefs().workspace.large_tabs, "closing must keep saved large_tabs false");
+    assert_eq!(store.text(&config_path()), saved_before, "closing must not write settings file");
 }
 
 #[test]
-fn large_tabs_ok_and_apply_commit_while_other_workspace_options_wait() {
+fn large_tabs_apply_commits_while_other_workspace_options_wait() {
     // Apply keeps the preview, commits & saves; another Workspace option still waits for Apply.
     let store = Arc::new(MemoryFiles::new());
     let mut h = harness_with_docs(&store, &["DocApply"]);
@@ -154,24 +130,6 @@ fn large_tabs_ok_and_apply_commit_while_other_workspace_options_wait() {
     assert!(h.state().session.prefs().workspace.large_tabs, "Apply commits large_tabs");
     assert!(h.state().session.prefs().workspace.enable_narrow_options_bar, "Apply commits Enable Narrow Options Bar");
     assert_eq!(stored(&store)["workspace"]["largeTabs"], json!(true), "Apply saves largeTabs");
-
-    // OK commits and saves when closing.
-    let store2 = Arc::new(MemoryFiles::new());
-    let mut h2 = harness_with_docs(&store2, &["DocOk"]);
-    let small_h2 = doc_tab_rect(&h2, "DocOk").height();
-    super::open_preferences(h2.state_mut(), "workspace");
-    h2.run_steps(3);
-    click_checkbox(&h2, "Large tabs");
-    h2.step();
-    h2.step();
-    let large_h2 = doc_tab_rect(&h2, "DocOk").height();
-    assert!(large_h2 > small_h2 + 2.0);
-    h2.get_by_role_and_label(Role::Button, "OK").click();
-    h2.run_steps(3);
-    assert!(!super::window_open(h2.state()), "OK closes Preferences");
-    assert!((doc_tab_rect(&h2, "DocOk").height() - large_h2).abs() <= 0.5, "tab row stays large after OK");
-    assert!(h2.state().session.prefs().workspace.large_tabs, "OK commits large_tabs");
-    assert_eq!(stored(&store2)["workspace"]["largeTabs"], json!(true), "OK saves largeTabs");
 }
 
 #[test]

@@ -381,6 +381,51 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
     Ok(false)
 }
 
+/// [`delete_anchor_and_segments`] for several anchors at once, addressed as `path` has them before the
+/// edit: a subpath keeps each run of anchors left between the removed ones as an open subpath with its
+/// operation, a closed one starting after its last removed anchor, and goes with its last anchor. When a
+/// component loses its whole first subpath, the next one of it takes over the operation instead of
+/// joining the component before. May leave the path empty; a bad index changes nothing. Returns the anchors
+/// left of the subpaths that lost one.
+pub fn delete_anchors_and_segments(path: &mut Path, anchors: &[[usize; 2]]) -> Result<Vec<[usize; 2]>, String> {
+    let mut removed: Vec<Vec<bool>> = path.subpaths.iter().map(|sp| vec![false; sp.knots.len()]).collect();
+    for [s, k] in anchors {
+        *removed.get_mut(*s).and_then(|sp| sp.get_mut(*k)).ok_or_else(|| format!("no knot {k} in subpath {s}"))? = true;
+    }
+    let mut lost_head = None;
+    let mut left: Vec<Subpath> = Vec::with_capacity(path.subpaths.len());
+    let mut touched = Vec::new();
+    for (mut sp, removed) in std::mem::take(&mut path.subpaths).into_iter().zip(removed) {
+        if sp.op != PathOp::Join {
+            lost_head = None;
+        }
+        if !removed.is_empty() && removed.iter().all(|r| *r) {
+            if sp.op != PathOp::Join {
+                lost_head = Some(sp.op);
+            }
+            continue;
+        }
+        if let Some(op) = lost_head.take() {
+            sp.op = op;
+        }
+        let Some(last) = removed.iter().rposition(|r| *r) else {
+            left.push(sp);
+            continue;
+        };
+        let mut knots: Vec<(Knot, bool)> = sp.knots.into_iter().zip(removed).collect();
+        if sp.closed {
+            knots.rotate_left(last);
+        }
+        let runs = knots.split(|(_, removed)| *removed).filter(|run| !run.is_empty());
+        for run in runs {
+            touched.extend((0..run.len()).map(|k| [left.len(), k]));
+            left.push(Subpath { closed: false, knots: run.iter().map(|(k, _)| *k).collect(), op: sp.op });
+        }
+    }
+    path.subpaths = left;
+    Ok(touched)
+}
+
 /// Why open subpath `s` can't split in two before knot `end`, the second half keeping its op,
 /// without a guess at how the reference folds the halves into the shape (#13606); `None` when it
 /// can. Only where "one component" and "two components with the original op" agree: a
@@ -1065,6 +1110,30 @@ mod tests {
         let mut p = line();
         delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
         assert_eq!(p, Path::new(vec![Subpath::polyline(&[(0.0, 0.0)]), Subpath::polyline(&[(20.0, 0.0), (30.0, 0.0)])]));
+    }
+
+    /// #33233: the indices are those before the edit, although the first removal opens and renumbers a closed subpath.
+    #[test]
+    fn deleting_several_anchors_keeps_the_runs_between_them() {
+        let square = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let line = Subpath::polyline(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)]).with_op(PathOp::Subtract);
+        let hole = square.clone().with_op(PathOp::Join);
+        let before = Path::new(vec![square, line, hole.clone()]);
+        let mut p = before.clone();
+        let touched = delete_anchors_and_segments(&mut p, &[[0, 1], [0, 2], [1, 1]]).unwrap();
+        assert_eq!(touched, [[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]], "every anchor left but the hole's");
+        let left = |pts: &[(f64, f64)]| Subpath::polyline(pts).with_op(PathOp::Subtract);
+        assert_eq!(
+            p.subpaths,
+            [Subpath::polyline(&[(0.0, 10.0), (0.0, 0.0)]), left(&[(0.0, 0.0)]), left(&[(20.0, 0.0), (30.0, 0.0)]), hole.clone()],
+            "the closed square opens after its last removed anchor, the line splits"
+        );
+        let mut p = before.clone();
+        delete_anchors_and_segments(&mut p, &[[1, 3], [1, 0], [1, 2], [1, 1]]).unwrap();
+        assert_eq!(p.subpaths.get(1), Some(&hole.with_op(PathOp::Subtract)), "the hole still subtracts, it does not join the square");
+        let mut p = before.clone();
+        assert!(delete_anchors_and_segments(&mut p, &[[0, 1], [0, 4]]).is_err());
+        assert_eq!(p, before, "a bad index changes nothing");
     }
 
     #[test]

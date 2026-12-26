@@ -1165,28 +1165,28 @@ pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
 /// Content-Aware Move Tool: the selection was dragged from `start` to `end`. The engine runs it as
 /// a background job (progress dialog, Esc cancels); the selection follows the content. With
 /// Transform On Drop a transform box comes up on the dropped patch first ([`crate::cam_transform`]).
+/// A group is refused with an alert, and a type layer or Smart Object is asked about first (#12187, #33348).
 pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     let off = patch_offset_for(app, Tool::ContentAwareMove, start, end);
     if off == [0, 0] {
         patch_hint(app);
         return;
     }
-    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+    if crate::canvas::tools::group_alert(app, Tool::ContentAwareMove) || crate::rasterize_prompt::intercept_content_aware_move(app, off) {
         return;
     }
-    apply_content_aware_move(app, off);
+    let _ = apply_content_aware_move(app, off);
 }
 
 /// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
-/// otherwise run `paint.contentAwareMove` directly (#12187).
-pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
+/// otherwise run `paint.contentAwareMove` directly (#12187). `Err` is why the engine refused the move
+/// right away, which the user has been told by then.
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) -> Result<(), String> {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
-        return;
+        return Ok(());
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
-        content_aware_move_failed(app, e);
-    }
+    app.run("paint.contentAwareMove", p).map(|_| ()).inspect_err(|e| content_aware_move_failed(app, e.clone()))
 }
 
 /// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
