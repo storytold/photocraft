@@ -589,8 +589,8 @@ pub(crate) fn restore_defaults_clicked(app: &mut PhotocraftApp, ctx: &egui::Cont
     crate::dialogs::alerts::show_under(app, Alert::new(tl!("Preferences"), message), window);
 }
 
-/// The question Delete Workspace… asks before it deletes a built-in workspace.
-pub(crate) struct DeleteBuiltin {
+/// The question Delete Workspace… asks before it deletes a workspace.
+pub(crate) struct DeleteAsk {
     id: String,
 }
 
@@ -609,16 +609,19 @@ fn open_delete(app: &mut PhotocraftApp, chosen: Option<&str>) -> DialogId {
     app.framework.dialogs.open(dialog)
 }
 
-/// Asks before the built-in workspace `id` is deleted.
-fn ask_delete_builtin(app: &mut PhotocraftApp, id: String) {
+/// Asks before workspace `id` is deleted.
+fn ask_delete(app: &mut PhotocraftApp, id: String) {
     let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
-    let question =
-        tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.");
+    let question = if app.workspaces.listed_builtin().any(|w| w.id == id) {
+        tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.")
+    } else {
+        tl!("Delete the workspace “{name}”? This cannot be undone.")
+    };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(question, &[("name", &name)]))
         .title(tl!("Delete Workspace").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
-        .tag(DeleteBuiltin { id: id.clone() });
+        .tag(DeleteAsk { id: id.clone() });
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         open_delete(app, Some(&id));
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
@@ -627,8 +630,8 @@ fn ask_delete_builtin(app: &mut PhotocraftApp, id: String) {
 
 /// The workspace the open question `id` asks about; `None` for another dialog.
 fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&NamedWorkspace<String>> {
-    let ask = crate::dialogs::alerts::prompt_tag::<DeleteBuiltin>(app)?;
-    let open = crate::dialogs::alerts::prompt_tagged::<DeleteBuiltin>(app) == Some(id);
+    let ask = crate::dialogs::alerts::prompt_tag::<DeleteAsk>(app)?;
+    let open = crate::dialogs::alerts::prompt_tagged::<DeleteAsk>(app) == Some(id);
     app.workspaces.set.find(&ask.id).filter(|_| open)
 }
 
@@ -664,8 +667,8 @@ fn delete_picked(app: &mut PhotocraftApp, id: &str) {
 
 /// The `PROMPTS` row of the question: Yes deletes the workspace, No returns to Delete Workspace… with it still chosen.
 /// `false` for another family's answer.
-pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(DeleteBuiltin { id }) = answer.take_tag::<DeleteBuiltin>() else { return false };
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteAsk { id }) = answer.take_tag::<DeleteAsk>() else { return false };
     if answer.choice != PromptChoice::Proceed {
         open_delete(app, Some(&id));
         return true;
@@ -679,7 +682,7 @@ pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Contex
         && let Err(error) = authorize("window.workspace.deleteWorkspace", &json!({"name": name}))
     {
         crate::dialogs::alerts::report_error(app, error.to_string());
-        ask_delete_builtin(app, id);
+        ask_delete(app, id);
         return true;
     }
     delete_picked(app, &id);
@@ -755,10 +758,9 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
-            if not_deletable(app, &id).is_none() && app.workspaces.listed_builtin().any(|w| w.id == id) {
-                ask_delete_builtin(app, id);
-            } else {
-                delete_picked(app, &id);
+            match not_deletable(app, &id) {
+                Some(refusal) => crate::dialogs::alerts::report_error(app, refusal),
+                None => ask_delete(app, id),
             }
         }
     }
@@ -1371,6 +1373,10 @@ mod workspace_id_clash_tests;
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
 mod delete_workspace_nothing_left_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_confirm_tests.rs"]
+mod delete_workspace_confirm_tests;
 
 #[cfg(test)]
 #[path = "restore_default_workspaces_tests.rs"]

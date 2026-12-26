@@ -980,7 +980,7 @@ by ID or label, and `onto` is accepted for `anchor`.
   `window.workspace.resetWorkspace` run the other Window › Workspace commands.
   `window.workspace.deleteWorkspace {name}` also takes a built-in workspace other than the current one, without a
   question; its changed layout is discarded. In the Delete Workspace… dialog (the same id without `name`),
-  `ui.dialog.confirm` on a built-in workspace replies `{dialog}`, a Yes/No question to answer with
+  `ui.dialog.confirm` replies `{dialog}`, a Yes/No question to answer with
   `ui.dialog.confirm {dialog, choice: "yes"|"no"}`; `no` (or `ui.dialog.cancel`) replies with the `{dialog}` of the
   reopened Delete Workspace… dialog. That first confirm is refused while another question is open;
   `yes` is judged as `window.workspace.deleteWorkspace`, and refused once the workspace is the current one or deleted.

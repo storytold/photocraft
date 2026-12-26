@@ -281,7 +281,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
         with: None,
     },
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
-    prompt!(crate::workspace_ui::DeleteBuiltin, &[("yes", "proceed"), ("no", "cancel")]),
+    prompt!(crate::workspace_ui::DeleteAsk, &[("yes", "proceed"), ("no", "cancel")]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
@@ -385,7 +385,7 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
-    // Yes on the question before a built-in workspace is deleted is judged as that deletion.
+    // Yes on the question before a workspace is deleted is judged as that deletion.
     if !answers_cancel(app, id)
         && let Some(command) = crate::workspace_ui::delete_question_command(app, id)
     {
@@ -629,11 +629,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
-    // OK on Delete Workspace… over a built-in workspace asks first. With another question open it could not, so the
-    // dialog stays.
+    // OK on Delete Workspace… asks first. With another question open it could not, so the dialog stays.
     let delete_workspace = key_of(app, id).is_some_and(|key| key == "workspace.delete");
     let question_open = crate::dialogs::alerts::prompt_open(app);
-    if delete_workspace && question_open && app.workspaces.listed_builtin().any(|w| fields_of(app, id)["name"] == w.name.as_str()) {
+    if delete_workspace && question_open {
         return err(tl!("Answer the open question first."));
     }
     // No on that question opens Delete Workspace… again.
@@ -658,7 +657,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
             .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         let opened = sizes_grid
             .then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app))
-            .or_else(|| (delete_workspace && !question_open).then(|| crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteBuiltin>(app)))
+            .or_else(|| (delete_workspace && !question_open).then(|| crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteAsk>(app)))
             .or_else(|| declines_delete.then(|| delete_workspace_dialog(app)))
             .flatten();
         Ok(match opened {
@@ -673,9 +672,9 @@ fn opened_reply(opened: Option<DialogId>) -> Value {
     opened.map_or(Value::Null, |opened| json!({"dialog": opened.value().to_string()}))
 }
 
-/// Whether dialog `id` is the question asked before a built-in workspace is deleted.
+/// Whether dialog `id` is the question asked before a workspace is deleted.
 fn asks_delete_workspace(app: &PhotocraftApp, id: DialogId) -> bool {
-    crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteBuiltin>(app) == Some(id)
+    crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteAsk>(app) == Some(id)
 }
 
 /// The open Delete Workspace… dialog, the newest one.
