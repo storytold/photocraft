@@ -823,13 +823,20 @@ pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
 
 /// Custom Pixel Aspect Ratio: `{name, ratio}` saves ([`save_par`]) and selects, a factor of 1 as Square; `{delete: name}`
 /// removes (a view that uses it keeps its ratio, as Delete Pixel Aspect Ratio does); `{select: name}` selects. Both take
-/// the name or the [`ParEntry::key`] of an entry the user named, a renamed factory one included.
+/// the name or the [`ParEntry::key`] of an entry the user named, a renamed factory one included; a name only one entry
+/// has counts before a key.
 fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let named = |app: &PhotocraftApp, n: &str| {
         let entries = pixel_aspect_entries(app);
-        let entry = match entries.iter().find(|e| e.saved.is_some() && e.key == n) {
-            Some(entry) => Some(entry),
-            None => saved_par(&entries, n)?,
+        // A name that only one entry has wins, as it did before keys were taken: a ratio named `saved.Cinema` is
+        // that one, not the key of `Cinema`. A shared name needs a key, so the keys count before it is refused.
+        let by_name = entries.iter().filter(|e| e.saved.as_deref() == Some(n)).collect::<Vec<_>>();
+        let entry = match by_name.as_slice() {
+            [entry] => Some(*entry),
+            _ => match entries.iter().find(|e| e.saved.is_some() && e.key == n) {
+                Some(entry) => Some(entry),
+                None => saved_par(&entries, n)?,
+            },
         };
         entry.cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""))
     };
@@ -938,8 +945,21 @@ fn custom_view_id(c: &CustomPar) -> String {
 }
 
 /// A factor as the submenu's labels show it: at most two decimals, without trailing zeros (`1.5`, `2`).
-pub(crate) fn short_factor(factor: f32) -> String {
+fn short_factor(factor: f32) -> String {
     let text = format!("{factor:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The factor of the entry named `name`, as its label shows it: [`short_factor`], unless another of the `named` entries
+/// (`(name, factor)` of each) has the same name and the same short factor. Factors count as different from
+/// [`SAME_RATIO`] on, so four decimals tell them apart.
+pub(crate) fn label_factor<'a>(name: &str, factor: f32, named: impl IntoIterator<Item = (&'a str, f32)>) -> String {
+    let short = short_factor(factor);
+    let clash = named.into_iter().any(|(other, f)| other == name && f.to_bits() != factor.to_bits() && short_factor(f) == short);
+    if !clash {
+        return short;
+    }
+    let text = format!("{factor:.4}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
@@ -992,16 +1012,21 @@ fn factory_label(id: &str) -> String {
 /// ratios.
 pub(crate) fn pixel_aspect_entries(app: &PhotocraftApp) -> Vec<ParEntry> {
     let shell = &app.ui.shell;
-    let factory =
-        crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().filter(|(id, _)| *id == SQUARE || !shell.deleted_pars.iter().any(|d| d == id)).map(|&(id, factor)| {
-            let saved = shell.renamed_pars.get(id).cloned();
-            let label = saved.as_ref().map_or_else(|| factory_label(id), |name| format!("{name} ({})", short_factor(factor)));
-            ParEntry { key: id.to_owned(), command: format!("view.pixelAspectRatio.{id}"), label, view_id: id.to_owned(), saved }
-        });
+    let listed = |id: &str| id == SQUARE || !shell.deleted_pars.iter().any(|d| d == id);
+    let renamed = crate::view_cmds::FACTORY_PIXEL_ASPECTS
+        .iter()
+        .filter(|(id, _)| listed(id))
+        .filter_map(|&(id, factor)| Some((shell.renamed_pars.get(id)?.as_str(), factor)));
+    let named: Vec<(&str, f32)> = renamed.chain(shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio))).collect();
+    let factory = crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().filter(|(id, _)| listed(id)).map(|&(id, factor)| {
+        let saved = shell.renamed_pars.get(id).cloned();
+        let label = saved.as_ref().map_or_else(|| factory_label(id), |name| format!("{name} ({})", label_factor(name, factor, named.iter().copied())));
+        ParEntry { key: id.to_owned(), command: format!("view.pixelAspectRatio.{id}"), label, view_id: id.to_owned(), saved }
+    });
     let saved = shell.custom_pars.iter().map(|c| ParEntry {
         key: format!("saved.{}", c.key()),
         command: format!("{SAVED_PAR}{}", c.key()),
-        label: format!("{} ({})", c.name, short_factor(c.ratio)),
+        label: format!("{} ({})", c.name, label_factor(&c.name, c.ratio, named.iter().copied())),
         view_id: custom_view_id(c),
         saved: Some(c.name.clone()),
     });
@@ -1059,10 +1084,12 @@ fn restore_pars(app: &mut PhotocraftApp) {
     let mut custom_pars: Vec<CustomPar> = Vec::new();
     for saved in section.get("saved").and_then(Value::as_array).into_iter().flatten() {
         let Ok(mut c) = parse_custom_par(saved) else { continue };
-        if custom_pars.iter().any(|x| x.name == c.name && (x.ratio - c.ratio).abs() < SAME_RATIO) {
+        let id = saved.get("id").and_then(Value::as_str).filter(|id| !custom_pars.iter().any(|x| x.key() == *id));
+        // The same name and factor twice is a list of an earlier version; an id of its own says it is an entry that
+        // was renamed to a name its neighbour in factor already had, which a tolerance of SAME_RATIO allows.
+        if id.is_none() && custom_pars.iter().any(|x| x.name == c.name && (x.ratio - c.ratio).abs() < SAME_RATIO) {
             continue;
         }
-        let id = saved.get("id").and_then(Value::as_str).filter(|id| !custom_pars.iter().any(|x| x.key() == *id));
         c.id = id.map_or_else(|| free_par_id(&custom_pars, &c, false), |id| Some(id.to_owned()));
         custom_pars.push(c);
     }

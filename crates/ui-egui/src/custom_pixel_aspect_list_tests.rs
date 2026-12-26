@@ -157,3 +157,45 @@ fn a_list_with_one_factor_twice_still_loads() {
     assert_eq!(labels(&app)[factory - 1..], ["Two (2)", "C (3)", "B (3)"]);
     assert_eq!(checked(&app), ["C (3)"]);
 }
+
+/// Factors that differ by more than `SAME_RATIO` but read the same to two decimals are told apart in the labels, in the
+/// menu and in the New Document dialog.
+#[test]
+fn entries_that_share_a_name_and_a_short_factor_get_more_decimals() {
+    let mut app = app();
+    let factory = list(&app).len();
+    save(&mut app, "Wide", 3.001);
+    save(&mut app, "Wide", 3.002);
+    assert_eq!(labels(&app)[factory..], ["Wide (3.001)", "Wide (3.002)"]);
+    let dialog: Vec<_> = crate::dialogs::new_doc_ui::custom_pixel_aspects(&app).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(dialog, ["Wide (3.001)", "Wide (3.002)"]);
+    assert_eq!(list(&restart(&app)), list(&app));
+}
+
+/// A name only one entry has counts before a key: `saved.Cinema` is the ratio of that name, not the key of `Cinema`.
+#[test]
+fn a_name_that_looks_like_a_key_still_names_its_entry() {
+    let mut app = app();
+    save(&mut app, "Cinema", 1.25);
+    save(&mut app, "saved.Cinema", 1.3);
+    invoke(&mut app, "custom", json!({"delete": "saved.Cinema"}));
+    let factory = list(&app).len() - 1;
+    assert_eq!(labels(&app)[factory..], ["Cinema (1.25)"]);
+}
+
+/// Two entries renamed to one name from factors less than `SAME_RATIO` apart have ids of their own, so both stay.
+#[test]
+fn renamed_entries_with_ids_of_their_own_survive_a_restart() {
+    let mut app = app();
+    let section = json!({"saved": [{"name": "A", "ratio": 3.0}, {"name": "B", "ratio": 3.0004}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    let factory = list(&app).len() - 2;
+    save(&mut app, "C", 2.9998);
+    save(&mut app, "C", 3.0008);
+    assert_eq!(list(&app).len(), factory + 2);
+    let before = list(&app);
+    assert_eq!(list(&restart(&app)), before);
+}

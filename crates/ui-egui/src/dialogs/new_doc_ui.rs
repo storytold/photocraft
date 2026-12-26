@@ -166,7 +166,8 @@ pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)>
     let pars = &app.ui.shell.custom_pars;
     let label = |c: &crate::workspace_ui::CustomPar| {
         let shared = pars.iter().filter(|other| other.name == c.name).count() > 1;
-        if shared { format!("{} ({})", c.name, crate::workspace_ui::short_factor(c.ratio)) } else { c.name.clone() }
+        let factor = || crate::workspace_ui::label_factor(&c.name, c.ratio, pars.iter().map(|other| (other.name.as_str(), other.ratio)));
+        if shared { format!("{} ({})", c.name, factor()) } else { c.name.clone() }
     };
     pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), label(c))).collect()
 }
