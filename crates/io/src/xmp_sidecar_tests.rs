@@ -748,28 +748,82 @@ fn another_raws_unsettled_sidecar_does_not_stop_a_dng_of_its_name() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The variable that tells this test program, started by one of its own tests, which file to write over.
+/// The variable that tells this test program, started by one of its own tests, in which folder to write over `IMG.xmp`.
+/// It holds the folder's name in the temporary folder and never a path ([`own_fixture`]).
 #[cfg(windows)]
 const OVERWRITE: &str = "PHOTOCRAFT_TEST_OVERWRITE";
 
-/// What another process does in [`overwrite_from_another_process`]; as a test of its own it does nothing.
+/// The file in a test's folder that names the folder: the test that made it has asked for its `IMG.xmp` to be written.
 #[cfg(windows)]
-#[test]
-fn overwrites_a_file_when_started_by_another_test() {
-    if let Some(path) = std::env::var_os(OVERWRITE) {
-        fs::write(path, OTHER).unwrap();
+const ASKED: &str = "write-over-asked";
+
+/// The start of what [`overwrites_a_file_when_started_by_another_test`] prints when it wrote, and when it was refused.
+#[cfg(windows)]
+const OVERWRITTEN: &str = "written over";
+#[cfg(windows)]
+const SHARING_VIOLATION: &str = "refused with a sharing violation";
+
+/// `IMG.xmp` in the folder `name` of the temporary folder, when the test that is running made it and asked for the write:
+/// not for a path, a link, a file with a second name, or a folder that holds no request of its own name.
+#[cfg(windows)]
+fn own_fixture(name: &str) -> Result<PathBuf, String> {
+    if !name.starts_with("photocraft-xmp-") || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(format!("{name:?} is not the name of a test's folder"));
+    }
+    let real = |path: &Path| fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()));
+    let dir = std::env::temp_dir().join(name);
+    let sidecar = dir.join("IMG.xmp");
+    if real(&sidecar)? != real(&std::env::temp_dir())?.join(name).join("IMG.xmp") {
+        return Err(format!("{} leads elsewhere", sidecar.display()));
+    }
+    let links = File::open(&sidecar).and_then(winapi_util::file::information).map_err(|error| error.to_string())?.number_of_links();
+    if links != 1 {
+        return Err(format!("{} has {links} names", sidecar.display()));
+    }
+    match fs::read(dir.join(ASKED)) {
+        Ok(asked) if asked == name.as_bytes() => Ok(sidecar),
+        _ => Err(format!("no test asked for a write in {}", dir.display())),
     }
 }
 
-/// Writes [`OTHER`] over the file as a program does that knows nothing of the lock: emptied as it is opened, then
-/// written. Whether that program succeeded. Only for Windows: elsewhere a process that is being started holds the locks
-/// of the tests running beside this one for a moment.
+/// What another process does in [`overwrite_from_another_process`], and only for it.
 #[cfg(windows)]
-fn overwrite_from_another_process(path: &Path) -> bool {
+#[test]
+#[ignore = "started by the tests that write over a sidecar from another process"]
+fn overwrites_a_file_when_started_by_another_test() {
+    let Ok(name) = std::env::var(OVERWRITE) else { return };
+    let sidecar = own_fixture(&name).unwrap();
+    match fs::write(sidecar, OTHER) {
+        Ok(()) => println!("{OVERWRITTEN}"),
+        // ERROR_SHARING_VIOLATION: refused as the file is opened, before it is emptied.
+        Err(error) if error.raw_os_error() == Some(32) => println!("{SHARING_VIOLATION}"),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Runs [`overwrites_a_file_when_started_by_another_test`] in a process of its own with `value` in its variable.
+#[cfg(windows)]
+fn start_overwriting(value: &std::ffi::OsStr, options: &[&str]) -> std::process::Output {
     let name = format!("{}::overwrites_a_file_when_started_by_another_test", module_path!().split_once("::").unwrap().1);
-    let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(OVERWRITE, path).output().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).args(options).env(OVERWRITE, value).output().unwrap();
     assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "{output:?}");
-    output.status.success()
+    output
+}
+
+/// Writes [`OTHER`] over `IMG.xmp` in `dir`, a test's [`folder`], as a program does that knows nothing of the lock:
+/// emptied as it is opened, then written. Whether that program succeeded; when not, it was refused as it opened the
+/// file, and nothing else went wrong. Only for Windows: elsewhere a process that is being started holds the locks of the
+/// tests running beside this one for a moment.
+#[cfg(windows)]
+fn overwrite_from_another_process(dir: &Path) -> bool {
+    let name = dir.file_name().unwrap();
+    fs::write(dir.join(ASKED), name.as_encoded_bytes()).unwrap();
+    let output = start_overwriting(name, &["--ignored", "--nocapture"]);
+    fs::remove_file(dir.join(ASKED)).unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let (written, refused) = (said.contains(OVERWRITTEN), said.contains(SHARING_VIOLATION));
+    assert!(output.status.success() && written != refused, "{output:?}");
+    written
 }
 
 /// Another program writes over `IMG.xmp` in `dir` with the `IMG.xmp` in `dir/theirs`. Each of these empties the file
@@ -782,7 +836,7 @@ fn write_over(how: &str, dir: &Path) -> bool {
         // Below 8 is success. /IS and /IT: also a file that looks the same.
         "robocopy" => run("robocopy", &["theirs", ".", "IMG.xmp", "/R:0", "/IS", "/IT"]) < 8,
         "Copy-Item" => run("powershell", &["-NoProfile", "-Command", r"$ErrorActionPreference = 'Stop'; Copy-Item -Force theirs\IMG.xmp IMG.xmp"]) == 0,
-        _ => overwrite_from_another_process(&dir.join("IMG.xmp")),
+        _ => overwrite_from_another_process(dir),
     }
 }
 
@@ -819,6 +873,52 @@ fn a_program_that_writes_over_the_sidecar_during_a_save_is_refused_before_it_emp
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// [`OVERWRITE`] can be set by accident, to anything. Nothing is written then, whether this program is run as usual or
+/// with its ignored tests: not even in a test's folder, unless that test has asked for it, and never through a link.
+#[cfg(windows)]
+#[test]
+fn an_overwrite_variable_set_by_accident_writes_over_nothing() {
+    let (dir, sidecar, _) = folder("write-over-accident");
+    let name = dir.file_name().unwrap();
+    let values = [sidecar.clone().into_os_string(), dir.clone().into_os_string(), name.into(), Path::new("..").join(name).into_os_string(), "".into()];
+    let mut written = Vec::new();
+    for value in &values {
+        for (options, success) in [(&[][..], true), (&["--include-ignored"][..], false)] {
+            let output = start_overwriting(value, options);
+            if fs::read(&sidecar).unwrap() != OLD {
+                written.push(format!("{value:?} {options:?}"));
+                fs::write(&sidecar, OLD).unwrap();
+            }
+            assert_eq!(output.status.success(), success, "{value:?} {options:?}: {output:?}");
+        }
+    }
+    assert!(written.is_empty(), "{written:#?}");
+    assert_eq!(files(&dir, "").len(), 2, "nothing was made beside it");
+    assert!(!Path::new(name).exists() && !Path::new("..").join(name).exists(), "nor where this program runs");
+
+    // Asked for by the folder's own test, but the file has a second name outside it.
+    let outside = std::env::temp_dir().join(format!("{}-outside.xmp", name.to_string_lossy()));
+    let _ = fs::remove_file(&outside);
+    fs::hard_link(&sidecar, &outside).unwrap();
+    fs::write(dir.join(ASKED), name.as_encoded_bytes()).unwrap();
+    assert!(!start_overwriting(name, &["--ignored"]).status.success());
+    assert_eq!(fs::read(&outside).unwrap(), OLD);
+    fs::remove_file(&outside).unwrap();
+    assert!(overwrite_from_another_process(&dir), "without the second name it is written");
+    assert_eq!(fs::read(&sidecar).unwrap(), OTHER);
+    fs::remove_dir_all(&dir).unwrap();
+
+    // The folder's name leads to another folder (a junction, which needs no privilege).
+    let (real, sidecar, _) = folder("write-over-elsewhere");
+    fs::write(real.join(ASKED), name.as_encoded_bytes()).unwrap();
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&dir).arg(&real).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert!(!start_overwriting(name, &["--ignored"]).status.success());
+    assert_eq!(fs::read(&sidecar).unwrap(), OLD);
+    fs::remove_dir(&dir).unwrap();
+    fs::remove_dir_all(&real).unwrap();
 }
 
 /// A sidecar that another program has open for writing is not written, and one that is being written can't be removed
