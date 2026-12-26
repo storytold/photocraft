@@ -104,6 +104,49 @@ fn a_ruler_drag_released_on_the_pasteboard_places_a_guide() {
     }
 }
 
+/// #26787: with both kinds hidden, a guide dropped from a ruler shows its own kind and leaves the other hidden.
+#[test]
+fn a_guide_dropped_from_a_ruler_shows_its_kind() {
+    for (x, canvas, artboard) in [(60.0, false, true), (160.0, true, false)] {
+        let mut h = harness();
+        h.state_mut().run("layer.new.artboard", json!({"rect": [20, 20, 100, 100]})).unwrap();
+        let ctx = h.ctx.clone();
+        for id in ["view.show.canvasGuides", "view.show.artboardGuides"] {
+            crate::menus::invoke(h.state_mut(), &ctx, id, json!({"on": false})).unwrap();
+        }
+        h.run_steps(2);
+        let (from, to) = (ruler_at(&h, false, x, 75.0), canvas_at(&h, x, 75.0));
+        drag(&mut h, from, to);
+        let app = h.state();
+        assert_eq!(guides(app).0.len(), 1, "a guide at {x}");
+        assert_eq!((app.ui.view.show.canvas_guides, app.ui.view.show.artboard_guides), (canvas, artboard), "the guide at {x}");
+        assert!(crate::rulers::is_drawn(app, true, guides(app).0[0]), "the guide at {x} is drawn");
+    }
+}
+
+/// #26787: a guide dragged onto or off a board shows its new kind; one that keeps its kind leaves the other hidden.
+#[test]
+fn a_guide_dragged_onto_or_off_a_board_stays_shown() {
+    let (canvas, artboard) = ("view.show.canvasGuides", "view.show.artboardGuides");
+    for (from, to, hidden, revealed) in
+        [(60.0, 160.0, canvas, true), (160.0, 60.0, artboard, true), (60.0, 90.0, canvas, false), (160.0, 140.0, artboard, false)]
+    {
+        let mut h = harness();
+        h.state_mut().run("layer.new.artboard", json!({"rect": [20, 20, 100, 100]})).unwrap();
+        h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": from})).unwrap();
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, hidden, json!({"on": false})).unwrap();
+        h.run_steps(2);
+        let (start, end) = (canvas_at(&h, from, 75.0), canvas_at(&h, to, 75.0));
+        drag(&mut h, start, end);
+        let app = h.state();
+        let at = guides(app).0[0];
+        assert!((at - to).abs() < 1.0, "the guide at {from} moved to {at}, not {to}");
+        assert!(crate::rulers::is_drawn(app, true, at), "the guide moved from {from} to {to} is drawn");
+        assert_eq!(crate::view_cmds::checked(app, hidden), Some(revealed), "{hidden} after moving {from} to {to}");
+    }
+}
+
 /// An existing guide dragged onto the pasteboard moves there (one step) instead of being deleted, and it can be
 /// picked there and moved again; dropped on a ruler it still goes.
 #[test]

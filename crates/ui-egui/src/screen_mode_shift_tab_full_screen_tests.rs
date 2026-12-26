@@ -22,6 +22,7 @@ fn app_window() -> AppHarness {
     let theme = AppTheme::pro();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
         // Notice behavior is covered by full_screen_notice_tests; these tests exercise chrome shortcuts.
         app.session.edit_prefs(|p| {

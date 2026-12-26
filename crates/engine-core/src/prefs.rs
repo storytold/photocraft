@@ -99,8 +99,35 @@ impl ColumnUnit {
         }
     }
 }
+choice!(
+    /// Units & Rulers › New Document Preset Resolutions: the unit a preset resolution's number is in (#26007).
+    PresetResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch
+);
+
+impl PresetResolutionUnit {
+    /// `value` of this unit in pixels per inch.
+    pub fn to_ppi(self, value: f64) -> f64 {
+        match self {
+            Self::PixelsPerInch => value,
+            Self::PixelsPerCentimeter => value * 2.54,
+        }
+    }
+}
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
-choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+choice!(
+    /// General › Image Interpolation: the reference application's six methods in its order (#25919). Preserve Details
+    /// is a method of Image Size only.
+    Interpolation { Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", BicubicAutomatic = "bicubicAutomatic" } default BicubicAutomatic
+);
+
+/// [`Interpolation`] as stored: the `preserveDetails` earlier versions offered loads as Bicubic Automatic (#25919).
+fn interpolation_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Interpolation, D::Error> {
+    let name = String::deserialize(d)?;
+    match name.as_str() {
+        "preserveDetails" => Ok(Interpolation::BicubicAutomatic),
+        other => Interpolation::parse(other).ok_or_else(|| serde::de::Error::unknown_variant(other, Interpolation::NAMES)),
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
@@ -451,6 +478,7 @@ impl PointSize {
 pub struct General {
     pub color_picker: ColorPicker,
     /// Default resampling for Image Size and transforms.
+    #[serde(deserialize_with = "interpolation_compat")]
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
     pub export_clipboard: bool,
@@ -469,7 +497,12 @@ pub struct General {
     pub animated_zoom: bool,
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
+    /// File › New opens the classic New dialog instead of the New Document dialog (#25926).
+    pub use_legacy_new_document_interface: bool,
     pub auto_show_home_screen: bool,
+    /// Desktop: an open document whose file another program changed is read again by itself; one with unsaved
+    /// changes asks first (#25927). Off, no open document's file is watched.
+    pub auto_update_open_documents: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
 }
@@ -489,7 +522,9 @@ impl Default for General {
             animated_zoom: true,
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
+            use_legacy_new_document_interface: false,
             auto_show_home_screen: true,
+            auto_update_open_documents: false,
             automatically_check_updates: true,
         }
     }
@@ -542,6 +577,9 @@ pub struct Interface {
     pub dynamic_color_sliders: bool,
     /// Draw menu item colours set with Edit › Menus.
     pub show_menu_colors: bool,
+    /// The Layers panel's row and panel menus of a plain pixel layer list the short set of entries; off, the full
+    /// menus (#25952).
+    pub simplified_layer_menus: bool,
     /// Layers panel thumbnails frame the layer's own pixels instead of the whole canvas, so small
     /// objects in a large document stay visible (Photoshop's Clip Thumbnails to Layer Bounds; #4281).
     pub clip_thumbnails_to_layer_bounds: bool,
@@ -668,6 +706,7 @@ impl Default for Interface {
             show_channels_in_color: false,
             dynamic_color_sliders: true,
             show_menu_colors: true,
+            simplified_layer_menus: true,
             clip_thumbnails_to_layer_bounds: false,
             show_tooltips: true,
             show_bounding_box_when_dragging_layer: false,
@@ -775,6 +814,8 @@ pub struct Tools {
     pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
     /// Show the transform box's reference point, also controlled by its options-bar checkbox.
     pub show_reference_point: bool,
+    /// The pointer over a toolbar slot opens its tool group at once (#28430).
+    pub show_tool_groups_on_hover_in_toolbar: bool,
     /// Holding a tool shortcut can switch tools temporarily.
     pub spring_loaded_tool_shortcuts: bool,
     /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
@@ -823,6 +864,7 @@ impl Default for Tools {
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: TransformationValues::TopRight,
             show_reference_point: false,
+            show_tool_groups_on_hover_in_toolbar: true,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
@@ -875,11 +917,15 @@ fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::resul
 /// since a whole-section update or a hand-edited preferences file can store anything.
 pub use photocraft_paint::ResponseCurve as PressureCurve;
 
+#[cfg(test)]
+mod channel_load_shortcuts_tests;
 mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
 mod guides_grid_defaults_tests;
+#[cfg(test)]
+mod image_interpolation_choices_tests;
 #[cfg(test)]
 mod legacy_channel_tests;
 #[cfg(test)]
@@ -1067,6 +1113,8 @@ pub struct Export {
     /// Export, Save for Web, ...). The next export dialog starts there; empty until the first
     /// export, and ignored while the folder no longer exists (#10192).
     pub last_folder: String,
+    /// Use the compact Export As controls. This changes only that dialog, never Quick Export encoding.
+    pub use_legacy_export_as: bool,
 }
 
 impl Default for Export {
@@ -1082,6 +1130,7 @@ impl Default for Export {
             convert_to_srgb: true,
             png_smaller_file: false,
             last_folder: String::new(),
+            use_legacy_export_as: false,
         }
     }
 }
@@ -1182,6 +1231,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Composite on several threads. Off: the CPU compositor works on one (the pixels are the same).
+    pub multithreaded_compositing: bool,
     /// Cache the stack above a repeatedly edited layer in the GPU compositor.
     pub foreground_composite_caching: bool,
 }
@@ -1268,6 +1319,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            multithreaded_compositing: true,
             foreground_composite_caching: true,
         }
     }
@@ -1409,10 +1461,17 @@ pub struct UnitsAndRulers {
     pub column_width_unit: ColumnUnit,
     /// The unit Preferences shows Column Size › Gutter in; the gutter itself stays in points.
     pub gutter_unit: ColumnUnit,
+    /// New Document Preset Resolutions › Print Resolution, a number in `print_resolution_unit`.
     #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    /// New Document Preset Resolutions › Screen Resolution, a number in `screen_resolution_unit`.
     #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
+    /// The unit of `print_resolution`. A new unit keeps the number, so 300 pixels/inch become 300 pixels/centimeter.
+    pub print_resolution_unit: PresetResolutionUnit,
+    /// The unit of `screen_resolution`, for the New Document presets only: View › Print Size and View › Actual Size
+    /// read the number as pixels/inch.
+    pub screen_resolution_unit: PresetResolutionUnit,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
@@ -1458,6 +1517,8 @@ impl Default for UnitsAndRulers {
             gutter_unit: ColumnUnit::Points,
             print_resolution: 300.0,
             screen_resolution: 72.0,
+            print_resolution_unit: PresetResolutionUnit::PixelsPerInch,
+            screen_resolution_unit: PresetResolutionUnit::PixelsPerInch,
             point_size: PointSize::PostScript,
             show_rulers: false,
         }
@@ -2809,9 +2870,15 @@ impl Session {
     }
 
     /// Push engine-relevant preferences into live state: every document's history limit and
-    /// linearity, the transform and layer-effect cache budgets and the text engine's
+    /// linearity, the transform and layer-effect cache budgets, multithreaded compositing and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
+        // Check the final pair after loading an older file or applying a whole prefs.set batch.
+        // Enabling both together must work even when the autosave key comes first.
+        let files = &self.prefs().file_handling;
+        if !files.save_in_background && files.autosave {
+            self.prefs.edit(|p| p.file_handling.autosave = false);
+        }
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
         let scratch = crate::scratch::Settings::of(self.prefs());
         crate::scratch::configure(&scratch);
@@ -2831,6 +2898,7 @@ impl Session {
             }
         }
         photocraft_compose::set_effect_cache_budget(budget);
+        photocraft_compose::set_multithreaded(self.prefs().performance.multithreaded_compositing);
         // Without waiting for the system font scan: this runs on the UI thread at launch.
         photocraft_text::set_shared_missing_glyph_protection(self.prefs().type_.missing_glyph_protection());
         for applied in &crate::registry::hooks().prefs_applied {
