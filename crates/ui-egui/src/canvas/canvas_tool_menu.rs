@@ -960,9 +960,9 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
 /// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
-/// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
-/// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
-/// Selection after the fills. AI Fill… is greyed until its command exists (#41).
+/// tool away from text (#12042), the Count tool (#33357) and the marquee and lasso tools
+/// (#19566), which add mode restrictions in Indexed and Bitmap (#19572): no Distort or
+/// Perspective, and Delete and Fill Selection after the fills. AI Fill… is greyed until its command exists (#41).
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1666,7 +1666,7 @@ pub fn applies(tool: Tool) -> bool {
             // selection menu, as in Photoshop (#7268).
             | Tool::QuickSelection
             | Tool::ColorSampler
-            // The layer menu (#11772).
+            // The layer menu (#11772), the selection menu with an active selection (#33357).
             | Tool::Count
             // The layer or selection menu away from text (#12042); Vertical Type and the
             // Horizontal Type Mask tool are not measured and stay on their no-menu path.
@@ -1921,8 +1921,6 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 SAMPLER_MENU
             } else if menu.tool == Tool::MagicWand {
                 if menu.has_selection { WAND_SELECTION_MENU } else { WAND_NO_SELECTION_MENU }
-            } else if menu.tool == Tool::Count {
-                COUNT_MENU
             } else if menu.tool == Tool::VerticalTypeMask {
                 // #12091: the measured selection table when the document has an active selection -
                 // the rows the Type, Red Eye and Object Selection branch shows, no Distort or
@@ -1930,7 +1928,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 // are greyed was not measured, so this tool adds no rule: `entry_enabled` keeps the
                 // menu bar's.
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
-            } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type) {
+            } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type | Tool::Count) {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
                 // #12935: the same rows as Object Selection, but without a selection measured over
