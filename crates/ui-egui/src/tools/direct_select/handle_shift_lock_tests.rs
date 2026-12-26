@@ -36,8 +36,10 @@ fn alt_shift_locks_a_handle_drag_of_direct_selection_and_the_pen_only() {
     ] {
         let what = format!("{tool:?} {start:?} {end:?}");
         app.ui.tool = tool;
-        testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
-        assert_eq!(app.ui.direct_selection.anchors, vec![[2, 1]], "{what}: ⌘-click shows the handles");
+        // A ⌘-click in Direct Selection selects the whole subpath, so it is a plain click there.
+        let mods = if tool == Tool::DirectSelection { Modifiers::NONE } else { Modifiers::COMMAND };
+        testing::click(&mut app, [600.0, 100.0], mods);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[2, 1]], "{what}: the click shows the handles");
         let n = steps(&app);
         testing::press(&mut app, [500.0, 200.0], start);
         testing::move_to(&mut app, [580.0, 160.0], start);
