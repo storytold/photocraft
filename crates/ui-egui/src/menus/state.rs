@@ -238,25 +238,32 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !(id == "file.save" && nothing_to_save(app, own_file_moved_on(app)))
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !(id == "file.save" && nothing_to_save(app, || own_file_moved_on(app)))
 }
 
 /// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
 /// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
-/// scripted and recorded steps still save. A document whose file another app changed or removed (`moved_on`) can be
-/// saved, and so can one a command made with content of its own (Split Channels, Edit Contents): it has no file yet.
-pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: bool) -> bool {
+/// scripted and recorded steps still save. An open transform box holds a change, which Save applies first. A document
+/// whose file another app changed or removed (`moved_on`, asked only when it decides) can be saved, and so can one a
+/// command made with content of its own (Split Channels, Edit Contents, Open as Smart Object): it has no file yet.
+pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bool) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
-    if st.path.is_some() {
-        return !moved_on;
+    if crate::transform_tool::unsaved_transform(app) == Some(st.doc.id) {
+        return false;
     }
-    // `file.new` names its first History state "New"; a document opened from bytes has its source's name.
-    st.source_filename.is_some() || st.history.entries().first().is_some_and(|first| first == "New")
+    if st.path.is_some() {
+        return !moved_on();
+    }
+    // The first History state tells how a document without a path came to be. One opened from bytes has its source's
+    // name; so has one from Open as Smart Object, whose smart object no file holds.
+    let entries = st.history.entries();
+    let first = entries.first().map(String::as_str);
+    first == Some("New") || (st.source_filename.is_some() && first != Some("Open As Smart Object"))
 }
 
 /// [`PhotocraftApp::own_file_moved_on`] of the active document for the menus, which ask every frame: the disk is read
-/// again only when the window gains or loses the focus, another document comes to the front or a save is recorded.
-pub(super) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
+/// again only when the window gains or loses the focus, another document comes to the front or a new stamp is recorded.
+pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
     let Some(path) = st.path.as_deref() else { return false };
     let ctx = app.ctx();
@@ -268,8 +275,9 @@ pub(super) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
     *craft::ui::runtime::derived::derived(ctx, egui::Id::unique("photocraft-own-file-moved-on"), &key, || app.own_file_moved_on())
 }
 
-/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
-/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and two commands also while their rows are
+/// greyed: Pixel Aspect Ratio Correction at a factor of 1, where the command still changes the stored switch (#27926),
+/// and Save with nothing to save (#29977), which a script may still run; its key asks [`nothing_to_save`] itself.
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }

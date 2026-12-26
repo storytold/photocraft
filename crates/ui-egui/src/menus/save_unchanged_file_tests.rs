@@ -45,6 +45,13 @@ fn enabled(app: &PhotocraftApp) -> bool {
     menus::row(&rows, "file.save").expect("File > Save").enabled
 }
 
+fn control(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("an immediate reply") };
+    reply
+}
+
 fn press_save(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     tap(h, Key::S, Modifiers::COMMAND);
 }
@@ -78,24 +85,44 @@ fn save_is_greyed_and_its_key_quiet_until_something_changes() {
     assert_eq!(disk.borrow()[FILE], 2);
     assert!(!enabled(h.state()), "saved: greyed until the next change");
 
-    // A script saves an unchanged document as before.
-    let app = h.state_mut();
-    let ctx = app.ctx().clone();
-    let (request, _reply) = ControlRequest::new("engine.execute", json!({"command": "file.save"}));
-    let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("an immediate reply") };
+    // A click on the greyed row is refused with the reason; a script saves an unchanged document as before.
+    let refused = control(h.state_mut(), "ui.menu.invoke", json!({"id": "file.save"}));
+    assert!(refused["ok"] == false && refused.to_string().contains("no unsaved changes"), "{refused}");
+    assert_eq!(disk.borrow()[FILE], 2);
+    let reply = control(h.state_mut(), "engine.execute", json!({"command": "file.save"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(disk.borrow()[FILE], 3);
+
+    // An open transform box is a change Save applies first, though the document itself is still unchanged.
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    press_save(&mut h);
+    assert!(!enabled(h.state()));
+    let ctx = h.ctx.clone();
+    crate::transform_tool::begin(h.state_mut(), &ctx).unwrap();
+    assert!(!enabled(h.state()), "an untouched box changes nothing");
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(1.0, 0.0)));
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert!(enabled(h.state()));
 }
 
 #[test]
 fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     let (app, _files, disk) = app();
     let mut h = app_harness(app);
-    disk.borrow_mut().insert(FILE.into(), 1);
+    disk.borrow_mut().insert(FILE.into(), 5);
     h.state_mut().opened_from(FILE);
     assert!(!enabled(h.state()));
 
-    // Removed by another app: the key writes it again, and the row follows once the window has the focus back.
+    // Removed by another app: the key asks the disk at the press and writes it again.
+    disk.borrow_mut().clear();
+    press_save(&mut h);
+    assert_eq!(disk.borrow().get(FILE), Some(&1));
+
+    // The row follows once the window has the focus back.
+    disk.borrow_mut().insert(FILE.into(), 7);
+    h.state_mut().opened_from(FILE);
+    assert!(!enabled(h.state()));
     disk.borrow_mut().clear();
     h.event(egui::Event::WindowFocused(false));
     h.run_steps(1);
@@ -105,6 +132,16 @@ fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     press_save(&mut h);
     assert_eq!(disk.borrow().get(FILE), Some(&1));
     assert!(!enabled(h.state()));
+
+    // Open as Smart Object: the new document has its source's name, but no file holds its smart object.
+    h.state_mut().session.active_mut().unwrap().source_filename = Some("a.psd".into());
+    h.state_mut().session.active_mut().unwrap().path = None;
+    assert!(!enabled(h.state()), "opened from bytes");
+    let doc = (*h.state().session.active().unwrap().doc).clone();
+    photocraft_engine::file_cmds::admit_as_smart_object(&mut h.state_mut().session, doc);
+    h.state_mut().session.active_mut().unwrap().source_filename = Some("a.psd".into());
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert!(enabled(h.state()));
 
     // A document a command made with content of its own has no file yet.
     h.state_mut().run("image.duplicate", json!({})).unwrap();

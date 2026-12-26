@@ -922,7 +922,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
-            "file.save" if crate::menus::nothing_to_save(app, app.own_file_moved_on()) => "the document has no unsaved changes".into(),
+            "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => "the document has no unsaved changes".into(),
             _ => "not available in the current state".into(),
         },
     )
@@ -1512,7 +1512,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
     // Save's row is greyed with nothing to save, and its key asks the disk again (#29977).
-    let saved = command_id == "file.save" && crate::menus::nothing_to_save(app, app.own_file_moved_on());
+    let saved = command_id == "file.save" && crate::menus::nothing_to_save(app, || app.own_file_moved_on());
     let outcome = if missing || saved || !crate::menus::can_run(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
