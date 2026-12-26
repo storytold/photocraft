@@ -29,7 +29,8 @@ fn an_outline_twice_round_leaves_no_hole() {
     for feather in [0.0, 0.5] {
         let mut s = white();
         s.execute("paint.outlineFill", fill(json!({"points": twice, "feather": feather}))).unwrap();
-        assert!(red(&px(&s, 10, 10)), "feather {feather}: {:?}", px(&s, 10, 10));
+        assert!(red(&px(&s, 10, 10)), "feather {feather}: the twice-wound middle: {:?}", px(&s, 10, 10));
+        assert!(red(&px(&s, 3, 3)), "feather {feather}: the once-wound ring: {:?}", px(&s, 3, 3));
     }
 }
 
