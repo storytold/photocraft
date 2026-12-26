@@ -741,6 +741,11 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
             None => matches = false,
         }
     }
+    if let Some(model) = entries.get_mut(at).and_then(|entry| entry.get_mut("Model")) {
+        let spaced = super::spacing::set_older(model, layer);
+        changed |= spaced.changed;
+        matches &= spaced.complete;
+    }
     if let Some(entry) = entries.get(at) {
         matches &= td_reopens_txt2_only(layer, entry);
     }
@@ -921,7 +926,6 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             .flatten();
         let reuse = kept.is_some() || edited.is_some();
         let unchanged = kept.is_some();
-        let new = !reuse;
         let mut object = kept.cloned().or(edited).or(fresh).unwrap_or_else(E::dict);
         let mut model = object.get("0").cloned().filter(|m| matches!(m, E::Dict(_))).unwrap_or_else(E::dict);
         // A new or edited object takes the layer's own style: Photoshop reads the character style
@@ -966,12 +970,18 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 .collect()
         });
         model.set("0", E::String(text));
-        super::spacing::set_txt2(&mut model, layer, new);
+        let spaced = super::spacing::set_txt2(&mut model, layer);
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
         object.set("0", model);
+        if spaced.changed
+            && let E::Dict(entries) = &mut object
+        {
+            // Pen positions laid out with the old spacing no longer apply.
+            entries.retain(|(key, _)| key != "21");
+        }
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((at, frame, &layer.shape));
         }
@@ -1171,10 +1181,6 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         // `LeadingType` 0 is only our default for a paragraph that has none.
         if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
             items.retain(|(key, _)| key != "LeadingType");
-        }
-        // Nor is a spacing the paragraph doesn't state.
-        if let (E::Dict(items), Some(_)) = (&mut props, old) {
-            super::spacing::keep_unstated(items, &p.style);
         }
         let props = over(old, props, &[]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));

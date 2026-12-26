@@ -248,7 +248,7 @@ fn content_aware_crop_waits_for_rasterize() {
 /// there too. An ordinary Background still takes the fill while a generative layer is active.
 #[test]
 fn content_aware_crop_waits_for_rasterize_on_a_generative_background() {
-    let grow = json!({"x": 0, "y": 0, "width": 130, "height": 80, "contentAware": true});
+    let grow = json!({"x": 0, "y": 0, "width": 104, "height": 80, "contentAware": true});
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 100, "height": 80, "background": "transparent"})).unwrap();
     let first = s.active().unwrap().doc.layers.first().unwrap().id;
@@ -265,7 +265,7 @@ fn content_aware_crop_waits_for_rasterize_on_a_generative_background() {
     let (mut s, id) = generative_doc();
     assert_eq!(s.active().unwrap().active_layer, Some(id));
     s.execute("image.crop", grow).unwrap();
-    assert_eq!(s.active().unwrap().doc.size.width, 130);
+    assert_eq!(s.active().unwrap().doc.size.width, 104);
 }
 
 /// Showing another variation changes the layer's pixels, so Lock All (the layer's own, or its
