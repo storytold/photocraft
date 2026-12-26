@@ -276,7 +276,11 @@ mod tests {
             assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"dialog": question}))["ok"], false, "{command}");
             assert_ne!(app.session.active().unwrap().revision, revision, "{command}: the held box applied");
             app.services.automation_authorize = None;
+            // With background jobs on, the conversion is a job and its reply waits for the job; this answer's reply is
+            // the one checked here, so it converts inline.
+            app.background_jobs = false;
             let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+            app.background_jobs = true;
             assert_eq!(reply["ok"], true, "{command}: {reply}");
             app.run("edit.undo", json!({})).unwrap();
         }
