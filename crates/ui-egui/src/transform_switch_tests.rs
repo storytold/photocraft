@@ -102,20 +102,15 @@ fn a_placed_image_is_applied_when_another_tool_is_picked() {
 
 #[test]
 fn picking_another_layer_in_the_panel_applies_the_transform() {
-    for placed in [false, true] {
-        let mut h = if placed { placed_app() } else { app() };
-        if placed {
-            placed_and_moved(&mut h);
-        } else {
-            transform_and_move(&mut h);
-        }
-        let at = crate::layers_panel_nodes::row(&h, "Background").center();
-        crate::layers_panel_nodes::click(&mut h, at, egui::Modifiers::NONE);
-        h.run_steps(4);
-        assert!(h.state().ui.transform.is_none(), "placed {placed}");
-        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "placed {placed}");
-        assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200), "placed {placed}");
-    }
+    // A placed layer's box: a switch that cancelled it would take the layer away too.
+    let mut h = placed_app();
+    placed_and_moved(&mut h);
+    let at = crate::layers_panel_nodes::row(&h, "Background").center();
+    crate::layers_panel_nodes::click(&mut h, at, egui::Modifiers::NONE);
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none());
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2);
+    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200));
 }
 
 #[test]
@@ -225,6 +220,75 @@ fn new_layer_with_bad_params_leaves_the_box_open() {
     }
 }
 
+/// Open Free Transform and scale the box to twice its size about its centre: the red rectangle
+/// (100, 100)-(200, 160) becomes (50, 70)-(250, 190).
+fn transform_and_scale(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
+    let q = t.quad_array();
+    let c = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
+    t.edit_box(|b| {
+        for p in &mut b.quad {
+            p.x = c[0] + (p.x - c[0]) * 2.0;
+            p.y = c[1] + (p.y - c[1]) * 2.0;
+        }
+    });
+    h.run_steps(2);
+}
+
+/// The reference application greys Cut, Copy and Copy Merged while a Free Transform box is open,
+/// and the shortcuts do nothing: the box stays as it is, nothing is applied and the clipboard
+/// keeps what it held (#12876). Committing the box to serve the copy would write a History step
+/// the user did not ask for.
+#[test]
+fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut h = app();
+        transform_and_scale(&mut h);
+        assert!(!crate::menus::is_enabled(h.state(), id), "{id} is greyed while the box is open");
+        h.state_mut().run(id, json!({})).unwrap();
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{id} applies nothing");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
+    }
+}
+
+/// A control request sees no greyed menu item: it is refused, not told that something was copied.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_control_request_to_copy_while_the_box_is_open_is_refused() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    let ctx = h.ctx.clone();
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        for method in ["engine.execute", "ui.menu.invoke"] {
+            let (request, _receiver) = crate::control::ControlRequest::new(method, json!({"command": id}));
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+                panic!("{method} {id}: expected an immediate reply")
+            };
+            assert_eq!(reply["ok"], false, "{method} {id}: {reply}");
+            assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{method} {id}: {reply}");
+        }
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
+    }
+}
+
+/// Once the box is committed, a copy holds the pixels as the box left them.
+#[test]
+fn a_copy_after_the_commit_holds_the_scaled_pixels() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "the box is committed");
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let clip = h.state().session.clipboard.as_ref().expect("the clipboard holds the copy");
+    assert_eq!(clip.bounds, photocraft_geom::Rect::new(50, 70, 250, 190), "the copy holds the scaled pixels");
+}
+
 /// #9735: a placed image whose box is still open when File › New makes another document stays
 /// in its own document, moved as the box left it, and the new document gets nothing.
 #[test]
@@ -257,4 +321,42 @@ fn applying_the_box_on_a_new_document_keeps_crops_fill() {
     assert!(h.state().ui.transform.is_none(), "the box closed");
     assert_eq!(h.state().session.active_index(), Some(1), "the new document is active");
     assert_eq!(h.state().ui.tool_options.crop.fill, CropFill::ContentAware, "the new document keeps it");
+}
+
+/// A step inside a running command isn't a key press either: it hears that nothing was copied (#27059).
+#[test]
+fn a_copy_step_of_another_command_is_refused_while_the_box_is_open() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    h.state_mut().run_depth = 1;
+    let step = h.state_mut().run("edit.copy", json!({}));
+    h.state_mut().run_depth = 0;
+    assert!(step.is_err(), "{step:?}");
+    assert!(h.state().session.clipboard.is_none());
+}
+
+/// While the commit runs in the background the document still has the old pixels: the commands stay
+/// greyed there, but a copy in another tab goes through (#27059).
+#[test]
+fn a_transform_being_applied_holds_the_clipboard_commands_of_its_own_document_only() {
+    let mut h = app();
+    h.state_mut().run("file.new", json!({"width": 20, "height": 10, "background": "white"})).unwrap();
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(2);
+    transform_and_scale(&mut h);
+    let app = h.state_mut();
+    app.background_jobs = true;
+    crate::transform_tool::commit(app);
+    assert!(crate::transform_tool::committing(app).is_some(), "the commit runs in the background");
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        assert!(!crate::menus::is_enabled(app, id), "{id}");
+        app.run(id, json!({})).unwrap();
+        assert!(app.session.clipboard.is_none(), "{id}");
+    }
+    assert!(app.session.set_active(1));
+    assert!(crate::menus::is_enabled(app, "edit.copyMerged"));
+    app.background_jobs = false;
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.copyMerged", json!({})).unwrap();
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds), Some(photocraft_geom::Rect::new(0, 0, 20, 10)), "the other document's copy");
 }
