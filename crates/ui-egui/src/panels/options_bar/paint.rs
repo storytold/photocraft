@@ -101,8 +101,8 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
             .into_iter()
             .map(|((mode, behind), _)| match (mode, behind) {
                 (Some(m), _) => crate::panels::blend_entry(PaintMode::Blend(m), m),
-                (None, true) => BlendKeyEntry::behind(PaintMode::Behind),
-                (None, false) => BlendKeyEntry::clear(PaintMode::Clear),
+                (None, true) => crate::panels::painting_mode_entry(PaintMode::Behind, true),
+                (None, false) => crate::panels::painting_mode_entry(PaintMode::Clear, false),
             })
             .collect();
         blend_entries(&keys, |entry| match entry.key {
@@ -172,6 +172,8 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     v.opacity = fraction(b.opacity.max(0.01));
     v.flow = fraction(b.flow);
     let mut smoothing = Smoothing::default();
+    // #27463: measured for the Brush only; the other tools' fields stay usable while their smoothing is off.
+    smoothing.enabled = tool != Tool::Brush || b.smoothing.enabled;
     smoothing.amount = fraction(b.smoothing.amount);
     smoothing.pulled_string = b.smoothing.pulled_string;
     smoothing.catch_up = b.smoothing.catch_up;
@@ -271,8 +273,8 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     }
     m.sample_all_layers = after.mixer.sample_all_layers;
     m.solid_colors_only = after.mixer.solid_colors_only;
+    crate::eraser_ui::set_erase_to_history(app, after.erase_to_history);
     let o = &mut app.ui.tool_options;
-    o.erase_to_history = after.erase_to_history;
     if o.pencil_auto_erase != after.auto_erase {
         o.pencil_auto_erase = after.auto_erase;
         app.last_pencil_auto_erase = None;
@@ -504,6 +506,14 @@ mod eraser_history_canvas_size_tests;
 #[path = "../../eraser_history_missing_layer_tests.rs"]
 mod eraser_history_missing_layer_tests;
 
+#[cfg(test)]
+#[path = "../../eraser_history_source_lacks_group_filter_mask_tests.rs"]
+mod eraser_history_source_lacks_group_filter_mask_tests;
+
+#[cfg(test)]
+#[path = "../../eraser_history_source_lacks_channel_tests.rs"]
+mod eraser_history_source_lacks_channel_tests;
+
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
     if let Err(e) = result {
@@ -515,6 +525,14 @@ fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
 #[cfg(test)]
 #[path = "../../brush_mode_mask_target_tests.rs"]
 mod brush_mode_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../../pencil_mode_list_channel_target_tests.rs"]
+mod pencil_mode_list_channel_target_tests;
+
+#[cfg(test)]
+#[path = "../../pencil_mode_list_by_target_tests.rs"]
+mod pencil_mode_list_by_target_tests;
 
 #[cfg(test)]
 #[path = "../../mixer_blend_combination_tests.rs"]
@@ -535,6 +553,10 @@ mod brush_options_bar_live_apply_tests;
 #[cfg(test)]
 #[path = "../../brush_options_bar_typing_filter_tests.rs"]
 mod brush_options_bar_typing_filter_tests;
+
+#[cfg(test)]
+#[path = "../../brush_options_bar_decimal_separator_tests.rs"]
+mod brush_options_bar_decimal_separator_tests;
 
 #[cfg(test)]
 #[path = "brush_enter_focus_tests.rs"]
