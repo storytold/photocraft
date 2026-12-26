@@ -112,11 +112,12 @@ pub struct CanvasToolMenu {
     /// `None` off a sampler, where every row is greyed.
     #[serde(default)]
     pub sampler: Option<usize>,
-    /// Where that sampler was when the menu opened: the active document's index and the sampler's
-    /// position. Once a control command deletes, moves or renumbers samplers, or another document
-    /// becomes active, the index may name a different sampler, so the menu closes and Delete greys.
+    /// Which sampler that was when the menu opened: the active document's index, the sampler's
+    /// position and its id (`None` while it has none). Once a control command deletes, moves or renumbers
+    /// samplers, or another document becomes active, the index may name a different sampler, so the menu closes
+    /// and its rows grey. The id tells two samplers apart that meet at the same index and position.
     #[serde(default)]
-    pub sampler_at: Option<(usize, [f64; 2])>,
+    pub sampler_at: Option<(usize, [f64; 2], Option<u32>)>,
     /// The Eyedropper's menu (#11747): the composite colour under the right-click, averaged with
     /// the Sample Size, which its Copy Color rows put on the clipboard. `None` over transparency.
     #[serde(default)]
@@ -1538,7 +1539,7 @@ pub const SAMPLER_DELETE: &str = "view.colorSamplers.delete";
 
 /// The Color Sampler's canvas menu (#11733), in the reference application's order: Delete, then
 /// the readout modes for the sampler under the pointer. The readout rows are this menu's own ids
-/// and stay greyed until samplers have their own readout mode.
+/// for `view.colorSamplers.setReadout` ([`sampler_mode`]).
 pub const SAMPLER_MENU: &[Row] = &[
     Some(("Delete", SAMPLER_DELETE)),
     None,
@@ -1560,6 +1561,13 @@ pub const SAMPLER_MENU: &[Row] = &[
     None,
     Some(("Total Ink", "colorSampler.readout.totalInk")),
 ];
+
+/// The mode a readout row of [`SAMPLER_MENU`] picks. The "16 bit" rows pick the mode alone, as measured: the range
+/// stays what it is.
+fn sampler_mode(command: &str) -> Option<&str> {
+    let mode = command.strip_prefix("colorSampler.readout.")?;
+    Some(mode.strip_suffix("16").unwrap_or(mode))
+}
 
 /// Is the document `menu` was opened on still the active one (#12359)? A menu built without a
 /// document checks nothing.
@@ -1591,12 +1599,17 @@ fn crop_target(app: &PhotocraftApp) -> Option<MenuTarget> {
     crate::crop_ui::frame(app).map(|f| MenuTarget::CropFrame([f.rect.x0, f.rect.y0, f.rect.x1, f.rect.y1, f.angle]))
 }
 
-/// Does the Color Sampler menu's index still name the sampler it opened on, in the same document?
-/// `true` off a sampler, where there is nothing to go stale.
+/// Does the Color Sampler menu's index still name the sampler it opened on (same position and id), in the same
+/// document? `true` off a sampler, where there is nothing to go stale.
 fn sampler_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     let Some(i) = menu.sampler else { return true };
-    let now = app.session.active_index().zip(app.session.active().and_then(|d| d.color_samplers.get(i).copied()));
-    now.is_some() && now == menu.sampler_at
+    now_sampler_at(app, i).is_some_and(|now| Some(now) == menu.sampler_at)
+}
+
+/// The active document's index, and sampler `i`'s position and id there.
+fn now_sampler_at(app: &PhotocraftApp, i: usize) -> Option<(usize, [f64; 2], Option<u32>)> {
+    let doc = app.session.active()?;
+    Some((app.session.active_index()?, *doc.color_samplers.get(i)?, doc.sampler_id(i)))
 }
 
 /// Is `menu` the Color Sampler's own menu (not the pasteboard or guide menu opened with it)?
@@ -2229,7 +2242,11 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         };
     }
     if sampler_menu(menu) {
-        return (command.into(), menu.sampler.map_or(json!({}), |i| json!({"index": i})));
+        return match (menu.sampler, sampler_mode(command)) {
+            (Some(i), Some(mode)) => ("view.colorSamplers.setReadout".into(), json!({"index": i, "mode": mode})),
+            (Some(i), None) => (command.into(), json!({"index": i})),
+            (None, _) => (command.into(), json!({})),
+        };
     }
     // The slice the menu opened on, so the policy sees the same target the row runs.
     if slice_tool_menu(menu)
@@ -2431,9 +2448,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
     }
-    // Off a sampler every row is greyed. The readout rows wait for per-sampler readout modes.
+    // Off a sampler every row is greyed.
     if sampler_menu(menu) {
-        return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
+        return (command == SAMPLER_DELETE || sampler_mode(command).is_some()) && menu.sampler.is_some() && sampler_current(app, menu);
     }
     // The Magic Wand's size and selection-mode rows set the options bar: always enabled (#11783).
     if is_wand(menu) && (wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT)) {
@@ -2804,7 +2821,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     });
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
-        menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
+        menu.sampler_at = menu.sampler.and_then(|i| now_sampler_at(app, i));
     }
 }
 
@@ -3586,6 +3603,9 @@ mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod make_selection_labels_tests;
 
 #[cfg(test)]
 mod make_selection_history_tests;

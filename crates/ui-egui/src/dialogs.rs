@@ -841,6 +841,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     adjust_dialog::feed_gradient_map_reset(app);
     adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
+    replace_color_preview::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
@@ -1282,6 +1283,7 @@ mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;
 #[cfg(test)]
 mod replace_color_layout_tests;
+pub(crate) mod replace_color_preview;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]

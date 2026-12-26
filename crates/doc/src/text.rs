@@ -266,6 +266,19 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// A word hyphenates when it has more letters than this. The reference shows one less.
+    pub hyphenate_word_size: u32,
+    /// Fewest letters before the hyphen.
+    pub hyphenate_after_first: u32,
+    /// Fewest letters after the hyphen.
+    pub hyphenate_before_last: u32,
+    /// Most lines in a row that end in a hyphen; 0 = no limit.
+    pub hyphenate_limit: u32,
+    /// A word hyphenates only when its line would otherwise be left with more space than this, in
+    /// document pixels at any resolution, as the reference compares it. Unused in justified text.
+    pub hyphenation_zone: f32,
+    /// Whether words that start with a capital hyphenate.
+    pub hyphenate_capitalized: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -306,6 +319,12 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            hyphenate_word_size: 6,
+            hyphenate_after_first: 2,
+            hyphenate_before_last: 2,
+            hyphenate_limit: 0,
+            hyphenation_zone: 36.0,
+            hyphenate_capitalized: true,
             style_sheet: None,
             list: None,
             word_spacing: SpacingRange::WORD,
