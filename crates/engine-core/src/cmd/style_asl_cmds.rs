@@ -75,7 +75,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         // Agents address styles by name: keep names unique across the library.
         let name = unique_name(styles, &st.name);
         names.push(name.clone());
-        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity };
+        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity, builtin_reset: false };
         if let Some(g) = styles.get_mut(gi) {
             g.items.push(preset);
         }

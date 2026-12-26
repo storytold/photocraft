@@ -103,3 +103,50 @@ fn an_imported_library_gets_the_empty_style_of_today() {
     apply(&mut s, json!({"preset": NONE, "group": "Imported"}));
     assert_eq!(look(&s, id), (vec![], BlendMode::Normal, 100.0, 100.0));
 }
+
+/// The user frees the built-in's name and saves an effects-free style under it without blending options.
+fn session_with_own_none() -> (Session, LayerId) {
+    let (mut s, id) = session();
+    s.execute("style.presets.edit", json!({"action": "delete", "preset": NONE})).unwrap();
+    s.execute("style.presets.new", json!({"name": NONE, "includeEffects": false, "includeBlending": false, "effects": []})).unwrap_err();
+    s.execute("style.presets.new", json!({"name": NONE, "effects": [], "includeBlending": false})).unwrap();
+    (s, id)
+}
+
+/// A style the user saved under the name of the built-in, without blending, keeps its values through a save and a load.
+#[test]
+fn a_style_saved_in_the_name_of_the_built_in_is_not_rewritten_on_load() {
+    let (mut s, id) = session_with_own_none();
+    let own = |s: &Session| s.presets().styles.iter().flat_map(|g| &g.items).find(|p| p.name == NONE).cloned().unwrap();
+    let saved = own(&s);
+    assert!(saved.blend.is_none() && saved.opacity.is_none() && !saved.builtin_reset);
+    let json = s.presets().to_json(&s);
+    s.load_presets_json(json.clone());
+    assert_eq!(own(&s), saved);
+    s.load_saved_presets_json(s.presets().to_saved_json(&s));
+    assert_eq!(own(&s), saved);
+    let before = look(&s, id);
+    apply(&mut s, json!({"preset": NONE}));
+    assert_eq!(look(&s, id), (vec![], before.1, before.2, 100.0), "it still keeps the blend mode and opacity");
+}
+
+/// Adding a style saved with the values of the built-in sets them; only the built-in adds nothing.
+#[test]
+fn adding_a_style_saved_with_the_values_of_the_built_in_sets_them() {
+    let (mut s, id) = session();
+    s.execute("style.presets.edit", json!({"action": "delete", "preset": NONE})).unwrap();
+    s.execute("style.presets.new", json!({"name": NONE, "effects": [], "blend": "normal", "fillOpacity": 100, "opacity": 100})).unwrap();
+    let fx = look(&s, id).0;
+    apply(&mut s, json!({"preset": NONE, "add": true}));
+    assert_eq!(look(&s, id), (fx, BlendMode::Normal, 100.0, 100.0));
+}
+
+/// The built-in still adds nothing after it is renamed.
+#[test]
+fn the_renamed_built_in_still_adds_nothing() {
+    let (mut s, id) = session();
+    s.execute("style.presets.edit", json!({"action": "rename", "preset": NONE, "name": "Reset"})).unwrap();
+    let before = look(&s, id);
+    apply(&mut s, json!({"preset": "Reset", "add": true}));
+    assert_eq!(look(&s, id), before);
+}

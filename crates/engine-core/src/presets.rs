@@ -213,6 +213,9 @@ struct Persisted {
     gradient: Option<gradients::GradientPreset>,
     #[serde(default)]
     styles: Option<Vec<Group<styles::StylePreset>>>,
+    /// The format of `styles`: [`styles::SAVED_VERSION`] when saved, absent in a library saved before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    styles_version: Option<u64>,
     #[serde(default)]
     shapes: Option<Vec<Group<shapes::ShapePreset>>>,
     #[serde(default)]
@@ -297,10 +300,12 @@ impl PresetState {
         fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
             (builtin != Some(set)).then(|| set.clone())
         }
+        let styles = keep(&self.styles, builtin.map(|b| &b.styles));
         let p = Persisted {
             gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
-            styles: keep(&self.styles, builtin.map(|b| &b.styles)),
+            styles: styles.clone(),
+            styles_version: styles.is_some().then_some(u64::from(styles::SAVED_VERSION)),
             shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
@@ -370,10 +375,12 @@ impl PresetsExt for Session {
         fn take<T: serde::de::DeserializeOwned>(m: &mut serde_json::Map<String, Value>, key: &str) -> Option<T> {
             m.remove(key).filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v).ok())
         }
+        let styles_version: Option<u64> = take(&mut m, "styles_version");
         let p = Persisted {
             gradients: take(&mut m, "gradients"),
             gradient: take(&mut m, "gradient"),
-            styles: take(&mut m, "styles").map(styles::upgrade_saved),
+            styles: take(&mut m, "styles").map(|g| styles::upgrade_saved(g, styles_version)),
+            styles_version,
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),

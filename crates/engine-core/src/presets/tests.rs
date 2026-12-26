@@ -359,6 +359,7 @@ fn styles_with_pattern_overlay_copy_the_pattern() {
         blend: None,
         fill_opacity: None,
         opacity: None,
+        builtin_reset: false,
     });
     s.execute("style.presets.apply", json!({"preset": "Bricky", "layer": id.0})).unwrap();
     assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.name == "Bricks"));
