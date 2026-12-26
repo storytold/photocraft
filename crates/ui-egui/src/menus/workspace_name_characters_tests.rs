@@ -1,4 +1,4 @@
-//! #29159: New Workspace refuses `&`, `/`, `:`, `\\` and `.` and keeps the spaces of a name; a workspace saved under such a
+//! #29159: New Workspace refuses `&`, `/`, `:`, `\` and `.` and keeps the spaces of a name; a workspace saved under such a
 //! name before still works.
 
 use egui::accesskit::Role;
@@ -32,6 +32,10 @@ fn the_command_says_which_characters_it_refuses_and_keeps_spaces() {
         invoke(&mut app, "workspace.new", json!({"name": name})).unwrap();
     }
     assert_eq!(saved(&app), ["Mine", " Mine ", "a*?\"<>|"]);
+    let spaced = app.workspaces.set.saved[1].id.clone();
+    invoke(&mut app, "window.workspace.select", json!({"name": " Mine "})).unwrap();
+    assert_eq!(app.workspaces.set.current, spaced);
+    invoke(&mut app, "window.workspace.select", json!({"name": "Mine"})).unwrap();
     invoke(&mut app, "workspace.delete", json!({"name": " Mine "})).unwrap();
     assert_eq!(saved(&app), ["Mine", "a*?\"<>|"], "the one with the spaces is deleted");
 }
@@ -46,6 +50,8 @@ fn a_workspace_saved_under_a_refused_name_loads_shows_its_full_name_and_can_be_d
     h.state_mut().session.prefs.edit(|p| {
         p.workspaces.insert("a&b.c".into(), json!({}));
     });
+    load(h.state_mut());
+    // The second load reads the set the first one stored, as every later start does.
     load(h.state_mut());
     assert_eq!(saved(h.state()), ["a&b.c"]);
     let id = h.state().workspaces.set.saved[0].id.clone();

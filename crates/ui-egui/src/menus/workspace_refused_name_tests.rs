@@ -78,11 +78,16 @@ fn ok_on_a_refused_name_says_why_and_returns_to_the_selected_name() {
         reasons.push(reason);
     }
     assert_ne!(reasons[0], reasons[1], "an empty name has its own reason");
-    h.event(egui::Event::Text("Mine".into()));
+    // #29159: characters a name cannot have, and the spaces around one are kept.
+    h.event(egui::Event::Text("a.b/c".into()));
+    h.run_steps(2);
+    press_ok(&mut h);
+    assert!(dismiss_alert(&mut h).contains("& / :"));
+    h.event(egui::Event::Text(" Mine ".into()));
     h.run_steps(2);
     press_ok(&mut h);
     let saved: Vec<&str> = h.state().workspaces.set.saved.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(saved, ["Mine"]);
+    assert_eq!(saved, [" Mine "]);
 }
 
 #[test]

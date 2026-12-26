@@ -436,7 +436,7 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
     Ok(id)
 }
 
-/// Deletes the saved workspace named `name` (any case, spaces around it included).
+/// Deletes the saved workspace named `name`, in any case; spaces around the name must match.
 pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
     let wanted = name.to_lowercase();
     let id = app
@@ -762,7 +762,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "window.workspace.select" => {
             let name = params.get("name").and_then(Value::as_str).ok_or("pass `name`");
             name.map_err(String::from).and_then(|name| {
-                let id = app.workspaces.set.builtin.iter().chain(&app.workspaces.set.saved).find(|w| w.name == name || w.id == name).map(|w| w.id.clone());
+                // A name goes before an id: " mine " can hold the id "mine" beside a workspace named "mine".
+                let set = &app.workspaces.set;
+                let all = || set.builtin.iter().chain(&set.saved);
+                let id = all().find(|w| w.name == name).or_else(|| all().find(|w| w.id == name)).map(|w| w.id.clone());
                 let id = id.ok_or_else(|| format!("no workspace \"{name}\""))?;
                 select(app, &id)?;
                 Ok(json!({"workspace": name}))
