@@ -17,7 +17,7 @@ fn layers_group(app: &PhotocraftApp) -> Vec<String> {
     layout.group(&place).expect("its group").panels.clone()
 }
 
-fn click(h: &mut Harness<'_, PhotocraftApp>, at: Pos2, button: PointerButton) {
+fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2, button: PointerButton) {
     h.event(Event::PointerMoved(at));
     h.run_steps(4);
     for pressed in [true, false] {
