@@ -1338,19 +1338,21 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
     Ok(nid)
 }
 
-/// The `run_params` hook: a journaled step names the document a tab index picked (#32900) and the artboard its
-/// `artboardId` picked, since neither means anything among other open documents. Resolved as the copy starts: the tabs can
-/// move while the copy runs as a job.
-pub(crate) fn journal_names(s: &Session, id: &str, params: &mut Value) {
+/// The `start_params` hook: a journaled step names the document a tab index picked (#32900) and the artboard its
+/// `artboardId` picked, since neither means anything among other open documents. Resolved before the copy runs: it can
+/// make the destination the active document, and the tabs can move while it runs as a job.
+pub(crate) fn journal_names(s: &Session, id: &str, params: &Value) -> Option<Value> {
     if id != CMD && id != "layer.duplicate" {
-        return;
+        return None;
     }
-    journal_artboard(s, id, params);
+    let mut params = params.clone();
+    journal_artboard(s, id, &mut params);
     if id == CMD
-        && let Ok(Some(dest)) = doc_index(s, params, "document")
+        && let Ok(Some(dest)) = doc_index(s, &params, "document")
     {
         params["document"] = json!(s.documents()[dest].doc.name);
     }
+    Some(params)
 }
 
 /// [`journal_names`] for the artboard.

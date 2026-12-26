@@ -196,14 +196,23 @@ fn a_recorded_artboard_is_the_one_of_the_destination_among_documents_of_one_name
     twin.layer_mut(id).unwrap().name = "Board".into();
     s.add_document(twin, None);
     assert!(s.documents().iter().all(|d| d.doc.name == "Twin" && d.doc.layer(id).is_some()));
-    s.set_active(0);
-    let background = s.documents()[0].doc.layers[0].id;
-    s.execute("layer.select", json!({"layer": background.0})).unwrap();
-    s.execute("actions.record", json!({"name": "Send"})).unwrap();
-    s.execute("layer.copyToDocument", json!({"document": "Twin", "artboardId": id.0, "activate": false})).unwrap();
-    s.execute("actions.stop", json!({})).unwrap();
-    let steps = s.execute("actions.get", json!({"action": "Send"})).unwrap()["steps"].clone();
-    assert_eq!(steps, json!([["layer.copyToDocument", {"document": "Twin", "artboard": "Board", "activate": false}]]));
+    // With `activate` left at its default the destination is active once the copy has landed.
+    for (action, activate) in [("Send", Some(false)), ("Show", None)] {
+        s.set_active(0);
+        let background = s.documents()[0].doc.layers[0].id;
+        s.execute("layer.select", json!({"layer": background.0})).unwrap();
+        s.execute("actions.record", json!({"name": action})).unwrap();
+        let mut call = json!({"document": "Twin", "artboardId": id.0});
+        let mut step = json!({"document": "Twin", "artboard": "Board"});
+        if let Some(activate) = activate {
+            call["activate"] = json!(activate);
+            step["activate"] = json!(activate);
+        }
+        s.execute("layer.copyToDocument", call).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+        let steps = s.execute("actions.get", json!({"action": action})).unwrap()["steps"].clone();
+        assert_eq!(steps, json!([["layer.copyToDocument", step]]), "{action}");
+    }
 }
 
 #[test]
