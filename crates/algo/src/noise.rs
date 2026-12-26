@@ -70,7 +70,7 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
     let alpha = threshold.is_some_and(|(_, ctx)| ctx.alpha);
     let colours = src.ch - usize::from(alpha);
     let window = out.inflate(r);
-    let holes = alpha && (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| src.get(x, y, colours) <= 0.0));
+    let holes = alpha && (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| transparent(src.get(x, y, colours))));
     let mut res = match (r >= 2, holes) {
         (false, _) => median_direct(src, out, r, square, colours, holes),
         (true, false) => median_ranked::<false>(src, out, r, square, colours),
@@ -85,6 +85,12 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
         apply_threshold(&mut res, &src.crop(out), src.ch, joint, t);
     }
     res
+}
+
+/// Whether a pixel with this alpha is fully transparent. An alpha that is not a number (damaged 32-bit files) is not, so
+/// such a pixel is filtered and is in its own window.
+fn transparent(alpha: f32) -> bool {
+    alpha <= 0.0
 }
 
 /// Puts `original` values back over the medians in `res` (`n` channels per pixel) where they are
@@ -131,7 +137,7 @@ fn disc_rows(r: i32) -> Vec<i32> {
 /// identical.
 ///
 /// Filters the first `colours` channels and copies the others. With `HOLES` the channel after them
-/// is alpha, and only samples whose alpha is above 0 are in the histogram, so the middle rank
+/// is alpha, and only samples that are not [`transparent`] are in the histogram, so the middle rank
 /// follows their number.
 fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool, colours: usize) -> Vec<f32> {
     let n = src.ch;
@@ -144,7 +150,7 @@ fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool
     let ru = r as usize;
     let mut res = if colours < n { src.crop(out) } else { vec![0.0f32; ow * oh * n] };
     let visible: Vec<bool> = if HOLES {
-        (win.y0..win.y1).flat_map(|y| (win.x0..win.x1).map(move |x| (x, y))).map(|(x, y)| src.get(x, y, colours) > 0.0).collect()
+        (win.y0..win.y1).flat_map(|y| (win.x0..win.x1).map(move |x| (x, y))).map(|(x, y)| !transparent(src.get(x, y, colours))).collect()
     } else {
         Vec::new()
     };
@@ -300,7 +306,7 @@ fn median_direct(src: &Image, out: Rect, r: i32, square: bool, colours: usize, h
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
-            let keep = holes && src.get(x, y, colours) <= 0.0;
+            let keep = holes && transparent(src.get(x, y, colours));
             for c in 0..n {
                 let o = src.get(x, y, c);
                 if keep || c >= colours {
@@ -308,7 +314,7 @@ fn median_direct(src: &Image, out: Rect, r: i32, square: bool, colours: usize, h
                     continue;
                 }
                 vals.clear();
-                vals.extend(offs.iter().filter(|(dx, dy)| !holes || src.get(x + dx, y + dy, colours) > 0.0).map(|(dx, dy)| src.get(x + dx, y + dy, c)));
+                vals.extend(offs.iter().filter(|(dx, dy)| !holes || !transparent(src.get(x + dx, y + dy, colours))).map(|(dx, dy)| src.get(x + dx, y + dy, c)));
                 let mid = vals.len() / 2;
                 let even = vals.len().is_multiple_of(2);
                 let (below, m, _) = vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));

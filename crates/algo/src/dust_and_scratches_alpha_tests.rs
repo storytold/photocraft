@@ -58,6 +58,18 @@ fn transparent_neighbours_do_not_count_at_radius_1() {
     assert_eq!(at(&after, 82, 27), [255, 255, 255, 131]);
 }
 
+/// A damaged 32-bit file can hold such an alpha.
+#[test]
+fn a_lone_pixel_whose_alpha_is_not_a_number_keeps_its_colour() {
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    s.fill_rect(Rect::new(20, 20, 21, 21), &[0.25, 0.5, 0.75, f32::NAN]);
+    for radius in [1.0, 2.0, 9.0] {
+        let after = dust(&s, radius);
+        assert_eq!(after.pixel(20, 20)[..3], [0.25, 0.5, 0.75], "radius {radius}");
+        assert_eq!(after.pixel(21, 20), s.pixel(21, 20), "the empty pixel beside it, radius {radius}");
+    }
+}
+
 #[test]
 fn alpha_and_empty_pixels_stay_at_every_radius() {
     let before = document();
