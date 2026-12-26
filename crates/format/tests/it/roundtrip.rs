@@ -1762,6 +1762,29 @@ fn a_paragraph_without_a_stored_composer_is_marked_on_load() {
     assert_eq!(marks(&load_from_bytes(&resaved).unwrap()), [true], "a resave stored the default composer");
 }
 
+/// A paragraph without a stored composer still has its floats checked on load: a value past
+/// f32's range is refused as out of range, as for a paragraph that stores its composer.
+#[test]
+fn an_out_of_range_paragraph_float_is_refused_without_a_stored_composer() {
+    use photocraft_doc::text::ParagraphRun;
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let text = TextLayer { text: "Hello".into(), paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }], ..Default::default() };
+    doc.layers.push(Layer::new("Type", LayerContent::Text(text)));
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    for unstored in [false, true] {
+        let edited = edit_import_manifest(&bytes, |m| {
+            let style = m["document"]["layers"][0]["content"]["paragraphs"][0]["style"].as_object_mut().unwrap();
+            style.insert("auto_leading".into(), serde_json::json!(1e39));
+            if unstored {
+                assert!(style.remove("every_line_composer").is_some(), "the writer names the member");
+            }
+        });
+        let Err(e) = load_from_bytes(&edited) else { panic!("unstored {unstored}: a paragraph with auto_leading 1e39 opened") };
+        assert!(matches!(e, FormatError::Corrupt(_)), "unstored {unstored}: {e}");
+        assert!(e.to_string().contains("auto_leading"), "unstored {unstored}: {e}");
+    }
+}
+
 /// Text saved with no paragraph runs (an earlier build) is laid out with the default paragraph
 /// style, so a loaded layer that keeps PSD data marks the implied paragraph for opening to resolve.
 #[test]

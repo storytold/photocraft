@@ -826,8 +826,8 @@ impl Para<'_> {
     }
 
     /// Narrows the word spaces of a line the every-line composer set a little wider than its room,
-    /// so that it ends at the edge. By at most [`super::compose::SPACE_SHRINK`] of their width, all
-    /// the composer counts on: kerning, which line breaking doesn't count, can make a line wider
+    /// so that it ends at the edge. Each space narrows by the same fraction of its own width, at most
+    /// [`super::compose::SPACE_SHRINK`], all the composer counts on: kerning, which line breaking doesn't count, can make a line wider
     /// still.
     fn tighten_over_full_line(&self, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) {
         if f.rtl || !self.composes_every_line() {
@@ -836,15 +836,18 @@ impl Para<'_> {
         let over = LineSpan::new(slots, kern_px, hangs).width - self.justify_avail(f);
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
         let spaces: Vec<usize> = (first..last).filter(|&j| slots.get(j).is_some_and(|s| s.space && s.start >= self.lead())).collect();
-        let room = spaces.iter().filter_map(|&j| slots.get(j)).map(|s| s.advance).sum::<f32>() * self.space_shrink() as f32;
+        let total = spaces.iter().filter_map(|&j| slots.get(j)).map(|s| s.advance).sum::<f32>();
+        let room = total * self.space_shrink() as f32;
         let change = over.min(room);
-        if spaces.is_empty() || !change.is_finite() || change <= 0.01 {
+        if spaces.is_empty() || !change.is_finite() || change <= 0.01 || total <= 0.0 {
             return;
         }
-        let step = change / spaces.len() as f32;
+        // Each space narrows in proportion to its own advance, so none loses more than the
+        // fraction `room` allows of itself (spaces of different sizes share one line).
+        let ratio = change / total;
         for j in spaces {
-            if let Some(k) = kern_px.get_mut(j) {
-                *k -= step;
+            if let (Some(k), Some(s)) = (kern_px.get_mut(j), slots.get(j)) {
+                *k -= s.advance * ratio;
             }
         }
         if let Some(px) = self.env.whole_pixel {

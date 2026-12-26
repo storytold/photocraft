@@ -23,6 +23,8 @@
 //! forms, Thai, Lao, Khmer and Myanmar), and when the replayed breaks don't come out as planned.
 //! The caller keeps paragraphs with tabs on greedy breaking too.
 
+use std::collections::HashSet;
+
 use parley::{BreakReason, Layout, PositionedLayoutItem, YieldData};
 
 use super::RunBrush;
@@ -72,8 +74,8 @@ struct HardLine {
     content_end_x: Vec<f64>,
     /// Advance of the first space after each `content_end_x`, 0 where no space follows.
     trail: Vec<f64>,
-    /// Summed advance of the word spaces after the hard line's first ink, up to each candidate
-    /// start.
+    /// Summed advance of the word spaces after the hard line's first ink (not those of a list
+    /// marker), up to each candidate start.
     start_spaces: Vec<f64>,
     /// The same up to each `content_end_x` (the spaces that end the line not counted).
     content_end_spaces: Vec<f64>,
@@ -89,16 +91,17 @@ struct PlannedLine {
 
 /// Breaks `layout` (laid out from `text`) into lines of at most `avail` px (the first line
 /// `indent` px shorter, as parley indents it; a line may run past by `shrink` of its word spaces'
-/// width, see [`SPACE_SHRINK`]), choosing the breaks for each hard line together
+/// width, see [`SPACE_SHRINK`]; the spaces before byte `lead` of `text`, those of a list marker,
+/// are not counted, as they don't tighten), choosing the breaks for each hard line together
 /// (see the module docs). Falls back to greedy breaking where the plan can't apply.
-pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail: f32, indent: f32, shrink: f64) {
+pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail: f32, indent: f32, shrink: f64, lead: usize) {
     // Breaking at no width at all gives a line per break opportunity: parley breaks before a
     // cluster at a regular opportunity (inside a word, only at an emergency one), and after a
     // space it hangs.
     layout.break_all_lines(Some(0.0));
     let opportunities = opportunities(layout);
     layout.break_all_lines(None);
-    let Some(hard) = hard_lines(layout, text, &opportunities) else {
+    let Some(hard) = hard_lines(layout, text, &opportunities, lead) else {
         layout.break_all_lines(Some(avail));
         return;
     };
@@ -146,7 +149,7 @@ fn opportunities(layout: &Layout<RunBrush>) -> Vec<usize> {
 /// The hard lines of `layout` broken without a width limit (one line each), as break candidates;
 /// `None` when the paragraph has right-to-left runs, text that breaks without spaces or inline
 /// boxes.
-fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize]) -> Option<Vec<HardLine>> {
+fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize], lead: usize) -> Option<Vec<HardLine>> {
     let mut out = Vec::new();
     for line in layout.lines() {
         let range = line.text_range();
@@ -165,14 +168,13 @@ fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize]) ->
         let (mut after_space, mut seen_content) = (false, false);
         // A run comes as one glyph run per style (a colour change splits it), and each of them
         // hands back the whole run: visit every run once.
-        let mut seen: Vec<usize> = Vec::new();
+        let mut seen: HashSet<usize> = HashSet::new();
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(gr) = item else { return None };
             let run = gr.run();
-            if seen.contains(&run.index()) {
+            if !seen.insert(run.index()) {
                 continue;
             }
-            seen.push(run.index());
             if run.is_rtl() {
                 return None;
             }
@@ -202,7 +204,9 @@ fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize]) ->
                 } else if space && !after_space {
                     trail = advance;
                 }
-                if space && seen_content {
+                // Tightening leaves the spaces of the direction mark and list marker (before
+                // `lead`) alone, so they are no room.
+                if space && seen_content && start >= lead {
                     spaces += advance;
                 }
                 after_space = space;
