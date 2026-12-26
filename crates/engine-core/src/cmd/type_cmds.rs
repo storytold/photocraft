@@ -122,20 +122,29 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
-/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % or an `everyLineComposer` that is no boolean is refused
+/// before a floating selection drops, so a refused call changes nothing and adds no History step. The commands check both
+/// again when they style text (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` or `everyLineComposer` is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_auto_leading(para).and_then(|()| check_composer(para)).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_auto_leading(p).and_then(|()| check_composer(p)).map_err(|m| bad(id, m))
+}
+
+/// The line composer is a yes or no: another value would change nothing and still report success (#31541).
+fn check_composer(p: &Value) -> std::result::Result<(), String> {
+    match p.get("everyLineComposer") {
+        None | Some(Value::Bool(_)) => Ok(()),
+        Some(_) => Err("everyLineComposer must be true or false".into()),
+    }
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
@@ -730,6 +739,10 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("everyLineComposer").and_then(Value::as_bool) {
+        s.every_line_composer = v;
         any = true;
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
@@ -1454,6 +1467,7 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     check_kerning(p).map_err(|m| bad(cmd, m))?;
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
     check_list(p).map_err(|m| bad(cmd, m))?;
+    check_composer(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
     let mut style = CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
     let mut para = ParagraphStyle::default();
@@ -1570,7 +1584,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"everyLineComposer":bool?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1689,6 +1703,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                     check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_composer(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1844,7 +1859,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"everyLineComposer":bool (true weighs the line breaks of a paragraph in a text box together, false fills one line at a time; text with tabs or hyphenation, right-to-left text, scripts without spaces between words and text in a shape keep filling one line at a time),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1853,6 +1868,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
                 check_list(p).map_err(|m| bad("type.setStyle", m))?;
+                check_composer(p).map_err(|m| bad("type.setStyle", m))?;
                 if only_zero_vertical_scale(p) {
                     // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
                     let ids = format_targets(s, p)?;
@@ -2171,6 +2187,9 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "type_auto_leading_range_tests.rs"]
 mod auto_leading_range_tests;
+#[cfg(test)]
+#[path = "type_composer_choice_tests.rs"]
+mod composer_choice_tests;
 #[path = "type_cut_text.rs"]
 mod cut_text;
 #[cfg(test)]

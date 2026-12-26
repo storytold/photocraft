@@ -97,6 +97,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("SpaceBefore".into(), real(p.space_before_pt / k)),
         ("SpaceAfter".into(), real(p.space_after_pt / k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
+        ("EveryLineComposer".into(), E::Bool(p.every_line_composer)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
     ])
@@ -1160,7 +1161,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // Spacing, hyphenation zones, kinsoku and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);

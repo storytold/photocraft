@@ -275,6 +275,59 @@ pub struct LayerM {
     pub generative: Option<GenerativeM>,
 }
 
+/// A text layer's paragraph styles as stored. Files saved before `every_line_composer` existed
+/// have no value for it, and the model's default (single-line) would replace what the layer's
+/// kept PSD data says; `composer_unstored` remembers which paragraphs had none, so loading can
+/// take it from that data (single-line when that data stores none either). Written as the plain list of styles; a paragraph still marked is written
+/// without the member, so saving a document that was never opened in a session (a file
+/// conversion) keeps it unresolved instead of storing the default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParagraphsM {
+    pub runs: Vec<text::ParagraphRun>,
+    /// Per paragraph in `runs`: its style has no stored `every_line_composer`.
+    pub composer_unstored: Vec<bool>,
+}
+
+impl From<Vec<text::ParagraphRun>> for ParagraphsM {
+    fn from(runs: Vec<text::ParagraphRun>) -> Self {
+        Self { composer_unstored: vec![false; runs.len()], runs }
+    }
+}
+
+impl Serialize for ParagraphsM {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        if !self.composer_unstored.contains(&true) {
+            return self.runs.serialize(s);
+        }
+        let mut out = Vec::with_capacity(self.runs.len());
+        for (i, run) in self.runs.iter().enumerate() {
+            // `to_value` turns a value that is not finite into null, which the save-time check
+            // would let through.
+            crate::finite::check(run).map_err(serde::ser::Error::custom)?;
+            let mut v = serde_json::to_value(run).map_err(serde::ser::Error::custom)?;
+            if self.composer_unstored.get(i).copied().unwrap_or(false)
+                && let Some(style) = v.get_mut("style").and_then(serde_json::Value::as_object_mut)
+            {
+                style.remove("every_line_composer");
+            }
+            out.push(v);
+        }
+        out.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ParagraphsM {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let raw = Vec::<serde_json::Value>::deserialize(d)?;
+        let mut out = Self::default();
+        for v in raw {
+            out.composer_unstored.push(v.get("style").and_then(|s| s.get("every_line_composer")).is_none());
+            out.runs.push(serde_json::from_value(v).map_err(serde::de::Error::custom)?);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentM {
@@ -310,7 +363,7 @@ pub enum ContentM {
         #[serde(default)]
         runs: Vec<text::TextRun>,
         #[serde(default)]
-        paragraphs: Vec<text::ParagraphRun>,
+        paragraphs: ParagraphsM,
         #[serde(default)]
         shape: text::TextShape,
         #[serde(default)]

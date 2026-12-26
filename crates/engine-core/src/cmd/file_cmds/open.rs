@@ -141,7 +141,8 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 /// read authority is read through it again).
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
-    let fresh = import_opened(s, &file_name(&path), bytes)?;
+    let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    crate::session::resolve_unstored_composers(&mut fresh.layers);
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;

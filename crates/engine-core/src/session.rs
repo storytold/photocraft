@@ -7,6 +7,7 @@ mod execute;
 mod history;
 mod layers;
 
+pub(crate) use documents::resolve_unstored_composers;
 pub use documents::{DocInstance, UseOrder, move_item};
 pub use history::fix_selection;
 pub(crate) use history::{carry_visibility, restore_target, visibility_changes};
