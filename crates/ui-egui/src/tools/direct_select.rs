@@ -313,23 +313,32 @@ fn targeted_shape(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
     (own && writable(app, &PathRef::Layer(layer.id.0))).then_some((st.doc.id, layer.id.0))
 }
 
-/// Keeps `drawn_shape` until another layer of its document is active. The other path tools draw the anchors of the
+/// The active shape layer's anchors show from now on, if `layer` is that one.
+pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
+    if let Some(shape) = targeted_shape(app).filter(|(_, id)| *id == layer) {
+        app.canvas_tools.vector.drawn_shape = Some(shape);
+    }
+}
+
+/// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, or a Delete
+/// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
 /// targeted shape at once, so they are still drawn when Delete Anchor Point is picked after them.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
-    let left = app
-        .session
-        .active()
-        .zip(app.canvas_tools.vector.drawn_shape)
-        .is_some_and(|(st, (doc, layer))| st.doc.id == doc && st.active_layer != Some(LayerId(layer)));
-    if left {
+    let Some((doc, layer)) = app.session.active().map(|st| (st.doc.id, st.active_layer)) else { return };
+    let drawn = app.canvas_tools.vector.drawn_shape;
+    if drawn.is_some_and(|(of, shape)| of == doc && layer != Some(LayerId(shape))) {
         app.canvas_tools.vector.drawn_shape = None;
     }
     let draws = matches!(
         app.ui.tool,
         Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
     );
-    if draws && let Some(shape) = targeted_shape(app) {
-        app.canvas_tools.vector.drawn_shape = Some(shape);
+    // Already drawn: no need to look the layer up again on every sync.
+    if draws
+        && let Some(LayerId(layer)) = layer
+        && drawn != Some((doc, layer))
+    {
+        mark_shape_drawn(app, layer);
     }
 }
 

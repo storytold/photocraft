@@ -272,8 +272,10 @@ fn hide_anchors(app: &mut PhotocraftApp) {
     if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
         let owner = Owner::current(app);
         app.ui.direct_selection = DirectSelection { target: Some(PathRef::Saved(index)), shown: Some(Vec::new()), owner, ..Default::default() };
-    } else if super::targeted_shape(app).is_some_and(|(_, id)| !super::ignores(app, &PathRef::Layer(id))) {
-        app.canvas_tools.vector.drawn_shape = None;
+    } else if let Some(shape) = super::targeted_shape(app).filter(|(_, id)| !super::ignores(app, &PathRef::Layer(*id))) {
+        if app.canvas_tools.vector.drawn_shape == Some(shape) {
+            app.canvas_tools.vector.drawn_shape = None;
+        }
         app.ui.direct_selection = DirectSelection::default();
     }
 }
@@ -358,8 +360,8 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
     }
-    if let Some(shape) = super::targeted_shape(app).filter(|(_, id)| target == Some(PathRef::Layer(*id))) {
-        app.canvas_tools.vector.drawn_shape = Some(shape);
+    if let Some(PathRef::Layer(layer)) = target {
+        super::mark_shape_drawn(app, layer);
     }
     let ds = &mut app.ui.direct_selection;
     let editing = ds.editing.take();

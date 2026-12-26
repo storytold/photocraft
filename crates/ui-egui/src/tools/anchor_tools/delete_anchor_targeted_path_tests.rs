@@ -104,6 +104,28 @@ fn the_first_click_on_the_active_shape_shows_its_anchors_and_the_second_deletes(
     assert!(drawn(&app));
 }
 
+/// #33484: anchors another path tool drew are deleted by the first click. Selecting another layer and the shape again
+/// leaves only its outline, so the next click only shows them.
+#[test]
+fn anchors_drawn_by_another_path_tool_stay_until_another_layer_is_selected() {
+    let (mut app, shape) = setup(Tool::DirectSelection);
+    let red = app.session.active().unwrap().active_layer.unwrap().0;
+    let knots = |app: &mut PhotocraftApp| shape_path(app, shape)["subpaths"][0]["knots"].as_array().unwrap().len();
+    select_layer(&mut app, shape);
+    app.sync_views();
+    app.ui.tool = Tool::DeleteAnchorPoint;
+    click(&mut app, [650.0, 250.0]);
+    assert_eq!(knots(&mut app), 3);
+
+    select_layer(&mut app, red);
+    app.sync_views();
+    select_layer(&mut app, shape);
+    app.sync_views();
+    click(&mut app, [450.0, 100.0]);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the click selects the corner");
+    assert_eq!(knots(&mut app), 3);
+}
+
 #[test]
 fn direct_selection_still_edits_a_shape_layer_that_is_not_active() {
     let (mut app, shape) = setup(Tool::DirectSelection);
