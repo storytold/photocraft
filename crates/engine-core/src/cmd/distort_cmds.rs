@@ -725,10 +725,31 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 /// in `Session::execute`; the other modes and depths were not measured and keep their behaviour.
 fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
     crate::filters::has_filterable_layer(s)?;
+    // Not measured, so unchanged: a targeted mask, alpha channel or Quick Mask.
+    if crate::channel_cmds::filters_target_a_channel(s) {
+        return Ok(());
+    }
     let d = s.active().ok_or("no document open")?;
-    // Not measured, so unchanged: a targeted mask, alpha channel or Quick Mask, and a smart object
-    // that already holds a Liquify smart filter.
-    if crate::channel_cmds::filters_target_a_channel(s) || holds_liquify_filter(d) {
+    liquify_depth_refusal(d, d.active_layer)
+}
+
+/// [`liquify_enabled`] for a call whose own target is the layer's pixels (`"target":"pixels"`, or
+/// none with no channel targeted in the Channels panel): the 32-bit RGB refusal applies even
+/// while the panel targets a mask or channel, and is judged on the layer the call names (`"layer"`),
+/// which is the one it edits. Called through `channel_cmds::mask_target_enabled`, so a call that
+/// names a mask or channel keeps its own check.
+pub(crate) fn liquify_pixels_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    crate::filters::has_filterable_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    // A name that matches no layer is the command's own error; the query judges the active layer.
+    let layer = if names_layer(p) { target(s, p).ok().or(d.active_layer) } else { d.active_layer };
+    liquify_depth_refusal(d, layer)
+}
+
+/// The 32-bit RGB refusal for Liquify on `layer`, unless that smart object already holds a Liquify
+/// smart filter (not measured, so unchanged).
+fn liquify_depth_refusal(d: &crate::DocState, layer: Option<LayerId>) -> std::result::Result<(), String> {
+    if holds_liquify_filter(d, layer) {
         return Ok(());
     }
     match (d.doc.mode, d.doc.depth) {
@@ -737,8 +758,8 @@ fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn holds_liquify_filter(d: &crate::DocState) -> bool {
-    let Some(l) = d.active_layer.and_then(|id| d.doc.layer(id)) else { return false };
+fn holds_liquify_filter(d: &crate::DocState, layer: Option<LayerId>) -> bool {
+    let Some(l) = layer.and_then(|id| d.doc.layer(id)) else { return false };
     matches!(&l.content, LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.command == LIQUIFY))
 }
 

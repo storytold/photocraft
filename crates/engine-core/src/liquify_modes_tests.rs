@@ -99,11 +99,47 @@ fn a_targeted_mask_or_channel_in_32_bit_rgb_keeps_its_behaviour() {
     }
 }
 
-/// Not measured: a Liquify smart filter already in a document that is then 32-bit RGB. Editing
-/// it goes through `layer.smartFilter.setParams`, not `filter.liquify`, and keeps working; the
-/// entry stays enabled on a smart object that already holds a Liquify filter.
+/// A call that names the layer's pixels is judged on them even while the Channels panel targets an
+/// alpha channel or the Quick Mask: the 32-bit RGB refusal applies, in the query and at admission.
 #[test]
-fn a_liquify_smart_filter_already_in_a_32_bit_document_keeps_its_behaviour() {
+fn an_explicit_pixel_target_in_32_bit_rgb_is_refused_while_a_channel_is_targeted() {
+    let mut alpha = doc("rgb", 32);
+    alpha.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+    let mut quick = doc("rgb", 32);
+    quick.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    for (name, mut s) in [("alpha channel", alpha), ("Quick Mask", quick)] {
+        let mut params = strokes();
+        params["target"] = json!("pixels");
+        assert!(!s.is_enabled_with(LIQUIFY, &params), "{name}: query");
+        assert!(s.disabled_reason_with(LIQUIFY, &params).is_some_and(|why| why.contains("32-bit")), "{name}: reason");
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let e = s.execute(LIQUIFY, params).unwrap_err().to_string();
+        assert!(e.contains("32-bit"), "{name}: {e}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{name}: document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{name}");
+    }
+}
+
+/// With a smart object holding a Liquify filter and a plain layer in a 32-bit RGB document, the
+/// query and admission agree for a call that names either one, whichever is active.
+#[test]
+fn the_query_and_admission_agree_for_a_named_layer_in_32_bit_rgb() {
+    let mut s = smart_liquify_in_32_bit();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let plain = s.active().unwrap().active_layer.unwrap();
+    // The plain layer is active and the call names the smart object, then the other way round.
+    for (active, named, allowed) in [(plain, smart, true), (smart, plain, false)] {
+        s.execute("layer.select", json!({"layer": active.0})).unwrap();
+        let mut params = strokes();
+        params["layer"] = json!(named.0);
+        assert_eq!(s.is_enabled_with(LIQUIFY, &params), allowed, "query naming {}", named.0);
+        assert_eq!(s.execute(LIQUIFY, params).is_ok(), allowed, "admission naming {}", named.0);
+    }
+}
+
+fn smart_liquify_in_32_bit() -> Session {
     let mut s = doc("rgb", 16);
     s.edit("paint", |doc, active| {
         let surf = doc.layer_mut(active.ok_or(crate::EngineError::NoDocument)?).and_then(|l| l.surface_mut()).ok_or(crate::EngineError::NoDocument)?;
@@ -120,6 +156,15 @@ fn a_liquify_smart_filter_already_in_a_32_bit_document_keeps_its_behaviour() {
     s.execute(LIQUIFY, strokes()).unwrap();
     s.execute("image.mode.bits32", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.depth, photocraft_doc::SampleType::F32);
+    s
+}
+
+/// Not measured: a Liquify smart filter already in a document that is then 32-bit RGB. Editing
+/// it goes through `layer.smartFilter.setParams`, not `filter.liquify`, and keeps working; the
+/// entry stays enabled on a smart object that already holds a Liquify filter.
+#[test]
+fn a_liquify_smart_filter_already_in_a_32_bit_document_keeps_its_behaviour() {
+    let mut s = smart_liquify_in_32_bit();
     let edit = json!({"strokes": [{"tool": "bloat", "size": 20, "points": [[30, 30], [30, 30]]}]});
     s.execute("layer.smartFilter.setParams", json!({"params": edit, "replace": true})).unwrap();
     assert!(s.is_enabled(LIQUIFY), "smart object holding a Liquify filter");
