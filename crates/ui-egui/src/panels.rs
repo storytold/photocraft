@@ -86,6 +86,7 @@ mod layers_pixels_after_mask_tests;
 #[cfg(test)]
 mod layers_row_click_channel_tests;
 pub(crate) mod layers_tree;
+pub mod lut_library_ui;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
 #[cfg(test)]
