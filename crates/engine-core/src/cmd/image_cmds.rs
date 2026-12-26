@@ -926,8 +926,9 @@ fn fit_canvas_artboard(doc: &mut Document, id: Option<LayerId>) {
 /// Crops the document to `r` (in current document coordinates).
 /// A frame that extends past the canvas fills the Background's new area with `extension` (the
 /// background colour, as Photoshop's Crop tool does); other layers get transparent pixels there.
+/// Count points keep their document coordinates (#33353).
 pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
-    crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false)
+    crate::canvas_geom::keeping_count_points(doc, |doc| crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false))
 }
 
 /// Trim a layer export's transparent border without repainting its existing shape caches.
@@ -1344,7 +1345,7 @@ impl CropTarget {
         if let Some((w, h)) = self.size {
             // As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
             let filter = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { self.filter };
-            resample_doc(doc, "image.crop", w, h, filter)?;
+            crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc(doc, "image.crop", w, h, filter))?;
         }
         if let Some(r) = self.resolution {
             doc.resolution_dpi = r;
