@@ -295,7 +295,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("AmMx", pi(p, "amplitudeMax", 35.0))
                 .with("SclH", Value::Integer(100))
                 .with("SclV", Value::Integer(100))
-                .with("UndA", enum_param(p, "undefinedAreas", "wrap", "UndA", &UNDEFINED_AREAS)?)
+                .with("UndA", enum_param(p, "undefinedAreas", if p.get("undefinedAreas").is_none() { "repeat" } else { "wrap" }, "UndA", &UNDEFINED_AREAS)?)
                 .with("RndS", seed)
         }
         "Invr" => return Ok(None),

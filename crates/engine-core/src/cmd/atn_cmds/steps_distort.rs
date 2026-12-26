@@ -276,7 +276,8 @@ pub(super) fn wave_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     let d = keys_to(p, WAVE, &ours, &["undefinedAreas", "seed"])?;
     let undefined = match p.get("undefinedAreas") {
-        None | Some(Value::Null) => "WrpA",
+        None => "RptE",
+        Some(Value::Null) => "WrpA",
         Some(v) => lookup_back(WAVE_UNDEFINED, v.as_str()?)?,
     };
     let seed = match p.get("seed") {

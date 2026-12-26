@@ -6418,9 +6418,9 @@ fn distort_filter_steps_that_cannot_be_written_are_refused() {
     ] {
         assert!(export_item(id, &params, "S").is_none(), "{id} {params} exported");
     }
-    // Left out, a setting is written as the command replays it: Wave wraps.
+    // Left out, a setting is written as the command replays it: Wave repeats edge pixels.
     let wave = export_item("filter.distort.wave", &json!({}), "S").unwrap().descriptor.unwrap();
-    assert_eq!(get_enum(&wave, "UndA").as_deref(), Some("WrpA"));
+    assert_eq!(get_enum(&wave, "UndA").as_deref(), Some("RptE"));
 }
 
 /// A recorded setting of the wrong type is the step's own setting, not a missing one: the
