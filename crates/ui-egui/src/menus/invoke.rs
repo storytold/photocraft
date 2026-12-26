@@ -414,7 +414,7 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
-    // A filter on a type layer asks to rasterize it first (#4303).
+    // A filter on a type layer asks to rasterize it first (#4303); Last Filter does it without asking (#30213).
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
         return Some(r);
     }

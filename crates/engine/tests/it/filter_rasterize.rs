@@ -232,6 +232,20 @@ fn last_filter_on_a_type_layer_is_one_step_or_none() {
     assert_eq!((states(&s), &s.journal), (before.clone(), &journal));
     assert!(s.active().unwrap().revision > shown, "the canvas draws the type layer again");
 
+    // An edit made while the job runs is not lost with it.
+    let mut edited = blob();
+    edited.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    edited.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let Started::Job(job) = edited.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+    edited
+        .edit("Rename", |doc, _| {
+            doc.name = "Edited".into();
+            Ok(())
+        })
+        .unwrap();
+    assert!(edited.cancel_job(job));
+    assert_eq!(edited.active().unwrap().doc.name, "Edited");
+
     let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
     s.wait_job(job).unwrap();
     let mut entries = before.0;

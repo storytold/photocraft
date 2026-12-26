@@ -397,12 +397,20 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
 }
 
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
-/// nothing: it rasterizes the layer and filters it, as one history step (#30213).
+/// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
+/// Picture Frame (#30213).
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let (layer, smart) = filter_needs(app, id)?;
     if id == "filter.lastFilter" {
+        // Picture Frame is not one `last_filter` knows: an older filter would run in its place.
+        let newest = app.session.journal.iter().rev().find(|(id, _)| id.starts_with("filter."));
+        if newest.is_some_and(|(id, _)| id == "filter.render.pictureFrame") {
+            return Some(Ok(Value::Null));
+        }
         let mut params = if params.is_object() { params.clone() } else { json!({}) };
-        params["rasterize"] = json!(true);
+        if params.get("rasterize").is_none() {
+            params["rasterize"] = json!(true);
+        }
         return Some(app.run(id, params));
     }
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())

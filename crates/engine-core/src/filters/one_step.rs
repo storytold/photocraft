@@ -35,25 +35,34 @@ impl Unrasterize {
     pub fn restore(&self, s: &mut Session) {
         let Some(st) = s.docs.iter_mut().find(|st| Arc::ptr_eq(&st.doc, &self.rasterized)) else { return };
         let damage = crate::damage::step_damage(&self.before.doc, &st.doc);
-        let mut history = self.before.history.clone();
-        // The window saw the state taken back: its id names no other one.
-        history.reserve_ids_from(&st.history);
-        st.history = history;
+        // States purged while the job ran stay purged.
+        if !st.history.was_purged_since(&self.before.history) {
+            let mut history = self.before.history.clone();
+            // The window saw the state taken back: its id names no other one.
+            history.reserve_ids_from(&st.history);
+            history.keep_watch_from(&st.history);
+            history.max_states = st.history.max_states;
+            history.max_bytes = st.history.max_bytes;
+            history.non_linear = st.history.non_linear;
+            st.history = history;
+            st.state_symmetry = self.before.state_symmetry.clone();
+            st.coalesce = self.before.coalesce.clone();
+            st.type_steps = self.before.type_steps.clone();
+        }
         *st.doc_mut() = self.before.doc.clone();
-        st.coalesce = self.before.coalesce.clone();
-        st.type_steps = self.before.type_steps.clone();
-        st.finish_history_move(false, !self.before.is_dirty(), damage);
+        // A save made meanwhile wrote the rasterized layer.
+        let clean = !self.before.is_dirty() && st.saved_revision == self.before.saved_revision;
+        st.finish_history_move(false, clean, damage);
+        st.pixel_revision += 1;
         if s.journal.get(self.journal).is_none_or(|(id, _)| id != "layer.rasterize.type") {
             return;
         }
         s.journal.remove(self.journal);
-        if let Some((start, _)) = s.recording.target.as_mut().filter(|(start, _)| *start > self.journal) {
-            *start -= 1;
-        }
+        s.journal_entry_removed(self.journal);
         // Nothing else was journaled since: the typing and the recording go on where they were.
         if s.journal.len() == self.journal {
             s.typed_layer = self.typed_layer;
-            if let Some((index, automation)) = self.provenance {
+            if let Some((index, automation)) = self.provenance.filter(|(index, _)| s.recording.target.is_some_and(|(_, at)| at == *index)) {
                 let _ = s.actions_mut().list.set_automation(index, automation);
             }
         }

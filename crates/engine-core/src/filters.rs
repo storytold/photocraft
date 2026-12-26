@@ -358,7 +358,8 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 /// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
 /// as the reference application's Rasterize answer does. Both are their own journal entries, so a recorded action
 /// replays them as two steps, and their own history steps, except for Last Filter on a type layer: that is one step
-/// named after the filter, and it brings the type layer back however the filter fails or is cancelled (#30213). Any other filter refused right after the rasterize step
+/// named after the filter, and a filter that fails or is cancelled brings the type layer back, unless the document was
+/// closed or changed meanwhile (#30213). Any other filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
 /// before anything is rasterized.
@@ -396,7 +397,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
     let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
-    // take back: refuse it before anything changes.
+    // take back (Last Filter's on a type layer can): refuse it before anything changes.
     if let Some(d) = s.active() {
         let locks = d.doc.effective_locks(layer);
         if (locks.pixels || locks.all)

@@ -128,7 +128,7 @@ fn session_entry(s: &Session, key: &str) -> Option<usize> {
 
 /// Keep every document's folded entry pointing at it after the journal entry at `at` went out
 /// (`inserted` false) or came in.
-fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
+pub(crate) fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
     for st in &mut s.docs {
         if let Some(folded) = &mut st.type_steps.folded {
             if inserted && *folded >= at {

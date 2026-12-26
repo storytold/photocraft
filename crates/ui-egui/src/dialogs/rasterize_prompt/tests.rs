@@ -455,7 +455,14 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(active_content(&app), "Pixel");
     assert_eq!(past(&app), before + 1, "rasterizing is part of the Blur More step");
+    assert_eq!(app.session.active().unwrap().history.current_label(), "Blur More");
     assert_eq!(app.session.journal.iter().filter(|(id, _)| id == "filter.blur.blurMore").count(), 2);
+    // After Picture Frame it does nothing on a type layer, also with an older filter to repeat.
+    app.run("filter.render.pictureFrame", json!({})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+    let before = past(&app);
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
 }
 
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the

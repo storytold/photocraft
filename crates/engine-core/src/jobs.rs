@@ -1857,6 +1857,17 @@ impl Session {
         }
     }
 
+    /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
+    pub(crate) fn journal_entry_removed(&mut self, at: usize) {
+        crate::type_edit_steps::shift_folded(self, at, false);
+        let marks = self.recording.target.iter_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
+        let jobs = self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_mut()).map(|before| &mut before.journal);
+        for position in marks.chain(files).chain(jobs).filter(|position| **position > at) {
+            *position -= 1;
+        }
+    }
+
     /// Cancel job `id`; with `finished`, not once its worker has produced its result.
     fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
@@ -2206,7 +2217,7 @@ impl Session {
             None
         };
         let expand_new_fx = crate::commands::layer_panel_option(self, "expandNewEffects", true);
-        self.coalesce_request = params.get("coalesce").and_then(Value::as_str).map(str::to_string).or_else(|| self.shared_step.clone());
+        self.coalesce_request = self.shared_step.clone().or_else(|| params.get("coalesce").and_then(Value::as_str).map(str::to_string));
         self.color_restrict = crate::channel_cmds::color_restriction(self, id, &run_params);
         self.filter_mask_layer = crate::channel_cmds::filter_mask_layer(self, id, &run_params);
         self.jobs.spawn = background;

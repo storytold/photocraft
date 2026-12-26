@@ -280,7 +280,7 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
-    /// The coalescing key of every command run while it is set, for commands that name no key of their own: their
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
     /// edits are one history step, named after the last of them (`filters::one_step`).
     pub(crate) shared_step: Option<String>,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
