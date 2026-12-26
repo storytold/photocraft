@@ -123,6 +123,30 @@ fn shift_press_combines_ellipse_into_active_shape_in_one_step() {
     assert_eq!(alpha(&app, 575, 375), 1.0);
 }
 
+/// #33970: Shift joins neither a hidden nor a fully locked layer; the Ellipse and Line tools, which
+/// take separate press paths, make a new layer above it.
+#[test]
+fn shift_press_over_a_locked_or_hidden_shape_makes_a_new_layer() {
+    for (tool, name) in [(Tool::EllipseShape, "Ellipse 2"), (Tool::Line, "Line 1")] {
+        for (command, params) in [("layer.lockLayers", json!({"all": true})), ("layer.hideLayers", json!({}))] {
+            let mut app = app();
+            app.run(command, params).unwrap();
+            app.ui.tool = tool;
+            let target = app.session.active().unwrap().active_layer.unwrap();
+            let (layers, history) = counts(&app);
+            drag(&mut app, [450.0, 100.0], [550.0, 200.0], Modifiers::SHIFT, Modifiers::SHIFT);
+            assert_eq!(counts(&app), (layers + 1, history + 1), "{name} {command}");
+            assert_eq!(active(&app).0, name);
+            let state = app.session.active().unwrap();
+            let LayerContent::Shape(old) = &state.doc.layer(target).unwrap().content else { panic!("shape layer") };
+            assert_eq!(old.path.subpaths.len(), 1, "{name}: {command} leaves the old layer as it was");
+            let new = state.active_layer.unwrap();
+            assert!(state.doc.layer(new).unwrap().visible, "{name} {command}");
+            assert_eq!(state.doc.path_of(new).unwrap()[0], state.doc.path_of(target).unwrap()[0] + 1, "just above the old layer");
+        }
+    }
+}
+
 #[test]
 fn alt_press_subtracts_ellipse_from_the_centre() {
     let app = operation(Modifiers::ALT, PathOp::Subtract, [450.0, 250.0], [550.0, 350.0], [350.0, 150.0, 550.0, 350.0]);
