@@ -518,11 +518,7 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     // (#31002): tag them linear sRGB or linear gray so they display and convert correctly.
     let d = &mut r.document;
     if d.icc_profile.is_none() && format.is_some_and(|format| holds_linear_light(format, d.depth == SampleType::F32)) {
-        d.icc_profile = match d.mode {
-            ColorMode::Rgb => Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes()),
-            ColorMode::Grayscale => Some(craft_cms::builtin::linear_gray().to_bytes()),
-            _ => None,
-        };
+        d.icc_profile = linear_light_profile(d.mode);
     }
     if d.icc_profile.is_none() && d.mode == ColorMode::Rgb {
         // Only an image the whole-image path decoded can carry a CICP description (a PNG never does).
@@ -535,6 +531,15 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         }
     }
     Ok(())
+}
+
+/// The profile a file that holds linear light opens with: linear sRGB or linear gray.
+pub fn linear_light_profile(mode: ColorMode) -> Option<std::sync::Arc<Vec<u8>>> {
+    match mode {
+        ColorMode::Rgb => Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes()),
+        ColorMode::Grayscale => Some(craft_cms::builtin::linear_gray().to_bytes()),
+        _ => None,
+    }
 }
 
 /// Whether a file of `format` holds linear light: OpenEXR, Radiance HDR, and Netpbm with `float` samples, which is a
