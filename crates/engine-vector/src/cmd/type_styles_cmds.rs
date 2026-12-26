@@ -189,6 +189,12 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
     if let Some(kerning) = obj.get("kerning") {
         check_kerning(&serde_json::json!({ "kerning": kerning }))?;
     }
+    // The model field and the `type.setStyle` key share this name: a style takes the model's value.
+    if let Some(v) = obj.get("tsume")
+        && !v.as_f64().is_some_and(|share| (0.0..=1.0).contains(&share))
+    {
+        return Err("tsume in a style must be a share between 0 and 1 (0.6 is 60 %)".into());
+    }
     Ok(())
 }
 
@@ -1056,7 +1062,7 @@ macro_rules! target_doc {
 }
 macro_rules! attrs_doc {
     () => {
-        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
+        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center","tsume":0..=1,…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
     };
 }
 
