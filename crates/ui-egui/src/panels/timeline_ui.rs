@@ -68,12 +68,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut act: Option<(&'static str, Value)> = None;
     let Some(tl) = tl else {
         app.ui.timeline.clock.stop(now);
+        let refused = app.session.disabled_reason("timeline.create");
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
-                if clicked(&Button::new(tl!("Create Video Timeline")).show(ui)) {
+                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
                     act = Some(("timeline.create", json!({ "duration": 30, "fps": 30.0 })));
                 }
-                Text::new(tl!("30 frames @ 30 fps")).shade(Shade::Muted).show(ui);
+                let note = refused.as_deref().map_or(tl!("30 frames @ 30 fps"), |why| tl!(why)).to_owned();
+                Text::new(note).shade(Shade::Muted).show(ui);
             });
         });
         if let Some((cmd, p)) = act {
@@ -284,6 +286,29 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().ui.timeline.playing(), "scrubbing pauses playback");
         assert!(frame(&h) > 0);
+    }
+
+    /// #32230: in a mode without layers the button is off, and the text under it says why.
+    #[test]
+    fn the_create_button_is_off_in_a_mode_without_layers() {
+        let panel = |indexed: bool| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+            if indexed {
+                app.run("image.mode.indexedColor", json!({"palette": "exact"})).unwrap();
+            }
+            let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(|ui, app| body(app, ui), app);
+            h.run_steps(2);
+            h
+        };
+        for indexed in [false, true] {
+            let mut h = panel(indexed);
+            assert_eq!(h.get_by_label("Create Video Timeline").accesskit_node().is_disabled(), indexed);
+            assert_eq!(h.query_by_label_contains("unavailable in Indexed Color mode").is_some(), indexed);
+            h.get_by_label("Create Video Timeline").click();
+            h.run_steps(2);
+            assert_eq!(h.state().session.active().unwrap().doc.timeline.is_some(), !indexed);
+        }
     }
 
     /// #18171: the panel lists a track per layer and the audio track, never one for the Background; Layer from
