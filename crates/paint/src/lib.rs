@@ -607,6 +607,9 @@ mod brush_dual_hard_mix_tests;
 mod brush_texture_depth_fade_tests;
 
 #[cfg(test)]
+mod brush_texture_scale_tests;
+
+#[cfg(test)]
 mod brush_spacing_elliptic_tip_tests;
 
 #[cfg(test)]

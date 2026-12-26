@@ -394,14 +394,7 @@ fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
     if let Pattern::Procedural { style, size, seed } = &t.pattern {
         return Some(crate::pattern_cache::procedural_pattern(*style, *size, *seed, t));
     }
-    let mut img = match t.pattern.bitmap() {
-        Some(g) if g.is_valid() => PatternImage { width: g.width as usize, height: g.height as usize, data: g.to_f32() },
-        _ => return None,
-    };
-    for v in &mut img.data {
-        *v = t.level(*v);
-    }
-    Some(Arc::new(img))
+    t.pattern.bitmap().filter(|g| g.is_valid()).map(|g| crate::pattern_cache::bitmap_pattern(g, t))
 }
 
 /// The pixel rectangle `reach` (plus 1 px of anti-aliasing slack) around a dab's centre. The casts
@@ -545,7 +538,8 @@ impl BrushContext {
             .then_some(b.hardness.clamp(0.0, 1.0))
     }
 
-    /// Texture value at a document pixel (bilinear, tiled).
+    /// Texture value at a document pixel (bilinear, tiled; the pattern is already averaged for a
+    /// scale below 100 %, see `PatternImage::averaged_for_scale`).
     #[inline]
     pub fn texture_at(&self, x: i32, y: i32) -> f32 {
         let Some(p) = &self.texture else { return 1.0 };
