@@ -18,12 +18,18 @@ type Bar = Harness<'static, Box<PhotocraftApp>>;
 /// The Line tool's options bar over an 800 x 600 document of `ppi`; `drawn` drags a line 200 px long and 10 px thick.
 /// The line is drawn before the bar shows: `tool_event` runs frames of its own in an 800 x 600 window, which cuts the bar.
 fn bar(ppi: u32, drawn: bool) -> Bar {
+    bar_with(ppi, drawn, |_| {})
+}
+
+/// [`bar`] with `set` run before the line is drawn.
+fn bar_with(ppi: u32, drawn: bool, set: impl FnOnce(&mut PhotocraftApp)) -> Bar {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 800, "height": 600, "resolution": ppi})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Line;
     app.ui.tool_options.line_weight = 10.0;
+    set(&mut app);
     if drawn {
         draw_line(&mut app);
     }
@@ -126,18 +132,56 @@ fn w_converts_at_the_document_s_resolution() {
     let mut h = bar(300, true);
     type_into(&mut h, "W", "1 in");
     assert!(near(line_size(&h).0, 300.0), "1 in at 300 ppi: {}", line_size(&h).0);
+    assert_eq!(shown(&h, "W"), "1 in");
+}
+
+/// A length outside the bar's units menus converts, and the field keeps the unit it had.
+#[test]
+fn feet_convert_but_the_field_stays_in_its_unit() {
+    let mut h = bar(72, true);
+    type_into(&mut h, "W", "1 ft");
+    assert!(near(line_size(&h).0, 864.0), "1 ft at 72 ppi: {}", line_size(&h).0);
+    assert_eq!(shown(&h, "W"), "864 px");
+}
+
+/// An arrowhead line refuses a size under its minimum: neither the line nor the field's unit changes.
+#[test]
+fn a_refused_size_keeps_the_field_s_unit() {
+    let mut h = bar_with(72, true, |app| app.ui.tool_options.arrow_start = true);
+    let before = line_size(&h);
+    type_into(&mut h, "W", "0.001 in");
+    assert!(h.state().ui.status_error, "the size is refused");
+    assert_eq!(line_size(&h), before);
+    assert!(shown(&h, "W").ends_with(" px"), "{}", shown(&h, "W"));
+}
+
+/// 200 px show as a rounded number of inches; Enter over it unchanged is no resize.
+#[test]
+fn enter_on_an_unchanged_rounded_length_leaves_the_line() {
+    let mut h = bar(72, true);
+    super::LineField::W.keep(&h.ctx.clone(), UnitKind::Inches);
+    h.run_steps(2);
+    assert!(shown(&h, "W").ends_with(" in"), "{}", shown(&h, "W"));
+    let before = (line_size(&h), steps(&h));
+    field(&h, "W").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!((line_size(&h), steps(&h)), before);
 }
 
 #[test]
 fn w_and_h_stay_at_0_px_with_no_line() {
     let mut h = bar(72, false);
     let before = steps(&h);
-    type_into(&mut h, "W", "1 in");
-    assert_eq!(shown(&h, "W"), "0 px");
+    for label in ["W", "H"] {
+        type_into(&mut h, label, "1 in");
+        assert_eq!(shown(&h, label), "0 px");
+    }
     assert_eq!(steps(&h), before, "nothing to resize");
 }
 
-/// The kept unit belongs to a line: with another layer active W reads 0 px, and the line brings its unit back.
+/// With another layer active W reads 0 px, and an active line shows the field's unit again.
 #[test]
 fn w_reads_0_px_again_once_the_line_is_not_active() {
     let mut h = bar(72, true);
@@ -162,7 +206,8 @@ fn alert_titled(h: &Bar, title: &str) -> bool {
 #[test]
 fn a_weight_past_its_range_in_another_unit_is_still_named_weight() {
     let mut h = bar(72, false);
-    type_into(&mut h, "Weight", "100 cm");
+    type_into(&mut h, "Weight", "1 cm");
+    type_into(&mut h, "Weight", "100");
     assert_eq!(h.state().ui.tool_options.line_weight, 1000.0, "100 cm is held to 1000 px");
     assert!(alert_titled(&h, "Weight"), "the range alert is titled Weight");
 }

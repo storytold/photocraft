@@ -356,7 +356,7 @@ struct LineSizeAlerts {
 /// becomes the closest end, and its range alert comes back for the bar to show. Text the fields cannot read
 /// (`100.5` under a decimal comma, `50%`) keeps the number it begins with, or the old size, and comes back as an
 /// invalid entry (#28395). A length typed in another unit converts at `ppi`, and a live line's field shows that unit
-/// from then on (#28400).
+/// from then on when it is one of the bar's units and the line took the size (#28400).
 fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>, ppi: f64) -> LineSizeAlerts {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
@@ -393,22 +393,20 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .strict_decimal()
                     .invalid_entries()
                     .show(ui);
-                // With no line the field stays at 0 px.
-                if let Some(typed) = shown.typed_unit.filter(|typed| size.is_some() && is_bar_unit(*typed)) {
-                    which.keep(ui.ctx(), typed);
-                }
-                (shown.edit.events, shown.out_of_range, shown.invalid_entry)
+                (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let (w_events, w_range, w_invalid) = field(ui, "line-w", tl!("W:"), w, LineField::W);
+    let (w_events, w_range, w_invalid, w_unit) = field(ui, "line-w", tl!("W:"), w, LineField::W);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_range, h_invalid) = field(ui, "line-h", tl!("H:"), h, LineField::H);
+    let (h_events, h_range, h_invalid, h_unit) = field(ui, "line-h", tl!("H:"), h, LineField::H);
     let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
-    for (axis, events) in [("w", w_events), ("h", h_events)] {
+    for (axis, events, which, typed_unit) in [("w", w_events, LineField::W, w_unit), ("h", h_events, LineField::H, h_unit)] {
+        // A refused size leaves the field in the unit it had.
+        let (mut refused, mut applied) = (false, false);
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
@@ -419,6 +417,7 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     app.ui.status = message;
                     app.ui.status_error = true;
                 }
+                refused = true;
                 continue;
             };
             if m == photocraft_geom::Affine::IDENTITY {
@@ -428,8 +427,16 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             if let Err(e) = app.run("shape.edit", json!({"layer": layer.0, "transform": m.m, "coalesce": key})) {
                 app.ui.status = e;
                 app.ui.status_error = true;
+                refused = true;
             }
-            // The first value applied changes the line: later events of this pass would scale from stale sizes.
+            applied = true;
+            break;
+        }
+        if let Some(unit) = typed_unit.filter(|_| !refused) {
+            which.keep(ui.ctx(), unit);
+        }
+        // The first value applied changes the line: later events of this pass would scale from stale sizes.
+        if applied {
             return alerts;
         }
     }
