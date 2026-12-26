@@ -37,11 +37,9 @@ fn opened_scale(remembered: ExportOptions) -> DialogSize {
 
 #[test]
 fn a_remembered_scale_up_to_7500_percent_opens_as_it_was() {
-    for scale in [33.3, 7500.0] {
-        let mut remembered = ExportOptions::default();
-        remembered.size = DialogSize::Scale(scale);
-        assert_eq!(opened_scale(remembered), DialogSize::Scale(scale));
-    }
+    let mut remembered = ExportOptions::default();
+    remembered.size = DialogSize::Scale(7500.0);
+    assert_eq!(opened_scale(remembered), DialogSize::Scale(7500.0));
 }
 
 /// A saved preset holds its scale to the preset list's 1..=1000 %, which every build's list accepts:

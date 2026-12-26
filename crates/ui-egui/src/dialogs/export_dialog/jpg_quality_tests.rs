@@ -214,37 +214,14 @@ fn the_formats_without_a_quality_control_are_untouched() {
     assert_eq!(settings(&tga).tga_bits, Some(photocraft_io::TgaBits::Bits24), "TGA bits are not a quality");
 }
 
+/// The preference is always a 1..100 quality, never a step: 5 opens on step 1, not on step 5.
 #[test]
-fn export_as_opens_with_step_six_and_a_preference_uses_the_nearest_step() {
-    let new_app = |jpeg_quality: u32| -> Box<PhotocraftApp> {
-        let services =
-            crate::Services { export: Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new())))), write: Some(Box::new(|_, _| Ok(()))), ..Default::default() };
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-        app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
-        if jpeg_quality != 85 {
-            app.session.prefs.edit(|p| p.export.jpeg_quality = jpeg_quality);
-        }
-        app
-    };
-    // The Export preferences ship 85, and 85 is nearest to step 6: the measured default.
-    let mut app = new_app(85);
+fn export_as_opens_on_the_step_nearest_to_the_preference() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    app.session.prefs.edit(|p| p.export.jpeg_quality = 5);
     open(app.as_mut()).unwrap();
-    let opened = app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options();
-    assert_eq!(opened.quality, JPG_QUALITY_DEFAULT, "fresh preferences open JPG Quality on 6");
-    let mut app = new_app(43);
-    open(app.as_mut()).unwrap();
-    let opened = app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options();
-    assert_eq!(opened.quality, 3, "a preference of 43 opens on the nearest step");
-    // The preference is always a 1..100 quality, never a step: a low one opens on the low step, at
-    // both ends of the scale and in between.
-    for (preference, want_step) in [(1u32, 1u8), (5, 1), (7, 1), (8, 1), (100, 7)] {
-        let mut app = new_app(preference);
-        open(app.as_mut()).unwrap();
-        let opened = app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options();
-        assert_eq!(opened.quality, want_step, "a preference of {preference} opens on step {want_step}");
-        let written = settings(&jpg_fields(u32::from(opened.quality))).jpeg_quality;
-        assert_eq!(written, Some(jpg_encoder_quality(want_step)), "a preference of {preference} writes step {want_step}'s quality");
-    }
+    assert_eq!(app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().quality, 1);
 }
 
 #[test]

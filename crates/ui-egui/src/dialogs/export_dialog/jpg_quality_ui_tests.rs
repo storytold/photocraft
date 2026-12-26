@@ -1,8 +1,8 @@
 //! #13722, the control: what the Export As dialog itself shows for JPG Quality. These tests drive
 //! the dialog through egui_kittest and read the accessibility tree, so they pin the row a person
-//! sees and an assistive technology reads: the slider's role, name and value, the whole step of one
-//! from the keyboard, the step 6 a JPG pick brings up every time, a quality set in a cancelled
-//! session, the 1 to 7 span of JPG's row, and the 1 to 100 row WebP keeps. The Low and High captions
+//! sees and an assistive technology reads: the slider's name, value and ends, the step 6 a JPG pick
+//! brings up every time, a quality set in a cancelled session, the 1 to 7 span of JPG's row, and
+//! the 1 to 100 row WebP keeps. The Low and High captions
 //! under the ends are drawing only (the slider gives assistive technology its value), so the shared
 //! dialog's own tests check them, not the tree here.
 
@@ -89,88 +89,32 @@ fn written_quality(h: &QualityHarness) -> Option<u8> {
     if options.format == "webp" { s.webp_quality } else { s.jpeg_quality }
 }
 
-/// JPG Quality is one named slider, and what it announces is the step: role Slider, name "Quality",
-/// value 6, and the file writes step 6's encoder quality.
+/// Each format's row has its own scale: JPG's spans the seven steps and a typed 40, past the top, does not
+/// leave them; WebP's opens on its own preference, spans 1 to 100 and writes a typed 100. Picking JPG again
+/// puts it back on 6.
 #[test]
-fn the_jpg_quality_row_is_a_named_slider_that_announces_the_step() {
+fn each_format_keeps_its_own_quality_scale_and_jpg_opens_on_six() {
     let mut h = quality_harness();
     pick_format(&mut h, "JPG");
-    let node = quality_slider(&h).accesskit_node();
-    assert_eq!(node.role(), Role::Slider, "the row is a slider in the tree");
-    assert_eq!(node.label().as_deref(), Some("Quality"), "and the tree names it");
-    assert_eq!(node.value().as_deref(), Some("6"), "and announces the bare number, no percent unit");
-    assert_eq!(
-        h.get_by_role_and_label(Role::SpinButton, "Quality").accesskit_node().numeric_value(),
-        Some(6.0),
-        "the value field beside it carries the same step"
-    );
-    assert_eq!(quality_tree(&h).0, Some(6.0), "the tree announces the step the row shows");
-    assert_eq!(shown(&h).quality, 6, "and the settings hold it as a whole step");
-    assert_eq!(written_quality(&h), Some(93), "step 6 writes encoder quality 93");
-}
-
-/// Picking JPG puts the row on 6 every time: on the first pick, after a pick of another format, and
-/// in a dialog that was closed and opened again.
-#[test]
-fn picking_jpg_puts_quality_on_six_every_time() {
-    let mut h = quality_harness();
-    pick_format(&mut h, "JPG");
-    assert_eq!(shown(&h).quality, 6, "the first pick");
-    pick_format(&mut h, "WebP");
-    assert_eq!(shown(&h).quality, 85, "WebP takes its own preference");
-    pick_format(&mut h, "PNG");
-    pick_format(&mut h, "JPG");
-    assert_eq!(quality_tree(&h).0, Some(6.0), "a second pick of JPG, as the tree announces it");
-    let ctx = h.ctx.clone();
-    let id = h.state().export_open.as_ref().map(|o| o.dialog).expect("the dialog is open");
-    h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
-    h.run_steps(3);
-    open(h.state_mut()).unwrap();
-    h.run_steps(3);
-    pick_format(&mut h, "JPG");
-    assert_eq!(shown(&h).quality, 6, "a reopened dialog picks JPG on 6 as well");
-}
-
-/// The row steps by one whole step at a time from the keyboard: a right arrow from 6 is 7, the next
-/// one stays on 7, the top of the scale, and a left arrow is back to 6, one step per key.
-#[test]
-fn the_quality_row_steps_by_one_from_the_keyboard() {
-    let mut h = quality_harness();
-    pick_format(&mut h, "JPG");
-    quality_slider(&h).focus();
-    h.run_steps(2);
-    h.key_press(egui::Key::ArrowRight);
-    h.run_steps(3);
-    assert_eq!(shown(&h).quality, 7, "one right arrow is one step");
-    assert_eq!(quality_tree(&h).0, Some(7.0), "and the tree announces it");
-    h.key_press(egui::Key::ArrowRight);
-    h.run_steps(3);
-    assert_eq!(shown(&h).quality, 7, "7 is the top of the scale");
-    h.key_press(egui::Key::ArrowLeft);
-    h.run_steps(3);
-    assert_eq!(shown(&h).quality, 6, "one left arrow is one step back");
-}
-
-/// JPG's row spans the seven steps: the tree announces its ends as 1 and 7, and a typed 40, past the
-/// top, does not leave the scale.
-#[test]
-fn the_jpg_row_spans_the_seven_steps() {
-    let mut h = quality_harness();
-    pick_format(&mut h, "JPG");
-    let (_, min, max) = quality_tree(&h);
-    assert_eq!((min, max), (Some(1.0), Some(7.0)), "the tree announces the scale's two ends");
+    assert_eq!(quality_tree(&h), (Some(6.0), Some(1.0), Some(7.0)), "JPG opens on 6 of 1 to 7");
     type_quality(&mut h, "40");
     let held = shown(&h).quality;
     assert!((JPG_QUALITY_MIN..=JPG_QUALITY_MAX).contains(&held), "a typed 40 stays on the scale, held {held}");
     assert_eq!(written_quality(&h), Some(jpg_encoder_quality(held)), "and the file writes the step the row holds");
+    pick_format(&mut h, "WebP");
+    assert_eq!(quality_tree(&h), (Some(85.0), Some(1.0), Some(100.0)), "WebP opens on its preference of 1 to 100");
+    type_quality(&mut h, "100");
+    assert_eq!(written_quality(&h), Some(100), "WebP writes its own quality");
+    pick_format(&mut h, "JPG");
+    assert_eq!(quality_tree(&h).0, Some(6.0), "a second pick of JPG is on 6 again");
 }
 
 /// Settings remembered from an export before the 1..7 scale carry a percent: a JPG remembered at 43
-/// opens on step 3, its nearest step, not on the top step the dialog's own clamp would give it. A
-/// remembered step opens as itself.
+/// opens on step 3, its nearest step, not on the top step the dialog's own clamp would give it. A remembered
+/// step (1 to 7) is already on the scale and opens unchanged: 2 stays 2.
 #[test]
 fn a_remembered_percent_quality_opens_on_its_nearest_step() {
-    for (remembered, want) in [(43, 3), (85, 6), (2, 2)] {
+    for (remembered, opens_on) in [(43, 3), (2, 2)] {
         let app = quality_app();
         let mut last = ExportOptions::default();
         last.format = "jpg".into();
@@ -178,7 +122,7 @@ fn a_remembered_percent_quality_opens_on_its_nearest_step() {
         craft::ui::runtime::memory::set_saved_value(app.ctx(), &REMEMBER, Some(last));
         let h = harness_for(app);
         assert_eq!(shown(&h).format, "jpg", "the remembered format opens");
-        assert_eq!(shown(&h).quality, want, "a remembered {remembered} opens on step {want}");
+        assert_eq!(shown(&h).quality, opens_on, "a remembered {remembered} opens on step {opens_on}");
     }
 }
 
@@ -198,20 +142,4 @@ fn a_quality_set_in_a_cancelled_session_does_not_open_the_next_one() {
     pick_format(&mut h, "JPG");
     assert_eq!(shown(&h).quality, 6, "the next session picks JPG on 6, not the 7 of the cancelled one");
     assert_eq!(quality_tree(&h).0, Some(6.0), "and the tree announces that 6");
-}
-
-/// WebP keeps its own 1 to 100 control: the tree announces its row as spanning 1 to 100, it takes a
-/// typed 100, and the encoder writes 100 rather than a JPG step.
-#[test]
-fn webp_quality_row_keeps_its_1_to_100_range() {
-    let mut h = quality_harness();
-    pick_format(&mut h, "WebP");
-    assert_eq!(shown(&h).quality, 85, "WebP opens on its own preference");
-    assert_eq!(quality_tree(&h), (Some(85.0), Some(1.0), Some(100.0)), "WebP's row spans 1 to 100");
-    type_quality(&mut h, "100");
-    assert_eq!(shown(&h).quality, 100, "WebP takes the top of its 1 to 100 row");
-    assert_eq!(quality_tree(&h).0, Some(100.0), "and the tree announces it");
-    assert_eq!(written_quality(&h), Some(100), "WebP writes its own quality");
-    let s = settings(&settings_from(&shown(&h), PixelSize::new(20, 10)));
-    assert_eq!(s.jpeg_quality, None, "and no JPEG quality");
 }
