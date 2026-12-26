@@ -12,7 +12,7 @@ use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{color_selected, kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
@@ -249,9 +249,9 @@ impl TabKeys for LayerHost<'_> {
 impl AltDeleteKeys for LayerHost<'_> {
     fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
         let at = selection.caret;
-        // With text selected the keys do nothing here.
+        // With text selected the keys colour it instead of deleting a word (#28595).
         if !selection.range().is_empty() {
-            return None;
+            return self.color_selection(selection, false);
         }
         let stop = self.caret_stop(at, CaretStop::Word, forward).unwrap_or_else(|| word_boundary(self.text(), at, forward));
         let range = word_delete_range(self.text(), at, stop);
@@ -483,8 +483,14 @@ impl TextEditorHost for LayerHost<'_> {
     fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
         // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
         let at = selection.caret;
-        if !selection.range().is_empty() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac {
             return None;
+        }
+        if !selection.range().is_empty() {
+            // Ctrl+Delete gives selected text the background colour (#28595); Ctrl+Backspace deletes it. The hook does
+            // not say whether Shift is held, so read it from the frame's input: Ctrl+Shift+Delete is not the colour key.
+            let colors = forward && !self.app.ctx().input(|i| i.modifiers.shift);
+            return if colors { self.color_selection(selection, true) } else { None };
         }
         if forward || at >= self.text().chars().count() {
             return Some(selection);
@@ -494,11 +500,7 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
-        // The formatting functions read their range from the session's selection.
-        if let Some(ed) = self.app.ui.text_edit.as_mut() {
-            ed.caret = selection.caret;
-            ed.anchor = selection.anchor;
-        }
+        self.adopt_selection(selection);
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
@@ -519,6 +521,21 @@ impl TextEditorHost for LayerHost<'_> {
 }
 
 impl LayerHost<'_> {
+    /// Gives the session `selection`, where the formatting functions read their range from.
+    fn adopt_selection(&mut self, selection: TextSelection) {
+        if let Some(ed) = self.app.ui.text_edit.as_mut() {
+            ed.caret = selection.caret;
+            ed.anchor = selection.anchor;
+        }
+    }
+
+    /// Gives the selected characters the foreground or `background` colour and keeps the text and the selection.
+    /// `None` where the keys give no colour ([`color_selected`]).
+    fn color_selection(&mut self, selection: TextSelection, background: bool) -> Option<TextSelection> {
+        self.adopt_selection(selection);
+        color_selected(self.app, background).then_some(selection)
+    }
+
     /// Ctrl+Up to the current paragraph's start and Ctrl+Down to the next one's, on the measured horizontal Type path
     /// off the Mac. `None` keeps the shared line move: with Shift, in wrapped paragraphs and at unmeasured endpoints.
     fn paragraph_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
@@ -566,6 +583,10 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "alt_delete_word_tests.rs"]
 mod alt_delete_word_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "fill_keys_selected_text_tests.rs"]
+mod fill_keys_selected_text_tests;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
