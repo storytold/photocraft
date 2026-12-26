@@ -50,6 +50,24 @@ fn the_color_picker_samples_the_first_or_targeted_multichannel_ink_as_gray() {
     }
 }
 
+/// View › Pattern Preview: a sample on a copy of the document reads the ink of the tile pixel that copy shows.
+#[test]
+fn pattern_preview_copies_sample_the_multichannel_ink_as_gray() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb", "depth": 8, "background": "transparent"})).expect("make the RGB source");
+    app.run("shape.create", json!({"kind": "rect", "rect": [0, 0, 100, 100], "fill": "#ff8000"})).expect("make the orange patch");
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 0, 100, 100], "fill": "#00ffff"})).expect("make the cyan patch");
+    app.run("image.mode.multichannel", json!({})).expect("convert the RGB image to spot inks");
+    let size = app.ui.tool_options.eyedropper.size;
+    let sample = |app: &PhotocraftApp, at| crate::canvas::sampling::multichannel_ink_gray(app, at, size);
+    assert_eq!(sample(&app, [250.0, 25.0]), None, "past the right edge without Pattern Preview");
+    app.ui.view.pattern_preview = true;
+    let tile = sample(&app, [50.0, 25.0]);
+    assert!(tile.is_some(), "the orange patch has a Gray ink value");
+    assert_eq!(sample(&app, [250.0, 25.0]), tile, "the copy to the right shows the orange patch");
+    assert_eq!(sample(&app, [-150.0, -75.0]), tile, "so does the diagonal copy");
+}
+
 #[test]
 fn the_color_picker_keeps_composite_sampling_when_multichannel_has_process_pixels() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
