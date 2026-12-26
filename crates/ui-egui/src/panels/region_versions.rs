@@ -225,12 +225,12 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
 /// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command.
 ///
-/// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
-/// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
-/// layer's font), so a command, a layer click or a target runs none of them, and a tool switch only those that show the
-/// tool (Brush Settings' Transfer section, Brushes' size field, Tool Presets' list). Each holds the state of its own
-/// that its panel menu, a picker in the options bar or the control channel changes without running the panel. Every
-/// other panel shows only what [`version`] holds.
+/// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and
+/// Glyphs show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active
+/// type layer's font and whether its Free Transform box is open), so a command, a layer click or a target runs none of
+/// them, and a tool switch only those that show the tool (Brush Settings' Transfer section, Brushes' size field, Tool
+/// Presets' list). Each holds the state of its own that its panel menu, a picker in the options bar or the control
+/// channel changes without running the panel. Every other panel shows only what [`version`] holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
