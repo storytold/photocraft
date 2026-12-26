@@ -171,6 +171,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);
+    crate::filter_dialog::refuse_locked_warp_text(app, command, &defaults)?;
     let dialog = open_step_editor(app, command, &defaults)?;
     hold_editor_ok(app, dialog);
     let token = app.paused_playbacks.pause(action.clone(), from, app.session.authorize);
@@ -301,6 +302,7 @@ fn fill_editor(app: &mut PhotocraftApp, dialog: DialogId, values: &Value) -> Vec
 /// Open a recorded step's dialog and bind it to the paused playback.
 fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &str, params: &Value) -> Result<DialogId, String> {
     let active_layer = app.session.active().and_then(|st| st.active_layer);
+    crate::filter_dialog::refuse_locked_warp_text(app, id, params)?;
     let dialog = open_recorded_editor(app, id, params)?;
     let token = app.paused_playbacks.pause(PlayRef::of(action), step + 1, app.session.authorize);
     // A dialog on a document target may switch to a layer-owned one, so remember the receiver of

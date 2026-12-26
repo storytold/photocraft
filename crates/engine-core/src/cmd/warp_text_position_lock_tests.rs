@@ -48,12 +48,13 @@ fn a_locked_position_refuses_the_warp_for_one_layer_and_for_several() {
     assert!(s.is_enabled("type.warpText"), "the entry stays enabled");
     let one = refused(&mut s, json!({"style": "arc"}));
     let several = refused(&mut s, json!({"style": "arc", "layers": [locked.0, free.0]}));
-    assert_ne!(one, several, "with several layers the message says that one of them is locked");
+    assert!(one.contains(super::WARP_TEXT_LOCKED), "{one}");
+    assert!(several.contains(super::WARP_TEXT_ONE_LOCKED), "{several}");
     s.execute("type.warpText", json!({"style": "arc", "layer": free.0})).unwrap();
     assert!(warp(&s, free).is_some());
 }
 
-/// Every other command drops a floating selection first, which is a change of its own.
+/// Dispatch drops a floating selection before a command runs, which is a change of its own, so the refusal comes first.
 #[test]
 fn a_refused_warp_leaves_a_floating_selection_floating() {
     let (mut s, [locked, _]) = session();
@@ -77,7 +78,9 @@ fn other_text_changes_keep_working_under_a_locked_position() {
     let (mut s, [locked, _]) = session();
     lock_position(&mut s, locked);
     for (id, params) in [("type.setStyle", json!({"size": 30})), ("type.antiAlias.none", json!({})), ("type.orientation.vertical", json!({}))] {
+        let before = s.active().unwrap().doc.clone();
         s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(!std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{id} changes the text");
     }
 }
 

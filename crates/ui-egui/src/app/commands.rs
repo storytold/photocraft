@@ -1143,12 +1143,12 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
-/// open for editing, and Exposure's document-mode refusal (#14746),
+/// open for editing, Warp Text's position lock (#32434), and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
 /// error keeps the English text for automation. Global Light's, the locked layer's, and Exposure's reasons
-/// are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
+/// are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast and Warp Text alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;

@@ -1499,19 +1499,27 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    // Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
-    if command == "type.warpText"
-        && let Some(targets) = crate::type_tool::formatting_params(app)
-        && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
-    {
-        crate::dialogs::alerts::alert(app, tl!(message));
-        return Err(message.into());
-    }
+    refuse_locked_warp_text(app, command, &Value::Null)?;
     open_as(app, command, previews(command), None)
 }
 
-/// Warp Text for a recorded step. The step can name another layer than the selected one, and Record Again only edits
-/// its settings, so the selection's position lock does not refuse the dialog; the run judges the step's own layer.
+/// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434). A recorded
+/// step's `params` can name their own layers; without them it is the type the menu entry would change.
+pub(crate) fn refuse_locked_warp_text(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
+    if command != "type.warpText" {
+        return Ok(());
+    }
+    let named = ["layer", "layers"].iter().any(|key| params.get(key).is_some_and(|layer| !layer.is_null()));
+    let targets = if named { Some(params.clone()) } else { crate::type_tool::formatting_params(app) };
+    let Some(message) = targets.and_then(|targets| photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)) else {
+        return Ok(());
+    };
+    crate::dialogs::alerts::alert(app, tl!(message));
+    Err(message.into())
+}
+
+/// Warp Text for a recorded step, whatever layer is selected: Record Again only edits the step's settings, and playback
+/// has asked [`refuse_locked_warp_text`] about the step's own layers.
 pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     open_as(app, "type.warpText", previews("type.warpText"), None)
 }
