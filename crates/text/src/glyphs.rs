@@ -310,7 +310,14 @@ pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32,
     // A laid-out character sets the face up (variations, synthetic bold and slant); the glyph then takes its place.
     let charmap = font.charmap();
     let mapped = |c: &char| charmap.map(*c).is_some_and(|g| g.to_u32() != 0);
-    let probe = ['A', 'a', '0'].into_iter().find(mapped).or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|c| c.is_alphanumeric())).unwrap_or('A');
+    // A face with no letter or digit takes any listed character it maps (not the space, which may lay out no glyph), so
+    // the layout stays in the listed face and keeps its coordinates and synthesis.
+    let probe = ['A', 'a', '0']
+        .into_iter()
+        .find(mapped)
+        .or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|c| c.is_alphanumeric()))
+        .or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|&c| c != ' ' && is_listed(c)))
+        .unwrap_or('A');
     let mut layout = char_layout(engine, style, probe, px as f32);
     let mut glyph = *layout.glyphs.first()?;
     let mut face = layout.faces.get(glyph.face as usize)?.clone();
