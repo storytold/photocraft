@@ -223,6 +223,29 @@ fn a_zoom_that_skips_the_screen_develop_ends_its_wait_for_the_proxy() {
     drop((fit, zoomed));
 }
 
+/// Back at Fit while a refinement runs without a develop at screen size (it started zoomed in, or a zoom ended that
+/// develop), the develop at screen size does not wait for it. The refinement is never collected here, so it stays the
+/// running one.
+#[test]
+fn back_at_fit_the_screen_develop_does_not_wait_for_the_running_refinement() {
+    for zooms in [&[0.45, 0.8, 0.45][..], &[0.8, 0.45]] {
+        let app = large_app();
+        let source = source(&app);
+        let whole = RasterRect::new(0, 0, 2400, 1200);
+        let warm = settings(|s| s.exposure = 0.4);
+        let mut jobs: Vec<_> = zooms.iter().map(|&zoom| source.preview(&request(1, &warm, whole, zoom))).collect();
+        jobs.pop().unwrap()(&Cancel::new()).unwrap();
+        let shown = || source.screen.lock().unwrap().as_ref().is_some_and(|(.., generation)| *generation == source.generation.load(Ordering::Relaxed));
+        for _ in 0..6000 {
+            if shown() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shown(), "no develop at screen size after zooms {zooms:?}");
+    }
+}
+
 /// With the whole picture in view and more pixels on screen than the proxy has, a develop at screen size shows until the
 /// refinement lands: closer to the refinement than the proxy is, and only while its settings are the ones shown.
 #[test]

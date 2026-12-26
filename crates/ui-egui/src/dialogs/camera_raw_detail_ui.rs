@@ -1,5 +1,6 @@
 //! Full-resolution refinement of Camera Raw's interactive proxy. Native work is off the
-//! UI thread; only one develop runs at a time, and obsolete results never replace new edits.
+//! UI thread; only one full-resolution develop runs at a time, and obsolete results never replace new edits. A develop
+//! at screen size may run beside one that goes on without it (see [`DetailPreview::want`]).
 //! The source asks for the develop it wants and the part on screen ([`DetailPreview::want`]); the
 //! after picture collects it each pass ([`DetailPreview::refresh`]) and shows each refined part of
 //! the wanted develop over the proxy as it lands.
@@ -19,7 +20,7 @@ use photocraft_geom::Rect as PixelRect;
 use photocraft_raster::Surface;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, TryLockError,
     atomic::{AtomicBool, Ordering},
     mpsc::Receiver,
 };
@@ -43,8 +44,26 @@ impl Coverage {
     }
 }
 
-/// Work a refinement does before its own develop, given the check that ends it early.
+/// Work a refinement does before its own develop, or beside one that goes on without it, given the check that ends it
+/// early.
 pub(crate) type FirstPass = Box<dyn FnOnce(&dyn Fn() -> bool) + Send>;
+
+/// Runs a [`FirstPass`]. One runs at a time, so a second one of the same settings finds them shown and develops nothing;
+/// `stop` also ends the wait for that turn. It only sharpens the preview sooner, so its panic is caught.
+fn run_step(step: FirstPass, stop: &dyn Fn() -> bool) {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = loop {
+        if stop() {
+            return;
+        }
+        match TURN.try_lock() {
+            Ok(turn) => break turn,
+            Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(stop)));
+}
 
 /// A finished develop: its order and the part it refined.
 type DetailResult = Result<(u64, Tile), String>;
@@ -123,8 +142,11 @@ pub(crate) struct DetailPreview {
     retoned: Arc<Mutex<Retoned>>,
     /// The frame's measurements of the last develop that needed them, kept while its settings stay.
     prepared: Arc<Mutex<Prepared>>,
-    /// Runs before the first part of the wanted develop: the develop at screen size (`PcRawSource::screen_pass`).
+    /// The develop at screen size the last request wants (`PcRawSource::screen_pass`), until it starts: before the first
+    /// part of the next develop, or beside the running one.
     pub(crate) first: Option<FirstPass>,
+    /// Ends the started step; `None` when none was started since a request last wanted none.
+    step: Option<Arc<AtomicBool>>,
 }
 
 impl Drop for DetailPreview {
@@ -195,6 +217,7 @@ impl DetailPreview {
             retoned: Arc::default(),
             prepared: Arc::default(),
             first: None,
+            step: None,
         }
     }
 
@@ -215,9 +238,15 @@ impl DetailPreview {
     /// Asks for the develop `order` of `params` with `visible` (document pixels) on screen: what is not
     /// refined yet starts once the running develop is done, and the after picture shows each part once
     /// it lands. The same settings keep the develop already wanted and its refined parts: the workspace
-    /// asks again for every pan and zoom.
+    /// asks again for every pan and zoom. [`Self::first`] does not wait for a running develop that has no step left to
+    /// run (it started without one, or a zoom ended it).
     pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs, visible: PixelRect) {
-        if !self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs) {
+        let same = self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs);
+        // New settings, and a request that wants no step (a zoom into the photo), end the one that waits or runs.
+        if !same || self.first.is_none() {
+            self.end_step();
+        }
+        if !same {
             self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
             // The develop of older settings is not shown any more: it stops at its next stage, and the develop of these
             // settings starts behind it.
@@ -228,12 +257,39 @@ impl DetailPreview {
         self.visible = visible.intersect(&self.area);
         self.active = true;
         self.refresh();
+        if self.pending.is_some() && !self.ready && self.step.is_none() {
+            self.start_step();
+        }
     }
 
     /// The view needs no refinement: the after picture shows the proxy, and nothing new starts.
     pub(crate) fn unwant(&mut self) {
         self.active = false;
         self.ready = false;
+        self.end_step();
+    }
+
+    fn end_step(&mut self) {
+        if let Some(end) = self.step.take() {
+            end.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Runs [`Self::first`] on a thread of its own, beside the running develop.
+    fn start_step(&mut self) {
+        // The web has no worker: no develop runs there either.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(first) = self.first.take() {
+            let end = Arc::new(AtomicBool::new(false));
+            let (ended, cancel) = (end.clone(), self.cancel.clone());
+            let spawned = std::thread::Builder::new()
+                .name("camera-raw-screen".into())
+                .spawn(move || run_step(first, &|| cancel.load(Ordering::Relaxed) || ended.load(Ordering::Relaxed)));
+            // Without a thread the proxy stays until the refinement lands, and the next request tries again.
+            if spawned.is_ok() {
+                self.step = Some(end);
+            }
+        }
     }
 
     /// The refined parts the after picture shows: the wanted develop's, while the view needs them.
@@ -332,7 +388,7 @@ impl DetailPreview {
             self.error = Some("Full-resolution RAW Develop preview is limited to 64 megapixels; the proxy remains available".into());
             return;
         }
-        let first = self.first.take();
+        let first = self.first.take().map(|first| (first, self.step.get_or_insert_with(Arc::default).clone()));
         let source = self.source.clone();
         let raw_curve = self.raw_curve.clone();
         let retoned = self.retoned.clone();
@@ -352,9 +408,9 @@ impl DetailPreview {
             if stale() {
                 return;
             }
-            if let Some(first) = first {
-                // It only sharpens the preview sooner: the develop below runs even when it fails.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first(&stale)));
+            if let Some((first, ended)) = first {
+                // The develop below runs even when this step fails or is ended.
+                run_step(first, &|| stale() || ended.load(Ordering::Relaxed));
                 // Newer settings may have replaced this develop while it ran.
                 if stale() {
                     return;
