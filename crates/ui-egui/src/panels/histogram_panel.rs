@@ -250,7 +250,7 @@ pub fn channel_level(mode: ColorMode, depth: photocraft_doc::SampleType, channel
     use HistChannel::*;
     let rgb = [rgba[0], rgba[1], rgba[2]].map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let lum = || tone::luminosity_bin(depth == photocraft_doc::SampleType::U8 && tone_space(mode) == ToneSpace::Rgb, rgb) as u8;
+    let lum = || tone::luminosity_bin(mode == ColorMode::Rgb && depth == photocraft_doc::SampleType::U8, rgb) as u8;
     match (tone_space(mode), channel) {
         (_, Luminosity) => lum(),
         (ToneSpace::Rgb, Red) => q(rgb[0]),

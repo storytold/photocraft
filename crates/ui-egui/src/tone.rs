@@ -317,7 +317,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
     if region.is_empty() {
         return level;
     }
-    let eight_bit = d.depth == photocraft_doc::SampleType::U8;
+    let eight_bit_rgb = d.mode == photocraft_doc::ColorMode::Rgb && d.depth == photocraft_doc::SampleType::U8;
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
         // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
         // coordinates: each band pixel is one document pixel at `rect` + index (a masked
@@ -332,7 +332,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
                 let mut part = vec![[0u32; 256]; h.len()];
                 let mut n = 0u64;
-                count_pixels(px, mask, space, eight_bit, &mut part, &mut n);
+                count_pixels(px, mask, space, eight_bit_rgb, &mut part, &mut n);
                 (part, n)
             };
             match sel_pass.as_deref() {
@@ -349,7 +349,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             let mut part = vec![[0u32; 256]; h.len()];
             let mut n = 0u64;
-            count_pixels(&band.px, sel_pass.as_deref(), space, eight_bit, &mut part, &mut n);
+            count_pixels(&band.px, sel_pass.as_deref(), space, eight_bit_rgb, &mut part, &mut n);
             (part, n)
         };
         *pixels = pixels.saturating_add(n);
@@ -400,7 +400,7 @@ pub fn luminosity_bin(whole_levels: bool, rgb: [f32; 3]) -> usize {
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
 /// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
 /// what the panel's Pixels statistic reports.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, eight_bit: bool, h: &mut [[u32; 256]], n: &mut u64) {
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, eight_bit_rgb: bool, h: &mut [[u32; 256]], n: &mut u64) {
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,
@@ -422,7 +422,7 @@ fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, eight_b
             continue;
         }
         let rgb = [p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0));
-        add(lum_at, luminosity_bin(eight_bit && space == ToneSpace::Rgb, rgb));
+        add(lum_at, luminosity_bin(eight_bit_rgb && space == ToneSpace::Rgb, rgb));
         match space {
             ToneSpace::Rgb => {
                 let q = [p[0], p[1], p[2]].map(bin);

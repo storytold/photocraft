@@ -1,6 +1,6 @@
 //! The Histogram panel counts pure red at Luminosity 76 and cyan at 179 in an 8-bit RGB document, greys at their level,
 //! and the Color Sampler marks agree with the bars. The channel counts the Levels, Curves and Threshold editors read, the
-//! other colour spaces and 16/32-bit documents keep their counts.
+//! other colour spaces, Indexed and Multichannel documents and 16/32-bit documents keep their counts.
 
 use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{ColorMode, SampleType};
@@ -109,7 +109,8 @@ fn editor_channel_counts_are_unchanged() {
     }
 }
 
-/// 16- and 32-bit documents, and the CMYK and Lab counts, keep the weighted sum they had (not measured).
+/// 16- and 32-bit documents, Indexed and Multichannel documents, and the CMYK and Lab counts keep the weighted sum they
+/// had (not measured).
 #[test]
 fn deeper_documents_and_other_spaces_keep_their_levels() {
     for depth in [16, 32] {
@@ -122,5 +123,16 @@ fn deeper_documents_and_other_spaces_keep_their_levels() {
     }
     for space in [ToneSpace::Cmyk, ToneSpace::Lab] {
         assert_eq!(only_level(&histograms("#ff0000", 8, space).lum), 77, "red counted in {space:?}");
+    }
+    // Indexed and Multichannel documents are counted in the RGB space but are not RGB documents.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 20, "depth": 8, "background": "#ff0000"})).unwrap();
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.mode, ColorMode::Indexed);
+    let h = tone::compute_histograms(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::WholeInput);
+    assert_eq!(only_level(&h.lum), 77, "red in an Indexed document");
+    for mode in [ColorMode::Indexed, ColorMode::Multichannel] {
+        assert_eq!(channel_level(mode, SampleType::U8, HistChannel::Luminosity, [1.0, 0.0, 0.0, 1.0]), 77, "sampler on red in {mode:?}");
     }
 }
