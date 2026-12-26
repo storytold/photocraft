@@ -14,13 +14,23 @@ fn entry_json(entry: &Entry<String>) -> Value {
     }
 }
 
-/// The menu rows of a panel as they show, without the ones the user hid. A command row's `id` runs with `ui.menu.invoke`.
-fn panel_rows_json(ctx: &egui::Context, rows: &[PanelRow]) -> Vec<Value> {
-    fn row_json(ctx: &egui::Context, row: &PanelRow) -> Option<Value> {
-        let submenu = |label: &str, enabled: bool, rows: &[PanelRow]| json!({"label": label, "enabled": enabled, "entries": panel_rows_json(ctx, rows)});
+/// The menu rows of a panel as they show: without the ones the user hid and the separators that would then stand at an
+/// end or twice in a row. A command row's `id` runs with `ui.menu.invoke`; its check and enabled state come from
+/// `states`, which a command run in the same batch has already changed, else from the last frame.
+fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]) -> Vec<Value> {
+    fn row_json(ctx: &egui::Context, states: &SourceStates, row: &PanelRow) -> Option<Value> {
+        let submenu =
+            |label: &str, enabled: bool, rows: &[PanelRow]| json!({"label": label, "enabled": enabled, "entries": panel_rows_json(ctx, states, rows)});
         match row {
             PanelRow::Hidden(_) => None,
-            PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) => row_json(ctx, row),
+            PanelRow::Tinted(_, row) => row_json(ctx, states, row),
+            PanelRow::Keyed(key, row) => {
+                let mut json = row_json(ctx, states, row)?;
+                if let Some(json) = json.as_object_mut().filter(|json| json.contains_key("entries")) {
+                    json.insert("id".to_owned(), json!(&**key));
+                }
+                Some(json)
+            }
             PanelRow::Separator => Some(json!({"separator": true})),
             PanelRow::Submenu(label, rows) => Some(submenu(label.as_str(), true, rows)),
             PanelRow::SubmenuEnabled(label, enabled, rows) => Some(submenu(label.as_str(), *enabled, rows)),
@@ -28,18 +38,37 @@ fn panel_rows_json(ctx: &egui::Context, rows: &[PanelRow]) -> Vec<Value> {
                 let command = crate::panel_docking::panel_row_command(row)?;
                 let shown = craft::ui::runtime::commands::resolve(ctx, command.clone());
                 let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &*shown.label };
-                Some(json!({"label": label, "id": command.id.as_str(), "enabled": shown.enabled, "checked": shown.checked}))
+                let now = states.iter().find(|(of, _)| of == command).map(|(_, state)| (state.is_enabled(), state.is_checked()));
+                let (enabled, checked) = now.unwrap_or((shown.enabled, shown.checked));
+                Some(json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked}))
             }
         }
     }
-    rows.iter().filter_map(|row| row_json(ctx, row)).collect()
+    let is_separator = |row: &Value| row.get("separator").is_some();
+    let mut shown: Vec<Value> = Vec::new();
+    for row in rows.iter().filter_map(|row| row_json(ctx, states, row)) {
+        if !is_separator(&row) || shown.last().is_some_and(|last| !is_separator(last)) {
+            shown.push(row);
+        }
+    }
+    if shown.last().is_some_and(is_separator) {
+        shown.pop();
+    }
+    shown
 }
 
-/// The panel menu of each panel in front that has rows of its own, by panel id (#31470). The dock's rows (Tab Group,
-/// Close …) are not listed: every panel has them.
+/// The panel menu of each panel in front that has rows of its own, by panel id (#31470); none while the panels are
+/// hidden. The dock's rows (Tab Group, Close …) are not listed: every panel has them.
 fn panel_menus(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
+    let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
+    if (chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden) && chrome.revealed.is_none() {
+        return json!({});
+    }
     let front = crate::panels::registry::PANELS.iter().filter(|panel| crate::panel_docking::is_front(app, panel.id));
-    let menus = front.map(|panel| (panel.id.to_owned(), Value::Array(panel_rows_json(ctx, &crate::panel_docking::customized_rows(app, panel.id)))));
+    let menus = front.map(|panel| {
+        let states = (panel.states)(app, panel.id);
+        (panel.id.to_owned(), Value::Array(panel_rows_json(ctx, &states, &crate::panel_docking::customized_rows(app, panel.id))))
+    });
     Value::Object(menus.filter(|(_, rows)| rows.as_array().is_some_and(|rows| !rows.is_empty())).collect())
 }
 

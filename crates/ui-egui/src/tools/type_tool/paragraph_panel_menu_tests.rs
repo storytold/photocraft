@@ -44,8 +44,8 @@ fn shown(h: &AppHarness) -> Vec<String> {
 }
 
 /// The menu lists the measured entries, groups and marks and ends with the two closing rows; East Asian Features,
-/// chosen with the keyboard, takes the check from Default Features. `ui.inspect` lists the
-/// menu.
+/// chosen with the keyboard, takes the check from Default Features. `ui.inspect` lists the menu, its ids run over the
+/// control channel, and the listing follows at once, without a frame in between.
 #[test]
 fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -97,9 +97,18 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
     assert_eq!(shown(&h), want);
 
     let ctx = h.ctx.clone();
-    let seen = crate::control::inspect(h.state(), &ctx)["panelMenus"]["paragraph"].clone();
-    let row = |label: &str| seen.as_array().unwrap().iter().find(|row| row["label"] == label).cloned().unwrap_or_default();
-    assert_eq!(row("East Asian Features"), json!({"label": "East Asian Features", "id": super::FEATURES[1], "enabled": true, "checked": true}));
-    assert_eq!(row("Reset Paragraph")["enabled"], false, "ui.inspect lists the greyed rows too");
-    assert!(crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.resetParagraph", json!({})).is_err(), "a greyed row does not report success");
+    let row = |h: &AppHarness, label: &str| {
+        let seen = crate::control::inspect(h.state(), &ctx)["panelMenus"]["paragraph"].clone();
+        seen.as_array().unwrap().iter().find(|row| row["label"] == label).cloned().unwrap_or_default()
+    };
+    assert_eq!(row(&h, "East Asian Features")["checked"], true);
+    for label in ["Default Features", "Middle Eastern Features"] {
+        let id = row(&h, label)["id"].as_str().expect("the row has its command id").to_owned();
+        crate::menus::invoke(h.state_mut(), &ctx, &id, json!({})).unwrap();
+        assert_eq!(row(&h, label)["checked"], true, "{label} is on");
+        assert_eq!(row(&h, "East Asian Features")["checked"], false, "one choice at a time");
+    }
+    let greyed = row(&h, "Reset Paragraph");
+    assert_eq!(greyed["enabled"], false, "ui.inspect lists the greyed rows too");
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, greyed["id"].as_str().unwrap(), json!({})).is_err(), "a greyed row does not report success");
 }

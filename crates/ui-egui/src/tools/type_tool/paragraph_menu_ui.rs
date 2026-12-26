@@ -2,9 +2,9 @@
 //! and Close Tab Group after these rows (the registry entry's `closing_rows_only`).
 //!
 //! Default, East Asian and Middle Eastern Features are the commands of Type › Language Options, with its check: one
-//! choice for the whole app, not one per layer. The other rows have no command yet: they are greyed, and of each
-//! either-or pair the one that PhotoCraft's text layout follows is checked. A row becomes live by leaving [`GREYED`] and
-//! getting its state and, in the registry entry, its run.
+//! choice for the whole app, not one per layer. The other rows have no command yet: they are greyed, with the fixed
+//! checks of a new text layer in the reference application. A row becomes live by leaving [`GREYED`] and getting its
+//! state and, in the registry entry, its run.
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
