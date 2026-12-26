@@ -26,8 +26,7 @@
 //! every command that changes the brush presets ([`PresetStoreExt::brush_presets_changed`](crate::preset_store::PresetStoreExt::brush_presets_changed)); only groups
 //! whose content changed are rewritten. Every write is atomic (temp file + rename) and bounded
 //! ([`MAX_GROUP_BYTES`], [`MAX_TIP_BYTES`], [`MAX_STORE_BYTES`]); corrupt or oversized files are
-//! skipped with a warning and left on disk, never a panic. While a file is skipped, no tip file is deleted: it may be
-//! the only place that still references a tip another group shares.
+//! skipped with a warning and left on disk, never a panic.
 //!
 //! A [`Session`] has no store by default, so headless CLI/MCP sessions and tests never write.
 //! The desktop app opens the store on a background thread ([`open`]) and attaches it with
@@ -43,6 +42,8 @@
 //! A missing file is an empty list. A corrupt or oversized file is skipped with a warning.
 //! Headless sessions have no store, so their actions stay in memory.
 //!
+//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]).
+//!
 //! Patterns use `patterns.json` and lazily loaded per-pattern assets. On first startup a
 //! valid legacy `patterns.pat` is migrated by writing assets before the atomic index commit.
 //! Legacy and corrupt data are preserved; an existing index is authoritative even when corrupt.
@@ -54,7 +55,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use photocraft_paint::tile::PREVIEW_SIDE;
-use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, Pattern, PresetCaptures, StoredTile, TipShape};
+use photocraft_paint::{BristleTip, BrushPreset, BrushSettings, GrayTile, Pattern, PresetCaptures, StoredTile, TipShape};
 use serde::{Deserialize, Serialize};
 
 use crate::Session;
@@ -63,6 +64,8 @@ use craft::automation::actions::ActionsFileError;
 
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
+mod type_styles;
+pub use type_styles::{MAX_TYPE_STYLES, MAX_TYPE_STYLES_BYTES, TYPE_STYLES_FILE};
 
 /// Group file extension.
 pub const GROUP_EXT: &str = "pcbrushes";
@@ -329,6 +332,13 @@ struct StoredPreset {
     brush: BrushSettings,
     #[serde(default)]
     tips: TipRefs,
+    /// The bristle tips (#28359), beside the settings, where `brush` holds the round default instead: a version without
+    /// this tip kind ignores the field and still reads the group and its other presets, where an unknown kind inside
+    /// `brush` would make it skip the whole file (and delete tips only that file uses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bristle: Option<BristleTip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dual_bristle: Option<BristleTip>,
     /// Nested folders inside the group ([`BrushPreset::folder`]); missing in stores written
     /// before #1851, which load with every preset directly in its group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -517,23 +527,18 @@ fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     [tip(&b.tip), tip(&b.dual_brush.tip), texture]
 }
 
-/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned.
+/// A copy of `b` without its bitmaps (stored as tip files) and bristle tips (stored beside the settings, see
+/// [`StoredPreset`]): no bitmap is cloned.
 fn settings_only(b: &mut BrushSettings) -> BrushSettings {
-    // A bristle tip is computed from its settings: it stays in them, nothing is stored for it.
-    let is_bitmap = |t: &TipShape| matches!(t, TipShape::Sampled(_) | TipShape::Stored(_));
-    let tip = is_bitmap(&b.tip).then(|| std::mem::take(&mut b.tip));
-    let dual = is_bitmap(&b.dual_brush.tip).then(|| std::mem::take(&mut b.dual_brush.tip));
+    let tip = std::mem::take(&mut b.tip);
+    let dual = std::mem::take(&mut b.dual_brush.tip);
     let texture = match b.texture.pattern {
         Pattern::Procedural { .. } => None,
         _ => Some(std::mem::take(&mut b.texture.pattern)),
     };
     let out = b.clone();
-    if let Some(t) = tip {
-        b.tip = t;
-    }
-    if let Some(t) = dual {
-        b.dual_brush.tip = t;
-    }
+    b.tip = tip;
+    b.dual_brush.tip = dual;
     if let Some(t) = texture {
         b.texture.pattern = t;
     }
@@ -918,7 +923,13 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         let mut hashes = Vec::new();
         let mut missing = 0;
         let mut stale = false;
-        for sp in g.presets {
+        for mut sp in g.presets {
+            if let Some(t) = sp.bristle {
+                sp.brush.tip = TipShape::Bristle(t).into();
+            }
+            if let Some(t) = sp.dual_bristle {
+                sp.brush.dual_brush.tip = TipShape::Bristle(t);
+            }
             match join_tips(sp.brush, &sp.tips, &tiles) {
                 Some(brush) => {
                     for h in sp.tips.hashes() {
@@ -1276,14 +1287,9 @@ impl PresetStore {
         if !pending {
             self.fresh_tips.clear();
         }
-        // A file that could not be read (written by a version that knows more tips, say) may hold the last reference to a
-        // tip a readable group shares, so nothing is deleted while one is left on disk: it works again once its file does.
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
-        let unused: Vec<String> = if self.skipped.is_empty() {
-            self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect()
-        } else {
-            Vec::new()
-        };
+        let unused: Vec<String> =
+            self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
         for h in unused {
             match self.backend.remove(&tip_file(&h)) {
                 Ok(()) => {
@@ -1500,6 +1506,8 @@ impl PresetStore {
                 name: p.name.clone(),
                 brush: settings_only(&mut p.brush),
                 tips,
+                bristle: p.brush.tip.bristles().copied(),
+                dual_bristle: p.brush.dual_brush.tip.bristles().copied(),
                 folder: p.folder.clone(),
                 captures: p.captures.clone(),
             });
@@ -1784,6 +1792,7 @@ impl PresetStoreExt for Session {
                 relocate_action_indices(list, &disk_rows);
             }
         }
+        warnings.extend(type_styles::write_kept_in_memory(self));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();

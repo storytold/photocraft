@@ -176,6 +176,30 @@ fn a_sparse_pencil_tip_at_low_pressure_still_paints() {
             let r = m.bounds();
             let ink = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).filter(|&(x, y)| m.get(x, y) > 0.1).count();
             assert!(ink > 0, "{shape:?} offset {offset}: nothing painted");
+            // All along the stroke, not in one place (the soft bristles stop short of the pointer).
+            for x0 in (150..650).step_by(50) {
+                assert!((r.y0..r.y1).any(|y| (x0..x0 + 50).any(|x| m.get(x, y) > 0.1)), "{shape:?} offset {offset}: a gap at {x0}");
+            }
+        }
+    }
+}
+
+/// #28359: one bristle leaves a mark with a single Pencil click wherever it falls in the pixel grid: where a fan's print
+/// is drawn about as large as it is, and where light pressure shrinks a large one to a few pixels.
+#[test]
+fn a_pencil_click_with_one_bristle_always_marks() {
+    let mut small = brush(BristleTip { density: 0.01, ..FLAT }, 300.0);
+    small.pressure_size = true;
+    let fan = |shape| brush(BristleTip { shape, density: 0.01, thickness: 0.01, stiffness: 1.0, ..FLAT }, 300.0);
+    small.tip = TipShape::Bristle(BristleTip { shape: BristleShape::RoundPoint, density: 0.01, ..FLAT }).into();
+    for (b, pressure) in [(fan(BristleShape::RoundFan), 1.0), (fan(BristleShape::FlatFan), 1.0), (small, 0.03)] {
+        for angle in [0.0, 5.0, 20.0, 45.0, 70.0] {
+            for size in [293.0, 297.0, 300.0] {
+                let b = BrushSettings { aliased: true, angle, size, ..b.clone() };
+                let m = stroke(&b, &[StrokePoint::new(400.0, 400.0, pressure)]);
+                let r = m.bounds();
+                assert!((r.y0..r.y1).any(|y| (r.x0..r.x1).any(|x| m.get(x, y) > 0.1)), "{:?} at {angle} degrees, size {size}", b.tip.bristles());
+            }
         }
     }
 }
@@ -194,4 +218,27 @@ fn a_timed_dab_at_the_end_of_a_segment_moves_the_bristles_on() {
     let last = out.last().expect("a dab").center.x;
     // The bristles were left near 141 (the lag short of the pointer), not at 100: the next one is dragged from there.
     assert!(last > 125.0, "the next dab starts from the timed contact: {last}");
+}
+
+/// A timed dab after the stroke turned back is newer than the last contact although it lies behind it: the next
+/// distance dab starts from there.
+#[test]
+fn a_timed_dab_after_a_reversal_moves_the_bristles_back() {
+    let soft = BristleTip { stiffness: 0.5, length: 1.0, ..FLAT };
+    let brush = BrushSettings { build_up: true, ..brush(soft, 80.0) };
+    let mut dabs = crate::dynamics::DabBuilder::new(&brush);
+    let mut out = Vec::new();
+    let mut touch = |x: f64, time: f64, timed: bool| {
+        let point = StrokePoint { time, ..StrokePoint::new(x, 200.0, 1.0) };
+        out.clear();
+        dabs.build(&crate::dynamics::StepInput { point, direction: std::f32::consts::PI, initial_direction: 0.0, step: 1, timed }, &mut out);
+        out.last().map(|d| d.center.x)
+    };
+    touch(100.0, 0.0, false);
+    let back = touch(50.0, 10.0, true).expect("a timed dab");
+    assert!(back < 100.0);
+    assert_eq!(touch(back - 1.0, 11.0, false), None, "within the lag of the timed contact");
+    // One from before the last contact paints, but leaves the contact.
+    touch(100.0, 5.0, true);
+    assert_eq!(touch(back - 1.0, 12.0, false), None, "the older dab did not move the bristles");
 }

@@ -1888,23 +1888,23 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
     }
 }
 
-/// A group file this version cannot read (one written by a newer version with a tip kind it does not know, say) is left on
-/// disk, and so are the tips it may reference: another group shares them, and dropping that group's last use must not
-/// delete the bitmap the unreadable file still needs.
+/// #28359: a version without bristle tips must still read a group that holds one, or it would skip the group's other
+/// presets too: the settings it parses hold a tip it knows, and the tip files of every preset stay referenced.
 #[test]
-fn a_tip_shared_with_an_unreadable_group_is_kept() {
-    let dir = TempDir::new("shared-with-skipped");
+fn a_group_with_a_bristle_tip_stays_readable_without_that_tip_kind() {
+    let dir = TempDir::new("bristle-rollback");
     let (mut s, _) = session(&dir);
-    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([sampled("Readable", "Open", tip8(8, 8, 1)), sampled("Shared", "Skip", tip8(8, 8, 1))]);
+    let mut fan = sampled("Fan", "Mixed", tip8(8, 8, 1));
+    fan.brush.tip = TipShape::Bristle(Default::default()).into();
+    fan.brush.texture.pattern = Pattern::Tile(tip8(8, 8, 1));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([fan, sampled("Stamp", "Mixed", tip8(8, 8, 1))]);
     s.brush_presets_changed();
     s.sync_preset_store();
-    let tips = dir.files().into_iter().filter(|f| f.starts_with(&format!("{TIPS_DIR}/"))).count();
-    assert!(tips > 0);
-    DirBackend::new(&dir.0).write(&group_file_name("Skip"), b"{not json").unwrap();
-    let (mut s, _) = session(&dir);
-    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Readable");
-    s.brush_presets_changed();
-    s.sync_preset_store();
-    assert_eq!(dir.files().into_iter().filter(|f| f.starts_with(&format!("{TIPS_DIR}/"))).count(), tips, "no tip is deleted");
-    assert!(!dir.files().contains(&group_file_name("Open")), "the emptied group is still removed");
+    let bytes = DirBackend::new(&dir.0).read(&group_file_name("Mixed"), MAX_GROUP_BYTES).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let presets = file["presets"].as_array().unwrap();
+    for p in presets {
+        assert_eq!(p["brush"]["tip"], serde_json::to_value(TipShape::Round).unwrap(), "{}", p["name"]);
+    }
+    assert_eq!(presets[0]["tips"]["texture"], presets[1]["tips"]["tip"], "the shared bitmap is referenced by both");
 }
