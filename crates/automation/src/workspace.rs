@@ -910,8 +910,9 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
-        // Without a path the desktop's Migrate Presets only opens a message box (#30854).
-        || (matches!(id, "measurementLog.export" | "edit.presets.migratePresets") && params.get("path").is_some())
+        || (id == "measurementLog.export" && params.get("path").is_some())
+        // Without parameters the menu item opens a message box, and the engine command reads nothing (#30854).
+        || (id == "edit.presets.migratePresets" && !params.is_null() && !params.as_object().is_some_and(|object| object.is_empty()))
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)

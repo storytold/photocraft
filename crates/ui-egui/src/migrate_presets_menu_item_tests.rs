@@ -21,13 +21,18 @@ fn migrate_presets_opens_a_box_that_enter_and_escape_close() {
         let steps = |app: &PhotocraftApp| app.session.active().map(|st| st.history.past_len());
         let before = steps(h.state());
         let ctx = h.ctx.clone();
-        let (request, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.presets.migratePresets"}));
-        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-            panic!("the menu item replies at once");
-        };
-        assert_eq!(reply["ok"], true, "document {document}: {reply}");
-        h.run_steps(4);
-        assert_eq!(h.get_by_role(Role::AlertDialog).query_all_by_role(Role::Button).count(), 1, "document {document}: OK is the only button");
+        // The second call finds the box open and answers with it.
+        for call in 1..=2 {
+            let (request, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.presets.migratePresets"}));
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+                panic!("the menu item replies at once");
+            };
+            assert_eq!(reply["ok"], true, "document {document}, call {call}: {reply}");
+            h.run_steps(4);
+        }
+        let alert = h.get_by_role(Role::AlertDialog);
+        assert!(alert.query_by_label_contains("no presets to migrate").is_some(), "document {document}: the box says why");
+        assert_eq!(alert.query_all_by_role(Role::Button).count(), 1, "document {document}: OK is the only button");
         tap(&mut h, key, Modifiers::NONE);
         assert!(!h.state().dialog_open(), "document {document}: {key:?} closes the box");
         assert!(!h.state().ui.status_error, "document {document}: {}", h.state().ui.status);
