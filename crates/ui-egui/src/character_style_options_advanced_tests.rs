@@ -80,8 +80,10 @@ fn an_unset_scale_is_blank_and_an_unset_language_reads_multiple() {
 #[test]
 fn a_scale_ends_at_its_limits_keeps_zero_and_is_unset_when_emptied() {
     let (mut h, _) = advanced(json!({"size": 20}));
+    let mark = craft::ui::runtime::env::Env::of_root(&h.ctx).units().reader(None).decimal_separator();
+    let fraction = format!("150{mark}4");
     for (label, attr) in SCALES {
-        for (typed, share) in [("150.4", 1.5), ("5000", 10.0), ("-20", 0.0), ("80", 0.8), ("0", 0.0)] {
+        for (typed, share) in [(fraction.as_str(), 1.5), ("5000", 10.0), ("-20", 0.0), ("80", 0.8), ("0", 0.0)] {
             enter(&mut h, label, typed);
             assert_eq!(pending(&h), json!({"size_pt": 20.0, attr: share}), "{label}: {typed}");
         }
