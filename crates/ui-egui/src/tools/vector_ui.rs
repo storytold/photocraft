@@ -338,7 +338,7 @@ mod freeform_indexed_shape_tests;
 
 #[cfg(test)]
 use pen_resume::pen_finish_on_redo;
-pub(crate) use pen_resume::{FinishedPen, pen_history_enabled, pen_history_step};
+pub(crate) use pen_resume::{FinishedPen, InterruptedPen, pen_history_enabled, pen_history_step, resume_interrupted};
 
 /// Where a Pen draft goes, captured at its first anchor.
 #[derive(Clone, Debug)]
@@ -508,8 +508,13 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
+            let interrupted = app.ui.pen.as_ref().filter(|p| p.curvature).map(pen_resume::draft_before_finish);
+            let before = pen_resume::current_doc(app);
             // This source matches the immutable owner; normal commit validation still applies.
             let result = pen::try_pen_commit(app, false);
+            if let Some(draft) = interrupted.filter(|_| result.is_ok()) {
+                pen_resume::remember_interrupted(app, draft, &before);
+            }
             if let Some(active) = active {
                 app.session.set_active(active);
             }

@@ -275,6 +275,73 @@ fn same_named_saved_paths_do_not_share_selection_or_drafts_across_tabs() {
     assert_eq!(committed.subpaths.last().unwrap().knots[0].anchor.y, 60.0);
 }
 
+/// #33419: a switch to another document and back leaves the Curvature Pen drawing the same path, also after its first
+/// anchor, which is no path yet. Until the next press the path is in its document, where a save finds it.
+#[test]
+fn the_curvature_pen_carries_on_after_a_document_switch() {
+    let points = [(30.0, 120.0), (70.0, 60.0), (110.0, 120.0), (150.0, 60.0), (180.0, 120.0)];
+    let drawn = |switch_after: Option<usize>| {
+        let mut app = app(Tool::CurvaturePen);
+        for (i, (x, y)) in points.into_iter().enumerate() {
+            if switch_after == Some(i) {
+                there_and_back(&mut app, |_| {});
+                if i > 1 {
+                    assert_eq!(path(&app, "work").subpaths[0].knots.len(), i);
+                }
+            }
+            click(&mut app, x, y);
+        }
+        vector_ui::pen_commit(&mut app, false);
+        (path(&app, "work"), steps(&app))
+    };
+    let uninterrupted = drawn(None);
+    assert_eq!(uninterrupted.0.subpaths[0].knots.len(), points.len());
+    for switch_after in [1, 3] {
+        assert_eq!(drawn(Some(switch_after)), uninterrupted, "after {switch_after} anchors");
+    }
+}
+
+/// Shows a second document, runs `meanwhile` on the first one, and goes back to it.
+fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut PhotocraftApp)) {
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    testing::frame(app);
+    assert!(app.ui.pen.is_none(), "the other document has no path being drawn");
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    meanwhile(app);
+    testing::frame(app);
+}
+
+/// #33419: where the drawing can't be carried on (its path changed, or a key or another tool ended it), the next path joins the
+/// one that was being drawn instead of replacing it.
+#[test]
+fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
+    for end in ["edit", "escape", "tool"] {
+        let mut app = app(Tool::CurvaturePen);
+        draft(&mut app);
+        there_and_back(&mut app, |app| {
+            if end == "edit" {
+                seed(app, "work", 20.0);
+            }
+        });
+        match end {
+            "escape" => testing::key(&mut app, egui::Key::Escape, Modifiers::NONE),
+            "tool" => {
+                app.ui.tool = Tool::Move;
+                testing::frame(&mut app);
+                app.ui.tool = Tool::CurvaturePen;
+            }
+            _ => {}
+        }
+        let original = path(&app, "work").subpaths[0].clone();
+        click(&mut app, 60.0, 150.0);
+        click(&mut app, 160.0, 150.0);
+        vector_ui::pen_commit(&mut app, false);
+        let joined = path(&app, "work");
+        assert_eq!(joined.subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
+        assert_eq!(joined.subpaths[0], original, "the original subpath is unchanged, ended by {end}");
+    }
+}
+
 #[test]
 fn reopened_same_id_and_revision_do_not_reuse_the_saved_path_selection() {
     let mut app = app(Tool::Pen);

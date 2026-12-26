@@ -825,6 +825,9 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
+    /// Curvature Pen paths a switch to another document ended, which the next press there carries on
+    /// (`vector_ui::resume_interrupted`).
+    pub(crate) interrupted_pens: Vec<vector_ui::InterruptedPen>,
     /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
     /// generation), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out

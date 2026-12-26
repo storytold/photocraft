@@ -159,6 +159,167 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
     Ok(true)
 }
 
+/// A Curvature Pen path that switching to another document ended: the switch commits what is drawn into its own
+/// document, and the next press there carries the path on (#33419).
+#[derive(Clone, Debug)]
+pub(crate) struct InterruptedPen {
+    draft: PenPath,
+    document: DocId,
+    /// The opening of the document the path was drawn in (`Tracked::source`): a document closed and reopened under its
+    /// id is another opening, whose History the draft doesn't belong to.
+    source: u64,
+    /// The History state the switch left. In another one the draft no longer stands for the path in the document.
+    state: Option<u64>,
+    /// The commit made a History step, which carrying the path on takes back. One anchor, or a path the document
+    /// already holds, makes none.
+    committed: bool,
+}
+
+impl InterruptedPen {
+    /// The document the path was drawn in.
+    pub(crate) fn document(&self) -> DocId {
+        self.document
+    }
+
+    /// The opening of the document the path was drawn in.
+    pub(crate) fn source(&self) -> u64 {
+        self.source
+    }
+}
+
+/// The active document and its opening, as an [`InterruptedPen`] names them.
+fn active_opening(app: &PhotocraftApp) -> Option<(DocId, u64)> {
+    app.session.active_tracked().map(|st| (st.doc.id, st.source()))
+}
+
+/// After a switch to another document committed `draft` into its own, which was `before` and is active for the commit:
+/// remember the path for [`resume_interrupted`].
+pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, before: &Weak<Document>) {
+    let Some((document, source)) = active_opening(app) else { return };
+    let interrupted = InterruptedPen { draft, document, source, state: history_state(app, false), committed: !is_current(app, before) };
+    app.interrupted_pens.retain(|p| p.document != document);
+    app.interrupted_pens.push(interrupted);
+}
+
+/// Before a canvas pass on the active document: gives the Curvature Pen back the path a switch to another document
+/// interrupted there. A path the switch committed stays in the document, where a save finds it, until a press
+/// (`pressed`) carries it on; a draft the document holds or never held changes nothing there and comes back at once.
+/// When the draft can't come back (the document changed meanwhile), the press adds to the path instead of replacing it.
+/// Another tool ends the path, as it ends one being drawn.
+pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
+    let Some((active, source)) = active_opening(app) else { return };
+    // An entry of an earlier opening of this document (closed and reopened under its id) is not this one's.
+    app.interrupted_pens.retain(|p| p.document != active || p.source == source);
+    let entry = |app: &PhotocraftApp| app.interrupted_pens.iter().position(|p| p.document == active && p.source == source);
+    if entry(app).is_none() {
+        return;
+    }
+    // The press can come in the pass the document became active in: what the other document left goes first.
+    if pressed || app.path_document.as_ref().is_none_or(|(id, ..)| *id != active) {
+        app.sync_views();
+    }
+    let Some(i) = entry(app) else { return };
+    if app.ui.tool != Tool::CurvaturePen {
+        // A tool held by its key gives way to the Curvature Pen again, and so does the Eyedropper a Color Picker put in
+        // its place until it closes (a tool the user chose meanwhile is `Kept`).
+        let picker = app.ui.tool == Tool::Eyedropper && matches!(app.dialog_dropper_tool, Some(crate::dialogs::canvas_input::DropperTool::Replaced(_)));
+        if !picker && !crate::spring_tools::holds(app, app.ui.tool) {
+            end_interrupted(app);
+        }
+        return;
+    }
+    if let Some(pen) = app.ui.pen.as_ref() {
+        // Undo gave the path back already. A refused draft of another document waits for its retry.
+        if pen.owner.as_ref().is_some_and(|o| o.document == active) {
+            app.interrupted_pens.remove(i);
+        }
+        return;
+    }
+    if !pressed && app.interrupted_pens.get(i).is_some_and(|p| p.committed) {
+        return;
+    }
+    let InterruptedPen { mut draft, state, committed, .. } = app.interrupted_pens.remove(i);
+    // Another path picked in the Paths panel since is where the press draws.
+    if app.ui.selected_path.is_some() && app.ui.selected_path.as_ref() != target_name(&draft) {
+        return;
+    }
+    if history_state(app, false) == state {
+        if !committed {
+            rebind_owner(app, &mut draft);
+            app.ui.pen_doc = Some(active);
+            app.ui.pen = Some(draft);
+            return;
+        }
+        if app.session.is_enabled("edit.undo") && undo_the_switch(app) {
+            return;
+        }
+    }
+    select_path_of(app, &draft, committed);
+}
+
+/// Takes the switch's commit back and gives the Pen its path. The layers stay selected as they are now. `false` when the
+/// path stays finished.
+fn undo_the_switch(app: &mut PhotocraftApp) -> bool {
+    let layers = app.session.active().map(|st| (st.active_layer, st.selection().to_vec()));
+    match pen_resume_on_undo(app) {
+        Ok(_) => {}
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+    if app.ui.pen.is_none() {
+        return false;
+    }
+    if let Some((active, selected)) = layers
+        && app.session.active().is_some_and(|st| active.iter().chain(&selected).all(|id| st.doc.layer(*id).is_some()))
+    {
+        app.session.set_active_layer(active);
+        if let Some(st) = app.session.active_mut().filter(|st| st.selection() != selected.as_slice()) {
+            *st.selection_mut() = selected;
+        }
+        if let Some(mut pen) = app.ui.pen.take() {
+            rebind_owner(app, &mut pen);
+            app.ui.pen = Some(pen);
+        }
+    }
+    true
+}
+
+/// ↩, Esc or another tool back on the document, before a press carried the interrupted path on: the path stays
+/// finished, selected as it is after either ends a path being drawn. `false` when nothing was selected.
+pub(super) fn end_interrupted(app: &mut PhotocraftApp) -> bool {
+    let active = active_opening(app);
+    let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return false };
+    let interrupted = app.interrupted_pens.remove(i);
+    app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft, interrupted.committed)
+}
+
+/// The document path `draft` goes into, as the Paths panel calls it; `None` for a shape layer or a vector mask.
+fn target_name(draft: &PenPath) -> Option<&String> {
+    match &draft.owner.as_ref()?.target {
+        super::PenTarget::Path { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+/// Selects the document path `draft` goes into, so the next path joins it. The switch `committed` the draft into it, or
+/// the draft was to join it; else it must hold the draft. Not a Work Path hidden since, as after Make Selection: a new
+/// path replaces that one (#6079).
+fn select_path_of(app: &mut PhotocraftApp, draft: &PenPath, committed: bool) -> bool {
+    let Some(super::PenTarget::Path { name, append }) = draft.owner.as_ref().map(|o| &o.target) else { return false };
+    let into = app
+        .session
+        .active()
+        .is_some_and(|st| if committed || *append { super::pen::path_exists(&st.doc, name) } else { super::pen::path_holds(&st.doc, name, draft) });
+    if !into || (name == "work" && !super::path_ops::work_path_shown(app)) {
+        return false;
+    }
+    app.ui.selected_path_saved = name == "layer";
+    app.ui.selected_path = Some(name.clone());
+    true
+}
+
 /// The finish [`pen_resume_on_undo`] took back, while Redo would bring back the finish's History
 /// state (not a step made and undone since).
 fn resumed_finish(app: &PhotocraftApp) -> Option<usize> {

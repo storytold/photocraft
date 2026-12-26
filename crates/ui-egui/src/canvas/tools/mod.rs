@@ -1094,6 +1094,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
+    if app.session.active_index() == Some(host.idx) && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
+        // Not a press that ⌘/Ctrl (Direct Selection), a held Space (Hand, Zoom), Free Transform or a dialog's pick takes.
+        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press.
+        let draws = !out.press.mods.cmd
+            && app.canvas_tools.momentary.held().is_none()
+            && !keys::held(&ctx).contains(&Key::Space)
+            && app.ui.transform.is_none()
+            && crate::dialogs::canvas_input::armed(app).is_none()
+            && !crate::analysis::canvas::scale_ruler_on(app, host);
+        let pressed = draws && out.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        crate::vector_ui::resume_interrupted(app, pressed);
+    }
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
     if tool == Tool::Type {
