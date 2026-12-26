@@ -660,6 +660,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if (command == "layer.layerStyle.globalLight" && p.key == "altitude") || (command == "select.modify.expand" && p.key == "radius") {
                 p = p.decimals(0);
             }
+            if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0);
+            }
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
@@ -1809,6 +1812,8 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
@@ -1914,6 +1919,14 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     {
         map.insert("depthMap".into(), json!("channel"));
         map.insert("depthChannel".into(), json!(index));
+    }
+    // Older Wave dialogs could remember fractions that the field now shows as a whole number.
+    if command == "filter.distort.wave" {
+        for key in WAVE_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                map.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
