@@ -56,11 +56,11 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
 
     // File-list admission may have captured a crop before the user changes the choice. Ignore
     // must still take effect when that queued filmstrip entry is shown.
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
     std::fs::write(&second_path, &dng).unwrap();
     std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    open_read(&mut app, &second_path, &dng);
     assert_eq!(app.raw_shelf.len(), 2);
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
@@ -78,7 +78,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     let third_path = dir.join("IMG_0102.cr2").to_string_lossy().into_owned();
     std::fs::write(&third_path, &dng).unwrap();
     std::fs::write(sidecar_path(&third_path), &sidecar).unwrap();
-    app.open_file(&third_path, &dng).unwrap();
+    open_read(&mut app, &third_path, &dng);
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.size.width, st.doc.size.height), (48, 32), "the no-dialog path ignores the crop too");
     assert_eq!(st.saved_revision, st.revision);
@@ -89,8 +89,8 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     std::fs::write(&fourth_path, &dng).unwrap();
     let fifth_path = dir.join("IMG_0104.cr2").to_string_lossy().into_owned();
     std::fs::write(&fifth_path, &dng).unwrap();
-    app.open_file(&fourth_path, &dng).unwrap();
-    app.open_file(&fifth_path, &dng).unwrap();
+    open_read(&mut app, &fourth_path, &dng);
+    open_read(&mut app, &fifth_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
     filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
@@ -144,8 +144,8 @@ fn a_synced_edit_keeps_the_sidecar_crop_of_an_unshown_raw() {
     std::fs::write(&second_path, &dng).unwrap();
     std::fs::write(sidecar_path(&second_path), save_with_crop(&settings, Some(crop))).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    open_read(&mut app, &first_path, &dng);
+    open_read(&mut app, &second_path, &dng);
     assert!(app.raw_shelf[1].raw.crop.is_none(), "Ignore omits the queued crop");
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
@@ -178,8 +178,8 @@ fn save_images_under_ignore_leaves_out_the_sidecars_edits() {
     let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
     std::fs::write(&second_path, &dng).unwrap();
     std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    open_read(&mut app, &first_path, &dng);
+    open_read(&mut app, &second_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
 
     let before = super::super::save_images::inputs(&app, &[0, 1]);
@@ -212,8 +212,8 @@ fn a_synced_edit_under_ignore_rebases_an_unshown_raw_loaded_from_its_sidecar() {
     let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
     std::fs::write(&second_path, &dng).unwrap();
     std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    open_read(&mut app, &first_path, &dng);
+    open_read(&mut app, &second_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
 
@@ -243,8 +243,8 @@ fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
         std::fs::write(&second_path, &dng).unwrap();
         app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": auto_tone}})).unwrap();
         let docs = app.session.documents().len();
-        app.open_file(&first_path, &dng).unwrap();
-        app.open_file(&second_path, &dng).unwrap();
+        open_read(&mut app, &first_path, &dng);
+        open_read(&mut app, &second_path, &dng);
         filmstrip::open_held(&mut app, &ctx, 0).unwrap();
         assert_eq!(shown(&app).is_identity(), !auto_tone, "the first raw starts with the chosen defaults");
         filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
@@ -275,8 +275,8 @@ fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
         let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
         std::fs::write(&second_path, &dng).unwrap();
         app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": auto_tone}})).unwrap();
-        app.open_file(&first_path, &dng).unwrap();
-        app.open_file(&second_path, &dng).unwrap();
+        open_read(&mut app, &first_path, &dng);
+        open_read(&mut app, &second_path, &dng);
         filmstrip::open_held(&mut app, &ctx, 0).unwrap();
         let first_contrast = shown(&app).contrast;
         let changed_contrast = |contrast| if contrast == 20.0 { 35.0 } else { 20.0 };
@@ -315,7 +315,7 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
     let crop = Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let mut settings = CameraRaw::default();
     settings.exposure = 1.0;
-    for (tag, save_only) in [("unshown-crop-open", false), ("unshown-crop-done", true)] {
+    for (tag, save_only, edit) in [("unshown-crop-open", false, false), ("unshown-crop-done", true, false), ("unshown-crop-edit", true, true)] {
         let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
         let ctx = app.ctx().clone();
         let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
@@ -324,14 +324,34 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
         std::fs::write(&second_sidecar, save_with_crop(&settings, Some(crop))).unwrap();
 
         app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
-        app.open_file(&first_path, &dng).unwrap();
-        app.open_file(&second_path, &dng).unwrap();
+        open_read(&mut app, &first_path, &dng);
+        open_read(&mut app, &second_path, &dng);
         assert_eq!(app.raw_shelf.len(), 2);
         assert!(app.raw_shelf[1].raw.crop.is_none(), "Ignore omits the queued crop");
         filmstrip::open_held(&mut app, &ctx, 0).unwrap();
         app.run("prefs.set", json!({"values": {"rawDefaults.writeXmpSidecars": true, "rawDefaults.ignoreXmpSidecars": false}})).unwrap();
 
-        if save_only {
+        if save_only && !edit {
+            let before = std::fs::read(&second_sidecar).unwrap();
+            let modified = std::fs::metadata(&second_sidecar).unwrap().modified().unwrap();
+            let reply = done(&mut app, &ctx).unwrap();
+            assert_eq!(reply["saved"], json!([]));
+            assert!(written.lock().unwrap().is_empty(), "an unchanged crop must not trigger a write");
+            let after = std::fs::read(&second_sidecar).unwrap();
+            assert_eq!(after, before);
+            assert_eq!(std::fs::metadata(&second_sidecar).unwrap().modified().unwrap(), modified);
+            let mut decoded = CameraRaw::default();
+            assert_eq!(load(&mut decoded, &after).unwrap().crop, Some(crop));
+            assert_eq!(decoded.exposure, settings.exposure);
+        } else if save_only {
+            // Edit through the dialog. A shelf-only change is overwritten
+            // by the live workspace when Done collects the visible settings.
+            for set in [json!({"show": 1}), json!({"exposure": 1.0, "contrast": 17})] {
+                menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+                for _ in 0..3 {
+                    crate::canvas::testing::frame(&mut app);
+                }
+            }
             let reply = done(&mut app, &ctx).unwrap();
             assert_eq!(reply["saved"], json!(["IMG_0101.xmp"]));
             let writes = written.lock().unwrap();
@@ -340,6 +360,7 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
             let mut saved = CameraRaw::default();
             assert_eq!(load(&mut saved, bytes).unwrap().crop, Some(crop));
             assert_eq!(saved.exposure, settings.exposure);
+            assert_eq!(saved.contrast, 17.0);
         } else {
             let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
             assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
@@ -362,8 +383,8 @@ fn open_all_ignores_sidecars_already_loaded_into_shown_raws() {
     std::fs::write(&second_path, &dng).unwrap();
     std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
 
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    open_read(&mut app, &first_path, &dng);
+    open_read(&mut app, &second_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).exposure, 1.0);
     filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
@@ -386,7 +407,7 @@ fn revisiting_a_held_raw_with_ignored_sidecars_keeps_its_edits_over_auto() {
     let sidecar = photocraft_io::camera_raw_xmp::save(&settings);
     let (mut app, dng, dir, first_path, _) = raw_with_sidecar("ignore-shown-revisit", Some(&sidecar));
     let ctx = app.ctx().clone();
-    app.open_file(&first_path, &dng).unwrap();
+    open_read(&mut app, &first_path, &dng);
     app.open_bytes("second.dng", &dng).unwrap();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!((shown(&app).exposure, shown(&app).hsl_hue[0]), (1.0, 14.0));

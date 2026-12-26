@@ -172,3 +172,658 @@ fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
     assert_eq!((marks.rating, marks.label.as_deref()), (3, Some("custom")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Another application's sidecar can't take the edit, so a failed move to the trash must not close
+/// the raw. The sidecar already has four stars: the rating set here has to differ from it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_trash_beside_a_foreign_sidecar_keeps_edits_and_marks_open() {
+    for (tag, edit) in [("rating", json!({"rating": 2})), ("label", json!({"label": "approved"})), ("develop", json!({"contrast": 20}))] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("refused-{tag}"), Some(LIGHTROOM_SIDECAR));
+        let ctx = app.ctx().clone();
+        app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+        open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+        assert_eq!(describe(&app)["photos"][0]["rating"], json!(4));
+        let docs = app.session.documents().len();
+        let mut set = edit.clone();
+        set["markedForDeletion"] = json!(true);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+        let before = describe(&app)["photos"][0].clone();
+        let result = done(&mut app, &ctx);
+        assert!(result.is_err() && app.ui.status_error, "{tag}: {result:?}: {}", app.ui.status);
+        assert!(app.raw.is_some(), "{tag}");
+        assert_eq!(describe(&app)["photos"][0], before, "{tag}");
+        assert_eq!(app.session.documents().len(), docs, "{tag}");
+        assert!(written.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), LIGHTROOM_SIDECAR);
+        assert_eq!(std::fs::read(&raw_path).unwrap(), dng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_failed_trash_and_a_failed_sidecar_write_keep_the_raw_open() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("refused-write", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(result.is_err() && app.ui.status_error, "{result:?}: {}", app.ui.status);
+    assert!(app.raw.is_some());
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3));
+    assert_eq!(app.session.documents().len(), docs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One raw goes to the trash, another stays and can't be saved: the status names the file moved, the
+/// review comes back without it, and it is never offered to the trash again. A raw never shown comes
+/// back as it was.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
+    for ignore in [false, true] {
+        let (mut app, dng, dir, first, written) = raw_with_sidecar(&format!("part-trash-{ignore}"), None);
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": ignore, "rawDefaults.applyAutoTone": false}})).unwrap();
+        let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second, &dng).unwrap();
+        std::fs::write(sidecar_path(&second), LIGHTROOM_SIDECAR).unwrap();
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let (sink, refused) = (calls.clone(), second.clone());
+        app.services.trash = Some(Box::new(move |path: &str| {
+            sink.lock().unwrap().push(path.to_string());
+            if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }
+        }));
+        let third = dir.join("IMG_0102.cr2").to_string_lossy().into_owned();
+        std::fs::write(&third, &dng).unwrap();
+        open_read(&mut app, &first, &dng);
+        open_read(&mut app, &second, &dng);
+        open_read(&mut app, &third, &dng);
+        filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+        let docs = app.session.documents().len();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 0}}})).unwrap().unwrap();
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+
+        let result = done(&mut app, &ctx);
+        let moved = "Moved IMG_0100.cr2 to the trash";
+        assert!(matches!(&result, Err(e) if e.contains(moved)), "{ignore}: {result:?}");
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert!(app.ui.status_error && app.ui.status.contains(moved), "{ignore}: {}", app.ui.status);
+        assert!(app.raw.is_some(), "{ignore}: the review comes back");
+        assert!(app.ui.notices.iter().any(|n| n.title.contains(moved)), "{ignore}: a notice keeps it when the next raw takes the status line");
+        let photos = describe(&app)["photos"].clone();
+        assert_eq!(photos.as_array().map(Vec::len), Some(2), "{ignore}: {photos}");
+        assert_eq!(photos[0]["rating"], json!(2), "{ignore}: {photos}");
+        assert_eq!(app.session.documents().len(), docs - 1, "{ignore}");
+        assert!(app.raw_shelf.iter().any(|held| held.raw.name == "IMG_0102.cr2" && held.kept.is_none()), "{ignore}: never shown");
+
+        let again = done(&mut app, &ctx);
+        assert!(again.is_err(), "{ignore}: {again:?}");
+        assert_eq!(*calls.lock().unwrap(), vec![first.clone(), second.clone(), second.clone()], "{ignore}");
+        assert!(written.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(sidecar_path(&second)).unwrap(), LIGHTROOM_SIDECAR);
+        assert_eq!(std::fs::read(&second).unwrap(), dng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The dialog that comes back shows a raw for the first time, whose settings from its sidecar the status line names
+/// otherwise. What could not be saved, and what is in the trash, stays there instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_status_line_still_says_what_done_could_not_keep_once_the_dialog_is_back() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("status-kept", Some(LIGHTROOM_SIDECAR));
+    let ctx = app.ctx().clone();
+    let [second, third] = ["IMG_0101.cr2", "IMG_0102.cr2"].map(|name| dir.join(name).to_string_lossy().into_owned());
+    std::fs::write(&second, &dng).unwrap();
+    std::fs::write(&third, &dng).unwrap();
+    std::fs::write(sidecar_path(&third), LIGHTROOM_SIDECAR).unwrap();
+    let refused = third.clone();
+    app.services.trash = Some(Box::new(move |path: &str| if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }));
+    for path in [&first, &second, &third] {
+        open_read(&mut app, path, &dng);
+    }
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 2}}})).unwrap().unwrap();
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    let said = app.ui.status.clone();
+    assert!(said.contains("could not be saved") && said.contains("Moved IMG_0101.cr2 to the trash"), "{said}");
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| (raw.name.clone(), raw.original_from_sidecar));
+    assert_eq!(shown, Some(("IMG_0100.cr2".to_string(), true)), "the review is back, with a raw that has a sidecar");
+    assert_eq!((app.ui.status.as_str(), app.ui.status_error), (said.as_str(), true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With sidecars ignored neither Done nor Open can keep a rating or label, so Done must not drop it.
+#[test]
+fn ignored_sidecars_keep_a_changed_rating_or_label_open_at_done() {
+    for (tag, set, undo) in [("rating", json!({"rating": 4}), json!({"rating": 0})), ("label", json!({"label": "approved"}), json!({"label": null}))] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("ignore-{tag}"), None);
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": false}})).unwrap();
+        open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+        let unmarked = describe(&app)["photos"][0].clone();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+        let marked = describe(&app)["photos"][0].clone();
+        assert_ne!(marked, unmarked, "{tag}");
+        let result = done(&mut app, &ctx);
+        assert!(result.is_err() && app.ui.status_error, "{tag}: {result:?}: {}", app.ui.status);
+        assert!(app.raw.is_some(), "{tag}");
+        assert_eq!(describe(&app)["photos"][0], marked, "{tag}");
+        assert!(written.lock().unwrap().is_empty());
+
+        // Undoing the mark leaves nothing to lose.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": undo}})).unwrap().unwrap();
+        done(&mut app, &ctx).unwrap();
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A raw queued with a rating keeps it on its tile when sidecars are ignored afterwards. That is not the user's change,
+/// so Done closes; a real change still keeps the dialog.
+#[test]
+fn a_rating_read_before_sidecars_were_ignored_is_not_a_change() {
+    for change in [false, true] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("ignored-later-{change}"), Some(LIGHTROOM_SIDECAR));
+        let ctx = app.ctx().clone();
+        open_read(&mut app, &raw_path, &dng);
+        assert_eq!(app.raw_shelf[0].raw.read_marks.rating, 4);
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": false}})).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if change {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+        }
+        let result = done(&mut app, &ctx);
+        assert_eq!((result.is_err(), app.raw.is_some()), (change, change), "{change}: {result:?}: {}", app.ui.status);
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The raw being shown is the one that stays when another goes to the trash: the review comes back
+/// with the settings it had at Done, not the ones it held when it was last left, and the next Done
+/// saves those.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_shown_raw_that_stays_keeps_its_latest_settings_when_another_is_trashed() {
+    for foreign in [false, true] {
+        let (mut app, dng, dir, first, _) = raw_with_sidecar(&format!("shown-stays-{foreign}"), None);
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": false}})).unwrap();
+        let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second, &dng).unwrap();
+        if foreign {
+            std::fs::write(sidecar_path(&second), LIGHTROOM_SIDECAR).unwrap();
+        } else {
+            app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
+        }
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let (sink, refused) = (calls.clone(), second.clone());
+        app.services.trash = Some(Box::new(move |path: &str| {
+            sink.lock().unwrap().push(path.to_string());
+            if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }
+        }));
+        open_read(&mut app, &first, &dng);
+        open_read(&mut app, &second, &dng);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        let docs = app.session.documents().len();
+        let set = |app: &mut PhotocraftApp, set: Value| {
+            menu(app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+            for _ in 0..3 {
+                frame(app);
+            }
+        };
+        set(&mut app, json!({"markedForDeletion": true}));
+        // Settings the second raw keeps from being left once, then changed again while shown.
+        set(&mut app, json!({"show": 1}));
+        set(&mut app, json!({"exposure": 0.5}));
+        set(&mut app, json!({"show": 0}));
+        set(&mut app, json!({"show": 1}));
+        set(&mut app, json!({"exposure": -0.5, "contrast": 25, "rating": 2, "label": "approved", "markedForDeletion": true}));
+        let latest = shown(&app);
+        assert_eq!((latest.exposure, latest.contrast), (-0.5, 25.0), "{foreign}");
+
+        let result = done(&mut app, &ctx);
+        assert!(result.is_err() && app.ui.status_error, "{foreign}: {result:?}: {}", app.ui.status);
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(app.session.documents().len(), docs - 1, "{foreign}");
+        assert_eq!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.name.as_str()), Some("IMG_0101.cr2"), "{foreign}");
+        assert_eq!(shown(&app), latest, "{foreign}");
+        let photos = describe(&app)["photos"].clone();
+        assert_eq!(photos.as_array().map(Vec::len), Some(1), "{foreign}: {photos}");
+        assert_eq!((photos[0]["rating"].clone(), photos[0]["label"].clone()), (json!(2), json!("approved")), "{foreign}: {photos}");
+        assert!(app.raw_shelf.iter().all(|held| held.raw.trash), "{foreign}: still marked for deletion");
+
+        // The next Done works from the same settings.
+        let written: Written = Default::default();
+        let sink = written.clone();
+        app.services.write = Some(Box::new(move |p: &str, b: &[u8]| {
+            sink.lock().unwrap().push((p.to_string(), b.to_vec()));
+            Ok(())
+        }));
+        let again = done(&mut app, &ctx);
+        assert_eq!(*calls.lock().unwrap(), vec![second.clone(), first.clone(), second.clone()], "{foreign}");
+        if foreign {
+            assert!(again.is_err(), "{again:?}");
+            assert_eq!(shown(&app), latest);
+            assert!(written.lock().unwrap().is_empty());
+            assert_eq!(std::fs::read_to_string(sidecar_path(&second)).unwrap(), LIGHTROOM_SIDECAR);
+        } else {
+            again.unwrap();
+            let bytes = written.lock().unwrap().last().map(|(_, b)| b.clone()).expect("the kept raw's sidecar was written");
+            let mut back = CameraRaw::default();
+            let marks = photocraft_io::camera_raw_xmp::load(&mut back, &bytes).unwrap().marks;
+            assert_eq!((back.exposure, back.contrast), (-0.5, 25.0));
+            assert_eq!((marks.rating, marks.label.as_deref()), (2, Some("Approved")));
+        }
+        assert_eq!(std::fs::read(&second).unwrap(), dng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_file_replaced_since_it_was_opened_is_not_moved() {
+    // Another photograph of another size, and one of the same size and times put there by renaming.
+    for same_size in [false, true] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("replaced-{same_size}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        let other = if same_size { vec![7; dng.len()] } else { b"another photograph".to_vec() };
+        let put = dir.join("other.tmp");
+        std::fs::write(&put, &other).unwrap();
+        let modified = std::fs::metadata(&raw_path).unwrap().modified().unwrap();
+        std::fs::OpenOptions::new().write(true).open(&put).unwrap().set_modified(modified).unwrap();
+        std::fs::rename(&put, &raw_path).unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+        assert!(moved.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&raw_path).unwrap(), other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_refused_move_without_original_identity_cannot_publish_a_rating() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("unknown-rated", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    let mut raw = take_queued(&mut app).unwrap();
+    raw.path = Some(raw_path.clone());
+    assert!(raw.file.is_none());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3));
+    std::fs::write(&raw_path, b"another photograph").unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(moved.lock().unwrap().is_empty());
+    assert!(written.lock().unwrap().is_empty(), "unidentified photo reached the fallback writer");
+    assert!(result.is_err() && app.raw.is_some(), "{result:?}");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3));
+    assert_eq!(std::fs::read(&raw_path).unwrap(), b"another photograph");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_not_seen_when_it_was_opened_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("unseen", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    let mut raw = take_queued(&mut app).unwrap();
+    raw.path = Some(raw_path.clone());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The settings and marks of the photo that was opened are not written beside the one that took its place, and stay in
+/// the dialog.
+#[test]
+fn no_sidecar_is_written_beside_a_file_that_replaced_the_marked_one() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("replaced-rated", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    let put = dir.join("other.tmp");
+    std::fs::write(&put, b"another photograph").unwrap();
+    std::fs::rename(&put, &raw_path).unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(result.is_err() && app.raw.is_some(), "{result:?}");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3));
+    assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A second name for the marked file changes its change time (Unix), not the photo: when it stays, its rating is saved.
+#[test]
+fn a_marked_file_that_got_a_second_name_keeps_its_rating() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("linked-rated", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+    std::fs::write(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    std::fs::hard_link(&raw_path, dir.join("second name.cr2")).unwrap();
+    let result = done(&mut app, &ctx).unwrap();
+    assert_eq!(result["notTrashed"], json!(["IMG_0100.cr2"]), "{result}");
+    assert_eq!(written.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A photo that could not be moved is saved instead: the status says both, as an error.
+#[test]
+fn done_says_what_was_saved_and_why_a_file_stayed() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("stayed", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(written.lock().unwrap().len(), 1);
+    assert!(app.ui.status_error && app.ui.status.contains("IMG_0100.xmp") && app.ui.status.contains("synthetic refusal"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The photo is the file that was read, whatever is put at its path before the dialog has it: the file the worker read
+/// is known from the handle it read, not from the path.
+#[test]
+fn a_file_put_there_while_the_raw_was_opening_is_not_moved() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("while-opening", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    open_read(&mut app, &raw_path, &dng);
+    // Not what was opened: read before, or put there since.
+    let other = [&dng[..], b"another photograph"].concat();
+    std::fs::write(&raw_path, &other).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+    assert!(done(&mut app, &ctx).is_err(), "its rating is kept in the dialog");
+    assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&raw_path).unwrap(), other);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw read by a worker: its file is the one the worker had open, so an untouched one can be moved, and one rewritten
+/// before the document arrives is another.
+#[test]
+fn a_raw_opened_in_the_background_is_the_file_its_worker_read() {
+    for rewritten in [false, true] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("worker-{rewritten}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        app.background_jobs = true;
+        app.open_path(&raw_path).unwrap();
+        let other = [&dng[..], b"another photograph"].concat();
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if !app.session.has_jobs() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.background_jobs = false;
+        if rewritten {
+            std::fs::write(&raw_path, &other).unwrap();
+        }
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        assert_eq!(moved.lock().unwrap().is_empty(), rewritten, "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Bytes read from a file and developed by a worker stand for the file that read had open: its rating is saved beside it
+/// and it can be moved. Another file at its path by then, even one with the same bytes, is not it, and bytes that don't
+/// come with their file stand for none.
+#[test]
+fn bytes_opened_in_the_background_are_the_file_they_were_read_from() {
+    for (case, marked) in ["same", "replaced", "copy", "unknown"].into_iter().flat_map(|case| [(case, false), (case, true)]) {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("read-bytes-{case}-{marked}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        let (bytes, file) = photocraft_io::OpenedFile::read(std::path::Path::new(&raw_path)).unwrap();
+        let file = file.filter(|_| case != "unknown");
+        assert!(file.is_some() || case == "unknown");
+        app.background_jobs = true;
+        app.open_file_placed(&raw_path, &bytes, file, None, None).unwrap();
+        // The file is left to itself until the document arrives, or another takes its place meanwhile.
+        if matches!(case, "replaced" | "copy") {
+            let put = dir.join("other.tmp");
+            std::fs::write(&put, if case == "copy" { &dng[..] } else { b"another photograph" }).unwrap();
+            std::fs::rename(&put, &raw_path).unwrap();
+        }
+        finish_background_opens(&mut app, &ctx);
+        app.background_jobs = false;
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": marked}}})).unwrap().unwrap();
+        let result = done(&mut app, &ctx);
+        if case == "same" {
+            result.unwrap();
+            assert!(marked || written.lock().unwrap().len() == 1, "its rating is saved while it stays");
+            assert_eq!(moved.lock().unwrap().first(), marked.then_some(&raw_path));
+        } else {
+            assert!(result.is_err() && app.raw.is_some(), "{case}, marked: {marked}: {result:?}");
+            assert_eq!(describe(&app)["photos"][0]["rating"], json!(3), "{case}, marked: {marked}: kept in the dialog");
+            assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty(), "{case}, marked: {marked}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Bytes read before another photograph took the path are not that photograph's: its file is not moved for them, and
+/// nothing is written beside it.
+#[test]
+fn bytes_that_are_not_the_files_do_not_stand_for_it() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("read-before", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    let other = [&dng[..], b"another photograph"].concat();
+    std::fs::write(&raw_path, &other).unwrap();
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+    assert!(done(&mut app, &ctx).is_err(), "its rating is kept in the dialog");
+    assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An open that failed says nothing about the file a later one reads, also while other photos are still opening.
+#[test]
+fn a_file_replaced_after_a_failed_open_of_it_is_the_one_opened_next() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("failed-open", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    let other = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&other, &dng).unwrap();
+    app.background_jobs = true;
+    app.open_path(&other).unwrap();
+    app.background_jobs = false;
+    std::fs::write(&raw_path, b"not a photograph").unwrap();
+    assert!(app.open_path(&raw_path).is_err());
+    std::fs::write(&raw_path, &dng).unwrap();
+    app.open_path(&raw_path).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["trashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert_eq!(*moved.lock().unwrap(), [raw_path]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for a photo that is not marked: its settings and marks are not another photograph's.
+#[test]
+fn no_sidecar_is_written_beside_a_file_that_replaced_an_unmarked_one() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("replaced-unmarked", None);
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "contrast": 20}}})).unwrap().unwrap();
+    let put = dir.join("other.tmp");
+    std::fs::write(&put, b"another photograph").unwrap();
+    std::fs::rename(&put, &raw_path).unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(result.is_err() && app.raw.is_some(), "{result:?}");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3), "the changes are still in the dialog");
+    assert!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")));
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writes other bytes of the same length into the file at `path` and puts its modification time back.
+#[cfg(not(target_arch = "wasm32"))]
+fn rewrite_unseen(path: &str) {
+    let before = std::fs::metadata(path).unwrap();
+    std::fs::write(path, vec![7; before.len() as usize]).unwrap();
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+}
+
+/// A rewrite of the same length with the modification time put back differs in the change time alone on Unix, as a second
+/// name does, and in nothing the system tells on Windows: the content is compared before a sidecar is written and before
+/// the file is moved.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_rewrite_with_the_old_modification_time_is_another_photograph() {
+    for marked in [false, true] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("rewritten-{marked}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        open_read(&mut app, &raw_path, &dng);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": marked}}})).unwrap().unwrap();
+        rewrite_unseen(&raw_path);
+        assert!(done(&mut app, &ctx).is_err() && app.raw.is_some(), "marked: {marked}");
+        assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty(), "marked: {marked}");
+        assert_eq!(describe(&app)["photos"][0]["rating"], json!(3), "marked: {marked}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A marked photo without changes is not moved after such a rewrite either.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_marked_file_rewritten_with_its_old_modification_time_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("rewritten-plain", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    rewrite_unseen(&raw_path);
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nothing is written beside a name that leads to no file: the photo is not known to be the next one put there.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_photo_whose_file_is_gone_keeps_its_changes_in_the_dialog() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("gone", None);
+    let ctx = app.ctx().clone();
+    open_read(&mut app, &raw_path, &dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
+    let away = dir.join("away.cr2");
+    std::fs::rename(&raw_path, &away).unwrap();
+    assert!(done(&mut app, &ctx).is_err() && app.raw.is_some());
+    assert!(written.lock().unwrap().is_empty());
+    // Back at its place, it is saved.
+    std::fs::rename(&away, &raw_path).unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(written.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With Open in Camera Raw off too, Auto's settings are saved beside the file that was opened, and beside no other.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auto_of_a_raw_opened_without_the_dialog_is_saved_beside_that_raw_only() {
+    for (background, replaced) in [(false, false), (true, false), (false, true)] {
+        let case = format!("background: {background}, replaced: {replaced}");
+        let (mut app, _, dir, raw_path, written) = raw_with_sidecar(&format!("no-dialog-auto-{background}-{replaced}"), None);
+        let ctx = app.ctx().clone();
+        app.run(
+            "prefs.set",
+            json!({"values": {"rawDefaults.openInCameraRaw": false, "rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": true}}),
+        )
+        .unwrap();
+        if background {
+            app.background_jobs = true;
+            app.open_path(&raw_path).unwrap();
+            finish_background_opens(&mut app, &ctx);
+            let started = std::time::Instant::now();
+            while !app.raw_redevelop.is_empty() && started.elapsed().as_secs() < 30 {
+                crate::jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        } else {
+            let (bytes, file) = photocraft_io::OpenedFile::read(std::path::Path::new(&raw_path)).unwrap();
+            if replaced {
+                std::fs::write(&raw_path, b"another photograph").unwrap();
+            }
+            app.open_file_placed(&raw_path, &bytes, file, None, None).unwrap();
+        }
+        assert!(app.raw_shelf.is_empty() && app.session.documents().len() == 1, "{case}");
+        assert_eq!(written.lock().unwrap().len(), usize::from(!replaced), "{case}: {}", app.ui.status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A photo opened through a link is saved beside the link while it leads to that photo, and not once it leads to
+/// another. The link itself is never moved to the trash.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_to_another_photograph_gets_no_sidecar_of_the_first() {
+    for retargeted in [false, true] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("linked-{retargeted}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        let link = dir.join("LINK.cr2").to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&raw_path, &link).unwrap();
+        open_read(&mut app, &link, &dng);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+        if retargeted {
+            let other = dir.join("other.cr2");
+            std::fs::write(&other, b"another photograph").unwrap();
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+        }
+        assert_eq!(done(&mut app, &ctx).is_err(), retargeted);
+        assert!(moved.lock().unwrap().is_empty());
+        assert_eq!(written.lock().unwrap().len(), usize::from(!retargeted));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

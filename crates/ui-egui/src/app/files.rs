@@ -110,16 +110,18 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
-        self.open_bytes_placed_with(name, bytes, path, slot, order, Vec::new())
+        self.open_bytes_placed_with(name, bytes, path, None, slot, order, Vec::new())
     }
 
-    /// [`Self::open_bytes_placed`] with `extra` warnings from before the decode, shown and
-    /// returned with the import's own.
+    /// [`Self::open_bytes_placed`] with the `file` the bytes were read from, when that read tells
+    /// it, and `extra` warnings from before the decode, shown and returned with the import's own.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_bytes_placed_with(
         &mut self,
         name: &str,
         bytes: &[u8],
         path: Option<&str>,
+        file: Option<photocraft_io::OpenedFile>,
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
         extra: Vec<String>,
@@ -130,7 +132,7 @@ impl PhotocraftApp {
         // Decoded on a worker: a tab with progress appears now, the document when it's ready
         // (warnings are shown then).
         if self.background_jobs {
-            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), file, slot, order)?;
             return Ok(extra);
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
@@ -151,7 +153,7 @@ impl PhotocraftApp {
             let (r, damaged) = match photocraft_io::import_for_open(name, bytes, &opts) {
                 Ok(result) => result,
                 Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
-                    jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+                    jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), file, slot, order)?;
                     // The job decodes the bytes alone, so these are shown now.
                     notices::io_warnings(self, name, &extra);
                     return Ok(extra);
@@ -180,6 +182,9 @@ impl PhotocraftApp {
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
         let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
+        if developed && let Some(file) = file.filter(|file| file.held(bytes)) {
+            self.session.note_opened_file(doc.id, file);
+        }
         open_prompt::arrive(
             self,
             open_prompt::Held {
