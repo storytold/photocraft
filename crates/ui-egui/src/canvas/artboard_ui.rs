@@ -326,6 +326,8 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         if let Err(e) = app.run("layer.artboard.set", p) {
             app.ui.status = e;
             app.ui.status_error = true;
+        } else if app.ui.tool == crate::state::Tool::Move {
+            crate::tool_memory::select(app, crate::state::Tool::Artboard);
         }
     }
     if let Some(request) = out.pick_color {
@@ -439,3 +441,7 @@ mod artboard_outside_layers_tests;
 #[cfg(test)]
 #[path = "artboard_canvas_wide_tests.rs"]
 mod artboard_canvas_wide_tests;
+
+#[cfg(test)]
+#[path = "artboard_properties_tool_switch_tests.rs"]
+mod artboard_properties_tool_switch_tests;
