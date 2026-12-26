@@ -156,6 +156,23 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
 
+/// The filter whose default key, ⌥⌘V, is Paste Text Attributes while type is being edited (#28244).
+pub(crate) const TEXT_ATTRIBUTES_KEY_OWNER: &str = "filter.vanishingPoint";
+
+/// Whether ⌥⌘V is Paste Text Attributes now: type is being edited and the filter still has that key. A key the user
+/// gave the filter instead, a type mask and type on a path keep the filter's command: they are not measured.
+pub(crate) fn text_attributes_key(app: &PhotocraftApp) -> bool {
+    let own_key = default_shortcut(TEXT_ATTRIBUTES_KEY_OWNER).and_then(|key| Chord::parse(&key).ok());
+    if own_key.is_none() || chord(app, TEXT_ATTRIBUTES_KEY_OWNER) != own_key {
+        return false;
+    }
+    let Some(ed) = crate::type_tool::active_edit(app).filter(|ed| !ed.mask) else { return false };
+    let layer = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(ed.layer)));
+    layer.is_some_and(
+        |layer| matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. })),
+    )
+}
+
 /// View commands that stay live while a dialog is open, so the image can be judged at any zoom and
 /// through the proof: Zoom In / Out, Fit on Screen, 100%, Proof Colors and Gamut Warning. They only
 /// change how the image is shown, never the document (#14022).

@@ -1359,6 +1359,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    if pastes_text_attributes(app, f) {
+        crate::canvas_tool_menu::paste_text_attributes_key(app, ctx);
+        return;
+    }
     let delete = id == EditCommands::Delete.id();
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
@@ -1452,6 +1456,17 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 
+/// Whether `f` is the press of ⌥⌘V while it is Paste Text Attributes. The filter's menu row and a further key the user
+/// gave it still open the filter.
+fn pastes_text_attributes(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase == FirePhase::Press
+        && f.command.id == super::shortcuts::TEXT_ATTRIBUTES_KEY_OWNER
+        && f.mods.cmd
+        && f.mods.alt
+        && super::shortcuts::text_attributes_key(app)
+}
+
 /// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
 /// ([`dispatch_as`], which runs a greyed row's command that still runs directly, [`crate::menus::can_run`]). A command
 /// the menus still enable is left alone: it runs only through its fired press.
@@ -1464,6 +1479,11 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
         if !crate::menus::is_enabled(app, command_id) {
+            // The filter is greyed (its document's mode, say), but the key is not the filter's now.
+            if pastes_text_attributes(app, f) && !menu_open(ctx) && !app.dialog_open() {
+                crate::canvas_tool_menu::paste_text_attributes_key(app, ctx);
+                continue;
+            }
             dispatch_as(app, ctx, &command, f.alt_variant);
         }
     }
