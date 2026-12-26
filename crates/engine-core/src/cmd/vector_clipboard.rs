@@ -68,6 +68,7 @@ pub(super) fn from_svg(bytes: &[u8]) -> Result<Clip> {
         source: None,
         // An image from another app came from no artboard.
         board: None,
+        canvas: None,
     })
 }
 

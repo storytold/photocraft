@@ -241,7 +241,17 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     };
     let mut out = Surface::new(with_alpha);
     if area.is_empty() {
-        return Ok(Clip { svg: None, components: None, surface: out, bounds: Rect::EMPTY, layers: None, resolution: None, source: None, board: None });
+        return Ok(Clip {
+            svg: None,
+            components: None,
+            surface: out,
+            bounds: Rect::EMPTY,
+            layers: None,
+            resolution: None,
+            source: None,
+            board: None,
+            canvas: None,
+        });
     }
     // Only the selected area is read: converting the whole layer (a 24 MP Background gaining
     // alpha) cost about a second per Layer via Copy (#668).
@@ -293,7 +303,7 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     out.put_tiles(shared);
     out.prune();
     let bounds = out.content_bounds();
-    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None })
+    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None, canvas: None })
 }
 
 /// [`lift`] over one rectangle: `src`'s pixels with alpha (`n` channels), the selection
@@ -480,6 +490,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
         (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
     };
+    let source_canvas = (!d.doc.has_artboards()).then_some(canvas);
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
@@ -511,7 +522,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
             Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
             _ => clip.bounds,
         };
-        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, canvas: source_canvas, ..clip })
     };
     Ok((work, pixels))
 }
@@ -643,7 +654,7 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
     }
     let b = bounds;
     let (resolution, source) = (Some(d.doc.resolution_dpi), Some(d.doc.id));
-    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None });
+    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None, canvas: None });
     Ok(json!({"bounds": [b.x0, b.y0, b.width(), b.height()], "target": if filter { "filterMask" } else { "mask" }}))
 }
 
@@ -739,10 +750,14 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     } else {
         None
     };
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| {
-        let painted = clip.source == Some(d.doc.id);
-        paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
-    });
+    let (dx, dy) = match shift {
+        Some((dx, dy, _)) => (dx, dy),
+        None if in_place => in_place_offset(&clip, &d.doc),
+        None => {
+            let painted = clip.source == Some(d.doc.id);
+            paste_offset(&clip, d.doc.id, canvas, p, false, selection, painted)
+        }
+    };
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -856,8 +871,9 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
-/// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
+/// How far a paste moves the clipboard pixels: not at all in place (a mask or channel; layers go
+/// through [`in_place_offset`]), or when they lie on the
+/// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside, which centre on the selection.
@@ -897,6 +913,130 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
+}
+
+/// How far Paste in Place moves copied pixels or a copied layer: into a document of another size,
+/// the middle keeps its fraction of the canvas width and height (#29679), without a move back onto
+/// the canvas. Not at all in the document they were copied in, where the documents also differ in
+/// resolution or have artboards, or for several layers.
+fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
+    let to = doc.bounds();
+    let elsewhere = clip.source.is_some_and(|source| source != doc.id);
+    // A PNG stores whole pixels per metre, so its 72 ppi reads as 72.009.
+    let same_scale = clip.resolution.is_some_and(|ppi| (ppi - doc.resolution_dpi).abs() < 0.05) && !doc.has_artboards();
+    let one = clip.layers.as_ref().is_none_or(|copied| copied.layers.len() == 1);
+    let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
+    // The painted pixels count, not the empty border of the selection they were copied with. Around
+    // them the copy keeps the colour of clear pixels, which does not count either. A layer copied
+    // whole (`takes_whole`) is pasted with what lies beyond the canvas, which `surface` leaves out,
+    // and for a shape its cache too; a group counts with the layers it holds, measured the same
+    // way, as its own surface is the composite cut at the canvas. Only modes with layers take it
+    // whole.
+    let whole = clip
+        .layers
+        .as_deref()
+        .filter(|_| crate::layer_copy_cmds::layered(doc.mode))
+        .and_then(|copied| copied.layers.first().map(|layer| whole_layer_bounds(layer, copied)));
+    let b = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
+    if b.is_empty() {
+        return (0, 0);
+    }
+    (scaled_shift(b.x0, b.x1, from.width(), to.width()), scaled_shift(b.y0, b.y1, from.height(), to.height()))
+}
+
+/// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
+/// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
+/// a group from what its visible layers show (see below), a frame from its own edges, any other
+/// layer from its surface, and one without pixels (a fill, an adjustment) from what its pixel or vector mask shows.
+/// Empty when nothing is found, and then the clipboard pixels are measured. A shape that shows
+/// everywhere has no extent of its own: alone it leaves the measure to the clipboard pixels, in a
+/// group it counts with its cache.
+///
+/// A group is measured by what it shows, as its own surface (the composite) would be, but with the
+/// parts beyond the canvas: each visible layer in it is limited to where its enabled layer mask
+/// and vector mask show anything ([`mask_limit`]), a clipped layer to its clipping base, and the
+/// union to the group's own masks. A fill layer in a group shows the canvas, so it counts by its
+/// mask within the canvas; an adjustment layer shows nothing of its own.
+fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
+    fn bounds(layer: &Layer, copied: &Document, in_group: bool) -> Rect {
+        if let Some(frame) = &layer.frame {
+            return frame.bounds();
+        }
+        let canvas = copied.bounds();
+        let content = match &layer.content {
+            LayerContent::Shape(shape) => crate::damage::shape_pixel_bounds(shape, copied, copied.depth)
+                .or_else(|| in_group.then(|| layer.surface().map(Surface::covered_bounds)).flatten())
+                .unwrap_or(Rect::EMPTY),
+            LayerContent::Group(group) => {
+                // Bottom to top: a clipped layer shows only within the base below it, the nearest
+                // layer that is not clipped. Over a hidden base it shows nothing.
+                let mut base: Option<Rect> = None;
+                let mut all = Rect::EMPTY;
+                for child in &group.children {
+                    let own = if child.visible { bounds(child, copied, true) } else { Rect::EMPTY };
+                    let shown = match base.filter(|_| child.clipped) {
+                        Some(base) => own.intersect(&base),
+                        None => own,
+                    };
+                    if !child.clipped {
+                        // An adjustment layer shows nothing itself, but what clips to it shows
+                        // wherever its mask lets the adjustment through.
+                        base = Some(match (&child.content, child.visible) {
+                            (_, false) => Rect::EMPTY,
+                            (LayerContent::Adjustment(_), true) => limited(canvas, mask_limit(child)),
+                            _ => own,
+                        });
+                    }
+                    all = all.union(&shown);
+                }
+                all
+            }
+            // A fill shows the canvas; alone, only its mask tells where it went.
+            LayerContent::Fill(_) if in_group => canvas,
+            _ => layer.surface().map_or(Rect::EMPTY, Surface::covered_bounds),
+        };
+        if in_group || layer.is_group() {
+            return limited(content, mask_limit(layer));
+        }
+        // A layer without pixels (a fill, an adjustment) has the extent of its masks, a pixel mask
+        // or a vector mask; masks that show everywhere give it none.
+        if content.is_empty() { mask_limit(layer).unwrap_or(content) } else { content }
+    }
+    bounds(layer, copied, false)
+}
+
+/// `bounds` cut to `limit`, when there is one.
+fn limited(bounds: Rect, limit: Option<Rect>) -> Rect {
+    limit.map_or(bounds, |limit| bounds.intersect(&limit))
+}
+
+/// Where a layer's enabled masks can show anything, with their feather: the area of a pixel mask
+/// that hides what it was not painted on (at full density; below that it hides nothing completely)
+/// and of a vector mask that hides everything far from its path. None when neither limits the
+/// layer.
+fn mask_limit(layer: &Layer) -> Option<Rect> {
+    let pixel = layer
+        .mask
+        .as_ref()
+        .filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|&v| v == 0.0))
+        .map(|mask| photocraft_vector::feather::grow(mask.surface.content_bounds(), photocraft_compose::masks::feather_sigma(mask.feather)));
+    let vector = layer.vector_mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0).filter(|mask| {
+        let far = Rect::from_xywh(-1_000_000, -1_000_000, 1, 1);
+        photocraft_vector::CompiledVectorMask::new(mask).render_sequential(far).first().is_some_and(|&v| v <= 0.0)
+    });
+    let vector = vector.map(|mask| photocraft_vector::feather::path_area(&mask.path, photocraft_compose::masks::feather_sigma(mask.feather)));
+    match (pixel, vector) {
+        (Some(a), Some(b)) => Some(a.intersect(&b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// [`in_place_offset`] of the span `b0..b1` along one axis; the new edge's fraction is cut off
+/// towards zero, as the reference application does.
+fn scaled_shift(b0: i32, b1: i32, from: u32, to: u32) -> i32 {
+    let half = (f64::from(b1) - f64::from(b0)) / 2.0;
+    let edge = mid(b0, b1) * f64::from(to) / f64::from(from.max(1)) - half;
+    (edge as i32).saturating_sub(b0)
 }
 
 /// The midpoint of `a..b`, each edge converted before adding so extreme coordinates can't overflow.
@@ -1923,6 +2063,10 @@ mod edit_cut_channel_tests;
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
 mod flatten_history_match_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_in_place_canvas_size_tests.rs"]
+mod edit_paste_in_place_canvas_size_tests;
 
 #[cfg(test)]
 #[path = "shape_layer_via_copy_tests.rs"]

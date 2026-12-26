@@ -266,6 +266,7 @@ impl PhotocraftApp {
             source: None,
             svg: None,
             board: None,
+            canvas: None,
         });
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.
