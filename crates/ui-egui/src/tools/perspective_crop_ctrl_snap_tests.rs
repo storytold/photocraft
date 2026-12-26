@@ -1,34 +1,13 @@
 //! #18082: during a Perspective Crop handle drag, ⌘ (Ctrl off the Mac) held at the press or pressed in the middle of
 //! the drag inverts View › Snap for it: Snap on with it held does not snap to the canvas edges, Snap off with it held
-//! does. Without it the drag follows View › Snap (#18081). The key changes nothing else: the same quad as a plain drag
-//! away from the edges, and the same cursor. These drive the app's canvas, so the press passes the tool host and its
+//! does. The rule lives in the framework's quad, with its tests; this one drives the app's canvas, so the press passes the tool host and its
 //! ⌘ stand-in (the temporary Move tool only takes ⌘ while nothing is pending, #18083).
 
 use egui::Modifiers;
 use serde_json::json;
 
 use super::*;
-use crate::canvas::testing::{ToolEvent, tool_event, tool_event_response};
-
-/// A 400 x 300 document at 100 %, so a document pixel is a screen point; the Perspective Crop tool with Snap as given,
-/// Snap To › Document Bounds on and Smart Guides off, and an upright quad [`BOX`] drawn.
-fn app(snap: bool) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.sync_views();
-    app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].clear_pending();
-    app.ui.tool = Tool::PerspectiveCrop;
-    app.ui.panels.context_task_bar = false;
-    app.ui.view.show.smart_guides = false;
-    app.ui.view.snap_to.document_bounds = true;
-    // The box is drawn with Snap off, so it lies exactly where it was dragged.
-    app.ui.extras.snap = false;
-    drag(&mut app, BOX[0], BOX[2], Modifiers::NONE, Modifiers::NONE);
-    assert!(quad_is(&app, BOX), "the box to start from: {:?}", quad(&app));
-    app.ui.extras.snap = snap;
-    app
-}
+use crate::canvas::testing::{ToolEvent, frame, tool_event};
 
 /// The upright quad of the trials, well inside the canvas.
 const BOX: [[f64; 2]; 4] = [[40.0, 40.0], [300.0, 40.0], [300.0, 220.0], [40.0, 220.0]];
@@ -52,55 +31,23 @@ fn with_corner(corner: [f64; 2]) -> [[f64; 2]; 4] {
     [corner, BOX[1], BOX[2], BOX[3]]
 }
 
-const CMD: Modifiers = Modifiers::COMMAND;
-const NONE: Modifiers = Modifiers::NONE;
-
 #[test]
-fn the_command_key_held_from_the_press_inverts_view_snap() {
-    let mut app = app(true);
-    drag(&mut app, BOX[0], [7.0, 7.0], CMD, CMD);
-    assert!(quad_is(&app, with_corner([7.0, 7.0])), "Snap on with the key: no snap, {:?}", quad(&app));
-    let mut app = self::app(false);
-    drag(&mut app, BOX[0], [7.0, 7.0], CMD, CMD);
-    assert!(quad_is(&app, with_corner([0.0, 0.0])), "Snap off with the key: snaps, {:?}", quad(&app));
-}
-
-#[test]
-fn the_command_key_pressed_mid_drag_inverts_view_snap() {
-    let mut app = app(true);
-    drag(&mut app, BOX[0], [7.0, 7.0], NONE, CMD);
-    assert!(quad_is(&app, with_corner([7.0, 7.0])), "Snap on: {:?}", quad(&app));
-    let mut app = self::app(false);
-    drag(&mut app, BOX[0], [7.0, 7.0], NONE, CMD);
-    assert!(quad_is(&app, with_corner([0.0, 0.0])), "Snap off: {:?}", quad(&app));
-}
-
-#[test]
-fn without_the_key_a_handle_drag_follows_view_snap() {
-    let mut app = app(true);
-    drag(&mut app, BOX[0], [7.0, 7.0], NONE, NONE);
-    assert!(quad_is(&app, with_corner([0.0, 0.0])), "Snap on: {:?}", quad(&app));
-    let mut app = self::app(false);
-    drag(&mut app, BOX[0], [7.0, 7.0], NONE, NONE);
-    assert!(quad_is(&app, with_corner([7.0, 7.0])), "Snap off: {:?}", quad(&app));
-}
-
-#[test]
-fn the_command_key_changes_neither_the_drags_shape_nor_the_cursor() {
-    for snap in [true, false] {
-        // A corner drag and a whole-quad drag away from the edges give the same quad with and without the key.
-        for (from, to) in [(BOX[0], [120.0, 90.0]), ([150.0, 120.0], [180.0, 150.0])] {
-            let mut plain = app(snap);
-            drag(&mut plain, from, to, NONE, NONE);
-            let mut held = app(snap);
-            drag(&mut held, from, to, CMD, CMD);
-            assert!(quad(&plain).is_some() && quad(&plain) != Some(BOX), "the plain drag moved the quad: {:?}", quad(&plain));
-            assert_eq!(quad(&held), quad(&plain), "snap {snap}, {from:?} to {to:?}");
-        }
-        // Over a corner, the key leaves the cursor as it is.
-        let mut app = app(snap);
-        let plain = tool_event_response(&mut app, ToolEvent::Move { x: BOX[0][0], y: BOX[0][1], pressure: 1.0 }, NONE).cursor;
-        let held = tool_event_response(&mut app, ToolEvent::Move { x: BOX[0][0], y: BOX[0][1], pressure: 1.0 }, CMD).cursor;
-        assert_eq!(held, plain, "snap {snap}");
+fn the_command_key_held_or_pressed_mid_drag_inverts_view_snap() {
+    // At 100 %, so a document pixel is a screen point.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    app.ui.views[0].clear_pending();
+    app.ui.tool = Tool::PerspectiveCrop;
+    app.ui.panels.context_task_bar = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.view.snap_to.document_bounds = true;
+    for (snap, first, corner) in [(true, Modifiers::COMMAND, [7.0, 7.0]), (false, Modifiers::NONE, [0.0, 0.0])] {
+        app.ui.extras.snap = snap;
+        app.canvas_tools.perspective.tool.set(Some(BOX.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+        frame(&mut app);
+        drag(&mut app, BOX[0], [7.0, 7.0], first, Modifiers::COMMAND);
+        assert!(quad_is(&app, with_corner(corner)), "Snap {snap}, the key from {first:?}: {:?}", quad(&app));
     }
 }
