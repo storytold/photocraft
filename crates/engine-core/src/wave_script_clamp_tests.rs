@@ -73,6 +73,8 @@ fn a_value_out_of_range_runs_as_the_closest_allowed_one() {
         }
     }
     assert_eq!(run(false, json!({"generators": 1000})).0["generators"], 999);
+    // A fraction past the range is limited too.
+    assert!(run(false, json!({"wavelengthMin": 0.5})) == run(false, json!({"wavelengthMin": 1})));
 }
 
 #[test]

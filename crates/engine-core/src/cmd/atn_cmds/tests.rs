@@ -6446,7 +6446,8 @@ fn distort_filter_steps_with_a_wrong_typed_setting_are_kept() {
 }
 
 /// An integer outside the range Photoshop clamps the key to refuses the step: written as is, it
-/// would load back clamped, as another value (#10605).
+/// would load back clamped, as another value (#10605). Wave is written with the closest allowed
+/// value instead (#32483).
 #[test]
 fn distort_filter_steps_outside_photoshops_range_are_refused() {
     for (id, params) in [
