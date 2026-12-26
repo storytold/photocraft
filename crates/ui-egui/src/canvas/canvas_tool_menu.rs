@@ -1180,12 +1180,24 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     menu.tool == Tool::Polygon && menu.has_path && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Path
 }
 
+/// Is `layer` one of the other layer kinds the Ellipse's Shape mode menu was measured over (#34022): a
+/// group, a smart object or a type layer? Artboards and frames weren't measured.
+fn ellipse_menu_layer(layer: &photocraft_doc::Layer) -> bool {
+    let measured = match &layer.content {
+        LayerContent::Group(group) => group.artboard.is_none(),
+        LayerContent::Smart(_) | LayerContent::Text(_) => true,
+        _ => false,
+    };
+    measured && layer.frame.is_none()
+}
+
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
 /// [`rectangle_keeps_right_click`] says so, and the Ellipse's on a pixel layer with a path active or
-/// being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
+/// being drawn, which #13232 left unmeasured. With no path the Ellipse's opens over an
+/// [`ellipse_menu_layer`] too. `zoom` is the clicked canvas's, in points per document pixel.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
@@ -1197,7 +1209,8 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64
         VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
         _ => false,
     };
-    opens && !(tool == Tool::Rectangle && rectangle_keeps_right_click(app, doc, zoom))
+    let ellipse_kind = tool == Tool::EllipseShape && app.ui.tool_options.shape_mode == VectorMode::Shape && !ellipse_path && ellipse_menu_layer(layer);
+    (opens || ellipse_kind) && !(tool == Tool::Rectangle && rectangle_keeps_right_click(app, doc, zoom))
 }
 
 /// Does the Rectangle's right-click at document point `doc` open nothing? Off every shape and corner
