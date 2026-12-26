@@ -152,3 +152,20 @@ fn the_other_cases_keep_the_file() {
     assets(&mut s, dir.path());
     assert_eq!(listed(dir.path()), ["half/red.png", "other.png", "red.png", "sized.png"], "only the untouched one goes");
 }
+
+#[test]
+fn closing_the_document_ends_the_right_to_remove_its_files() {
+    let (mut s, _dir, _) = session(&["red.png"]);
+    assert!(!s.file_menu.written_assets.is_empty(), "the first run recorded its file");
+    assert!(s.close(0).is_some());
+    assert!(s.file_menu.written_assets.is_empty(), "nothing of it is left to act on");
+}
+
+#[test]
+fn the_same_folder_spelled_another_way_is_the_same_folder() {
+    let (mut s, dir, id) = session(&["red.png"]);
+    std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    rename(&mut s, id[0], "red2.png");
+    assets(&mut s, &dir.path().join("elsewhere").join(".."));
+    assert_eq!(listed(dir.path()), ["red2.png"]);
+}

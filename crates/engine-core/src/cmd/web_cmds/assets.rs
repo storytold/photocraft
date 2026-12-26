@@ -261,14 +261,33 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
 
 /// Size and time of a file, to see later whether it is still the one that was written.
 fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-    Some((meta.len(), meta.modified().ok()?))
+    inspect(path).ok().flatten()
+}
+
+/// [`stamp`], told apart: `Ok(None)` when no regular file is there (it is gone, or something else took its place),
+/// an error when the path could not be looked at, so that the file may still be there.
+fn inspect(path: &std::path::Path) -> std::io::Result<Option<(u64, std::time::SystemTime)>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(meta.modified().ok().map(|time| (meta.len(), time))),
+        Ok(_) => Ok(None),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether two spellings of an assets folder are one folder: equal as paths, or the same folder once resolved (a
+/// symlink, a relative spelling), as the writer resolves it.
+fn same_folder(a: &str, b: &str) -> bool {
+    let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// [`generate_assets`] for the document at `index`. A file that an earlier run of this session wrote is removed when
 /// its layer is gone or names other files now (#29958). It stays when another layer still names it, when its layer is
 /// hidden or could not write its new files, when its layer names no file at all, when only the `default` layer
-/// changed, and when another program changed it: the last three were not measured.
+/// changed, and when another program changed it: the last three were not measured. A file that could not be looked at
+/// is reported and kept for a later run; one that is confirmed gone is forgotten. A document's records end when it
+/// closes, and a folder spelled another way counts as the same folder.
 pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<String>, Vec<Value>) {
     let Some(doc) = s.documents().get(index).map(|d| d.doc.clone()) else { return Default::default() };
     let AssetRun { files, mut errors, written, named, failed } = run_assets(&doc, dir);
@@ -276,10 +295,11 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let open: Vec<DocId> = s.documents().iter().map(|d| d.doc.id).collect();
     let fresh: std::collections::HashMap<_, _> = written.iter().filter_map(|new| Some((asset_key(&new.file).ok()?, new.stamp))).collect();
+    let mut same_dir = std::collections::HashMap::<String, bool>::new();
     let mut kept = std::mem::take(&mut s.file_menu.written_assets);
     kept.retain(|old| {
-        // As paths: the same folder can be written with or without a separator at its end.
-        if old.doc != doc.id || std::path::Path::new(&old.dir) != std::path::Path::new(dir) {
+        // As folders: one folder can be spelled with or without a separator at its end, or through a link.
+        if old.doc != doc.id || !*same_dir.entry(old.dir.clone()).or_insert_with(|| same_folder(&old.dir, dir)) {
             return open.contains(&old.doc);
         }
         if written.iter().any(|new| new.file == old.file) {
@@ -296,7 +316,7 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         });
         // In its parts, since a layer can write its folder with either separator.
         let Ok(parts) = asset_path_components(&old.file) else { return false };
-        let now = stamp(&parts.iter().fold(std::path::PathBuf::from(dir), |path, part| path.join(part)));
+        let seen = parts.iter().fold(std::path::PathBuf::from(dir), |path, part| path.join(part));
         let name = parts.join("/");
         let key = name.to_lowercase();
         // The same name in another case: one file or two, as the file system has it.
@@ -304,8 +324,19 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         if !renamed || named.get(&key).is_some_and(|names| other_case.is_none() || names.contains(&name)) {
             return true;
         }
+        if old.stamp.is_none() {
+            return false;
+        }
+        // A file that could not be looked at may still be there: reported and kept for a later run.
+        let now = match inspect(&seen) {
+            Ok(now) => now,
+            Err(e) => {
+                errors.push(json!({"asset": old.file, "error": format!("the old file could not be checked: {e}")}));
+                return true;
+            }
+        };
         // Gone already, not the file that was written, or the one just written: forgotten in each case.
-        if old.stamp.is_none() || now != old.stamp || other_case.is_some_and(|new| *new == now) {
+        if now != old.stamp || other_case.is_some_and(|new| *new == now) {
             return false;
         }
         let removed = asset_output_path(dir, &old.file).and_then(|(path, _)| std::fs::remove_file(path).map_err(other));

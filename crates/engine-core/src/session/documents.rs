@@ -362,6 +362,9 @@ impl Session {
             self.link_scan = None;
         }
         let d = self.docs.remove(index).into_inner();
+        // Image Assets may remove only what this document instance wrote: a document admitted later under the same
+        // identity (a reopened file, a saved copy) starts without that right.
+        self.file_menu.written_assets.retain(|x| x.doc != d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
