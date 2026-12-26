@@ -22,15 +22,29 @@
 //! another letter: the file is known by its identity where it is opened next. [`recover_all`], for
 //! the start of the app, settles what is still where it was and names the rest.
 //!
-//! Limits: the lock is advisory outside Windows. The file is compared with what the caller read once
-//! more, right before it is emptied, but a program that ignores the lock can still write in the
-//! moment between the two. The claim only binds users of the same backup folder. A file is identified
-//! by its volume (Windows) or device (Unix), its file index or inode and its creation time, and can't
-//! be updated elsewhere. Other programs can read a partly written file while a write runs.
+//! On Windows the file is opened shared for reading only. Another program can't open it for writing,
+//! remove or rename it until the write is over, and a write isn't started while one has it open for
+//! writing. The lock alone doesn't do: a program that copies over the file empties it as it opens it,
+//! is refused by the lock after that, and leaves an empty file or removes it.
+//!
+//! Limits: elsewhere, and on a network drive whose server doesn't pass the sharing on, the lock only
+//! binds programs that ask for it, and nothing keeps another one from emptying, writing or replacing
+//! the file at any time. The file is compared with what the caller read once more, right before it is
+//! emptied, but what another program writes in the moment between the two is lost. What it does from
+//! there until the file is read back is noticed. A file it left empty gets the earlier version back,
+//! after [`EMPTIED_WAIT`]: one that writes only later than that may leave a mix, and both versions are
+//! still in the backup folder. Any other content stays, also a mix of its bytes and the new ones, and
+//! so do both versions. What it does after the read-back is a change like any later one. A sidecar it
+//! removed is not made again.
+//!
+//! The claim only binds users of the same backup folder. A file is identified by its volume (Windows)
+//! or device (Unix), its file index or inode and its creation time, and can't be updated elsewhere.
+//! Other programs can read a partly written file while a write runs, where the lock doesn't bind them.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::camera_raw_xmp::MAX_XMP_BYTES;
 
@@ -42,6 +56,9 @@ const HEAD: usize = MAGIC.len() + 1 + 32;
 /// The record's phase: a write that may be unfinished, or one that was verified.
 const PENDING: u8 = 1;
 const COMMITTED: u8 = 2;
+/// How long a program that has emptied the sidecar during a save is given to write it. One that copies a file over
+/// it does so at once.
+const EMPTIED_WAIT: Duration = Duration::from_secs(1);
 
 /// The sidecar there is beside `raw`: `IMG.xmp` (as Camera Raw names it), else `IMG.CR2.xmp`, in
 /// any letter case. `None` when there is none; an error when that can't be told.
@@ -263,7 +280,8 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&left)?;
     }
-    let written = begun.and_then(|()| rewrite(&mut file, new));
+    // Read back below, where a difference is told from a write that failed.
+    let written = begun.and_then(|()| overwrite(&mut file, new));
     if let Err(error) = written {
         return Err(match put_back(&mut file, expected, new) {
             Ok(()) => {
@@ -301,7 +319,19 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         })
         .map_err(|error| unverified(error.kind(), format!("it could not be read back: {error}")))?;
     if back != new {
-        return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+        // Whoever cut the file short may be about to write it, and that is not written over.
+        if !left_torn(&mut file, new).unwrap_or(false) {
+            return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+        }
+        put_back(&mut file, expected, new)
+            .map_err(|kept| unverified(kept.kind(), format!("another program emptied it, and the earlier version was not put back: {kept}")))?;
+        // Set aside, not removed: that program may still write.
+        let aside = destination.beside(&record, "kept");
+        let kept = if fs::rename(&destination.backup, &aside).is_ok() { &aside } else { &destination.backup };
+        return Err(io::Error::other(format!(
+            "another program emptied the sidecar while it was written; the earlier version was put back. Both versions are in {}",
+            kept.display()
+        )));
     }
     // The outcome is recorded before the copy goes, so a finished write is never undone.
     let unrecorded =
@@ -575,6 +605,23 @@ fn put_back(file: &mut File, original: &[u8], intended: &[u8]) -> io::Result<()>
     rewrite(file, original)
 }
 
+/// Whether the file holds only a start of the `intended` bytes that were written to it, and still the same one after
+/// [`EMPTIED_WAIT`]: another program emptied it and left it so.
+fn left_torn(file: &mut File, intended: &[u8]) -> io::Result<bool> {
+    const LOOKS: u32 = 10;
+    let found = read(file)?;
+    if !torn(&found, intended) {
+        return Ok(false);
+    }
+    for _ in 0..LOOKS {
+        std::thread::sleep(EMPTIED_WAIT / LOOKS);
+        if read(file)? != found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// What tells one file from another put in its place: its volume or device, its number there and
 /// its creation time (0 where there is none).
 fn identity(file: &File) -> io::Result<[u64; 3]> {
@@ -639,14 +686,19 @@ fn names_of(file: &File) -> io::Result<u64> {
     }
 }
 
-/// The existing regular, writable file, opened without truncating it and locked until dropped.
+/// The existing regular, writable file, opened without truncating it and locked until dropped. On Windows other programs
+/// can meanwhile not open it for writing or removing at all.
 fn open_locked(path: &Path) -> io::Result<File> {
     let before = identity_at(path)?;
     // Checked here too: a privileged user can open a read-only file for writing.
     if fs::symlink_metadata(path)?.permissions().readonly() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only"));
     }
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, FILE_SHARE_READ);
+    let file = options.open(path).map_err(in_use)?;
     locked(file.try_lock())?;
     if !file.metadata()?.is_file() || identity(&file)? != before {
         return Err(changed());
@@ -655,6 +707,19 @@ fn open_locked(path: &Path) -> io::Result<File> {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "the file has more than one name (a hard link)"));
     }
     Ok(file)
+}
+
+/// Windows: other programs may open the file for reading, and not for writing, removing or renaming it.
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 1;
+
+/// Says so when the file can't be opened because another program has it open.
+fn in_use(error: io::Error) -> io::Error {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    if cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        return io::Error::new(io::ErrorKind::WouldBlock, "the file is open in another program");
+    }
+    error
 }
 
 /// Without a lock nothing is written, also where the file system has none.
@@ -676,14 +741,19 @@ fn read(file: &mut File) -> io::Result<Vec<u8>> {
 /// Empties the file, writes `bytes` into it, syncs and reads back. Emptied first, so that a cut-off
 /// write leaves only a start of `bytes`, never a mix with what was there.
 fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(bytes)?;
-    photocraft_format::atomic::sync_file(file)?;
+    overwrite(file, bytes)?;
     if read(file)? != bytes {
         return Err(io::Error::other("the sidecar did not read back as written"));
     }
     Ok(())
+}
+
+/// [`rewrite`] without reading back.
+fn overwrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    photocraft_format::atomic::sync_file(file)
 }
 
 /// The backup folder, made with the folders above it that are missing. Each new one is flushed into the folder it is

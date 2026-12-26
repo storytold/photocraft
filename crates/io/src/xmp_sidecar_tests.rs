@@ -747,3 +747,157 @@ fn another_raws_unsettled_sidecar_does_not_stop_a_dng_of_its_name() {
     assert!(recover_raw(&raw("IMG.DNG"), &backups).is_err(), "without that raw the sidecar is the DNG's");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The variable that tells this test program, started by one of its own tests, which file to write over.
+#[cfg(windows)]
+const OVERWRITE: &str = "PHOTOCRAFT_TEST_OVERWRITE";
+
+/// What another process does in [`overwrite_from_another_process`]; as a test of its own it does nothing.
+#[cfg(windows)]
+#[test]
+fn overwrites_a_file_when_started_by_another_test() {
+    if let Some(path) = std::env::var_os(OVERWRITE) {
+        fs::write(path, OTHER).unwrap();
+    }
+}
+
+/// Writes [`OTHER`] over the file as a program does that knows nothing of the lock: emptied as it is opened, then
+/// written. Whether that program succeeded. Only for Windows: elsewhere a process that is being started holds the locks
+/// of the tests running beside this one for a moment.
+#[cfg(windows)]
+fn overwrite_from_another_process(path: &Path) -> bool {
+    let name = format!("{}::overwrites_a_file_when_started_by_another_test", module_path!().split_once("::").unwrap().1);
+    let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(OVERWRITE, path).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "{output:?}");
+    output.status.success()
+}
+
+/// Another program writes over `IMG.xmp` in `dir` with the `IMG.xmp` in `dir/theirs`. Each of these empties the file
+/// as it opens it, and some remove it when they can't go on. Whether it was written.
+#[cfg(windows)]
+fn write_over(how: &str, dir: &Path) -> bool {
+    let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).current_dir(dir).output().unwrap().status.code().unwrap();
+    match how {
+        "cmd copy" => run("cmd", &["/c", "copy", "/Y", r"theirs\IMG.xmp", "IMG.xmp"]) == 0,
+        // Below 8 is success. /IS and /IT: also a file that looks the same.
+        "robocopy" => run("robocopy", &["theirs", ".", "IMG.xmp", "/R:0", "/IS", "/IT"]) < 8,
+        "Copy-Item" => run("powershell", &["-NoProfile", "-Command", r"$ErrorActionPreference = 'Stop'; Copy-Item -Force theirs\IMG.xmp IMG.xmp"]) == 0,
+        _ => overwrite_from_another_process(&dir.join("IMG.xmp")),
+    }
+}
+
+/// While a sidecar is written no other program can open it for writing. One that could would empty the file, be
+/// refused by the lock after that, and leave no bytes or no file at all.
+#[cfg(windows)]
+#[test]
+fn a_program_that_writes_over_the_sidecar_during_a_save_is_refused_before_it_empties_it() {
+    let mut lost = Vec::new();
+    for how in ["cmd copy", "robocopy", "Copy-Item", "another process"] {
+        for during in [Step::Compare, Step::Write, Step::Identify, Step::ReadBack, Step::Written, Step::Recorded] {
+            let (dir, sidecar, backups) = folder("write-over");
+            fs::create_dir(dir.join("theirs")).unwrap();
+            fs::write(dir.join("theirs").join("IMG.xmp"), OTHER).unwrap();
+            let file = identity_at(&sidecar).unwrap();
+            let mut theirs = None;
+            let result = update_at(&sidecar, OLD, NEW, &backups, |step, _| {
+                if step == during {
+                    theirs = Some(write_over(how, &dir));
+                }
+                Ok(())
+            });
+            let left = fs::read(&sidecar).ok();
+            if left.as_deref() != Some(NEW) || theirs != Some(false) || result.is_err() {
+                lost.push(format!("{how} during {during:?}: {:?} bytes left, their copy: {theirs:?}, the save: {result:?}", left.map(|bytes| bytes.len())));
+            } else {
+                assert_eq!(identity_at(&sidecar).unwrap(), file, "{how} during {during:?}");
+                assert_eq!(files(&backups, "").len(), 1, "{how} during {during:?}: only the claim is left");
+                // The save is over, and the same program can write.
+                assert!(write_over(how, &dir), "{how}");
+                assert_eq!(fs::read(&sidecar).unwrap(), OTHER, "{how}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A sidecar that another program has open for writing is not written, and one that is being written can't be removed
+/// or renamed.
+#[cfg(windows)]
+#[test]
+fn a_sidecar_open_for_writing_elsewhere_is_left_alone() {
+    let (dir, sidecar, backups) = folder("open-elsewhere");
+    let theirs = OpenOptions::new().write(true).open(&sidecar).unwrap();
+    let error = update(&sidecar, OLD, NEW, &backups).unwrap_err();
+    assert_eq!((error.kind(), write_state(&error)), (io::ErrorKind::WouldBlock, WriteState::Untouched), "{error}");
+    assert!(files(&backups, ".xmpbak").is_empty());
+    drop(theirs);
+    assert_eq!(fs::read(&sidecar).unwrap(), OLD);
+    // One that only reads is not in the way.
+    let reader = File::open(&sidecar).unwrap();
+    update(&sidecar, OLD, NEW, &backups).unwrap();
+    drop(reader);
+    let held = open_locked(&sidecar).unwrap();
+    assert!(fs::remove_file(&sidecar).is_err() && fs::rename(&sidecar, dir.join("other.xmp")).is_err());
+    drop(held);
+    assert_eq!(fs::read(&sidecar).unwrap(), NEW);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Elsewhere the lock is advisory, and another program can empty the sidecar just after it was written. When it
+/// leaves it empty, the earlier version is put back at once and both versions are kept.
+#[cfg(unix)]
+#[test]
+fn a_sidecar_another_program_empties_during_a_save_gets_its_earlier_version_back() {
+    let (dir, sidecar, backups) = folder("emptied");
+    let file = identity_at(&sidecar).unwrap();
+    let result = update_at(&sidecar, OLD, NEW, &backups, |step, _| if step == Step::Identify { fs::write(&sidecar, b"") } else { Ok(()) });
+    let error = result.unwrap_err();
+    assert_eq!(write_state(&error), WriteState::Untouched, "{error}");
+    assert_eq!(fs::read(&sidecar).unwrap(), OLD);
+    assert_eq!(identity_at(&sidecar).unwrap(), file);
+    let kept = files(&backups, ".kept");
+    assert_eq!(kept.len(), 1);
+    assert!(error.to_string().contains(&*kept[0].to_string_lossy()), "{error}");
+    assert!(files(&backups, ".xmpbak").is_empty(), "the next save is not held up");
+    update(&sidecar, OLD, NEW, &backups).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), NEW);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A program that has emptied the sidecar may be about to write it. It is given time to, and what it writes stays.
+#[cfg(unix)]
+#[test]
+fn a_program_that_empties_the_sidecar_and_then_writes_it_is_not_written_over() {
+    let (dir, sidecar, backups) = folder("emptied-then-written");
+    let result = std::thread::scope(|scope| {
+        update_at(&sidecar, OLD, NEW, &backups, |step, _| {
+            if step == Step::Identify {
+                let mut theirs = File::create(&sidecar)?;
+                scope.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    theirs.write_all(OTHER).unwrap();
+                });
+            }
+            Ok(())
+        })
+    });
+    assert_eq!(write_state(&result.unwrap_err()), WriteState::Unknown);
+    assert_eq!(fs::read(&sidecar).unwrap(), OTHER);
+    let record = fs::read(&files(&backups, ".xmpbak")[0]).unwrap();
+    assert_conflict(&sidecar, &backups, &record, "theirs");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A whole version that another program writes over the file during a save stays, and both others are kept.
+#[cfg(unix)]
+#[test]
+fn a_version_another_program_writes_during_a_save_is_kept() {
+    let (dir, sidecar, backups) = folder("written-over");
+    let result = update_at(&sidecar, OLD, NEW, &backups, |step, _| if step == Step::Identify { fs::write(&sidecar, OTHER) } else { Ok(()) });
+    assert_eq!(write_state(&result.unwrap_err()), WriteState::Unknown);
+    assert_eq!(fs::read(&sidecar).unwrap(), OTHER);
+    let record = fs::read(&files(&backups, ".xmpbak")[0]).unwrap();
+    assert_conflict(&sidecar, &backups, &record, "theirs");
+    fs::remove_dir_all(&dir).unwrap();
+}
