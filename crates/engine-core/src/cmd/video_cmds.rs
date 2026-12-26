@@ -526,8 +526,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             }
         }
         let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
-        // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
-        if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
+        // A Targa's or BMP's alpha opens as a channel; a frame's alpha is transparency.
+        if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga") || e.eq_ignore_ascii_case("bmp")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
         keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)

@@ -489,7 +489,7 @@ fn read_png_indices(r: &mut ImportResult, bytes: &[u8], ctl: &Interrupt) -> Resu
 }
 
 /// What every flat format does to the document of its pixels: the palette mode, the save
-/// settings, a Targa's alpha channel and the profile an untagged image needs. `img` is the
+/// settings, a Targa's or BMP's alpha channel and the profile an untagged image needs. `img` is the
 /// decoded image, when the document was built from one (a streamed PNG has none). A palette
 /// PNG's indices are read after it, by [`PngIndices`], which a stepped import can step.
 pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Option<Format>, img: Option<&Image>) -> Result<(), IoError> {
@@ -511,8 +511,8 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     // The decoder's count of frames or pages left out (set above) stays alongside the encoding.
     let encoding = file_encoding_as(format, bytes);
     r.document.file_encoding = photocraft_doc::FileEncoding { source_images: r.document.file_encoding.source_images.or(encoding.source_images), ..encoding };
-    if format == Some(Format::Tga) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
-        tga_alpha_to_channel(&mut r.document)?;
+    if matches!(format, Some(Format::Tga | Format::Bmp)) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
+        alpha_to_channel(&mut r.document)?;
     }
     if format == Some(Format::Gif) && no_transparent_colour && r.document.file_encoding.source_images.is_none() {
         opaque_gif_to_background(&mut r.document);
@@ -677,9 +677,10 @@ fn opaque_gif_to_background(doc: &mut Document) {
 
 /// Photoshop opens a 32-bit Targa as an opaque Background plus an "Alpha 1" channel holding the
 /// fourth byte, even when the header declares no alpha bits, and keeps the stored colours (#2225;
-/// measured on Photoshop 27.11). Layer transparency would hide those colours and lose the channel
-/// on the next save, where only an alpha channel becomes the Targa's alpha.
-fn tga_alpha_to_channel(doc: &mut Document) -> Result<(), IoError> {
+/// measured on Photoshop 27.11). A 32-bit BMP's alpha is likewise its alpha channel, not layer
+/// transparency. Layer transparency would hide those colours and lose the channel on the next
+/// save, where only an alpha channel becomes the file's alpha.
+fn alpha_to_channel(doc: &mut Document) -> Result<(), IoError> {
     let canvas = doc.bounds();
     let depth = doc.depth;
     let Some(layer) = doc.layers.first_mut() else { return Ok(()) };
@@ -709,7 +710,7 @@ fn tga_alpha_to_channel(doc: &mut Document) -> Result<(), IoError> {
     Ok(())
 }
 
-/// Undoes [`tga_alpha_to_channel`] for a document a Targa just opened as: the "Alpha 1" channel
+/// Undoes [`alpha_to_channel`] for a document a Targa or BMP just opened as: the "Alpha 1" channel
 /// becomes the layer's transparency again. For image sequences, which treat a frame's alpha as
 /// transparency, as video footage does (Photoshop's Interpret Footage). Anything else is left
 /// alone.
@@ -2186,7 +2187,7 @@ pub fn export_flat_with_renderer(
                     img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
                 }
                 if format == Format::Bmp {
-                    img = bmp_image(img, opts.bmp_bits, &mut warnings)?;
+                    img = bmp_image(doc, img, opts.bmp_bits, opts.preserve_alpha, &mut warnings)?;
                 }
                 if format == Format::Dds {
                     img = dds_image(doc, img, &mut warnings)?;
@@ -2240,7 +2241,7 @@ pub fn export_flat_with_renderer(
         img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
     }
     if format == Format::Bmp {
-        img = bmp_image(img, opts.bmp_bits, &mut warnings)?;
+        img = bmp_image(doc, img, opts.bmp_bits, opts.preserve_alpha, &mut warnings)?;
     }
     if format == Format::Dds {
         img = dds_image(doc, img, &mut warnings)?;
@@ -2651,26 +2652,47 @@ pub fn dds_compression(name: &str) -> Option<codecs::DdsCompression> {
     codecs::DdsCompression::from_name(name).filter(|c| DDS_COMPRESSIONS.contains(c))
 }
 
-/// The image an RGB BMP of `bits` per pixel holds: 24 composites a transparent image over white,
-/// 32 gives an opaque image an opaque alpha; `None` keeps the image (32 with transparency, else
-/// 24). Grayscale images are written as they are. 16 bits is refused: the encoder has no 16-bit
-/// BMP.
-fn bmp_image(img: Image, bits: Option<BmpBits>, warnings: &mut Vec<String>) -> Result<Image, IoError> {
-    let Some(bits) = bits else { return Ok(img) };
+/// The image an RGB BMP of `bits` per pixel holds (`None`: 32 with an alpha channel or
+/// transparency, else 24). As with a 32-bit Targa, 32 bits hold the document's alpha channel
+/// when it has exactly one (spot channels don't count); with none, or several, the layers'
+/// transparency, fully opaque without any. 24 bits composite transparency over white and leave
+/// alpha channels out, naming them. Grayscale images are written as they are. 16 bits is
+/// refused: the encoder has no 16-bit BMP.
+fn bmp_image(doc: &Document, img: Image, bits: Option<BmpBits>, preserve_alpha: bool, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     if !img.layout().is_rgb() {
-        warnings.push(format!("{}-bit BMP applies to RGB images; the grayscale image is written as it is", bits.bits()));
+        if let Some(bits) = bits {
+            warnings.push(format!("{}-bit BMP applies to RGB images; the grayscale image is written as it is", bits.bits()));
+        }
         return Ok(img);
     }
-    match bits {
-        BmpBits::Bits16 => Err(IoError::Unsupported("16-bit BMP is not supported yet; use 24 or 32 bits".into())),
-        BmpBits::Bits24 if img.layout().has_alpha() => {
+    let alphas: Vec<&AlphaChannel> = doc.channels.iter().filter(|c| c.spot.is_none()).collect();
+    let bits = bits.unwrap_or(if !alphas.is_empty() || img.layout().has_alpha() { BmpBits::Bits32 } else { BmpBits::Bits24 });
+    if preserve_alpha && bits == BmpBits::Bits24 && (!alphas.is_empty() || img.layout().has_alpha()) {
+        return Err(IoError::Unsupported("Save and Close cannot preserve alpha in a 24-bit BMP; use 32 bits or a separate output folder".into()));
+    }
+    match (bits, alphas.as_slice()) {
+        (BmpBits::Bits16, _) => Err(IoError::Unsupported("16-bit BMP is not supported yet; use 24 or 32 bits".into())),
+        (BmpBits::Bits24, alphas) => {
+            if !alphas.is_empty() {
+                let names: Vec<String> = alphas.iter().map(|c| format!("\"{}\"", c.name)).collect();
+                warnings.push(format!("a 24-bit BMP has no alpha; not saved: {}", names.join(", ")));
+            }
+            if !img.layout().has_alpha() {
+                return Ok(img);
+            }
             warnings.push("transparency composited over white; a 24-bit BMP has no alpha".into());
             matte_over_white(&img)
         }
-        BmpBits::Bits32 if !img.layout().has_alpha() => {
+        (BmpBits::Bits32, [channel]) => with_alpha_channel(doc, img, channel, "BMP", warnings),
+        (BmpBits::Bits32, alphas) => {
+            if !alphas.is_empty() {
+                warnings.push("BMP holds one alpha channel; with several, none was written".into());
+            }
+            if img.layout().has_alpha() {
+                return Ok(img);
+            }
             map_bands(&img, ChannelLayout::Rgba, img.sample_type(), |vals| vals.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 1.0]).collect())
         }
-        _ => Ok(img),
     }
 }
 
@@ -2695,7 +2717,7 @@ fn dds_image(doc: &Document, img: Image, warnings: &mut Vec<String>) -> Result<I
     }
 }
 
-/// A 32-bit Targa's or a texture's image: the colours (composited over white where the layers are
+/// A 32-bit Targa's, BMP's or texture's image: the colours (composited over white where the layers are
 /// transparent) and `channel`'s values as the alpha. `what` names the file in the warning.
 fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: &str, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     let img = if img.layout().has_alpha() {
@@ -3198,6 +3220,66 @@ mod tiff_banded_tests {
         let small = extra_sample_tiff(64, 64);
         let bands = codecs::TiffBands::open(&small, None, &codecs::Limits::banded()).unwrap();
         assert!(check_whole_tiff_fits(&bands, Some(0)).is_ok(), "a size the default limits open opens as before");
+    }
+}
+
+#[cfg(test)]
+mod bmp_alpha_tests {
+    use super::*;
+    use photocraft_color::Color;
+
+    /// An opaque red Background with an "Alpha 1" channel: white, mid-grey, black and dark grey
+    /// across each row.
+    fn doc_with_alpha() -> Document {
+        let mut doc = Document::with_background("t", Size::new(4, 2), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let mut alpha = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        alpha.write_region(doc.bounds(), &[1.0, 0.5, 0.0, 0.25, 1.0, 0.5, 0.0, 0.25]);
+        doc.channels.push(AlphaChannel::new("Alpha 1", alpha));
+        doc
+    }
+
+    fn bits(bytes: &[u8]) -> u16 {
+        u16::from_le_bytes([bytes[28], bytes[29]])
+    }
+
+    /// A document's one alpha channel is a 32-bit BMP's alpha, as in Photoshop, and opens back
+    /// as "Alpha 1" over an opaque Background instead of being dropped or becoming transparency.
+    #[test]
+    fn bmp_writes_the_alpha_channel_and_reopens_it_as_alpha_1() {
+        let doc = doc_with_alpha();
+        for opts in [ExportOptions::default(), ExportOptions { bmp_bits: Some(BmpBits::Bits32), ..ExportOptions::default() }] {
+            let r = crate::export(&doc, "a.bmp", &opts).unwrap();
+            assert_eq!(bits(&r.bytes), 32, "{:?}", opts.bmp_bits);
+            let img = codecs::decode(&r.bytes).unwrap();
+            assert_eq!(img.layout(), ChannelLayout::Rgba, "{:?}", opts.bmp_bits);
+            let alpha: Vec<u8> = img.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+            assert_eq!(alpha, [255, 128, 0, 64, 255, 128, 0, 64], "{:?}", opts.bmp_bits);
+
+            let back = crate::import("a.bmp", &r.bytes).unwrap().document;
+            let [bg] = &back.layers[..] else { panic!("one layer, got {}", back.layers.len()) };
+            assert_eq!(bg.name, "Background");
+            assert!(bg.locks.transparency && bg.locks.position);
+            let px = bg.surface().unwrap().read_region(back.bounds());
+            assert!(px.as_chunks::<4>().0.iter().all(|p| *p == [1.0, 0.0, 0.0, 1.0]), "the Background stays red and opaque: {px:?}");
+            let [channel] = &back.channels[..] else { panic!("one alpha channel, got {}", back.channels.len()) };
+            assert_eq!((channel.name.as_str(), channel.spot), ("Alpha 1", None));
+            let alpha = channel.surface.read_region(back.bounds());
+            for (got, want) in alpha.iter().zip([1.0, 0.5, 0.0, 0.25, 1.0, 0.5, 0.0, 0.25]) {
+                assert!((got - want).abs() <= 1.0 / 255.0, "alpha {got} vs {want}");
+            }
+        }
+
+        // 24 bits cannot hold it: the channel is named in the warning and no channel reopens.
+        let opts = ExportOptions { bmp_bits: Some(BmpBits::Bits24), ..ExportOptions::default() };
+        let r = crate::export(&doc, "a.bmp", &opts).unwrap();
+        assert_eq!(bits(&r.bytes), 24);
+        assert!(r.warnings.iter().any(|w| w.contains("24-bit") && w.contains("\"Alpha 1\"")), "{:?}", r.warnings);
+        assert!(crate::import("a.bmp", &r.bytes).unwrap().document.channels.is_empty());
+
+        // Save and Close (preserve_alpha) refuses that loss instead, as with a 24-bit Targa.
+        let opts = ExportOptions { bmp_bits: Some(BmpBits::Bits24), preserve_alpha: true, ..ExportOptions::default() };
+        let err = crate::export(&doc, "a.bmp", &opts).unwrap_err();
+        assert!(err.to_string().contains("24-bit BMP"), "{err}");
     }
 }
 

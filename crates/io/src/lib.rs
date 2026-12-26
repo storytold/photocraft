@@ -486,7 +486,7 @@ pub struct ExportOptions {
     /// transparency. `None`, the default, keeps it unless the document has alpha or spot
     /// channels, which are then written as with it off.
     pub tiff_transparency: Option<bool>,
-    /// Protect RGB 24-bit Targa alpha and flat TIFF composite transparency during in-place
+    /// Protect RGB 24-bit Targa and BMP alpha and flat TIFF composite transparency during in-place
     /// Batch saves. Other encoder losses retain their existing policies and warnings.
     pub preserve_alpha: bool,
     /// Which part of the document's XMP packet and free-form text a flat export embeds.
@@ -499,9 +499,11 @@ pub struct ExportOptions {
     /// Targa: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
     /// channel or transparency, else 24; Save As asks, starting at [`tga_default_bits`].
     pub tga_bits: Option<TgaBits>,
-    /// BMP: bits per pixel of an RGB file. `None` writes 32 when the composite has transparency,
-    /// else 24; `Some(24)` composites over white, `Some(32)` adds an opaque alpha to an opaque
-    /// image. 16 bits is refused as unsupported: the encoder writes 24 and 32 only.
+    /// BMP: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
+    /// channel or the composite has transparency, else 24; `Some(24)` composites over white and
+    /// leaves alpha channels out, `Some(32)` writes the document's one alpha channel as the
+    /// file's alpha (its transparency, or an opaque alpha, without one). 16 bits is refused as
+    /// unsupported: the encoder writes 24 and 32 only.
     pub bmp_bits: Option<BmpBits>,
     /// PSD/PSB: embed the thumbnail image resource (1036), Preferences › File Handling › Image
     /// Previews. On by default, as Photoshop's Always Save.
@@ -601,7 +603,7 @@ pub enum BmpBits {
     Bits16,
     /// The colours alone, no alpha.
     Bits24,
-    /// The colours and an 8-bit alpha.
+    /// The colours and an 8-bit alpha: the document's alpha channel, or its transparency.
     Bits32,
 }
 

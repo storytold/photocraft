@@ -31,8 +31,8 @@ pub struct SaveOpts {
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
     /// transparency, else 24.
     pub tga_bits: Option<photocraft_io::TgaBits>,
-    /// BMP: 16, 24 or 32 bits per pixel; unset, 32 with transparency, else 24. Set by Artboards to
-    /// Files' BMP options (`"bmpBits"`).
+    /// BMP: 16, 24 or 32 bits per pixel; unset, 32 with an alpha channel or transparency,
+    /// else 24. Set by Artboards to Files' BMP options (`"bmpBits"`).
     pub bmp_bits: Option<photocraft_io::BmpBits>,
     /// Embed the ICC profile in a flat file; unset, embed it. Artboards to Files' Include ICC
     /// Profile (`"iccProfile"`).
@@ -47,7 +47,7 @@ pub struct SaveOpts {
     /// TIFF: Save Transparency (`"tiffTransparency": bool`); unset, the transparency is kept
     /// unless the document has alpha or spot channels ([`photocraft_io::ExportOptions::tiff_transparency`]).
     pub tiff_transparency: Option<bool>,
-    /// Protect RGB Targa24 alpha and flat-TIFF transparency for Save and Close; not a user option.
+    /// Protect RGB Targa24 and BMP24 alpha and flat-TIFF transparency for Save and Close; not a user option.
     pub preserve_alpha: bool,
     /// TIFF: Save Image Pyramid (`"tiffPyramid": bool`); unset, off.
     pub tiff_pyramid: bool,
