@@ -1253,12 +1253,12 @@ fn auto_area(doc: &Document) -> Rect {
 /// Auto adjustments can change an embedded object's rendered pixels without editing its source.
 fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
     let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
     if let LayerContent::Smart(sm) = &layer.content
-        && matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. })
+        && photocraft_io::linked::is_embedded(&d.doc.metadata, &sm.source)
         && sm.smart_filters.is_empty()
         && sm.cache.is_some()
     {
-        let d = s.active().ok_or("no document open")?;
         if !d.doc.path_of(layer.id).is_some_and(|path| d.doc.shown_at(&path)) {
             return Err("the smart object is hidden".into());
         }
