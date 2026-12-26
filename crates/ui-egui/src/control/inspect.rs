@@ -1,6 +1,7 @@
 use super::{PhotocraftApp, Tool, Value, json};
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
+use craft::ui::menu::PanelRow;
 
 /// One row of a menu as `ui.inspect` lists it: a separator, a heading, or an item with its id.
 fn entry_json(entry: &Entry<String>) -> Value {
@@ -11,6 +12,35 @@ fn entry_json(entry: &Entry<String>) -> Value {
     } else {
         json!({"label": entry.label().as_str(), "id": entry.value(), "enabled": entry.is_enabled(), "checked": entry.is_checked()})
     }
+}
+
+/// The menu rows of a panel as they show, without the ones the user hid. A command row's `id` runs with `ui.menu.invoke`.
+fn panel_rows_json(ctx: &egui::Context, rows: &[PanelRow]) -> Vec<Value> {
+    fn row_json(ctx: &egui::Context, row: &PanelRow) -> Option<Value> {
+        let submenu = |label: &str, enabled: bool, rows: &[PanelRow]| json!({"label": label, "enabled": enabled, "entries": panel_rows_json(ctx, rows)});
+        match row {
+            PanelRow::Hidden(_) => None,
+            PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) => row_json(ctx, row),
+            PanelRow::Separator => Some(json!({"separator": true})),
+            PanelRow::Submenu(label, rows) => Some(submenu(label.as_str(), true, rows)),
+            PanelRow::SubmenuEnabled(label, enabled, rows) => Some(submenu(label.as_str(), *enabled, rows)),
+            _ => {
+                let command = crate::panel_docking::panel_row_command(row)?;
+                let shown = craft::ui::runtime::commands::resolve(ctx, command.clone());
+                let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &*shown.label };
+                Some(json!({"label": label, "id": command.id.as_str(), "enabled": shown.enabled, "checked": shown.checked}))
+            }
+        }
+    }
+    rows.iter().filter_map(|row| row_json(ctx, row)).collect()
+}
+
+/// The panel menu of each panel in front that has rows of its own, by panel id (#31470). The dock's rows (Tab Group,
+/// Close …) are not listed: every panel has them.
+fn panel_menus(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
+    let front = crate::panels::registry::PANELS.iter().filter(|panel| crate::panel_docking::is_front(app, panel.id));
+    let menus = front.map(|panel| (panel.id.to_owned(), Value::Array(panel_rows_json(ctx, &crate::panel_docking::customized_rows(app, panel.id)))));
+    Value::Object(menus.filter(|(_, rows)| rows.as_array().is_some_and(|rows| !rows.is_empty())).collect())
 }
 
 /// The agent link for `ui.inspect`: its status (`port`, `launchFlags`, `error`), the suite's
@@ -274,6 +304,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The active document's Layers panel filter (#10877) and its switch (#18186).
     out["layerFilter"] = json!(app.ui.layer_filter);
     out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
+    out["panelMenus"] = panel_menus(app, ctx);
     out
 }
 
