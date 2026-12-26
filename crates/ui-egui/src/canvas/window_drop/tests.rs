@@ -130,6 +130,79 @@ fn layers(h: &H, doc: usize) -> usize {
 }
 
 #[test]
+fn a_file_dropped_on_another_artboard_is_centred_on_the_active_one() {
+    check_artboard_drop(false);
+}
+
+#[test]
+fn a_browser_file_drop_keeps_the_artboard_active_at_the_drop_while_its_bytes_are_read() {
+    check_artboard_drop(true);
+}
+
+/// Measured in the reference application (#22469): a file dropped on one board, or between two, is centred on the active
+/// one, above the active layer.
+fn check_artboard_drop(browser: bool) {
+    let (dir, file) = png_file(if browser { "artboard-browser" } else { "artboard-desktop" });
+    let mut h = harness(1);
+    let mut board = |name, rect| {
+        let result = h.state_mut().run("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap();
+        photocraft_doc::LayerId(result["layer"].as_u64().unwrap())
+    };
+    let other = board("Left", [20, 20, 120, 150]);
+    let target = board("Right", [160, 20, 150, 170]);
+    // Two layers on the active board, the lower one active: the file goes between them.
+    let mut layer = |params| photocraft_doc::LayerId(h.state_mut().run("layer.new.layer", params).unwrap()["layer"].as_u64().unwrap());
+    let lower = layer(json!({}));
+    let upper = layer(json!({}));
+    h.state_mut().run("layer.select", json!({"layer": lower.0})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().session.active().unwrap().doc.artboard_of(lower), Some(target));
+
+    // Over the board that is not active.
+    let at = crate::canvas::testing::to_screen(h.state(), if browser { [22.0, 125.0] } else { [75.0, 125.0] });
+    if browser {
+        h.state_mut().run("prefs.set", json!({"path": "general.alwaysCreateSmartObjectsWhenPlacing", "value": false})).unwrap();
+        let inbox: crate::PlaceInbox = Default::default();
+        h.state_mut().services.place_inbox = Some(inbox.clone());
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        let ctx = h.ctx.clone();
+        let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
+        assert_eq!(places, [true]);
+        assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
+        let doc = h.state().session.active().unwrap().doc.id;
+        h.state_mut().run("layer.select", json!({"layer": other.0})).unwrap();
+        h.step();
+        inbox.lock().unwrap().push((doc, "photo.png".into(), std::fs::read(&file).unwrap(), destination));
+    } else {
+        drop_at(&mut h, &file, at);
+    }
+    step_until(&mut h, |h| h.state().session.active().unwrap().active_layer != Some(if browser { other } else { lower }));
+    let st = h.state().session.active().unwrap();
+    let id = st.active_layer.expect("the drop places a layer");
+    let placed = st.doc.layer(id).unwrap();
+    assert_eq!(placed.name, "photo");
+    assert_eq!(doc_names(&h), ["doc-1.png"]);
+    let bounds = photocraft_compose::layer_bounds(placed, st.doc.bounds());
+    let rect = st.doc.layer(target).unwrap().artboard().unwrap().rect;
+    assert!(
+        (bounds.x0 + bounds.x1 - rect.x0 - rect.x1).abs() <= 2 && (bounds.y0 + bounds.y1 - rect.y0 - rect.y1).abs() <= 2,
+        "the placed image is centred on the board {rect:?}, got {bounds:?}"
+    );
+    assert_eq!(st.doc.artboard_of(id), Some(target), "the file goes to the board active at the drop");
+    let order: Vec<_> = st.doc.layer(target).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let want = if browser { [lower, upper, id] } else { [lower, id, upper] };
+    assert_eq!(order, want, "above the active layer, or on top of a board left meanwhile");
+
+    crate::transform_tool::commit(h.state_mut());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(id).is_none(), "one undo removes the placed layer");
+    assert!(st.doc.layer(target).is_some() && st.doc.layer(other).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_dropped_on_another_arranged_pane_is_placed_in_that_pane_s_document() {
     let (dir, file) = png_file("tile");
     let mut h = harness(2);

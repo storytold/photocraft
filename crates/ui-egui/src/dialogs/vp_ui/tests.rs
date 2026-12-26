@@ -201,6 +201,179 @@ fn overlapping_stamp_preview_matches_commit_across_batches() {
 }
 
 #[test]
+fn the_preview_and_ok_stop_at_the_selection() {
+    for new_layer in [false, true] {
+        let mut app = app_with_layer();
+        app.session
+            .edit("pattern", |doc, active| {
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for x in 0..240 {
+                    surf.fill_rect(Rect::new(x, 0, x + 1, 160), &[x as f32 / 240.0, (x % 7) as f32 / 6.0, 0.3, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 160})).unwrap();
+        app.session.execute("select.modify.feather", json!({"radius": 2})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let original = committed(&app, layer, new_layer);
+        let mut h = open(app);
+        set(&mut h, json!({"planes": [full_plane()], "newLayer": new_layer}));
+        // The stroke comes in two batches, and a second one clones from where the first was cut off.
+        let points = [[80.0, 80.0], [86.0, 80.0], [92.0, 80.0], [98.0, 80.0], [104.0, 80.0]];
+        let stroke = |n: usize| json!({"source": [40.0, 80.0], "points": &points[..n], "size": 12, "hardness": 80});
+        set(&mut h, json!({"clone": [stroke(3)]}));
+        set(&mut h, json!({"clone": [stroke(5), {"source": [98, 80], "points": [[30, 80]], "size": 12}]}));
+        let at: Vec<(i32, i32)> = (20..116).flat_map(|x| [76, 80, 84].map(|y| (x, y))).collect();
+        let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| shown(&h, x, y)).collect();
+        ok(&mut h);
+        let done = committed(h.state(), layer, new_layer);
+        for (&(x, y), p) in at.iter().zip(&preview) {
+            assert!(close(*p, done.rgba(x, y)), "({x}, {y}) newLayer={new_layer}: {p:?} vs {:?}", done.rgba(x, y));
+            assert!(x < 98 || close(*p, original.rgba(x, y)), "({x}, {y}) newLayer={new_layer} is not selected: {p:?}");
+        }
+        assert!(at.iter().zip(&preview).any(|(&(x, y), p)| x < 90 && !close(*p, original.rgba(x, y))), "the strokes changed selected pixels");
+    }
+}
+
+// #32370: a paste without strokes is cut to the selection before OK too, and follows a drag as the workspace's overlay.
+#[test]
+fn a_paste_alone_shows_cut_to_the_selection_like_ok() {
+    let read = |picture: &dyn RasterSource, x: i32, y: i32| {
+        let mut out = ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+        picture.read(PixelRect::new(x, y, x + 1, y + 1), 1, &mut out);
+        out.pixels[0].to_array()
+    };
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    // The paste covers x 65..175 from y 45 down. The Edit Plane tool drags it.
+    set(&mut h, json!({"planes": [full_plane()], "tool": "editPlane"}));
+    let at: Vec<(i32, i32)> = (50..200).step_by(10).map(|x| (x, 70)).collect();
+    let src = source(&h);
+    assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "the overlay does not cover the cut paste");
+
+    let canvas = h.get_by_role(egui::accesskit::Role::Canvas).rect().center();
+    h.drag_at(canvas);
+    h.run_steps(2);
+    h.hover_at(canvas + egui::vec2(30.0, 0.0));
+    h.run_steps(2);
+    assert!(read(src.paste().unwrap(), 5, 5)[0] > 230, "a dragged paste shows under the pointer");
+    h.drop_at(canvas);
+    h.run_steps(4);
+    assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "and is cut again after the drag");
+
+    set(&mut h, json!({"pasteAt": [0.25, 0.25]}));
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read(src.image(), x, y)).collect();
+    ok(&mut h);
+    let done = committed(h.state(), layer, false);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+    assert!(done.rgba(100, 70)[0] > 0.9 && done.rgba(150, 70)[0] < 0.5, "OK pastes only inside the selection");
+}
+
+// With New Layer on, OK lays the paste on a new layer over the visible image: the settled picture shows the layers below
+// the one the window opened on too.
+#[test]
+fn a_paste_alone_on_a_new_layer_shows_the_visible_image_like_ok() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    // Where the layer is clear, the picture below shows through.
+    app.session
+        .edit("clear", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 30, 160), &[0.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let below = visible_image(&app.session.active().unwrap().doc);
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()], "newLayer": true}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (10..200).step_by(10).map(|x| (x, 70)).collect();
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect();
+    assert!(preview[0][3] == 255 && close(preview[0], below.rgba(10, 70)), "the picture below shows where the layer is clear: {:?}", preview[0]);
+    ok(&mut h);
+    let done = committed(h.state(), layer, true);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+    assert!(done.rgba(100, 70)[0] > 0.9 && done.rgba(150, 70)[0] < 0.5, "OK pastes only inside the selection");
+}
+
+// OK puts the new layer directly above the layer the window opened on, so a layer above that one covers the paste.
+#[test]
+fn a_paste_alone_on_a_new_layer_stays_under_the_layers_above_like_ok() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 70, "y": 80, "width": 40, "height": 40})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()], "newLayer": true}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (10..200).step_by(10).map(|x| (x, 100)).collect();
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect();
+    let covered = at.iter().position(|&(x, _)| x == 80).unwrap();
+    assert!(preview[covered][1] > 230 && preview[covered][0] < 30, "the layer above covers the paste: {:?}", preview[covered]);
+    ok(&mut h);
+    let done = committed(h.state(), layer, true);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+    assert!(done.rgba(60, 100)[0] < 0.5 && done.rgba(120, 100)[0] > 0.9, "the paste shows where nothing covers it");
+}
+
+// OK inserts the new layer empty, so it stays on the opened layer's artboard even when the paste is centred over a
+// second, higher artboard, which then hides it.
+#[test]
+fn a_paste_alone_on_a_new_layer_stays_on_the_opened_layers_artboard_like_ok() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let board = |app: &mut PhotocraftApp, rect: Value| {
+        app.session.execute("layer.new.artboard", json!({"rect": rect, "exactFit": true})).unwrap();
+        app.session.active().unwrap().active_layer.unwrap()
+    };
+    let lower = board(&mut app, json!([0, 0, 110, 160]));
+    let upper = board(&mut app, json!([120, 0, 120, 160]));
+    app.session.execute("layer.select", json!({"layer": lower.0})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 160})).unwrap();
+    app.sync_views();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    assert_eq!(st.doc.bounds(), Rect::new(0, 0, 240, 160));
+    assert_eq!(st.doc.artboard_of(layer), Some(lower));
+    let order = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).unwrap();
+    assert!(order(upper) > order(lower), "the second artboard is the higher one");
+    let before = visible_image(&st.doc);
+
+    let mut h = open(app);
+    // The paste covers x 98..208, cut to 98..200 by the selection: its centre is on the second artboard.
+    set(&mut h, json!({"planes": [full_plane()], "newLayer": true, "pasteAt": [0.4, 0.25]}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (5..240).step_by(10).map(|x| (x, 100)).collect();
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect();
+    let on = |x: i32| preview[at.iter().position(|p| p.0 == x).unwrap()];
+    assert!(on(105)[0] > 230 && on(105)[1] < 30, "the paste shows on the opened layer's artboard: {:?}", on(105));
+    assert!(close(on(155), before.rgba(155, 100)), "the higher artboard hides the paste: {:?}", on(155));
+    ok(&mut h);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.artboard_of(st.active_layer.unwrap()), Some(lower), "OK's new layer is on the opened layer's artboard");
+    let done = visible_image(&st.doc);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+}
+
+#[test]
 fn stamp_preview_paints_over_the_paste_like_ok() {
     for new_layer in [false, true] {
         let mut app = app_with_layer();
@@ -225,6 +398,146 @@ fn stamp_preview_paints_over_the_paste_like_ok() {
         for (&(x, y), p) in at.iter().zip(&preview) {
             assert!(close(*p, done.rgba(x, y)), "({x}, {y}) newLayer={new_layer}: {p:?} vs {:?}", done.rgba(x, y));
         }
+    }
+}
+
+/// The picture a source gives at `(x, y)`.
+fn read_at(picture: &dyn RasterSource, x: i32, y: i32) -> [u8; 4] {
+    let mut out = ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+    picture.read(PixelRect::new(x, y, x + 1, y + 1), 1, &mut out);
+    out.pixels[0].to_array()
+}
+
+/// Sets workspace fields through the app's own frames, as `set` does in the harness, and waits for the preview job.
+fn set_in_frames(app: &mut PhotocraftApp, ui: Value) {
+    let ctx = app.ctx().clone();
+    crate::control::dialogs::workspace_ui(app, &ctx, VP, &ui).unwrap();
+    for _ in 0..4 {
+        crate::canvas::testing::frame(app);
+    }
+    crate::control::dialogs::workspace_ui(app, &ctx, VP, &json!({"waitPreview": true})).unwrap();
+    for _ in 0..2 {
+        crate::canvas::testing::frame(app);
+    }
+}
+
+/// ⌘Z through the app's frame: it steps the workspace's history, which reports no event.
+fn undo_key(app: &mut PhotocraftApp) {
+    crate::canvas::testing::key(app, egui::Key::Z, egui::Modifiers::COMMAND);
+    for _ in 0..3 {
+        crate::canvas::testing::frame(app);
+    }
+}
+
+fn open_in_frames(app: &mut PhotocraftApp) -> Arc<PcVanishingSource> {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, VP, json!({})).unwrap();
+    for _ in 0..4 {
+        crate::canvas::testing::frame(app);
+    }
+    app.vanishing.as_ref().expect("Vanishing Point is open").source.clone()
+}
+
+// An undo inside the workspace reports no event: the picture still has to follow the session.
+#[test]
+fn undoing_the_last_stroke_shows_the_layer_and_the_paste_overlay_again() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    assert!(read_at(src.paste().unwrap(), 5, 5)[0] > 230, "the workspace's overlay shows the paste");
+    set_in_frames(&mut app, json!({"clone": [{"source": [100, 60], "points": [[40, 120], [48, 120], [56, 120]], "size": 16, "hardness": 80}]}));
+    assert!(read_at(src.stamp_preview().expect("a stamp preview"), 48, 120)[0] > 230, "the stroke is on the preview");
+    assert_eq!(read_at(src.paste().unwrap(), 5, 5)[3], 0, "the preview carries the paste");
+
+    undo_key(&mut app);
+    assert!(app.vanishing.is_some(), "the key stepped the workspace's history and left the window open");
+    assert!(src.stamp_preview().is_none(), "no strokes, no preview");
+    assert!(read_at(src.image(), 48, 120)[0] < 128, "the layer shows without the undone stroke");
+    assert!(read_at(src.paste().unwrap(), 5, 5)[0] > 230, "and the paste overlay is back");
+}
+
+// A preview job can start painting before an undo and take the state lock after the app hid the picture.
+#[test]
+fn a_preview_job_that_started_before_an_undo_does_not_bring_the_stroke_back() {
+    let mut app = app_with_layer();
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    set_in_frames(&mut app, json!({"clone": [{"source": [100, 60], "points": [[40, 120], [48, 120], [56, 120]], "size": 16}]}));
+    assert!(src.stamp_preview().is_some(), "the stroke is on the preview");
+    let (id, started) = (app.vanishing.as_ref().unwrap().dialog, src.preview.epoch.load(Ordering::Acquire));
+    let with_stroke = app.framework.dialogs.get_by_id::<Hosted>(id).unwrap().workspace().session().clone();
+
+    undo_key(&mut app);
+    assert!(src.stamp_preview().is_none(), "no strokes, no preview");
+    assert!(!src.preview.paint_latest(&with_stroke, Some(started)), "the late job paints nothing");
+    assert!(src.stamp_preview().is_none(), "and the undone stroke stays off the picture");
+    assert!(src.preview.paint_latest(&with_stroke, Some(src.preview.epoch.load(Ordering::Acquire))), "a job of the current epoch still paints");
+}
+
+#[test]
+fn undoing_a_paste_move_cuts_the_paste_at_its_old_place_again() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    let at: Vec<i32> = (50..200).step_by(5).collect();
+    let picture = |src: &PcVanishingSource| at.iter().map(|&x| read_at(src.image(), x, 100)).collect::<Vec<_>>();
+    let before = picture(&src);
+    set_in_frames(&mut app, json!({"pasteAt": [0.0, 0.5]}));
+    assert_ne!(picture(&src), before, "the paste moved");
+
+    undo_key(&mut app);
+    assert_eq!(picture(&src), before, "the cut paste is back at its old place");
+}
+
+// With strokes left, the preview job paints the stepped session; the app does not repaint it on the UI thread, and the
+// job paints with the paste the session has.
+#[test]
+fn undoing_a_paste_move_under_strokes_is_painted_by_the_preview_job() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let src = open_in_frames(&mut app);
+    set_in_frames(&mut app, json!({"planes": [full_plane()]}));
+    set_in_frames(&mut app, json!({"clone": [{"source": [200, 130], "points": [[30, 130]], "size": 8}]}));
+    let preview = |src: &PcVanishingSource, x, y| read_at(src.stamp_preview().expect("a stamp preview"), x, y);
+    assert!(preview(&src, 100, 60)[0] > 230, "the paste is at its first place");
+    set_in_frames(&mut app, json!({"pasteAt": [0.0, 0.5]}));
+    assert!(preview(&src, 30, 100)[0] > 230 && preview(&src, 100, 60)[0] < 128, "the paste moved");
+
+    let epoch = src.preview.epoch.load(Ordering::Acquire);
+    undo_key(&mut app);
+    assert_eq!(src.preview.epoch.load(Ordering::Acquire), epoch, "the app did not repaint the undo itself");
+    let ctx = app.ctx().clone();
+    crate::control::dialogs::workspace_ui(&mut app, &ctx, VP, &json!({"waitPreview": true})).unwrap();
+    for _ in 0..2 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert!(preview(&src, 100, 60)[0] > 230 && preview(&src, 30, 100)[0] < 128, "the job painted the paste at its old place");
+}
+
+// A click on another plane only selects it, and the paste goes there: the picture and OK agree.
+#[test]
+fn selecting_another_plane_moves_the_cut_paste_with_it() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 160})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    let small = json!({"corners": [[150, 20], [230, 20], [230, 60], [150, 60]]});
+    set(&mut h, json!({"planes": [full_plane(), small]}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (10..230).step_by(10).flat_map(|x| (20..150).step_by(10).map(move |y| (x, y))).collect();
+    let picture = |src: &PcVanishingSource| at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect::<Vec<_>>();
+    let on_last = picture(&src);
+    set(&mut h, json!({"select": 0}));
+    let on_first = picture(&src);
+    assert_ne!(on_first, on_last, "the paste left the plane it was on");
+    ok(&mut h);
+    let done = committed(h.state(), layer, false);
+    for (&(x, y), p) in at.iter().zip(&on_first) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
     }
 }
 

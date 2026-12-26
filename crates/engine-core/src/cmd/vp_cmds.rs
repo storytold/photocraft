@@ -1,7 +1,10 @@
 //! Filter › Vanishing Point: perspective planes (drawn, or torn off an edge of another plane),
 //! pasting an image onto a plane and the perspective clone stamp, as one replayable command
 //! ([`photocraft_algo::vanishing`]). The edit lands on the active pixel layer, or on a new layer
-//! with `"newLayer": true` (Photoshop's advice for non-destructive Vanishing Point work).
+//! with `"newLayer": true` (Photoshop's advice for non-destructive Vanishing Point work). With a
+//! selection only the selected pixels change.
+
+use std::sync::Arc;
 
 use photocraft_algo::vanishing::{Edge, PlaneCheck, Scene, VpPlane, clone_dabs, paste};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
@@ -137,18 +140,75 @@ pub fn clone_specs(p: &Value) -> Result<Vec<CloneSpec>> {
 }
 
 /// Paints clone stroke `c` on `surf` inside `canvas`, or, with `work` (the image it samples), on
-/// `work` and copies the pixels it changed to `surf`. Returns the dabs painted.
-pub fn clone_into(sc: &Scene, surf: &mut Surface, work: Option<&mut Surface>, c: &CloneSpec, canvas: Rect) -> usize {
+/// `work` and copies the pixels it changed to `surf`. Only the pixels in `selection` change. Returns the dabs painted.
+fn clone_into(sc: &Scene, surf: &mut Surface, work: Option<&mut Surface>, c: &CloneSpec, canvas: Rect, selection: Option<&Surface>) -> usize {
     let Some(first) = c.points.first() else { return 0 };
     let Some(work) = work else {
-        return clone_dabs(sc, surf, c.source, *first, &c.points, c.size, c.hardness, c.opacity as f32, Some(canvas)).0;
+        let before = surf.clone();
+        let (dabs, area) = clone_dabs(sc, surf, c.source, *first, &c.points, c.size, c.hardness, c.opacity as f32, Some(canvas));
+        let painted = surf.clone();
+        keep_unselected(surf, &painted, &before, area.intersect(&canvas), selection);
+        return dabs;
     };
     let before = work.clone();
     // The dabs are cut to the canvas before they touch `work` or `surf`: points up to 1e7 px off
     // it would otherwise allocate tiles there (and reading their union back, without bound).
     let (dabs, area) = clone_dabs(sc, work, c.source, *first, &c.points, c.size, c.hardness, c.opacity as f32, Some(canvas));
-    copy_changed(surf, &before, work, area.intersect(&canvas));
+    let area = area.intersect(&canvas);
+    let painted = work.clone();
+    keep_unselected(work, &painted, &before, area, selection);
+    copy_changed(surf, &before, work, area);
     dabs
+}
+
+/// Writes to `dst` over `area` the pixels of `after` that `selection` holds and those of `before` that it leaves out,
+/// mixed by its coverage where it is soft (all three of the same format; without a selection nothing is written).
+/// Colours mix by their opacity, so a soft edge over empty pixels only fades. It goes tile by tile and passes over the
+/// tiles `after` still shares with `before`, where `dst` must hold those pixels already: `area` can span the canvas
+/// for a few dabs in its corners.
+pub fn keep_unselected(dst: &mut Surface, after: &Surface, before: &Surface, area: Rect, selection: Option<&Surface>) {
+    let Some(selection) = selection else { return };
+    let (n, alpha) = (after.format().channels(), after.format().alpha);
+    let (mut new, mut old, mut coverage) = (Vec::new(), Vec::new(), Vec::new());
+    for tile in area.tiles() {
+        let untouched = match (after.tile(tile), before.tile(tile)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if untouched {
+            continue;
+        }
+        let part = area.intersect(&tile.rect());
+        let w = part.width() as usize;
+        after.read_region_into(part, &mut new);
+        before.read_region_into(part, &mut old);
+        coverage.resize(w, 0.0f32);
+        for ((y, new), old) in (part.y0..part.y1).zip(new.chunks_mut(w * n)).zip(old.chunks(w * n)) {
+            selection.sample_row_strided(y, part.x0, 1, 0, &mut coverage);
+            for ((a, b), &k) in new.chunks_exact_mut(n).zip(old.chunks_exact(n)).zip(&coverage) {
+                // Rounding must not touch a pixel nothing was painted on.
+                if a == b {
+                    continue;
+                }
+                if k <= 0.0 {
+                    a.copy_from_slice(b);
+                } else if k < 1.0 && alpha {
+                    let (ka, kb) = (a[n - 1] * k, b[n - 1] * (1.0 - k));
+                    let sum = ka + kb;
+                    for (a, b) in a[..n - 1].iter_mut().zip(b) {
+                        *a = if sum > 0.0 { (*a * ka + b * kb) / sum } else { 0.0 };
+                    }
+                    a[n - 1] = sum;
+                } else if k < 1.0 {
+                    for (a, b) in a.iter_mut().zip(b) {
+                        *a = *a * k + b * (1.0 - k);
+                    }
+                }
+            }
+        }
+        dst.write_region(part, &new);
+    }
 }
 
 /// Copies to `dst` the pixels of `area` where `after` differs from `before` (same format).
@@ -184,12 +244,25 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Pastes `src` (content in `rect`) onto plane `plane` of `sc` over `surf`, as the command's
-/// `"paste"` does. Returns the area the paste covers.
-pub fn paste_onto(sc: &Scene, surf: &mut Surface, plane: usize, src: &Surface, rect: Rect, at: [f64; 2], width: f64) -> Result<Rect> {
+/// Pastes `src` (content in `rect`) onto plane `plane` of `sc` over `surf`, inside `selection`, as
+/// the command's `"paste"` does. Returns the area the paste covers.
+#[allow(clippy::too_many_arguments)]
+pub fn paste_onto(
+    sc: &Scene,
+    surf: &mut Surface,
+    plane: usize,
+    src: &Surface,
+    rect: Rect,
+    at: [f64; 2],
+    width: f64,
+    selection: Option<&Surface>,
+) -> Result<Rect> {
     let Some(out) = paste(sc, plane, src, rect, at, width)? else { return Ok(Rect::EMPTY) };
+    let (before, area) = (surf.clone(), out.content_bounds());
     over(surf, &out);
-    Ok(out.content_bounds())
+    let pasted = surf.clone();
+    keep_unselected(surf, &pasted, &before, area, selection);
+    Ok(area)
 }
 
 /// Composites `top` over `dst` (premultiplied source-over), same format.
@@ -316,13 +389,14 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
             // A new layer clones from the visible image; otherwise from the layer itself.
             let base: Option<Surface> = new_layer.then(|| visible_image(doc));
             let locks = doc.effective_locks(id);
+            let selection = doc.selection.clone();
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             if locks.all || locks.pixels {
                 return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
             }
             let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Vanishing Point needs a pixel layer".into()))?;
             for (plane, src, rect, at, width) in &pastes {
-                paste_onto(&sc, surf, *plane, src, *rect, *at, *width)?;
+                paste_onto(&sc, surf, *plane, src, *rect, *at, *width, selection.as_ref())?;
                 ctx.check()?;
             }
             // A new layer samples the visible image (merged with what's been pasted) and takes only
@@ -333,7 +407,7 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for c in &clones {
                 ctx.check()?;
-                dabs += clone_into(&sc, surf, work.as_mut(), c, canvas);
+                dabs += clone_into(&sc, surf, work.as_mut(), c, canvas, selection.as_ref());
             }
             surf.prune();
             ctx.check()?;

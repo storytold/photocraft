@@ -189,10 +189,13 @@ pub struct SaveJob {
     pub path: String,
     /// A copy leaves the document's path and unsaved state alone.
     pub copy: bool,
+    /// Whether it writes a PSD's real merged image ([`PhotocraftApp::note_merged_image`]).
+    merged_image: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
-    /// relative to the write root as it was when the save started; #21863).
+    /// relative to the write root as it was when the save started; #21863). Resolved then
+    /// ([`PhotocraftApp::saved_automation`]): `None` for a user's save, or a file with no location.
     pub location: Option<String>,
     /// The file the save writes, resolved when it started ([`file_written`]): a later save is
     /// compared with this, not with `location` resolved again, which a retargeted link in the write
@@ -649,6 +652,8 @@ fn start_save_typed(
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
+    // Judged from the snapshot the worker writes: the live document may change while it runs.
+    let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
     #[cfg(not(target_arch = "wasm32"))]
@@ -674,6 +679,7 @@ fn start_save_typed(
     match started? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
+            app.note_merged_image(doc, &path, location.as_deref(), merged_image, copy, automation);
             if automation {
                 app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
             } else {
@@ -691,6 +697,7 @@ fn start_save_typed(
                 revision,
                 path,
                 copy,
+                merged_image,
                 automation,
                 location,
                 written,
@@ -727,6 +734,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Done(v) => {
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(save.state.version.get().copied());
+            app.note_merged_image(save.doc, &save.path, save.location.as_deref(), save.merged_image, save.copy, save.automation);
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
@@ -1277,7 +1285,7 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let held = |doc, read_only, question, policy_applied| crate::open_prompt::Held {
+    let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1290,11 +1298,16 @@ fn finish_open_bytes(
         question,
         policy_applied,
         smart_object: v.get("smartObject").and_then(Value::as_bool).unwrap_or(false),
+        smart_origins,
     };
     // Held back for the profile prompt (Ask When Opening).
     if let Some(id) = v.get("held").and_then(Value::as_u64) {
         let (doc, read_only) = app.session.take_held_open(id).ok_or("the open job's document is gone")?;
-        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false));
+        // Only Open as Smart Object records origins before its document is admitted, under a fresh id. Another
+        // file can still carry the id of an open document, whose origins stay where they are.
+        let smart = v.get("smartObject").and_then(Value::as_bool).unwrap_or(false);
+        let origins = if smart { app.session.take_smart_origins(doc.id) } else { Vec::new() };
+        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false, origins));
         return Ok(());
     }
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
@@ -1302,12 +1315,13 @@ fn finish_open_bytes(
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
     // An earlier file is waiting on its prompt: this document waits after it, in order.
-    if crate::open_prompt::waiting(app)
-        && let Some(st) = app.session.close(index)
-    {
+    if crate::open_prompt::waiting(app) {
+        // Closing the document ends its origins, so they wait with it.
+        let origins = app.session.take_smart_origins(document);
+        let st = app.session.close(index).ok_or("the open job's document is missing")?;
         let read_only = st.source_read_only;
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
-        crate::open_prompt::arrive(app, held(doc, read_only, None, true));
+        crate::open_prompt::arrive(app, held(doc, read_only, None, true, origins));
         return Ok(());
     }
     if let Some(slot) = tab_slot(app, document, slot, order) {

@@ -98,19 +98,14 @@ fn a_live_shapes_anchor_stays_off_layer_edges_and_its_own_centre() {
     assert!(lines.iter().all(|l| !l.kind.is_smart()), "no smart guides while the anchor moves: {lines:?}");
 }
 
-/// An anchor 4 px right of a vertical guide, dragged 3 px left, lands on the guide.
+/// An anchor at 105 dragged 3 px left stops at 102: A's left edge at 100 does not pull it. With a vertical guide
+/// there too, an anchor dropped at 101 lands on it.
 #[test]
-fn an_anchor_still_snaps_to_a_guide() {
-    let mut app = with_work_path(104.0);
-    app.run("view.newGuide", json!({"orientation": "vertical", "position": 100})).unwrap();
-    drag(&mut app, [104.0, 300.0], [101.0, 300.0]);
-    assert!(at(work_anchor(&app, 0), [100.0, 300.0]), "the guide pulls the anchor onto it: {:?}", work_anchor(&app, 0));
-}
-
-/// Without the guide, an anchor at 105 dragged 3 px left stops at 102: A's left edge at 100 does not pull it.
-#[test]
-fn an_anchor_stays_off_a_layers_edge_without_a_guide() {
+fn a_guide_pulls_an_anchor_that_a_layers_edge_does_not() {
     let mut app = with_work_path(105.0);
     drag(&mut app, [105.0, 300.0], [102.0, 300.0]);
     assert!(at(work_anchor(&app, 0), [102.0, 300.0]), "the anchor ends where it was dropped: {:?}", work_anchor(&app, 0));
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 100})).unwrap();
+    drag(&mut app, [105.0, 360.0], [101.0, 360.0]);
+    assert!(at(work_anchor(&app, 3), [100.0, 360.0]), "the guide pulls the anchor onto it: {:?}", work_anchor(&app, 3));
 }

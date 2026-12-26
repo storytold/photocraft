@@ -183,7 +183,24 @@ impl crate::DocState {
         renamed
     }
 
-    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    /// A finished save to `path`, the document's own file, wrote the real merged image (`merged`)
+    /// or none: a PSD keeps what the file holds now for its later plain Saves (#28449), and a PSB
+    /// follows the preference. `merged` is judged from the document that was written, the caller's
+    /// snapshot (`maximize || psd_always_has_merged_image(snapshot)`), never from this live
+    /// document, which may have changed since. Like [`Self::saved_to`], no history step.
+    pub fn note_merged_image(&mut self, path: &str, merged: bool) {
+        let own = match extension(path).as_deref() {
+            Some("psd") => Some(merged),
+            Some("psb") => None,
+            _ => return,
+        };
+        if self.doc.file_encoding.psd_merged_image != own {
+            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
+        }
+    }
+
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
+    /// [`Self::note_merged_image`] change outside history.
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -191,6 +208,10 @@ impl crate::DocState {
         let source_images = self.doc.file_encoding.source_images;
         if restored.file_encoding.source_images != source_images {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
+        let merged = self.doc.file_encoding.psd_merged_image;
+        if restored.file_encoding.psd_merged_image != merged {
+            Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
         }
     }
 }
@@ -402,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, false)
         ),
@@ -411,7 +432,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, true)
         ),
@@ -451,7 +472,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Batch…",
             &["File", "Automate"],
             None,
-            r##"{"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (for a named action),"steps":[[commandId,params]|{"command":id,"params":{}}…] (a recorded action; a Save, Save As or Save a Copy step marks the document written to output, in this command's format and options: as the save found it if it was closed or another document is active at the end, else as the action leaves it; with no such step, the active document at the end),"source":"folder|open"="folder" (open runs on live documents; with an output folder the run closes each document whose own copy it wrote and that is still at the revision that copy holds, even one the run left changed, and keeps the tab of one whose step or write failed and of one that was never saved),"input":folder|[paths] (folder source),"errorLog":path? (blank disables it),"suppressOpenOptions":bool=false (use caller RAW defaults and fully supported prior XMP without a dialog; unsupported prior settings or unanswerable profile questions fail the input),"suppressWarnings":bool=false (apply caller opening policy without profile questions; import diagnostics remain in notices),"overrideOpen":bool=false (execute action Open steps with the current input path, retaining other Open options; without an executed Open the input fails),"includeNonImages":bool=false (folder inputs report unsupported files as per-file errors instead of skipping them; arrays are unchanged),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; ordinary outputs are flat; namingComponents can retain subfolders when flatOutput is false),"destination":"folder|saveAndClose"="folder" (Save and Close writes the same source path/format; rejects already-open sources and changed result document identity),"output":folder? (required only for folder; omit for Save and Close),"format":"same|png|jpg|psd|tiff|…"="same" (Save and Close requires same),"quality":0..12?,"jpegFormat":"baseline|optimized|progressive"?,"namingComponents":[{"component":choice}|{"text":str}]? (up to six; the exact filename, with no automatic extension),"compatibility":{"macintosh":bool,"windows":bool,"unix":bool}?,"flatOutput":bool=false (structured naming only; put every result directly under output, dropping its subfolder path; duplicate output names make later results error entries),"overrideSaveAs":bool? (recorded routing; requires a directly represented Save configuration),"stopOnError":bool=false (report the first failed input and stop; earlier outputs remain saved),"naming":string? (blank keeps source names; {name}/{NAME}/{Name}, {serial}/{serial:1..4}, {letter}/{LETTER}, {date} and date formats, {ext}/{EXT}; template determines the whole filename),"startingSerial":1..4294967295=1 (position among the inputs; a folder input the opener refuses by name, with includeNonImages, does not use up a number, while an input that fails later, in its import, action or save, still does),"tiffLayers":bool? (Folder default false; Save and Close default true, with false refused when TIFF layer data would be lost),"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"calledActions":[{"name","steps"}…]? (internal action references; default: the session's; a named source is selected from the caller)} → {files, errors, stopped?, skipped?, errorLog?, documents?, plannedOutputs? (every output this run plans to write, including the entries that failed: the planned outputs its error-log guard protects; the run's inputs are protected separately)} (structured naming, includeNonImages and Save and Close refuse duplicate results; ordinary native templates keep the later result)"##,
+            r##"{"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (for a named action),"steps":[[commandId,params]|{"command":id,"params":{}}…] (a recorded action; a Save, Save As or Save a Copy step marks the document written to output, in this command's format and options: as the save found it if it was closed or another document is active at the end, else as the action leaves it; with no such step, the active document at the end),"source":"folder|open"="folder" (open runs on live documents; with an output folder the run closes each document whose own copy it wrote and that is still at the revision that copy holds, even one the run left changed, and keeps the tab of one whose step or write failed and of one that was never saved),"input":folder|[paths] (folder source),"errorLog":path? (blank disables it),"suppressOpenOptions":bool=false (use caller RAW defaults and fully supported prior XMP without a dialog; unsupported prior settings or unanswerable profile questions fail the input),"suppressWarnings":bool=false (apply caller opening policy without profile questions; import diagnostics remain in notices),"overrideOpen":bool=false (execute action Open steps with the current input path, retaining other Open options; without an executed Open the input fails),"includeNonImages":bool=false (folder inputs report unsupported files as per-file errors instead of skipping them; arrays are unchanged),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; ordinary outputs are flat; namingComponents can retain subfolders when flatOutput is false),"destination":"folder|saveAndClose"="folder" (Save and Close writes the same source path/format; rejects already-open sources and changed result document identity),"output":folder? (required only for folder; omit for Save and Close),"format":"same|png|jpg|psd|tiff|…"="same" (Save and Close requires same),"quality":0..12?,"jpegFormat":"baseline|optimized|progressive"?,"namingComponents":[{"component":choice}|{"text":str}]? (up to six; the exact filename, with no automatic extension),"compatibility":{"macintosh":bool,"windows":bool,"unix":bool}?,"flatOutput":bool=false (structured naming only; put every result directly under output, dropping its subfolder path; duplicate output names make later results error entries),"overrideSaveAs":bool? (recorded routing; requires a directly represented Save configuration),"stopOnError":bool=false (report the first failed input and stop; earlier outputs remain saved),"naming":string? (blank keeps source names; {name}/{NAME}/{Name}, {serial}/{serial:1..4}, {letter}/{LETTER}, {date} and date formats, {ext}/{EXT}; template determines the whole filename),"startingSerial":1..4294967295=1 (position among the inputs; a folder input the opener refuses by name, with includeNonImages, does not use up a number, while an input that fails later, in its import, action or save, still does),"tiffLayers":bool? (Folder default false; Save and Close default true, with false refused when TIFF layer data would be lost),"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility, except that destination saveAndClose keeps the merged image each PSD has or lacks),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"calledActions":[{"name","steps"}…]? (internal action references; default: the session's; a named source is selected from the caller)} → {files, errors, stopped?, skipped?, errorLog?, documents?, plannedOutputs? (every output this run plans to write, including the entries that failed: the planned outputs its error-log guard protects; the run's inputs are protected separately)} (structured naming, includeNonImages and Save and Close refuse duplicate results; ordinary native templates keep the later result)"##,
             native,
             batch
         ),
@@ -553,6 +574,10 @@ mod place_selection_centre_tests;
 #[cfg(test)]
 #[path = "file_cmds/new_document_xmp_tests.rs"]
 mod new_document_xmp_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/save_psd_keeps_merged_choice_tests.rs"]
+mod save_psd_keeps_merged_choice_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]

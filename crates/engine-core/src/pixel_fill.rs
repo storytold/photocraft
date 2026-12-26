@@ -209,9 +209,19 @@ pub enum Source<'a> {
         rgba: [f32; 4],
         cmyk: [f32; 4],
     },
-    /// An opaque colour (straight RGBA) that fully covered pixels of an 8-bit Lab target store as
-    /// [`photocraft_color::lab8`] has it: Edit › Fill at 100 % in Normal mode (#28550).
-    Lab8([f32; 4]),
+    /// An opaque colour that was picked as Lab: `rgba` is its sRGB stand-in (clipped to sRGB), `lab` the L (0..100),
+    /// a and b (-128..127) a Lab target gets as they are.
+    Lab {
+        rgba: [f32; 4],
+        lab: [f32; 3],
+    },
+    /// An opaque colour (straight RGBA, with the values it was picked as when that was in Lab) that fully covered
+    /// pixels of an 8-bit Lab target store as [`photocraft_color::lab8`] has it: Edit › Fill at 100 % in Normal
+    /// mode (#28550).
+    Lab8 {
+        rgba: [f32; 4],
+        lab: Option<[f32; 3]>,
+    },
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
     /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
@@ -223,8 +233,8 @@ impl Source<'_> {
     /// The straight RGBA the pixel at (`x`, `y`) gets before blending.
     pub fn at(&self, x: i32, y: i32) -> [f32; 4] {
         match self {
-            Source::Color(c) | Source::Lab8(c) => *c,
-            Source::Cmyk { rgba, .. } => *rgba,
+            Source::Color(c) => *c,
+            Source::Cmyk { rgba, .. } | Source::Lab { rgba, .. } | Source::Lab8 { rgba, .. } => *rgba,
             Source::Pixels(r, px) => {
                 if !r.contains(x, y) {
                     return [0.0; 4];
@@ -240,14 +250,20 @@ impl Source<'_> {
 /// `source`'s opaque colour as samples of `fmt` (alpha last, as in [`from_rgba_into`]), or `None`
 /// for a source that is not one colour. A CMYK pick keeps its inks in a CMYK target.
 pub fn encode_color(fmt: &photocraft_color::PixelFormat, source: &Source, enc: &mut [f32; 8]) -> Option<usize> {
-    let (rgba, cmyk) = match source {
-        Source::Color(c) if c[3] >= 1.0 => (*c, None),
-        Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk)),
-        Source::Lab8(c) => (*c, None),
+    let (rgba, cmyk, lab) = match source {
+        Source::Color(c) if c[3] >= 1.0 => (*c, None, None),
+        Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk), None),
+        Source::Lab { rgba, lab } => (*rgba, None, Some(*lab)),
+        Source::Lab8 { rgba, lab } => (*rgba, None, *lab),
         _ => return None,
     };
     let n = from_rgba_into(fmt, rgba, enc);
-    if matches!(source, Source::Lab8(_)) && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8) {
+    if let Some(l) = lab
+        && fmt.mode == ColorMode::Lab
+    {
+        enc[..3].copy_from_slice(&[l[0] / 100.0, (l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]);
+    }
+    if matches!(source, Source::Lab8 { .. }) && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8) {
         let levels = photocraft_color::lab8::stored_samples([enc[0], enc[1], enc[2]]);
         enc[..3].copy_from_slice(&levels);
     }
@@ -584,7 +600,8 @@ pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f3
         return None;
     }
     match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8 { rgba: *c, lab: None }),
+        Source::Lab { rgba, lab } => Some(Source::Lab8 { rgba: *rgba, lab: Some(*lab) }),
         _ => None,
     }
 }
@@ -750,6 +767,28 @@ impl<'a> Mask<'a> {
     }
 }
 
+/// The pixel `px` (its colour channels, then its alpha if `has_alpha`) painted with coverage `k` in the native colour
+/// `values`, of which the first `colors` count.
+fn mix_native(px: &[f32; 8], (values, colors): (&[f32; 4], usize), k: f32, keep_alpha: bool, has_alpha: bool) -> [f32; 8] {
+    let mut out = *px;
+    let alpha = if has_alpha { px[colors] } else { 1.0 };
+    let out_alpha = k + alpha * (1.0 - k);
+    let weight = if keep_alpha || !has_alpha {
+        k
+    } else if out_alpha > 0.0 {
+        k / out_alpha
+    } else {
+        0.0
+    };
+    for (channel, value) in values.iter().enumerate().take(colors) {
+        out[channel] = px[channel] * (1.0 - weight) + value * weight;
+    }
+    if has_alpha {
+        out[colors] = if keep_alpha { alpha } else { out_alpha };
+    }
+    out
+}
+
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, how: TileBlend) {
     let TileBlend { blend: b, float_quick_mask } = how;
@@ -780,6 +819,14 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
         }
         _ => None,
     };
+    // Normal fills of a CMYK target blend the inks the colour was picked as directly. Converting through the display RGB
+    // would discard them at partial opacity/coverage. Dissolve paints whole pixels in the picked inks or Lab values;
+    // Normal fills of a Lab target mix in `LabMix`.
+    let native: Option<([f32; 4], usize)> = match (source, fmt.mode) {
+        (Source::Cmyk { cmyk, .. }, photocraft_color::ColorMode::Cmyk) if blend == BlendMode::Normal => Some((*cmyk, 4)),
+        (Source::Lab { .. }, photocraft_color::ColorMode::Lab) if mode == BlendMode::Dissolve => Some(([enc[0], enc[1], enc[2], 0.0], 3)),
+        _ => None,
+    };
     let lab = LabMix::of(fmt, source, mode);
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
@@ -804,28 +851,15 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
             for (c, v) in px.iter_mut().enumerate().take(n) {
                 *v = photocraft_color::read_sample(pb, fmt.sample, c);
             }
-            // Normal CMYK fills blend the chosen separation directly. Converting
-            // through the display RGB would discard it at partial opacity/coverage.
-            if fmt.mode == photocraft_color::ColorMode::Cmyk
-                && mode == BlendMode::Normal
-                && let Source::Cmyk { cmyk, .. } = source
-            {
-                let alpha = if fmt.alpha { px[4] } else { 1.0 };
-                let out_alpha = k + alpha * (1.0 - k);
-                let weight = if keep_alpha || !fmt.alpha {
-                    k
-                } else if out_alpha > 0.0 {
-                    k / out_alpha
-                } else {
-                    0.0
-                };
-                for (channel, ink) in cmyk.iter().enumerate() {
-                    enc[channel] = px[channel] * (1.0 - weight) + ink * weight;
+            if let Some((values, colors)) = &native {
+                if mode == BlendMode::Dissolve {
+                    if !photocraft_color::dissolve_paints(x, y, source.at(x, y)[3] * k) {
+                        continue;
+                    }
+                    k = 1.0;
                 }
-                if fmt.alpha {
-                    enc[4] = if keep_alpha { alpha } else { out_alpha };
-                }
-                photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
+                let mixed = mix_native(&px, (values, *colors), k, keep_alpha, fmt.alpha);
+                photocraft_raster::encode_pixel(fmt, &mixed[..n.min(8)], pb);
                 continue;
             }
             if let Some(lab) = &lab
@@ -917,7 +951,8 @@ impl<'a> LabMix<'a> {
         let mut enc = [0.0f32; 8];
         // A partly covered pixel mixes with the colour itself, not with the level a covered one stores (#28550).
         let flat = match source {
-            Source::Lab8(c) => encode_color(fmt, &Source::Color(*c), &mut enc),
+            Source::Lab8 { rgba, lab: Some(lab) } => encode_color(fmt, &Source::Lab { rgba: *rgba, lab: *lab }, &mut enc),
+            Source::Lab8 { rgba, lab: None } => encode_color(fmt, &Source::Color(*rgba), &mut enc),
             source => encode_color(fmt, source, &mut enc),
         }
         .map(|_| enc);

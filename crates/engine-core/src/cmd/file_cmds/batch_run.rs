@@ -487,7 +487,7 @@ pub(super) fn process_document_copies(
     let mut written = OutputClaims::default();
     for state in documents {
         // Export resolves stored links against this source, including non-active documents.
-        let _document = crate::doc_path::scope(state.path.as_deref().map(std::path::Path::new));
+        let _document = crate::doc_path::scope(state.link_path().map(std::path::Path::new));
         // An untitled document's name is a label, not a path: keep it as one portable component.
         let path = state.path.clone().unwrap_or_else(|| format!("{}.psd", sanitize(&state.doc.name)));
         let ext = if format == "same" { same_format(&path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
@@ -501,6 +501,9 @@ pub(super) fn process_document_copies(
             scratch.authorize = s.authorize;
             scratch.prefs.edit(|prefs| *prefs = s.prefs().clone());
             scratch.add_document(state.doc.as_ref().clone(), state.path.clone());
+            if let Some(copy) = scratch.active_mut() {
+                copy.link_base = state.link_base.clone();
+            }
             // The moved selection belongs to the displayed image; commit it only in the copy.
             if let Some(floating) = crate::float_cmds::floating(state).cloned() {
                 let copy = scratch.active_mut().ok_or(EngineError::NoDocument)?;
@@ -1322,6 +1325,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
+        save.keep_merged_image = super::save::maximize_compatibility_param(p, cmd)?.is_none();
     }
     // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
     // wrote: a gate can only be added here, never removed.

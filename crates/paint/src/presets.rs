@@ -4,6 +4,7 @@
 //! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
 //! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
+use crate::bristle::{BristleShape, BristleTip};
 use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
@@ -29,7 +30,7 @@ pub fn current_group(group: &str) -> &str {
 }
 
 fn preset(group: &str, name: &str, mut brush: BrushSettings) -> BrushPreset {
-    if !matches!(*brush.tip, TipShape::Round) && brush.tip_name.is_none() {
+    if brush.tip.bitmap().is_some() && brush.tip_name.is_none() {
         brush.tip_name = Some(name.to_string());
     }
     BrushPreset {
@@ -356,6 +357,16 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                     depth: 0.3,
                     ..Default::default()
                 },
+                ..base.clone()
+            },
+        ),
+        // A worn flat brush whose bristles split into streaks.
+        g(
+            "Split Bristles",
+            BrushSettings {
+                size: 60.0,
+                tip: TipShape::Bristle(BristleTip { shape: BristleShape::FlatCurve, density: 0.24, length: 1.6, thickness: 0.3, stiffness: 0.6 }).into(),
+                spacing: 0.03,
                 ..base.clone()
             },
         ),

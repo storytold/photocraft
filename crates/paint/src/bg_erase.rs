@@ -154,7 +154,7 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
 
 /// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
 fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
-    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
+    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0, timed: false };
     crate::dynamics::unfloored_base_diameter(brush, &step) < 0.5
 }
 
@@ -468,8 +468,9 @@ fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, 
                 if jump > min_jump && jump > behind * 1.5 + min_jump {
                     return;
                 }
-                // Noise: small jumps with a high matched Laplacian. Larger ramp steps skip this.
-                if jump < 20.0 / 255.0 && matched_laplacian(orig, weight, &fill, nx, ny, j) > 6.0 / 255.0 {
+                // Noise: small colour changes with a high matched Laplacian. On a flat run, the
+                // neighbour across the edge alone can raise it on the last pixel before the step.
+                if jump > 0.0 && jump < 20.0 / 255.0 && matched_laplacian(orig, weight, &fill, nx, ny, j) > 6.0 / 255.0 {
                     return;
                 }
                 near[j] = true;

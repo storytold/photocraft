@@ -17,14 +17,15 @@ use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTi
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
-use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
+use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle, pen_projection};
 
 use crate::PhotocraftApp;
 use crate::canvas::channel_view::Overlay;
 use crate::state::Tool;
 
 /// The brush fields a tip's outline depends on. The size is part of it only for a plain round tip, whose radii
-/// scale with it; a traced outline is in radius units.
+/// scale with it, and for a bristle tip, whose full outline includes the bristles' dots (at least a pixel wide); a
+/// traced outline is in radius units.
 #[derive(Clone, PartialEq)]
 pub(crate) struct TipKey {
     tip: TipShape,
@@ -37,7 +38,7 @@ pub(crate) struct TipKey {
     hardness: f32,
     flip_x: bool,
     flip_y: bool,
-    /// The size of a plain round tip, 0 for a traced one.
+    /// The size of a plain round or a bristle tip, 0 for a traced one.
     size: f32,
     sampled: Option<SampledCursorKey>,
 }
@@ -67,7 +68,7 @@ impl TipKey {
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
-            size: if is_plain(b) { b.size } else { 0.0 },
+            size: if is_plain(b) || b.tip.bristles().is_some() { b.size } else { 0.0 },
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
                 fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
@@ -154,6 +155,19 @@ fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
     let to_history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, alt, false) == Some(Tool::HistoryBrush);
     let borrowed = if to_history { None } else { crate::stylus::Stylus::eraser_tip_brush(app) };
     borrowed.unwrap_or(&app.session.tools.brush)
+}
+
+/// The brush the tip's pose is worked out from: the session brush, with the tip, roundness and size of a stylus eraser's
+/// borrowed tip (`Stylus::eraser_tip_params`), whose projection the stroke decides from them. Its shape dynamics stay the
+/// session brush's, as they do in the stroke.
+pub(crate) fn posed_brush(app: &PhotocraftApp, tool: Tool) -> std::borrow::Cow<'_, BrushSettings> {
+    use std::borrow::Cow;
+    let session = &*app.session.tools.brush;
+    let painted = painted_brush(app, tool);
+    if std::ptr::eq(painted, session) {
+        return Cow::Borrowed(session);
+    }
+    Cow::Owned(BrushSettings { tip: painted.tip.clone(), roundness: painted.roundness, size: painted.size, ..session.clone() })
 }
 
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
@@ -274,7 +288,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
     // Normal is not clamped: a plain round tip under 5 points across shows at its own size inside the framework's
-    // small-tip arms (#13602, #28576), unless a tilted pen flattens it.
+    // small-tip arms (#13602, #28576), unless a tilted pen flattens or lengthens it.
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
@@ -292,7 +306,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
-/// (pen tilt or barrel rotation), plus the barrel rotation and the tilt's shortening under Brush Projection. Upright
+/// (pen tilt or barrel rotation), plus the barrel rotation and the tip's projection along the tilt under Brush Projection. Upright
 /// without shape dynamics or a pen.
 pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose {
     let sd = &brush.shape_dynamics;
@@ -308,7 +322,7 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
             ..Default::default()
         },
     );
-    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
+    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0, timed: false };
     let mut angle = match sd.angle.control {
         Control::PenTilt | Control::Rotation => control_angle(sd.angle.control, sd.angle.fade_steps, &step),
         _ => 0.0,
@@ -316,15 +330,22 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
     if sd.brush_projection {
         angle += point.rotation;
     }
-    TipPose::pen(f64::from(angle), sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
+    // The factor the painted dab has, along the lean (the engine's angle is y up). The ring is the nominal size, so
+    // the cap on its length is the nominal size's too, whatever the pressure.
+    let (lean, scale) = pen_projection(brush, &point, brush.size);
+    let (sin, cos) = f64::from(lean).sin_cos();
+    let along = Vec2::new(cos, -sin);
+    let project = |axis: Vec2| axis + along * (axis.dot(along) * (f64::from(scale) - 1.0));
+    let turned = TipPose::pen(f64::from(angle), None);
+    TipPose::new(project(turned.x_axis), project(turned.y_axis))
 }
 
-/// How much shorter than 1 an axis of a pose that only turns the tip may come out.
+/// How far from 1 the length of an axis of a pose that only turns the tip may come out.
 const TURN_ROUNDING: f64 = 1e-3;
 
-/// Whether `pose` shortens the tip (a tilted pen under Brush Projection) rather than only turning it.
-fn flattens(pose: &TipPose) -> bool {
-    [pose.x_axis, pose.y_axis].iter().any(|axis| axis.length() < 1.0 - TURN_ROUNDING)
+/// Whether `pose` shortens or lengthens the tip (a tilted pen under Brush Projection) rather than only turning it.
+fn reshapes(pose: &TipPose) -> bool {
+    [pose.x_axis, pose.y_axis].iter().any(|axis| (axis.length() - 1.0).abs() > TURN_ROUNDING)
 }
 
 /// Preferences › Cursors › Painting Cursors as the framework names it.
@@ -626,11 +647,11 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
-    let brush = &app.session.tools.brush;
-    let pose = pose(brush, cx.pointer.as_ref().map(|p| p.sample));
+    let brush = posed_brush(app, tool);
+    let pose = pose(&brush, cx.pointer.as_ref().map(|p| p.sample));
     // The brush the tip was built from: only a plain round one shows small under 5 points across (#28576). A ring standing
-    // in for a shaped tip, or one a tilted pen flattens, keeps the framework's limit of 3.
-    let plain = is_plain(painted_brush(app, tool)) && !flattens(&pose);
+    // in for a shaped tip, or one a tilted pen flattens or lengthens, keeps the framework's limit of 3.
+    let plain = is_plain(painted_brush(app, tool)) && !reshapes(&pose);
     let cursor = BrushCursor::new(tip).round_brush(plain).pose(pose).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
     // Quick Selection's sign takes the place of the ring's centre mark, and stands beside the arms of a small tip. The icon and
     // crosshair the other Painting Cursors settings or Caps Lock give were not measured and stay as they are.

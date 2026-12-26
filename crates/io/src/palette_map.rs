@@ -18,6 +18,17 @@ pub(crate) const TRANSPARENCY_INDEX: u16 = 1047;
 /// Channel resources (names, display info, alpha identifiers): these modes have no extra channels.
 const CHANNEL_RESOURCES: [u16; 4] = [1006, 1045, 1053, crate::channel_map::DISPLAY_INFO];
 
+/// The colour table of a document when a PSD can hold it: at most 256 entries, one of them opaque.
+fn usable_table(doc: &Document) -> Option<&ColorTable> {
+    doc.color_table.as_ref().filter(|t| t.colors.len() <= 256 && (0..t.colors.len()).any(|i| Some(i) != t.transparent.map(usize::from)))
+}
+
+/// Whether [`document_to_psd`] writes `doc`, as palette indices or bits and without layers.
+pub(crate) fn is_written(doc: &Document) -> bool {
+    let plain = doc.channels.is_empty() && (doc.quick_mask.is_none() || doc.mode == ColorMode::Indexed);
+    plain && (doc.mode == ColorMode::Bitmap || doc.mode == ColorMode::Indexed && usable_table(doc).is_some())
+}
+
 /// The PSD for an Indexed Color document with a colour table of at most 256 entries, one of them
 /// opaque, or a Bitmap document; None for any other document (it is written like the others). A
 /// document with alpha channels, or a Bitmap document with a Quick Mask, is written like the
@@ -32,10 +43,10 @@ pub(crate) fn document_to_psd(
     size_limit: Option<u64>,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
 ) -> Result<Option<(PsdFile, Vec<String>)>, crate::IoError> {
-    if !doc.channels.is_empty() || (doc.quick_mask.is_some() && doc.mode != ColorMode::Indexed) {
+    if !is_written(doc) {
         return Ok(None);
     }
-    let table = doc.color_table.as_ref().filter(|t| t.colors.len() <= 256 && (0..t.colors.len()).any(|i| Some(i) != t.transparent.map(usize::from)));
+    let table = usable_table(doc);
     let (mode, mut plane, color_mode_data) = match doc.mode {
         ColorMode::Indexed => {
             let Some(table) = table else {

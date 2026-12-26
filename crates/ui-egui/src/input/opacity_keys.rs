@@ -5,7 +5,8 @@
 //! History Brush have no Flow, so their ⇧ digits set Opacity too, #11967, #31978); with the Gradient or Paint Bucket their
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
-//! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
+//! Replacement its Tolerance (#11927); with Blur its Strength (⇧ too), the one strength they set (#33384);
+//! with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
 //! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
 //! brush's Opacity (⇧: Flow; #31673); with Burn its Exposure (#33261). Other tools whose
 //! number is a strength or exposure are left alone.
@@ -39,6 +40,8 @@ enum Target {
     BgTolerance,
     /// Color Replacement's Tolerance option.
     CrTolerance,
+    /// Blur's Strength option (⇧ digits too).
+    Strength,
     /// Mixer Brush Wet and Flow, selected by Shift.
     MixerBrush,
     /// The Magic Eraser's Opacity option.
@@ -57,6 +60,7 @@ fn target(tool: Tool) -> Target {
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
+        Tool::Blur => Target::Strength,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
         Tool::Burn => Target::Exposure,
@@ -140,6 +144,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
         // The field starts at 1%; an unmeasured 00 keeps its existing value.
         (Target::CrTolerance, false) if percent >= 1.0 => app.ui.tool_options.cr_tolerance = percent,
+        // Blur has one number, so ⇧ digits set it too, and `00` is 100% (#33384).
+        (Target::Strength, _) => app.ui.tool_options.strength = if percent <= 0.0 { 100.0 } else { percent },
         // Mixer Brush keeps its own Wet/Flow fields and never uses the Airbrush role swap.
         (Target::MixerBrush, false) => {
             let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "wet": v } } }));
@@ -315,6 +321,29 @@ mod tests {
             fire(&mut a, *command, 0.1);
             let got = snap(&a)[*field];
             assert!((got - want).abs() < 1e-6, "{name}: {got} not {want}");
+        }
+    }
+
+    /// #33384: Blur's keys set its Strength, with ⇧ too, and nothing else.
+    #[test]
+    fn blur_digit_keys_set_the_strength() {
+        let rows: &[(&[D], f32)] = &[
+            (&[D::OpacityThree], 30.0),
+            (&[D::OpacityFour, D::OpacityFive], 45.0),
+            (&[D::OpacityZero], 100.0),
+            (&[D::OpacityZero, D::OpacitySeven], 7.0),
+            (&[D::OpacityZero, D::OpacityZero], 100.0),
+            (&[D::SecondThree], 30.0),
+        ];
+        let mut a = app(Tool::Blur);
+        let base = snap(&a);
+        for (row, (keys, want)) in rows.iter().enumerate() {
+            a.ui.tool_options.strength = 50.0;
+            for (i, key) in keys.iter().enumerate() {
+                assert!(fire(&mut a, *key, row as f64 * 10.0 + i as f64 * 0.1), "{keys:?}: taken");
+            }
+            assert!((a.ui.tool_options.strength - want).abs() < 1e-3, "{keys:?}: {} not {want}", a.ui.tool_options.strength);
+            assert_snap(snap(&a), base, &[], "blur");
         }
     }
 

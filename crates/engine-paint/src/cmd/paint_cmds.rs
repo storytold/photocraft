@@ -158,8 +158,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         // measured for RGB/8 with Anti-alias off into a layer whose transparency is not locked.
         // RGB/16 takes its single-layer rule too, which reads a candidate's stored alpha where the
         // seed's is an exact 8-bit step, so its composite is sampled with those alphas. Anti-alias
-        // on, a transparency-locked target, and the other modes and depths keep the Magic Wand's
-        // rule.
+        // on, a transparency-locked target, and the other modes and depths keep
+        // `wand_region`'s per-channel rule.
         let rgb = |depth| s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == depth);
         // A `layer` that does not resolve reads as unlocked here and fails the command where it did.
         let locked = crate::commands::layer_param(s, p).is_ok_and(|id| s.active().is_some_and(|d| d.doc.effective_locks(id).transparency));

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 
 use crate::PhotocraftApp;
+use crate::preset_panels::tool_presets;
 use crate::state::Tool;
 
 /// The tool name crop presets are saved under.
@@ -46,18 +47,30 @@ fn label(text: impl ToString) -> Label {
 /// settings is skipped, so an index into this list is the index the preset list and
 /// `CropSettings::choose` use: every caller passes this same list.
 pub fn user_presets(app: &PhotocraftApp) -> Vec<CropUserPreset> {
+    user_rows(app).into_iter().map(|(_, preset)| preset).collect()
+}
+
+/// [`user_presets`], each with its row key: presets may share a name (#28405).
+fn user_rows(app: &PhotocraftApp) -> Vec<(String, CropUserPreset)> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
     app.session
         .presets()
         .tool_presets
         .iter()
-        .filter(|p| Tool::from_name(&p.tool) == Some(Tool::Crop))
-        .filter_map(|p| {
+        .map(|p| {
+            let count = seen.entry(&p.name).or_default();
+            let key = tool_presets::row_key(&p.name, *count);
+            *count += 1;
+            (key, p)
+        })
+        .filter(|(_, p)| Tool::from_name(&p.tool) == Some(Tool::Crop))
+        .filter_map(|(key, p)| {
             let mut options = p.options.get("toolOptions")?.clone();
 
             crate::tool_memory::upgrade(&mut options);
             let crop = options.get("crop").filter(|c| c.get("ratio").is_some())?;
             let settings: CropSettings = serde_json::from_value(crop.clone()).ok()?;
-            Some(CropUserPreset::new(p.name.clone(), settings.ratio, settings.size))
+            Some((key, CropUserPreset::new(p.name.clone(), settings.ratio, settings.size)))
         })
         .collect()
 }
@@ -116,7 +129,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     report(app, outcome);
 }
 
-/// The saved names as the display order of the Delete dialog's list, keyed by name.
+/// The saved presets' row keys as the display order of the Delete dialog's list, shown by name.
 struct Names<'a>(&'a [String]);
 
 impl DisplayOrder<String> for Names<'_> {
@@ -133,7 +146,7 @@ impl DisplayOrder<String> for Names<'_> {
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        self.0.get(at).map(|n| Cow::Borrowed(n.as_str()))
+        self.0.get(at).map(|key| Cow::Owned(tool_presets::row_parts(key).0))
     }
 }
 
@@ -141,19 +154,28 @@ impl ItemSource<String> for Names<'_> {}
 
 /// The Delete Crop Preset dialog: a multi-select list of the saved crop presets.
 pub struct DeleteCropPreset {
+    /// The presets' row keys: the name, or for a later preset of the same name the key of that row.
     names: Vec<String>,
     selected: Selection<String>,
+    /// The preset list the keys were made from.
+    snapshot: Value,
+}
+
+/// The row keys to delete and the preset list they belong to.
+pub struct Picked {
+    keys: Vec<String>,
+    snapshot: Value,
 }
 
 impl StackDialog for DeleteCropPreset {
-    type Result = Vec<String>;
+    type Result = Picked;
 
     fn id(&self) -> DialogId {
         dialog_id(DELETE_KEY)
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Vec<String>>> {
-        let DeleteCropPreset { names, selected } = self;
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Picked>> {
+        let DeleteCropPreset { names, selected, snapshot } = self;
         let shown = FormDialog::new(label(tl!("Delete Crop Preset")), Bind::bound(selected)).ok_reason(label(tl!("Select the crop presets to delete"))).show(
             ui,
             |ui, _form, selected| {
@@ -161,24 +183,24 @@ impl StackDialog for DeleteCropPreset {
                 List::<String>::new(label(tl!("Crop presets"))).max_rows(8).selection(Bind::bound(&mut *selected)).show_items(
                     ui,
                     &Names(names),
-                    &mut |key, _| ListRow::new(key.clone()),
+                    &mut |key, _| ListRow::new(tool_presets::row_parts(key).0),
                 );
                 !selected.items.is_empty()
             },
         );
         match (shown.accepted, shown.closed) {
-            (Some(picked), _) => Some(DialogResult::Ok(picked.items)),
+            (Some(picked), _) => Some(DialogResult::Ok(Picked { keys: picked.items, snapshot: snapshot.clone() })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<Vec<String>> {
-        (!self.selected.items.is_empty()).then(|| self.selected.items.clone())
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<Picked> {
+        (!self.selected.items.is_empty()).then(|| Picked { keys: self.selected.items.clone(), snapshot: self.snapshot.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({"selected": self.selected.items}))
+        Some(json!({"selected": self.selected.items, "presets": self.names}))
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -188,9 +210,18 @@ impl StackDialog for DeleteCropPreset {
         let picked: Vec<String> = value
             .as_array()
             .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect())
-            .ok_or_else(|| format!("field `selected` takes a list of preset names, got {value}"))?;
-        // Names that are no saved preset are dropped, as the list could not select them.
-        let items: Vec<String> = self.names.iter().filter(|n| picked.contains(n)).cloned().collect();
+            .ok_or_else(|| format!("field `selected` takes a list of the row keys in `presets`, got {value}"))?;
+        // Keys that are no saved preset are dropped, as the list could not select them. A name that only looks like a
+        // key, one that starts with the reserved prefix, still picks the first preset of that name, as it did before
+        // presets could share a name.
+        let wanted = |key: &String| {
+            picked.contains(key)
+                || match tool_presets::row_parts(key) {
+                    (name, Some(0)) => picked.contains(&name),
+                    _ => false,
+                }
+        };
+        let items: Vec<String> = self.names.iter().filter(|n| wanted(n)).cloned().collect();
         self.selected = Selection::new(items, None, None);
         ctx.request_repaint();
         Ok(())
@@ -199,11 +230,11 @@ impl StackDialog for DeleteCropPreset {
 
 /// Open Delete Crop Preset. `None` when no crop preset is saved; an open one is reused.
 pub fn open_delete(app: &mut PhotocraftApp) -> Option<DialogId> {
-    let names: Vec<String> = user_presets(app).into_iter().map(|p| p.name).collect();
+    let names: Vec<String> = user_rows(app).into_iter().map(|(key, _)| key).collect();
     if names.is_empty() {
         return None;
     }
-    let dialog = DeleteCropPreset { names, selected: Selection::default() };
+    let dialog = DeleteCropPreset { names, selected: Selection::default(), snapshot: tool_presets::dialog_snapshot(app) };
     Some(match app.framework.dialogs.open_unless_open(dialog) {
         Ok(id) => id,
         Err(open) => open.id(),
@@ -212,8 +243,18 @@ pub fn open_delete(app: &mut PhotocraftApp) -> Option<DialogId> {
 
 /// Runs the answer of the Delete dialog (the `TAKERS` entry): deletes the selected presets.
 pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
-    let Some(DialogResult::Ok(names)) = app.framework.dialogs.take::<DeleteCropPreset>() else { return };
-    let outcome = app.run("tool.presets.edit", json!({"action": "delete", "preset": names})).map(|_| ());
+    let Some(DialogResult::Ok(Picked { mut keys, snapshot })) = app.framework.dialogs.take::<DeleteCropPreset>() else { return };
+    if !tool_presets::dialog_matches(app, &snapshot) {
+        report(app, Err(tl!("The tool preset changed. Select it again to delete it.").to_owned()));
+        return;
+    }
+    // The last row first, so the rows still to delete keep their occurrence.
+    keys.sort_by_cached_key(|key| std::cmp::Reverse(tool_presets::row_index(app, key)));
+    let outcome = keys.iter().try_for_each(|key| {
+        let mut params = tool_presets::row_params(key);
+        params["action"] = json!("delete");
+        app.run("tool.presets.edit", params).map(|_| ())
+    });
     report(app, outcome);
 }
 
@@ -332,6 +373,43 @@ mod tests {
         assert_eq!(names(&fresh), ["3 : 2", "Old"]);
         // Other tool presets are untouched.
         assert!(fresh.session.presets().tool_presets.iter().any(|p| p.name == "Radial Gradient"));
+    }
+
+    /// #28405: crop presets that share a name are separate rows of the Delete dialog.
+    #[test]
+    fn deleting_one_of_two_same_named_presets_leaves_the_other() {
+        let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+        let two = ["2:5", "3:2", "4:5"].map(|ratio| ToolPreset {
+            name: "Poster".into(),
+            tool: "crop".into(),
+            options: json!({"toolOptions": {"crop_ratio": ratio}}),
+        });
+        for (picked, left) in [(vec![1_usize], vec![0, 2]), (vec![0, 1], vec![2]), (vec![0], vec![1, 2])] {
+            let mut app = app_over(&files);
+            let ctx = app.ctx().clone();
+            app.session.presets_mut().tool_presets = two.to_vec();
+            let id = open_delete(&mut app).unwrap();
+            let fields = app.framework.dialogs.get::<DeleteCropPreset>().unwrap().json_fields().unwrap();
+            let keys: Vec<Value> = picked.iter().map(|&n| fields["presets"][n].clone()).collect();
+            set(&mut app, &ctx, id, "selected", json!(keys)).unwrap();
+            confirm(&mut app, &ctx, id).unwrap();
+            let expected: Vec<ToolPreset> = left.iter().map(|&n| two[n].clone()).collect();
+            assert_eq!(app.session.presets().tool_presets, expected, "{picked:?} deleted");
+        }
+    }
+
+    /// A preset whose name starts with the reserved row-key prefix has an encoded key; its name still picks it.
+    #[test]
+    fn a_name_that_looks_like_a_row_key_still_picks_its_preset() {
+        let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+        let mut app = app_over(&files);
+        let ctx = app.ctx().clone();
+        let crop = |name: &str| ToolPreset { name: name.into(), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "2:5"}}) };
+        app.session.presets_mut().tool_presets = vec![crop("tool-row:Poster"), crop("Poster")];
+        let id = open_delete(&mut app).unwrap();
+        set(&mut app, &ctx, id, "selected", json!(["tool-row:Poster"])).unwrap();
+        confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(app.session.presets().tool_presets, [crop("Poster")]);
     }
 
     #[test]

@@ -23,6 +23,7 @@ fn dabs(brush: &BrushSettings) -> Vec<Dab> {
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: u64::from(step),
+                path: 0.0,
                 timed: false,
             },
             &mut out,
@@ -76,6 +77,7 @@ fn roundness_fade_keeps_its_existing_jitter_and_terminal_range() {
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: u64::from(step),
+                path: 0.0,
                 timed: false,
             };
             let control = dynamic_value(&brush.shape_dynamics.roundness, &input);

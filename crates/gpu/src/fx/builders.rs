@@ -4,7 +4,7 @@ use std::sync::Arc;
 use photocraft_compose::effects::{self as fx, BevelGeom, BevelPaint, FieldKind};
 use photocraft_doc::{Bevel, BevelTechnique, BevelTexture, GlobalLight, Glow, GlowSource, GlowTechnique, Pattern, Satin, Shadow, StrokeFx};
 
-use super::{B, In, StrokeShape, contour_lut, offset, stage};
+use super::{B, GlowTaps, In, StrokeShape, contour_lut, offset, stage};
 use crate::plan::{Kernel, stroke_widths};
 
 /// A flag as the shaders read it: 1.0 or 0.0.
@@ -98,21 +98,14 @@ impl B {
                     self.stages.push(s);
                     return 1;
                 }
-                self.push(stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0))
+                let mut s = stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0);
+                // 1 is the Inner Glow variant above.
+                s.p1[0] = if fx::precise_outer_glow_spread_ramp(g, inner) { 2.0 } else { 0.0 };
+                self.push(s)
             }
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.
-                // #14951: an Anti-aliased Outer Glow takes the CPU's sub-pixel source offset, on
-                // the CPU's gate only (`fx::aa_shift`: the outer Softer path, the Gaussian contour,
-                // and a Size and Spread that leave the map a shift plus a blur that is not the
-                // identity; a zero offset adds no stage). At a Spread that dilates the CPU recomputes
-                // its dilation distance on the
-                // offset map while this path hands `dilate` the whole-pixel `StrokeOutside` field of
-                // the unshifted shape, and at a blur of width 1 the offset would be the whole map:
-                // both neighbours take no offset here, which is what keeps them equal on both
-                // compositors (`anti_aliased_outer_glow_gated_neighbours_match_the_cpu`).
-                let aa = fx::aa_shift(!inner && g.anti_alias, &g.contour, g.size, g.spread);
-                let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { self.shift(In::Shape, aa, aa, 0.0, false) };
+                let src = self.shift(In::Shape, 0.0, 0.0, 0.0, inner);
                 // #14950, #26289: apply the same Size 1 taps as the CPU after spread when the
                 // rounded split leaves one pixel of falloff.
                 if !inner && fx::outer_glow_size_one_remainder(g.size, g.spread) {
@@ -125,7 +118,14 @@ impl B {
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).
-        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, inner && fx::inner_glow_pixel_area(g));
+        let taps = if fx::supersample_glow(g, inner) {
+            GlowTaps::Subpixels
+        } else if inner && fx::inner_glow_pixel_area(g) {
+            GlowTaps::PixelArea
+        } else {
+            GlowTaps::Centre
+        };
+        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, taps);
         1
     }
 

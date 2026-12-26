@@ -1018,6 +1018,8 @@ mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_list_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -1036,7 +1038,11 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_dialogs_follow_scripts_tests;
+#[cfg(test)]
 mod filter_other_menu_order_tests;
+#[cfg(test)]
+mod gaussian_blur_radius_rounding_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
@@ -1053,6 +1059,8 @@ mod magic_eraser_options_fields_tests;
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
+mod motion_blur_angle_fold_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
@@ -1404,6 +1412,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
+#[cfg(test)]
+mod notice_auto_hide_tests;
 #[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]

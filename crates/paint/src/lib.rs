@@ -19,6 +19,7 @@ use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
 pub mod bg_erase;
+pub mod bristle;
 pub mod brush;
 pub mod curve;
 pub mod dynamics;
@@ -36,6 +37,7 @@ pub mod rng;
 pub mod symmetry;
 pub mod tile;
 
+pub use bristle::{BristleShape, BristleTip, MAX_BRISTLE_SIZE};
 pub use brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
     PresetEraserMode, Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
@@ -196,7 +198,8 @@ pub struct Dab {
     /// Position in the stroke (0 = first).
     pub index: u64,
     /// Brush Projection: direction (radians, counter-clockwise, y up) along which the tip is
-    /// foreshortened, and the factor (1 = no projection).
+    /// projected, and its factor there: 1 = no projection, below 1 foreshortened, above 1 lengthened (only a
+    /// computed tip of full roundness).
     pub proj_angle: f32,
     pub proj_scale: f32,
     /// Mixer Brush multipliers of Wet and Mix (Transfer › Wetness/Mix Jitter), 1 = as set.
@@ -205,6 +208,9 @@ pub struct Dab {
     /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
     /// own setting follows it, like Color Replacement's Tolerance control (#17786).
     pub pressure: f32,
+    /// Path length walked from the stroke's start to this dab, in px. The Mixer Brush's load
+    /// supply is measured along it (#13158).
+    pub path: f32,
     /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
     pub timed: bool,
     /// The shape of a light-pressure Eraser dab, instead of the round tip's own (#19086).
@@ -249,6 +255,7 @@ impl Dab {
             wet: 1.0,
             mix: 1.0,
             pressure: 1.0,
+            path: 0.0,
             timed: false,
             fine: None,
         }
@@ -258,6 +265,16 @@ impl Dab {
     /// caller can't blow up the dab's bounds.
     pub fn height_factor(&self) -> f32 {
         if self.height.is_finite() { self.height.clamp(1.0, 3.0) } else { 1.0 }
+    }
+
+    /// The dab as the renderer draws it: a round tip lengthened by Brush Projection is a tall ellipse along the
+    /// lean, with that ellipse's edge and bounds. Its own `angle` stays apart, as the Mixer Brush's load turns with it.
+    pub(crate) fn drawn(&self) -> Dab {
+        if self.proj_scale > 1.0 {
+            Dab { height: self.proj_scale, angle: self.proj_angle - std::f32::consts::FRAC_PI_2, proj_scale: 1.0, ..*self }
+        } else {
+            *self
+        }
     }
 
     /// Half the tip's painted height along its own vertical axis, in pixels: at least half a
@@ -619,6 +636,9 @@ mod brush_pose_tilt_rotation_fallback_tests;
 
 #[cfg(test)]
 mod brush_flip_jitter_tests;
+
+#[cfg(test)]
+mod brush_projection_lean_tests;
 
 #[cfg(test)]
 mod brush_roundness_jitter_tests;

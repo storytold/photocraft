@@ -125,6 +125,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
+    if let Some(alert) = &reported.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
 }
 
 #[cfg(test)]

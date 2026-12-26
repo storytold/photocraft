@@ -187,3 +187,15 @@ fn a_settings_file_without_presets_sorts_the_built_in_set_while_on() {
     assert_ne!(names(&s), builtin_names(false), "the order changed, so sort did something");
     assert_eq!(names(&s), builtin_names(true));
 }
+
+#[test]
+fn an_unordered_legacy_saved_list_still_sorts_on_restore() {
+    let mut s = crate::session();
+    s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
+    let mut saved = s.presets().to_json(&s);
+    let rows = saved["tool_presets"].as_array_mut().expect("saved tool presets");
+    rows.reverse();
+    let mut restored = crate::session();
+    restored.load_presets_json(saved);
+    assert_eq!(names(&restored), names(&s));
+}

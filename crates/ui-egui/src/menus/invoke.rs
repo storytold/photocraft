@@ -218,10 +218,8 @@ fn document_ppi(doc: &photocraft_doc::Document) -> f64 {
     if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 }
 }
 
-/// The Convert to Frame dialog's `key` row (`width` or `height`) for `layer`, else the active
-/// layer, so action playback and Record Again open the same 4 to 32000 px fields with units as
-/// the menu (#20578), `%` reading the layer the step converts. `None` for another key; without a
-/// layer `%` reads against a 1 px extent and the length units still at the document's resolution.
+/// The menu dialog's `key` row (`name`, `width` or `height`) for a recorded Convert to Frame step (#20578, #29647), `%`
+/// reading `layer`, else the active one. Without a layer `%` reads against 1 px.
 pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_doc::LayerId>, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
     use craft::ui::runtime::env::Env;
     let (extent, ppi) = match app.session.active() {
@@ -231,7 +229,7 @@ pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_do
         },
         None => ((1.0, 1.0), 72.0),
     };
-    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key && key != "name")
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
 }
 
 /// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
@@ -653,8 +651,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
                             let doc = d.doc.id;
-                            crate::disk_change_prompt::intercept(app, doc, &path, false, crate::FormatChoices::default())
-                                .unwrap_or_else(|| app.save_in_place(path, crate::FormatChoices::default()))
+                            crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone()).unwrap_or_else(|| app.save_in_place(path, choices))
                         }
                         Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {
                             // Its own file is layered but can't hold what the document has now.
@@ -1399,6 +1396,18 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             }
             app.run(id, target)
         })()),
+        // During a text edit, the paragraphs of the selection or of a bare caret, which `formatting_params` leaves out (#31471).
+        "type.resetParagraph"
+            if (params.is_null() || params.is_object()) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none_or(Value::is_null)) =>
+        {
+            let edit = crate::type_tool::active_edit(app)?;
+            let mut target = json!({"layer": edit.layer, "coalesce": edit.session, "range": [edit.caret.min(edit.anchor), edit.caret.max(edit.anchor)]});
+            for (key, value) in params.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+                target[key] = value.clone();
+            }
+            // It changes no character setting, so a font or size chosen at a bare caret and not yet typed stays.
+            Some(crate::type_tool::run_keeping_caret_style(app, id, target))
+        }
         "type.editText" => Some((|| {
             crate::type_tool::edit_active(app, ctx)?;
             if let Some(focus) = ctx.memory(|memory| memory.focused()) {

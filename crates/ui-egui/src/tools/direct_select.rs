@@ -699,6 +699,9 @@ mod convert_point_history_tests;
 mod convert_point_shift_tests;
 
 #[cfg(test)]
+mod convert_point_alt_drag_tests;
+
+#[cfg(test)]
 mod handle_shift_lock_tests;
 
 #[cfg(test)]
@@ -754,8 +757,9 @@ mod freeform_command_tests {
 
     #[test]
     fn command_with_freeform_and_curvature_edits_the_selected_saved_path_after_modifier_release() {
+        let mut app = app(Tool::FreeformPen);
         for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-            let mut app = app(tool);
+            app.ui.tool = tool;
             let original = app.session.active().unwrap().doc.clone();
             let n = app.session.active().unwrap().history.past_len();
             let command = Modifiers { command: true, ctrl: true, ..Default::default() };

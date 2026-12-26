@@ -2791,7 +2791,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "layer.smartObjects.replaceContents" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
-            Some(app.pick_file_bytes(move |app, name, bytes| {
+            // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            Some(app.pick_file_bytes_titled(&[], start, Some(tl!("Replace File")), None, None, move |app, name, bytes| {
                 app.with_document(doc, |app| {
                     let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
@@ -2987,6 +2989,9 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
+    // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+    let merged = PhotocraftApp::written_merged_image(settings, doc);
+    app.note_merged_image(doc.id, path, None, merged, true, false);
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
     let template = "Saved a copy as {path}";

@@ -22,7 +22,7 @@ use craft::ui::patterns::presets::{PresetEvent, PresetSource};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::paint::{BrushPreset, TipShape};
 use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
@@ -87,7 +87,7 @@ impl<'a> PickerInput<'a> {
     /// The framework picker over this input and the picker's view `state`.
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
-            .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            .max_diameter(f64::from(self.tip.max_size()))
             // The Brushes panel's measured track (#17651), so the picker's Size slider reaches 100 px at its middle
             // too (#25069).
             .size_scale(SliderScale::custom(size_track_position, size_at_track))
@@ -177,7 +177,7 @@ fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<B
     if let Some(size) = entry.size.filter(|size| size.is_finite()) {
         let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
-        after.size = (size as f32).clamp(1.0, MAX_BRUSH_SIZE);
+        after.size = (size as f32).clamp(1.0, after.tip.max_size());
         commit_keyed(app, &before, &after, None);
     }
 }
@@ -342,8 +342,8 @@ struct BeforePick {
     stamp_pattern: Option<String>,
     /// The Eraser's mode, which a preset made with that tool replaces (#28241).
     eraser_mode: String,
-    /// The Tool Presets highlight, which a pick of another preset clears (#25428).
-    tool_preset: Option<String>,
+    /// The Tool Presets highlight and its row, which a pick of another preset clears (#25428).
+    tool_preset: Option<crate::preset_panels::tool_presets::ToolSelection>,
 }
 
 fn before_pick_id() -> egui::Id {
@@ -351,7 +351,8 @@ fn before_pick_id() -> egui::Id {
 }
 
 /// Notes the brush before the first pick of an opening, replacing the note of an earlier opening.
-fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
+fn remember_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let tool_preset = crate::preset_panels::tool_presets::snapshot_selection(app);
     let tools = &app.session.tools;
     let before = BeforePick {
         brush: (*tools.brush).clone(),
@@ -362,7 +363,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground_model: tools.picked_role_model(0),
         stamp_pattern: app.ui.tool_options.pattern_stamp_pattern.clone(),
         eraser_mode: app.ui.tool_options.eraser_mode.clone(),
-        tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
+        tool_preset,
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
 }
@@ -431,8 +432,8 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         }
     }
     // The brush the tool preset applied is back, and so is its highlight.
-    if let Some(name) = before.tool_preset {
-        app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+    if let Some(selection) = before.tool_preset {
+        crate::preset_panels::tool_presets::restore_selection(app, selection);
     }
 }
 

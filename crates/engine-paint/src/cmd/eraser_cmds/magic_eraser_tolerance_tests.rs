@@ -190,14 +190,15 @@ fn sixteen_bit_matches_like_8_bit() {
     }
 }
 
-/// The Magic Wand keeps the per-channel limit. The Paint Bucket, on the transparency-locked Background layer as on
-/// any other, measures two opaque colours by channel and by channel pair (#17739).
+/// The Magic Wand (#33313) and the Paint Bucket, on the transparency-locked Background layer as on any other
+/// (#17739), measure two opaque colours by channel and by channel pair.
 #[test]
-fn the_magic_wand_keeps_the_per_channel_limit_and_the_bucket_measures_channel_pairs() {
+fn the_magic_wand_and_the_bucket_measure_channel_pairs() {
     let (mut s, _) = grey_patches(8);
     s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false})).unwrap();
     let selected = sel::mask_from_surface(s.active().unwrap().doc.selection.as_ref(), Rect::new(0, 0, 90, 30));
-    assert_eq!(selected[15 * 90 + 15], 1.0, "the wand takes (130, 100, 70) at 30");
+    assert_eq!(selected[15 * 90 + 15], 0.0, "the wand leaves (130, 100, 70) at 30");
+    assert_eq!(selected[15 * 90 + 35], 1.0, "the wand takes (130, 130, 100) at 30");
 
     let (mut s, _) = grey_patches(8);
     s.execute("paint.bucket", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false, "color": "#ff00ff"})).unwrap();

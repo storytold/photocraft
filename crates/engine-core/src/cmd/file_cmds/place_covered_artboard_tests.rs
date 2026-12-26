@@ -70,3 +70,22 @@ fn an_image_placed_onto_a_locked_higher_board_goes_above_it() {
     assert!(at(placed) > at(b), "above B in the stack");
     assert!(red_shows_on_b(&s), "B's background doesn't hide the image");
 }
+
+/// A file dropped with a locked board active can't go on that board. Where a higher board covers the drop, it
+/// shows on that one instead of going between the two, hidden.
+#[test]
+fn an_image_dropped_on_a_locked_board_is_not_hidden_by_the_board_over_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
+    let id = |v: Value| LayerId(v["layer"].as_u64().unwrap());
+    let a = id(s.execute("layer.new.artboard", json!({"rect": [10, 10, 150, 150], "name": "A"})).unwrap());
+    let b = id(s.execute("layer.new.artboard", json!({"rect": [60, 10, 150, 150], "name": "B"})).unwrap());
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let img = photocraft_codecs::Image::from_u8(10, 6, photocraft_codecs::ChannelLayout::Rgb, [255u8, 0, 0].repeat(60)).unwrap();
+    let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let r = place_bytes(&mut s, "red.png", bytes, None, &json!({"frame": false, "artboard": a.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(a).unwrap().locks.all, "the test document: A is locked");
+    assert_eq!(doc.artboard_of(id(r)), Some(b), "on the board that covers the drop");
+}

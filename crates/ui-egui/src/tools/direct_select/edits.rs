@@ -570,6 +570,10 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
                 params["out"] = json!([out.x, out.y]);
             }
+            // ⌥ held at the press on a corner: only the out handle is pulled out, as the preview shows it (#12740).
+            if matches!(change, PathEdit::Convert { alone: true, .. }) {
+                params["independent"] = json!(true);
+            }
             if convert_tool {
                 params["stepName"] = json!("Change Anchor Point");
             }
@@ -805,6 +809,9 @@ mod delete_anchor_delete_key_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_drag_segment_tests.rs"]
 mod delete_anchor_drag_segment_tests;
+#[cfg(test)]
+#[path = "../anchor_tools/delete_anchor_enter_tests.rs"]
+mod delete_anchor_enter_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_escape_tests.rs"]
 mod delete_anchor_escape_tests;

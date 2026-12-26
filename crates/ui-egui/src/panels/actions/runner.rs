@@ -785,11 +785,15 @@ fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, in
     }
     let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
     let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
-    app.session
-        .presets()
-        .tool_presets
-        .iter()
-        .find(|preset| preset.name == name)
+    let occurrence = match params.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(occurrence) => occurrence,
+            None => return false,
+        },
+    };
+    photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, name, occurrence)
+        .map(|index| &app.session.presets().tool_presets[index])
         .and_then(|preset| preset.options.get("brush"))
         .is_some_and(|patch| patch == brush)
 }

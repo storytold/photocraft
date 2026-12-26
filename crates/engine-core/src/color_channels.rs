@@ -1,5 +1,6 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::LayerContent;
@@ -383,6 +384,7 @@ pub(crate) fn adjust(
     adjustment: &photocraft_doc::Adjustment,
     selection: Option<&Surface>,
     bounds: photocraft_geom::Rect,
+    icc: Option<&Arc<Vec<u8>>>,
 ) -> Result<()> {
     use photocraft_doc::Adjustment;
     if !matches!(
@@ -397,10 +399,10 @@ pub(crate) fn adjust(
     ) {
         // Colour adjustments such as Channel Mixer read the original other components.
         let before = surface.clone();
-        crate::pixels::adjust_surface(surface, adjustment, selection, surface.format().mode).map_err(EngineError::Other)?;
+        crate::pixels::adjust_surface_with_profile(surface, adjustment, selection, surface.format().mode, icc).map_err(EngineError::Other)?;
         return restrict_surface_in(&before, surface, colors, bounds);
     }
-    tone::adjust(surface, colors, adjustment, selection, bounds)
+    tone::adjust(surface, colors, adjustment, selection, bounds, icc)
 }
 
 /// Map a native tone record to the scalar RGB oracle without losing its combined record.

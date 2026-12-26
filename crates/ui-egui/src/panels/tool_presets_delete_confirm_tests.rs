@@ -107,3 +107,23 @@ fn the_control_channel_deletes_directly_without_opening_a_dialog() {
     assert_preset_exists(&mut app, false);
     assert!(!app.dialog_open());
 }
+
+#[test]
+fn confirming_delete_of_first_duplicate_keeps_the_second() {
+    let mut h = panel();
+    let rows = &mut h.state_mut().session.presets_mut().tool_presets;
+    let first = rows.iter().find(|p| p.name == PRESET).unwrap().clone();
+    let mut second = first.clone();
+    second.options = json!({"toolOptions": {"crop_ratio": "3:2"}});
+    rows.push(second.clone());
+    h.run_steps(3);
+    let row = h.query_all_by_label_contains(PRESET).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    click(&mut h, row.center(), PointerButton::Primary, Modifiers::NONE);
+    let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
+    click(&mut h, trash, PointerButton::Primary, Modifiers::NONE);
+    assert!(h.state().dialog_open());
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    let matching: Vec<_> = h.state().session.presets().tool_presets.iter().filter(|p| p.name == PRESET).cloned().collect();
+    assert_eq!(matching, [second]);
+}

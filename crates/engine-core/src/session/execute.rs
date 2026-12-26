@@ -375,6 +375,10 @@ impl Session {
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
+        // Reset Paragraph listing its `layers` is judged on those layers, not on the selection the menu reads (#31471).
+        if let Some(r) = crate::type_extra_cmds::reset_paragraph_enabled_with(spec.id, self, params) {
+            return r;
+        }
         // A type convert command naming its layer is judged on that layer, not on the selection the
         // menu reads (#27881).
         if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
@@ -539,7 +543,7 @@ impl Session {
         // Every mutation path (linked-file refresh, transform, place) re-renders smart objects
         // through this entry; the requesting session's authority must reach those renders.
         let _authorization = crate::jobs::render_authorization_scope(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;

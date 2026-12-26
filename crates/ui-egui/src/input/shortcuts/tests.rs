@@ -138,9 +138,12 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
             .collect()
     };
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    let mut r = raw(vec![egui::Event::Copy, egui::Event::Cut], cmd_shift);
+    let mut r = raw(vec![egui::Event::Copy], cmd_shift);
     clipboard_keys(&ctx, false, &mut r, &mut || None);
-    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true), (Key::X, true, true), (Key::X, false, true)]);
+    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true)]);
+    let mut r = raw(vec![egui::Event::Cut], Modifiers::COMMAND);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
+    assert_eq!(keys(&r), vec![(Key::X, true, false), (Key::X, false, false)]);
     // A text paste becomes ⌘V; its key release then adds no second press.
     let up = egui::Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = raw(vec![egui::Event::Paste("x".into()), up.clone()], Modifiers::COMMAND);
@@ -154,6 +157,15 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
     let mut r = raw(vec![egui::Event::Paste("x".into())], Modifiers::COMMAND);
     clipboard_keys(&ctx, true, &mut r, &mut || None);
     assert!(matches!(r.events.as_slice(), [_, egui::Event::Paste(_)]));
+}
+
+/// #32807: on Windows egui-winit reports Shift+Delete as Cut, also with Ctrl held, and never Ctrl+Shift+X.
+#[test]
+fn a_windows_cut_with_shift_is_the_delete_key() {
+    for mods in [Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::SHIFT] {
+        assert_eq!(clipboard_press(&egui::Event::Cut, mods, true), Some((Key::Delete, mods)));
+    }
+    assert_eq!(clipboard_press(&egui::Event::Cut, Modifiers::COMMAND, true), Some((Key::X, Modifiers::COMMAND)));
 }
 
 /// #2638: on the web one ⌘V brings its key press and the browser's paste event; that is one paste.

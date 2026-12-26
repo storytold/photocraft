@@ -220,6 +220,26 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     assert_eq!(DirBackend::new(&dir.0).list().unwrap(), before);
 }
 
+/// #28359: a bristle tip is computed from its settings, so it is saved in them and loads back as it was, for the
+/// brush's own tip and (as the file format allows) for no bitmap beside it.
+#[test]
+fn a_bristle_tip_is_saved_in_the_group_and_loads_back() {
+    let dir = TempDir::new("bristle");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let tip = photocraft_paint::BristleTip { shape: photocraft_paint::BristleShape::RoundFan, density: 0.4, length: 2.0, thickness: 0.5, stiffness: 0.2 };
+    let mut a = sampled("Fan", "Bristles", tip8(8, 8, 1));
+    a.brush.tip = TipShape::Bristle(tip).into();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(a);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(user(&s)[0].brush.tip.bristles(), Some(&tip), "the live preset keeps its tip");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s));
+    assert_eq!(user(&t)[0].brush.tip.bristles(), Some(&tip), "the saved preset keeps its tip");
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let dir = TempDir::new("many");
@@ -1866,4 +1886,25 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
         assert!(decode_tip_max(&shared, t.width - 1).is_err());
         assert_eq!(decode_tip_max(&shared, t.width).unwrap(), t);
     }
+}
+
+/// #28359: a version without bristle tips must still read a group that holds one, or it would skip the group's other
+/// presets too: the settings it parses hold a tip it knows, and the tip files of every preset stay referenced.
+#[test]
+fn a_group_with_a_bristle_tip_stays_readable_without_that_tip_kind() {
+    let dir = TempDir::new("bristle-rollback");
+    let (mut s, _) = session(&dir);
+    let mut fan = sampled("Fan", "Mixed", tip8(8, 8, 1));
+    fan.brush.tip = TipShape::Bristle(Default::default()).into();
+    fan.brush.texture.pattern = Pattern::Tile(tip8(8, 8, 1));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([fan, sampled("Stamp", "Mixed", tip8(8, 8, 1))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let bytes = DirBackend::new(&dir.0).read(&group_file_name("Mixed"), MAX_GROUP_BYTES).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let presets = file["presets"].as_array().unwrap();
+    for p in presets {
+        assert_eq!(p["brush"]["tip"], serde_json::to_value(TipShape::Round).unwrap(), "{}", p["name"]);
+    }
+    assert_eq!(presets[0]["tips"]["texture"], presets[1]["tips"]["tip"], "the shared bitmap is referenced by both");
 }

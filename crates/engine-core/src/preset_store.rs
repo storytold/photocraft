@@ -61,7 +61,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use photocraft_paint::tile::PREVIEW_SIDE;
-use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, Pattern, PresetCaptures, StoredTile, TipShape};
+use photocraft_paint::{BristleTip, BrushPreset, BrushSettings, GrayTile, Pattern, PresetCaptures, StoredTile, TipShape};
 use serde::{Deserialize, Serialize};
 
 use crate::Session;
@@ -338,6 +338,13 @@ struct StoredPreset {
     brush: BrushSettings,
     #[serde(default)]
     tips: TipRefs,
+    /// The bristle tips (#28359), beside the settings, where `brush` holds the round default instead: a version without
+    /// this tip kind ignores the field and still reads the group and its other presets, where an unknown kind inside
+    /// `brush` would make it skip the whole file (and delete tips only that file uses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bristle: Option<BristleTip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dual_bristle: Option<BristleTip>,
     /// Nested folders inside the group ([`BrushPreset::folder`]); missing in stores written
     /// before #1851, which load with every preset directly in its group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -513,7 +520,7 @@ enum Bitmap<'a> {
 fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     fn tip(t: &TipShape) -> Option<Bitmap<'_>> {
         match t {
-            TipShape::Round => None,
+            TipShape::Round | TipShape::Bristle(_) => None,
             TipShape::Sampled(g) => Some(Bitmap::Full(g)),
             TipShape::Stored(r) => Some(Bitmap::Stored(r)),
         }
@@ -526,7 +533,8 @@ fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     [tip(&b.tip), tip(&b.dual_brush.tip), texture]
 }
 
-/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned.
+/// A copy of `b` without its bitmaps (stored as tip files) and bristle tips (stored beside the settings, see
+/// [`StoredPreset`]): no bitmap is cloned.
 fn settings_only(b: &mut BrushSettings) -> BrushSettings {
     let tip = std::mem::take(&mut b.tip);
     let dual = std::mem::take(&mut b.dual_brush.tip);
@@ -923,7 +931,13 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         let mut hashes = Vec::new();
         let mut missing = 0;
         let mut stale = false;
-        for sp in g.presets {
+        for mut sp in g.presets {
+            if let Some(t) = sp.bristle {
+                sp.brush.tip = TipShape::Bristle(t).into();
+            }
+            if let Some(t) = sp.dual_bristle {
+                sp.brush.dual_brush.tip = TipShape::Bristle(t);
+            }
             match join_tips(sp.brush, &sp.tips, &tiles) {
                 Some(brush) => {
                     for h in sp.tips.hashes() {
@@ -1500,6 +1514,8 @@ impl PresetStore {
                 name: p.name.clone(),
                 brush: settings_only(&mut p.brush),
                 tips,
+                bristle: p.brush.tip.bristles().copied(),
+                dual_bristle: p.brush.dual_brush.tip.bristles().copied(),
                 folder: p.folder.clone(),
                 captures: p.captures.clone(),
             });

@@ -85,6 +85,9 @@ const HARD_FROM: f32 = 0.5;
 fn tip_name(app: &PhotocraftApp) -> (&str, bool) {
     let tools = &app.session.tools;
     let brush = &tools.brush;
+    if let TipShape::Bristle(tip) = &*brush.tip {
+        return (tl!(tip.shape.label()), true);
+    }
     if !matches!(&*brush.tip, TipShape::Round) {
         let preset = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
         return (preset.map_or(tl!("Sampled Brush"), |p| p.name.as_str()), false);
@@ -236,7 +239,7 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
             app.ctx().data_mut(|data| data.insert_temp(include_color_id(), color));
         }
         let added = reply.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-        app.ui.presets_ui.selected.insert(super::super::preset_browser::TOOL_PRESETS.id.into(), added);
+        tool_presets::remember_selection(app, &tool_presets::row_key(&added, 0));
     }
 }
 

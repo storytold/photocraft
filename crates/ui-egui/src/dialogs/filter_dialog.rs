@@ -46,6 +46,7 @@ const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
+const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
@@ -143,7 +144,8 @@ fn is_pixel_param(key: &str) -> bool {
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
-        p.decimals(1).unit_label(Label::from(tl!("px")))
+        // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
+        p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
@@ -455,12 +457,14 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let hidden: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.frame.convert" => &["layer"],
+        _ => &[],
+    };
+    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -473,9 +477,17 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
-/// OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
+/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+const STICKY_RUNS: &[&str] = &[
+    "edit.autoBlendLayers",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    super::stroke_ui::COMMAND,
+];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -596,8 +608,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
-            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
+            // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
                 && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
             {
@@ -679,7 +691,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
-                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
+                // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
+                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
@@ -1001,6 +1014,26 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274): the
+/// last confirmed ones, or those of the smart filter.
+const RESETS_TO_OPENING: &[&str] = &[
+    "filter.blur.gaussianBlur",
+    "filter.distort.polarCoordinates",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.noise.median",
+    "filter.noise.reduceNoise",
+    "filter.other.highPass",
+    "filter.other.hsbHsl",
+    "filter.other.maximum",
+    "filter.other.minimum",
+    "filter.other.offset",
+    "filter.pixelate.mezzotint",
+    "filter.stylize.traceContour",
+];
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1028,6 +1061,32 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     let key = SaveKey::named(super::params::memory_scope(super::fade_modes::COMMAND));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     saved.set("opacity", opacity);
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// The angle between -90 and 90 degrees of the same line. A blur direction has no front or back, so half a turn changes
+/// nothing. Both ends stay as they are (#31150).
+fn line_angle(degrees: f64) -> f64 {
+    let half_turns = if degrees.abs() > 90.0 { ((degrees.abs() - 90.0) / 180.0).ceil().copysign(degrees) } else { 0.0 };
+    degrees - half_turns * 180.0
+}
+
+/// Motion Blur runs with the folded angle.
+fn fold_line_angle(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == MOTION_BLUR
+        && let Some(angle) = fields.number("angle")
+    {
+        params.insert("angle".into(), json!(line_angle(angle)));
+    }
+}
+
+/// Keeps Motion Blur's Angle for the next opening as OK ran it, not as it was typed (#31150).
+fn remember_line_angle(ctx: &egui::Context, command: &str) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    let Some(angle) = saved.number("angle") else { return };
+    saved.set("angle", line_angle(angle));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
@@ -1062,6 +1121,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if filter_of(command) == MOTION_BLUR {
+        remember_line_angle(ctx, command);
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
@@ -1237,6 +1299,8 @@ fn builder(
     let reset = if command == "filter.render.fibers" { DialogFields::new() } else { reset };
     let key = command.to_owned();
     let preview = preview && !global_light_without_document(app, command);
+    // A key that Reset has no value for goes back to its opening value.
+    let reset = if RESETS_TO_OPENING.contains(&command) { DialogFields::new() } else { reset };
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1955,6 +2019,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("set");
     }
     export_to_files_params(command, &mut map);
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -1993,6 +2058,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
+    fold_line_angle(command, fields, &mut map);
     // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
     // the preset, in the preview or at OK (#24019).
     if command == "image.mode.colorTable"
@@ -2391,7 +2457,7 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
 const ANGLE_DIAL: &[&str] = &[
-    "filter.blur.motionBlur",
+    MOTION_BLUR,
     "filter.stylize.emboss",
     "filter.stylize.oilPaint",
     "filter.render.lightingEffects",

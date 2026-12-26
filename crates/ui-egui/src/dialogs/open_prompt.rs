@@ -55,6 +55,8 @@ pub struct Held {
     /// Held by Open as Smart Object: the document holds the smart object layer already, and is
     /// admitted by [`photocraft_engine::file_cmds::admit_as_smart_object`].
     pub smart_object: bool,
+    /// The files its smart objects came from, given back once the document is admitted.
+    pub smart_origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
 }
 
 /// Item kind in the arrival-ordered open prompt queue.
@@ -377,7 +379,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
     let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
@@ -398,6 +400,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     // add_document may remap a persisted ID already owned by another open document.
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
+    app.session.give_smart_origins(document, smart_origins);
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
         if modified {

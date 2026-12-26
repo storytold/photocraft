@@ -948,10 +948,6 @@ mod info_mixer_brush_tool_hint_tests;
 mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
-#[path = "../info_panel_polygonal_lasso_hint_tests.rs"]
-mod info_panel_polygonal_lasso_hint_tests;
-
-#[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
 mod info_panel_magnetic_lasso_hint_tests;
 
