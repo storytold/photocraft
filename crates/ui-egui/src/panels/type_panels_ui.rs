@@ -31,8 +31,6 @@ pub struct TypePanelsUi {
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The family and style last chosen in the Glyphs panel without a type layer; a type layer's own font goes first.
-    pub glyph_face: Option<(String, String)>,
     /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
     #[serde(skip)]
     pub(crate) glyph_edit_face: Option<(String, (String, String))>,

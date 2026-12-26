@@ -66,18 +66,16 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
+/// What the panel shows of the document: the font ([`face`]), and whether a glyph has somewhere to go.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
 
 /// Font family and style the panel shows: a choice made during the running text edit, else the font of the type
-/// being edited or of the type layer a choice would change, else the last choice made without one.
+/// being edited or of the type layer a choice would change, else the Type tool's font.
 /// The style is the face's own name, never translated: a choice hands it to the engine.
 fn face(app: &PhotocraftApp) -> (String, String) {
-    let ui = &app.ui.type_panels;
-    if let (Some(ed), Some((session, face))) = (&app.ui.text_edit, &ui.glyph_edit_face)
+    if let (Some(ed), Some((session, face))) = (&app.ui.text_edit, &app.ui.type_panels.glyph_edit_face)
         && ed.session == *session
     {
         return face.clone();
@@ -86,23 +84,19 @@ fn face(app: &PhotocraftApp) -> (String, String) {
         let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
         return (family, type_tool::selected_style(&r.style));
     }
-    ui.glyph_face.clone().unwrap_or_else(|| (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into()))
+    let or = |name: &str, default: &str| if name.is_empty() { default.to_string() } else { name.to_string() };
+    let tool = &app.ui.tool_options;
+    (or(&tool.type_font, photocraft_text::fonts::DEFAULT_FAMILY), or(&tool.type_style, "Regular"))
 }
 
 /// Applies a font chosen in the panel, `was` being the face it showed before: to the selected type layers as one
 /// history state, or without one to the Type tool (#30291). While text is edited it only changes what the panel shows.
 fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style): (String, String)) {
-    if let Some(ed) = &app.ui.text_edit {
-        app.ui.type_panels.glyph_edit_face = Some((ed.session.clone(), (family, style)));
-        return;
-    }
     if family != was.0 {
         photocraft_text::served::request(&family);
     }
-    if type_tool::formatting_params(app).is_none() {
-        // The whole face: the panel need not have shown the tool's font before.
-        type_tool::apply_defaults(app, &json!({ "font": family, "fontStyle": style }));
-        app.ui.type_panels.glyph_face = Some((family, style));
+    if let Some(ed) = &app.ui.text_edit {
+        app.ui.type_panels.glyph_edit_face = Some((ed.session.clone(), (family, style)));
         return;
     }
     // Only what was chosen: the layers keep the other, which can differ from layer to layer.
@@ -112,6 +106,10 @@ fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style):
     }
     if style != was.1 {
         props["fontStyle"] = json!(style);
+    }
+    if type_tool::formatting_params(app).is_none() {
+        type_tool::apply_defaults(app, &props);
+        return;
     }
     if let Err(e) = type_tool::apply_to_target(app, props) {
         app.ui.status = e;

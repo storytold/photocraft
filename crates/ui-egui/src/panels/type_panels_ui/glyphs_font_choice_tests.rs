@@ -8,20 +8,26 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 type PanelHarness = Harness<'static, Box<PhotocraftApp>>;
 
-fn pick_style(h: &mut PanelHarness, style: &str) {
-    h.get_by_role_and_label(Role::ComboBox, "Style").click();
+fn pick(h: &mut PanelHarness, list: &str, name: &str) {
+    h.get_by_role_and_label(Role::ComboBox, list).click();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::ListBoxOption, style).click();
+    h.get_by_role_and_label(Role::ListBoxOption, name).click();
     h.run_steps(4);
 }
 
-fn shown_style(h: &PanelHarness) -> Option<String> {
-    h.get_by_role_and_label(Role::ComboBox, "Style").accesskit_node().value()
+/// The family and style the panel shows.
+fn shown(h: &PanelHarness) -> [String; 2] {
+    ["Font", "Style"].map(|list| h.get_by_role_and_label(Role::ComboBox, list).accesskit_node().value().unwrap_or_default())
 }
 
-fn layer_style(h: &PanelHarness) -> String {
+fn tool(h: &PanelHarness) -> [String; 2] {
+    let o = &h.state().ui.tool_options;
+    [o.type_font.clone(), o.type_style.clone()]
+}
+
+fn layer(h: &PanelHarness) -> [String; 2] {
     let style = type_tool::target_text(h.state()).expect("a type layer is active").char_runs().remove(0).style;
-    type_tool::selected_style(&style)
+    [style.font_family.clone(), type_tool::selected_style(&style)]
 }
 
 fn entries(h: &PanelHarness) -> Vec<String> {
@@ -29,7 +35,9 @@ fn entries(h: &PanelHarness) -> Vec<String> {
 }
 
 #[test]
-fn a_chosen_style_changes_the_type_tool_or_the_selected_type_layer() {
+fn a_chosen_font_changes_the_type_tool_or_the_selected_type_layer() {
+    let families = type_tool::families();
+    let other = families.iter().find(|f| *f != "Inter").expect("a second bundled family").as_str();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
     app.sync_views();
@@ -39,20 +47,25 @@ fn a_chosen_style_changes_the_type_tool_or_the_selected_type_layer() {
 
     // A pixel layer is active: the Type tool takes the font, the document nothing.
     let before = entries(&h);
-    pick_style(&mut h, "Bold");
-    assert_eq!((h.state().ui.tool_options.type_font.as_str(), h.state().ui.tool_options.type_style.as_str()), ("Inter", "Bold"));
+    pick(&mut h, "Style", "Bold");
+    assert_eq!(tool(&h), ["Inter", "Bold"]);
+    pick(&mut h, "Font", other);
+    assert_eq!(tool(&h)[0], other);
+    assert_eq!(shown(&h)[0], other);
     assert_eq!(entries(&h), before);
-    assert_eq!(shown_style(&h).as_deref(), Some("Bold"));
 
-    // A type layer goes before the earlier choice, and the next choice is one state on it.
+    // A type layer's own font goes before the tool's, and each choice is one state on the layer.
     h.state_mut().run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": "Inter", "fontStyle": "Regular"})).unwrap();
     h.run_steps(4);
-    assert_eq!(shown_style(&h).as_deref(), Some("Regular"));
+    assert_eq!(shown(&h), ["Inter", "Regular"]);
     let before = entries(&h);
-    pick_style(&mut h, "Bold");
-    assert_eq!(layer_style(&h), "Bold");
-    assert_eq!(entries(&h)[before.len()..], ["Set Character Style"]);
-    assert_eq!(shown_style(&h).as_deref(), Some("Bold"));
+    pick(&mut h, "Style", "Bold");
+    assert_eq!(layer(&h), ["Inter", "Bold"]);
+    assert_eq!(shown(&h), ["Inter", "Bold"]);
+    pick(&mut h, "Font", other);
+    assert_eq!(layer(&h)[0], other);
+    assert_eq!(shown(&h)[0], other);
+    assert_eq!(entries(&h)[before.len()..], ["Set Character Style", "Set Character Style"]);
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(layer_style(&h), "Regular");
+    assert_eq!(layer(&h), ["Inter", "Bold"]);
 }
