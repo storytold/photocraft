@@ -49,6 +49,15 @@ const MAX_RASTER_PIXELS: u64 = 24_000_000;
 const MAX_PIXEL_BYTES: u64 = 1 << 30;
 /// Estimated peak during raster conversion (retained surfaces + RGBA8 pixmap + f32 staging + tiles).
 const MAX_PEAK_PIXEL_BYTES: u64 = 3 << 29;
+/// Most memory per pixel a shape's rendering holds besides the finished tiles: its colours and coverage as floats, and
+/// their split into tiles.
+const SHAPE_SCRATCH_BYTES: u64 = 64;
+/// Pixels [`Conv::large_shape`] may draw for one drawing: one largest canvas, as many as [`MAX_PIXEL_BYTES`] holds at
+/// 8 bits. Equal tiles are kept once, so memory alone would not stop thousands of canvas-sized shapes.
+const MAX_LARGE_SHAPE_PIXELS: u64 = (MAX_SIDE as u64).pow(2);
+/// Pixels [`Conv::least_kept`] may draw for one drawing: eight of the largest canvases, at two rows per row of tiles.
+/// The shapes that [`MAX_LARGE_SHAPE_PIXELS`] lets through need one of them, the rest is for refused ones.
+const MAX_CHECKED_PIXELS: u64 = MAX_LARGE_SHAPE_PIXELS / 16;
 /// Past this many drawable elements the whole drawing opens as one pixel layer.
 const MAX_NODES: usize = 2_000;
 /// Nesting past which a subtree is rasterised instead of walked (bounded recursion).
@@ -1098,6 +1107,10 @@ fn import_parsed_with_limits(
         counts: [0; 4],
         pixel_budget,
         retained_pixel_bytes: 0,
+        large_shape_pixels: MAX_LARGE_SHAPE_PIXELS,
+        checked_pixels: MAX_CHECKED_PIXELS,
+        uniform: photocraft_raster::TileInterner::default(),
+        undrawn_shapes: Vec::new(),
     };
     if nodes > MAX_NODES || over_cache_budget {
         if over_cache_budget {
@@ -1117,8 +1130,11 @@ fn import_parsed_with_limits(
             conv.content_omitted = true;
         }
     } else {
-        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
+        let mut layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform());
+        conv.draw_large_shapes(&mut layers);
+        doc.layers = layers.into();
     }
+    conv.warnings.extend(undrawn_shapes_warning(&conv.undrawn_shapes));
     if conv.content_omitted && matches!(omission_policy, OmissionPolicy::Reject) {
         return Err(IoError::Svg("SVG conversion omitted drawing content; cannot import incomplete smart object contents".into()));
     }
@@ -1126,6 +1142,18 @@ fn import_parsed_with_limits(
         conv.warnings.push("SVG: nothing to draw (an empty drawing)".to_string());
     }
     Ok(ImportResult { document: doc, warnings: conv.warnings, source_read_only: false, preview_only: false })
+}
+
+/// Names the shapes that show nothing because their pixels don't fit in memory: a few of them, however many there are.
+fn undrawn_shapes_warning(names: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let shown = names.iter().take(NAMED).map(|name| name.chars().take(60).collect::<String>()).collect::<Vec<_>>().join(", ");
+    let more = match names.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let what = if names.len() == 1 { "shape is" } else { "shapes are" };
+    (!names.is_empty()).then(|| format!("SVG: {} {what} not drawn, because the drawing needs too much memory: {shown}{more}", names.len()))
 }
 
 /// One count-only warning bounds disclosure independently of the number or length of data URLs.
@@ -1400,6 +1428,14 @@ struct Conv {
     pixel_budget: u64,
     /// Successfully retained raster surface memory; rejected nodes are never counted.
     retained_pixel_bytes: u64,
+    /// What is left of [`MAX_LARGE_SHAPE_PIXELS`].
+    large_shape_pixels: u64,
+    /// What is left of [`MAX_CHECKED_PIXELS`].
+    checked_pixels: u64,
+    /// The one-colour tiles large shapes share.
+    uniform: photocraft_raster::TileInterner,
+    /// The names of the shapes whose pixels were left out.
+    undrawn_shapes: Vec<String>,
 }
 
 impl Conv {
@@ -1415,23 +1451,125 @@ impl Conv {
         self.note(what, msg);
     }
 
+    /// [`Conv::refused_pixels`], with the warning for a refused element.
+    fn can_retain_pixels(&mut self, pixels: u64, scratch_pixels: u64) -> bool {
+        let refused = self.refused_pixels(pixels, scratch_pixels);
+        if let Some((what, msg)) = refused {
+            self.note(what, msg.into());
+        }
+        refused.is_none()
+    }
+
     /// Check both retained and transient memory before rendering; charge only retained output.
     /// `pixels` are the output's whole-tile pixels; `scratch_pixels` are those of the temporary
     /// pixmap and f32 buffers, which cover only the logical box.
-    fn can_retain_pixels(&mut self, pixels: u64, scratch_pixels: u64) -> bool {
+    fn refused_pixels(&self, pixels: u64, scratch_pixels: u64) -> Option<(&'static str, &'static str)> {
         let bytes = pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if bytes > self.pixel_budget {
-            self.note("pixel-budget", "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget".into());
-            return false;
+            return Some(("pixel-budget", "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget"));
         }
         // surface() converts the RGBA8 pixmap into f32 scratch space before writing
         // sample-format tiles. All three buffers briefly coexist with retained layers.
         let temporary = scratch_pixels.saturating_mul(4 + self.fmt.channels() as u64 * 4) + pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if self.retained_pixel_bytes.saturating_add(temporary) > MAX_PEAK_PIXEL_BYTES {
-            self.note("pixel-peak", "SVG: some rasterised elements were omitted to bound temporary conversion memory".into());
-            return false;
+            return Some(("pixel-peak", "SVG: some rasterised elements were omitted to bound temporary conversion memory"));
         }
-        true
+        None
+    }
+
+    /// Draws the shapes [`Conv::shape_layer`] left without pixels, the only ones that have none, and notes the names of
+    /// those that still don't fit. Called last, so they get only the memory every other element left.
+    fn draw_large_shapes(&mut self, layers: &mut [Layer]) {
+        for layer in layers {
+            match &mut layer.content {
+                LayerContent::Group(group) => self.draw_large_shapes(&mut group.children),
+                LayerContent::Shape(sh) if sh.cache.is_none() => {
+                    sh.cache = self.large_shape(sh);
+                    if sh.cache.is_none() {
+                        self.undrawn_shapes.push(layer.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Bytes the shape keeps at least, from two rows of pixels per row of tiles: a tile with two colours in its first or
+    /// last row can't be shared.
+    fn least_kept(&self, compiled: &photocraft_vector::CompiledShape, area: Rect, tile_bytes: u64) -> u64 {
+        let (tile, channels) = (photocraft_geom::TILE_SIZE, self.fmt.channels());
+        let mut mixed = 0u64;
+        let mut y = area.y0;
+        while y < area.y1 {
+            let end = ((y.div_euclid(tile) + 1) * tile).min(area.y1);
+            // Read back from the stored format: colours that differ only before rounding are one colour.
+            let rows = [y, end - 1].map(|y| {
+                let row = Rect::new(area.x0, y, area.x1, y + 1);
+                compiled.render(self.fmt, row).read_region(row)
+            });
+            let mut x = area.x0;
+            while x < area.x1 {
+                let next = ((x.div_euclid(tile) + 1) * tile).min(area.x1);
+                let span = (x - area.x0) as usize * channels..(next - area.x0) as usize * channels;
+                let mut pixels = rows.iter().filter_map(|row| row.get(span.clone())).flat_map(|row| row.chunks_exact(channels));
+                let first = pixels.next();
+                mixed += u64::from(pixels.any(|pixel| Some(pixel) != first));
+                x = next;
+            }
+            y = end;
+        }
+        mixed.saturating_mul(tile_bytes)
+    }
+
+    /// The pixels of a shape that [`Conv::refused_pixels`] refuses as a whole, drawn as many rows of tiles at a time as
+    /// the peak limit leaves room for. Tiles of one colour are kept once, so a plain shape costs little however large it
+    /// is. `None` when the pixels it really keeps pass the same limits, which ends the tries for all later shapes. Also
+    /// `None`, but with the next one still tried, when [`Conv::least_kept`] is already too much or when it covers more
+    /// than is left of [`MAX_LARGE_SHAPE_PIXELS`] or [`MAX_CHECKED_PIXELS`].
+    fn large_shape(&mut self, sh: &ShapeLayer) -> Option<Surface> {
+        if self.large_shape_pixels == 0 {
+            return None;
+        }
+        let compiled = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, self.canvas);
+        let area = compiled.bounds().map_or(Rect::EMPTY, |b| b.intersect(&self.canvas));
+        let tile = u64::from(photocraft_geom::TILE_SIZE.unsigned_abs());
+        let tile_bytes = photocraft_raster::stored_tiles_bytes(1, &self.fmt);
+        let columns = Rect::new(area.x0, 0, area.x1, 1).tile_count();
+        let row_bytes = columns.saturating_mul(tile_bytes.saturating_add(tile.pow(2).saturating_mul(SHAPE_SCRATCH_BYTES)));
+        let pixels_left = self.large_shape_pixels.checked_sub(area.tile_count().saturating_mul(tile.pow(2)))?;
+        let checked = u64::from(area.width()).saturating_mul(2).saturating_mul(Rect::new(0, area.y0, 1, area.y1).tile_count());
+        self.checked_pixels = self.checked_pixels.checked_sub(checked)?;
+        if self.least_kept(&compiled, area, tile_bytes) > self.pixel_budget {
+            return None;
+        }
+        self.large_shape_pixels = pixels_left;
+        let mut cache = Surface::new(self.fmt);
+        let known = self.uniform.len();
+        let mut kept = 0u64;
+        let mut y = area.y0;
+        while y < area.y1 && kept <= self.pixel_budget {
+            let room = MAX_PEAK_PIXEL_BYTES.saturating_sub(self.retained_pixel_bytes.saturating_add(kept));
+            let rows = i32::try_from(room / row_bytes.max(1)).unwrap_or(i32::MAX).min(area.height() as i32 / photocraft_geom::TILE_SIZE + 1);
+            if rows < 1 {
+                break;
+            }
+            let end = (y.div_euclid(photocraft_geom::TILE_SIZE) + rows).saturating_mul(photocraft_geom::TILE_SIZE).min(area.y1);
+            let mut part = compiled.render(self.fmt, Rect::new(area.x0, y, area.x1, end));
+            let shared = part.share_uniform_tiles(&mut self.uniform) as u64;
+            kept = kept.saturating_add((part.tile_count() as u64).saturating_mul(tile_bytes).saturating_sub(shared));
+            cache.put_tiles(part.tiles().map(|(at, tile)| (*at, tile.clone())));
+            y = end;
+        }
+        let drawn = y >= area.y1 && kept <= self.pixel_budget;
+        if !drawn {
+            // The memory is used up: the next large shapes would be drawn only to be thrown away as well.
+            self.large_shape_pixels = 0;
+        }
+        // A shape that is given up leaves only its new one-colour tiles behind.
+        let charge = if drawn { kept } else { (self.uniform.len().saturating_sub(known) as u64).saturating_mul(tile_bytes) };
+        self.pixel_budget = self.pixel_budget.saturating_sub(charge);
+        self.retained_pixel_bytes = self.retained_pixel_bytes.saturating_add(charge);
+        drawn.then_some(cache)
     }
 
     /// The element's `id`, or a numbered name by kind (0 shape, 1 group, 2 image, 3 text).
@@ -1619,9 +1757,9 @@ impl Conv {
             }
         });
         let mut sh = ShapeLayer { path, fill, stroke, ..Default::default() };
-        // The pixel cache is optional, so it is charged like any other retained raster and left
-        // out (the shape renders from its path) once the budget is spent: compact geometry can
-        // cover the whole canvas in every one of thousands of shapes.
+        // The pixel cache is charged like any other retained raster: compact geometry can cover the
+        // whole canvas in every one of thousands of shapes. What is refused here waits for
+        // `draw_large_shapes`.
         let b = data.bounds();
         let reach = sh.stroke.as_ref().map_or(0.0, |s| s.width);
         let area = Rect::new(
@@ -1633,7 +1771,7 @@ impl Conv {
         .intersect(&self.canvas);
         // Whole tiles, as the cache stores them: a narrow shape keeps far more than its area.
         let pixels = area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
-        if self.can_retain_pixels(pixels, pixels) {
+        if self.refused_pixels(pixels, pixels).is_none() {
             let cache = photocraft_vector::render_shape(&sh, self.fmt, self.canvas);
             // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
             let bytes = photocraft_raster::stored_tiles_bytes(cache.tile_count() as u64, &self.fmt);
@@ -1874,6 +2012,9 @@ fn knots(path: &tiny_skia::Path) -> Vec<Subpath> {
     flush(&mut cur, &mut out, false);
     out
 }
+
+#[cfg(test)]
+mod large_drawing_tests;
 
 #[cfg(test)]
 mod tests;
