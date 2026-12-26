@@ -1,6 +1,6 @@
 //! #27954: with only View › Snap To › Slices checked, a Rectangular Marquee, a Rectangle shape and a crop box drawn
 //! beside a user slice start on its corner, as in the reference application. With slices or Extras hidden they start
-//! where the pointer went down.
+//! where the pointer went down. #32890: an Elliptical Marquee, an Ellipse and a Line start on the corner too.
 
 use serde_json::json;
 
@@ -42,15 +42,20 @@ fn drawn_start(app: &mut PhotocraftApp) -> [f64; 2] {
     tool_event(app, ToolEvent::Move { x: END[0], y: END[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Up { x: END[0], y: END[1] }, m);
     match app.ui.tool {
-        Tool::RectMarquee => {
+        Tool::RectMarquee | Tool::EllipseMarquee => {
             let b = app.session.active().unwrap().doc.selection.as_ref().expect("the drag selects").content_bounds();
             [f64::from(b.x0), f64::from(b.y0)]
         }
-        Tool::Rectangle => {
+        Tool::Rectangle | Tool::EllipseShape => {
             let id = app.session.active().unwrap().active_layer.unwrap();
             let info = app.session.execute("shape.info", json!({"layer": id.0})).unwrap();
             let [x, y, _, _]: [f64; 4] = serde_json::from_value(info["live"]["rect"].clone()).expect("a live rectangle");
             [x, y]
+        }
+        Tool::Line => {
+            let id = app.session.active().unwrap().active_layer.unwrap();
+            let info = app.session.execute("shape.info", json!({"layer": id.0})).unwrap();
+            serde_json::from_value(info["live"]["from"].clone()).expect("a live line")
         }
         Tool::Crop => {
             assert!(crate::crop_ui::apply(app), "the crop applies: {}", app.ui.status);
@@ -70,7 +75,7 @@ fn at(got: [f64; 2], want: [f64; 2]) -> bool {
 
 #[test]
 fn a_drawn_box_starts_on_the_slice_corner_within_reach() {
-    for tool in TOOLS {
+    for tool in TOOLS.into_iter().chain([Tool::EllipseMarquee, Tool::EllipseShape, Tool::Line]) {
         let start = drawn_start(&mut app(tool));
         assert!(at(start, CORNER), "{tool:?} starts at {start:?}");
     }

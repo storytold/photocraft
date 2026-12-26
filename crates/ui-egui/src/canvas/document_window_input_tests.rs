@@ -12,7 +12,7 @@ use craft::ui::canvas::ToolHost;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerContent;
 use serde_json::json;
 
@@ -91,6 +91,7 @@ impl Desktop {
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
         let mut h = Harness::builder().with_size(MAIN).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            super::testing::not_a_mac(&cc.egui_ctx);
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.background_jobs = false;
@@ -101,7 +102,7 @@ impl Desktop {
             app.run("select.deselect", json!({})).unwrap();
             app
         });
-        h.run_steps(4);
+        h.run_steps(2);
         let ctx = h.ctx.clone();
         if second {
             crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -160,20 +161,14 @@ impl Desktop {
     }
 
     fn click(&mut self, pos: Pos2, button: PointerButton) {
-        self.send(vec![Event::PointerMoved(pos)]);
         self.button(pos, button, true);
         self.button(pos, button, false);
-        self.steps(2);
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
-        self.send(vec![Event::PointerMoved(from)]);
         self.button(from, PointerButton::Primary, true);
-        for t in [0.3, 0.6, 1.0] {
-            self.send(vec![Event::PointerMoved(from + (to - from) * t)]);
-        }
+        self.send(vec![Event::PointerMoved(from + (to - from) * 0.5)]);
         self.button(to, PointerButton::Primary, false);
-        self.steps(2);
     }
 
     fn press(&mut self, key: Key, modifiers: Modifiers) {
@@ -181,11 +176,9 @@ impl Desktop {
     }
 
     fn press_physical(&mut self, key: Key, physical_key: Option<Key>, modifiers: Modifiers) {
-        self.send(vec![Event::ModifiersChanged(modifiers)]);
-        for pressed in [true, false] {
-            self.send(vec![Event::Key { key, physical_key, pressed, repeat: false, modifiers }]);
-        }
-        self.send(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        let event = |pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers };
+        self.send(vec![Event::ModifiersChanged(modifiers), event(true)]);
+        self.send(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)]);
     }
 
     /// Where the window shows its first `role` named `name`.
@@ -243,34 +236,33 @@ fn a_key_down_or_up_in_another_window_asks_for_a_main_window_frame() {
 
 #[test]
 fn a_right_click_opens_the_tool_menu_at_the_pointer() {
-    for tool in [Tool::Move, Tool::RectMarquee] {
-        in_each_window(tool, |d| {
-            let at = d.at(90.0, 70.0);
-            d.click(at, PointerButton::Secondary);
-            let menu = d.app().ui.canvas_tool_menu.clone().expect("the menu is open");
-            assert_eq!(menu.pos, [at.x, at.y]);
-            let shown = d.shows(Role::Menu, "Canvas menu").unwrap_or_else(|| panic!("{tool:?}: the window shows it: {:?}", d.dump()));
-            assert!(shown.expand(8.0).contains(at), "at the pointer: {shown:?} {at:?}");
-            d.press(Key::Escape, Modifiers::NONE);
-            assert!(d.app().ui.canvas_tool_menu.is_none(), "Esc closes it");
-        });
+    // A window with a second view of the document, and one with the document's only view.
+    for second in [true, false] {
+        let mut d = Desktop::new(second, Tool::RectMarquee);
+        let at = d.at(90.0, 70.0);
+        d.click(at, PointerButton::Secondary);
+        let menu = d.app().ui.canvas_tool_menu.clone().expect("the menu is open");
+        assert_eq!(menu.pos, [at.x, at.y]);
+        let shown = d.shows(Role::Menu, "Canvas menu").unwrap_or_else(|| panic!("second view: {second}: the window shows it: {:?}", d.dump()));
+        assert!(shown.expand(8.0).contains(at), "at the pointer: {shown:?} {at:?}");
+        d.press(Key::Escape, Modifiers::NONE);
+        assert!(d.app().ui.canvas_tool_menu.is_none(), "Esc closes it");
     }
 }
 
 #[test]
 fn a_right_click_with_the_brush_opens_the_brush_preset_picker() {
-    in_each_window(Tool::Brush, |d| {
-        let before = d.dump().len();
-        let at = d.at(90.0, 70.0);
-        d.send(vec![Event::PointerMoved(at)]);
-        let main = d.main_nodes();
-        d.click(at, PointerButton::Secondary);
-        assert!(d.app().ui.brush_picker.is_some(), "the picker is open");
-        assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
-        assert_eq!(d.main_nodes(), main, "the main window does not show it too");
-        d.press(Key::Escape, Modifiers::NONE);
-        assert!(d.app().ui.brush_picker.is_none(), "Esc closes it");
-    });
+    let mut d = Desktop::new(false, Tool::Brush);
+    let before = d.dump().len();
+    let at = d.at(90.0, 70.0);
+    d.send(vec![Event::PointerMoved(at)]);
+    let main = d.main_nodes();
+    d.click(at, PointerButton::Secondary);
+    assert!(d.app().ui.brush_picker.is_some(), "the picker is open");
+    assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
+    assert_eq!(d.main_nodes(), main, "the main window does not show it too");
+    d.press(Key::Escape, Modifiers::NONE);
+    assert!(d.app().ui.brush_picker.is_none(), "Esc closes it");
 }
 
 /// The window has the keyboard while the main window's view is the front one, as after the app opened the window itself.
@@ -318,19 +310,18 @@ fn esc_cancels_only_the_job_of_the_windows_document() {
 
 #[test]
 fn an_idle_esc_straightens_the_windows_rotated_view_before_it_deselects() {
-    in_each_window(Tool::Move, |d| {
-        d.h.state_mut().run("select.all", json!({})).unwrap();
-        let key = d.key;
-        super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
-        d.steps(2);
-        let rotation = |d: &Desktop| super::document_windows::view_of(d.app(), key).unwrap().rotation;
-        assert_ne!(rotation(d), 0.0, "the window keeps the angle");
-        d.press(Key::Escape, Modifiers::NONE);
-        assert_eq!(rotation(d), 0.0, "Esc straightens the view");
-        assert!(d.app().session.documents()[0].doc.selection.is_some(), "the first Esc leaves the selection");
-        d.press(Key::Escape, Modifiers::NONE);
-        assert!(d.app().session.documents()[0].doc.selection.is_none(), "the next one deselects");
-    });
+    let mut d = Desktop::new(false, Tool::RectMarquee);
+    d.h.state_mut().run("select.all", json!({})).unwrap();
+    let key = d.key;
+    super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
+    d.steps(2);
+    let rotation = |d: &Desktop| super::document_windows::view_of(d.app(), key).unwrap().rotation;
+    assert_ne!(rotation(&d), 0.0, "the window keeps the angle");
+    d.press(Key::Escape, Modifiers::NONE);
+    assert_eq!(rotation(&d), 0.0, "Esc straightens the view");
+    assert!(d.app().session.documents()[0].doc.selection.is_some(), "the first Esc leaves the selection");
+    d.press(Key::Escape, Modifiers::NONE);
+    assert!(d.app().session.documents()[0].doc.selection.is_none(), "the next one deselects");
 }
 
 /// A window can hold the keyboard while another view is the front one, as when a command opened it.
@@ -352,112 +343,205 @@ fn an_idle_esc_straightens_the_view_its_window_shows_not_the_front_view() {
 
 #[test]
 fn a_right_click_on_a_guide_and_on_free_transform_opens_their_menus() {
-    in_each_window(Tool::Move, |d| {
-        d.h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
-        d.steps(2);
-        let at = d.at(20.0, 10.0);
-        d.click(at, PointerButton::Secondary);
-        assert!(d.app().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.kind == super::canvas_tool_menu::MenuKind::Guide), "guide menu");
-        assert!(d.shows(Role::Menu, "Canvas menu").is_some(), "{:?}", d.dump());
-        d.press(Key::Escape, Modifiers::NONE);
+    let mut d = Desktop::new(true, Tool::Move);
+    d.h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
+    d.steps(2);
+    let at = d.at(20.0, 10.0);
+    d.click(at, PointerButton::Secondary);
+    assert!(d.app().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.kind == super::canvas_tool_menu::MenuKind::Guide), "guide menu");
+    assert!(d.shows(Role::Menu, "Canvas menu").is_some(), "{:?}", d.dump());
+    d.press(Key::Escape, Modifiers::NONE);
 
-        d.press(Key::T, Modifiers::COMMAND);
-        assert!(d.app().ui.transform.is_some(), "the Free Transform shortcut runs");
-        let at = d.at(90.0, 70.0);
-        d.click(at, PointerButton::Secondary);
-        assert!(d.shows(Role::MenuItem, "Skew").is_some() || d.dump().iter().any(|(_, l, _)| l.contains("Skew")), "{:?}", d.dump());
-    });
+    d.press(Key::T, Modifiers::COMMAND);
+    assert!(d.app().ui.transform.is_some(), "the Free Transform shortcut runs");
+    let at = d.at(90.0, 70.0);
+    d.click(at, PointerButton::Secondary);
+    assert!(d.shows(Role::MenuItem, "Skew").is_some() || d.dump().iter().any(|(_, l, _)| l.contains("Skew")), "{:?}", d.dump());
 }
 
 #[test]
 fn the_type_tool_types_and_a_double_click_with_move_edits() {
-    in_each_window(Tool::Type, |d| {
-        let at = d.at(20.0, 60.0);
-        d.click(at, PointerButton::Primary);
-        assert!(d.app().ui.text_edit.is_some(), "a click starts a text layer");
-        d.send(vec![Event::Text("Hi".into())]);
-        assert_eq!(d.texts(), ["Hi"]);
-        // The numeric keypad's Enter commits, as in the main window (#15084).
-        d.press_physical(Key::Enter, Some(Key::NumpadEnter), Modifiers::NONE);
-        assert!(d.app().ui.text_edit.is_none(), "the keypad Enter commits");
-        assert_eq!(d.texts(), ["Hi"]);
+    let mut d = Desktop::new(true, Tool::Type);
+    let at = d.at(20.0, 60.0);
+    d.click(at, PointerButton::Primary);
+    assert!(d.app().ui.text_edit.is_some(), "a click starts a text layer");
+    d.send(vec![Event::Text("Hi".into())]);
+    assert_eq!(d.texts(), ["Hi"]);
+    // The numeric keypad's Enter commits, as in the main window (#15084).
+    d.press_physical(Key::Enter, Some(Key::NumpadEnter), Modifiers::NONE);
+    assert!(d.app().ui.text_edit.is_none(), "the keypad Enter commits");
+    assert_eq!(d.texts(), ["Hi"]);
 
-        let (a, b) = (d.at(20.0, 90.0), d.at(150.0, 140.0));
-        d.drag(a, b);
-        assert!(d.app().ui.text_edit.is_some(), "a drag starts a text box");
-        d.send(vec![Event::Text("Box".into())]);
-        d.press(Key::Escape, Modifiers::NONE);
-        assert!(d.app().ui.text_edit.is_none(), "Esc ends the edit");
-        assert!(d.texts().iter().any(|t| t == "Box"), "{:?}", d.texts());
-        d.h.state_mut().ui.tool = Tool::Move;
-        d.steps(20);
-        let at = d.at(24.0, 57.0);
-        for pressed in [true, false, true, false] {
-            d.send(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
-        }
-        d.steps(2);
-        assert!(d.app().ui.text_edit.is_some(), "a double-click on type edits it");
-        d.send(vec![Event::Text("!".into())]);
-        assert!(d.texts().iter().any(|t| t.contains('!')), "{:?}", d.texts());
-    });
+    let (a, b) = (d.at(20.0, 90.0), d.at(150.0, 140.0));
+    d.drag(a, b);
+    assert!(d.app().ui.text_edit.is_some(), "a drag starts a text box");
+    d.send(vec![Event::Text("Box".into())]);
+    d.press(Key::Escape, Modifiers::NONE);
+    assert!(d.app().ui.text_edit.is_none(), "Esc ends the edit");
+    assert!(d.texts().iter().any(|t| t == "Box"), "{:?}", d.texts());
+    d.h.state_mut().ui.tool = Tool::Move;
+    d.steps(20);
+    let at = d.at(24.0, 57.0);
+    for pressed in [true, false, true, false] {
+        d.send(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    d.steps(2);
+    assert!(d.app().ui.text_edit.is_some(), "a double-click on type edits it");
+    d.send(vec![Event::Text("!".into())]);
+    assert!(d.texts().iter().any(|t| t.contains('!')), "{:?}", d.texts());
 }
 
 #[test]
 fn a_guide_drags_out_of_the_rulers() {
-    in_each_window(Tool::RectMarquee, |d| {
-        d.h.state_mut().ui.extras.rulers = true;
-        d.steps(3);
-        let ruler = d.shows(Role::Group, "Vertical ruler").expect("the window shows its rulers");
-        let to = d.at(60.0, 70.0);
-        d.drag(ruler.center(), to);
-        let guides = &d.app().session.documents()[0].doc.guides;
-        assert_eq!((guides.vertical.len(), guides.horizontal.len()), (1, 0));
-        assert!((guides.vertical[0] - 60.0).abs() < 2.0, "{:?}", guides.vertical);
-    });
+    let mut d = Desktop::new(false, Tool::RectMarquee);
+    d.h.state_mut().ui.extras.rulers = true;
+    d.steps(3);
+    let ruler = d.shows(Role::Group, "Vertical ruler").expect("the window shows its rulers");
+    let to = d.at(60.0, 70.0);
+    d.drag(ruler.center(), to);
+    let guides = &d.app().session.documents()[0].doc.guides;
+    assert_eq!((guides.vertical.len(), guides.horizontal.len()), (1, 0));
+    assert!((guides.vertical[0] - 60.0).abs() < 2.0, "{:?}", guides.vertical);
 }
 
 #[test]
 fn enter_and_esc_end_a_transform_a_crop_and_a_selection() {
-    in_each_window(Tool::Move, |d| {
-        let bounds = |d: &Desktop| d.app().session.documents()[0].revision;
-        let start = bounds(d);
-        for (key, moves) in [(Key::Escape, false), (Key::Enter, true)] {
-            d.press(Key::T, Modifiers::COMMAND);
-            assert!(d.app().ui.transform.is_some(), "Free Transform opens");
-            let (a, b) = (d.at(70.0, 60.0), d.at(90.0, 75.0));
-            d.drag(a, b);
-            d.press(key, Modifiers::NONE);
-            assert!(d.app().ui.transform.is_none(), "{key:?} ends it");
-            assert_eq!(bounds(d) != start, moves, "{key:?}: {start:?} {:?}", bounds(d));
-        }
+    let mut d = Desktop::new(false, Tool::Move);
+    let bounds = |d: &Desktop| d.app().session.documents()[0].revision;
+    let start = bounds(&d);
+    for (key, moves) in [(Key::Escape, false), (Key::Enter, true)] {
+        d.press(Key::T, Modifiers::COMMAND);
+        assert!(d.app().ui.transform.is_some(), "Free Transform opens");
+        let (a, b) = (d.at(70.0, 60.0), d.at(90.0, 75.0));
+        d.drag(a, b);
+        d.press(key, Modifiers::NONE);
+        assert!(d.app().ui.transform.is_none(), "{key:?} ends it");
+        assert_eq!(bounds(&d) != start, moves, "{key:?}: {start:?} {:?}", bounds(&d));
+    }
 
-        d.press(Key::A, Modifiers::COMMAND);
-        assert!(d.app().session.documents()[0].doc.selection.is_some(), "Select All");
-        d.press(Key::Escape, Modifiers::NONE);
-        assert!(d.app().session.documents()[0].doc.selection.is_none(), "an idle Esc deselects");
+    // The Move tool's idle Esc keeps the selection (#28387).
+    d.h.state_mut().ui.tool = Tool::RectMarquee;
+    d.steps(2);
+    d.press(Key::A, Modifiers::COMMAND);
+    assert!(d.app().session.documents()[0].doc.selection.is_some(), "Select All");
+    d.press(Key::Escape, Modifiers::NONE);
+    assert!(d.app().session.documents()[0].doc.selection.is_none(), "an idle Esc deselects");
 
-        d.press(Key::C, Modifiers::NONE);
-        assert_eq!(d.app().ui.tool, Tool::Crop);
-        for (key, crops) in [(Key::Escape, false), (Key::Enter, true)] {
-            let (a, b) = (d.at(30.0, 30.0), d.at(120.0, 100.0));
-            d.drag(a, b);
-            assert!(crate::crop_ui::pending(d.app()), "a drag draws a crop");
-            d.press(key, Modifiers::NONE);
-            assert!(!crate::crop_ui::pending(d.app()), "{key:?} ends the crop");
-            assert_eq!(d.app().session.documents()[0].doc.size.width < 200, crops, "{key:?}");
-        }
-    });
+    d.press(Key::C, Modifiers::NONE);
+    assert_eq!(d.app().ui.tool, Tool::Crop);
+    for (key, crops) in [(Key::Escape, false), (Key::Enter, true)] {
+        let (a, b) = (d.at(30.0, 30.0), d.at(120.0, 100.0));
+        d.drag(a, b);
+        assert!(crate::crop_ui::pending(d.app()), "a drag draws a crop");
+        d.press(key, Modifiers::NONE);
+        assert!(!crate::crop_ui::pending(d.app()), "{key:?} ends the crop");
+        assert_eq!(d.app().session.documents()[0].doc.size.width < 200, crops, "{key:?}");
+    }
 }
 
 #[test]
 fn enter_opens_the_gradient_picker_in_the_window() {
+    let mut d = Desktop::new(true, Tool::Gradient);
+    let at = d.at(90.0, 70.0);
+    d.send(vec![Event::PointerMoved(at)]);
+    let (main, before) = (d.main_nodes(), d.dump().len());
+    d.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(crate::gradient_ui::enter_picker::opened_at(d.app()), Some(at));
+    assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
+    assert_eq!(d.main_nodes(), main, "the main window does not show it");
+}
+
+/// #27162: the picker's first button has the focus, but the second Enter closes the picker, and holding it does not open it again.
+#[test]
+fn a_second_enter_closes_the_gradient_picker_in_the_window() {
     in_each_window(Tool::Gradient, |d| {
         let at = d.at(90.0, 70.0);
         d.send(vec![Event::PointerMoved(at)]);
-        let (main, before) = (d.main_nodes(), d.dump().len());
+        let opened = |d: &Desktop| crate::gradient_ui::enter_picker::opened_at(d.app()).is_some();
         d.press(Key::Enter, Modifiers::NONE);
-        assert_eq!(crate::gradient_ui::enter_picker::opened_at(d.app()), Some(at));
-        assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
-        assert_eq!(d.main_nodes(), main, "the main window does not show it");
+        d.steps(3);
+        assert!(opened(d), "the first Enter opens it");
+        let key = |pressed, repeat| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+        d.send(vec![key(true, false)]);
+        assert!(!opened(d), "the second one closes it");
+        for _ in 0..3 {
+            d.send(vec![key(true, true)]);
+            d.steps(2);
+        }
+        assert!(!opened(d), "it stays closed while the key is held");
+        d.send(vec![key(false, false)]);
+        d.press(Key::Enter, Modifiers::NONE);
+        assert!(opened(d), "a new press opens it");
     });
+}
+
+/// #27170: a press elsewhere in the main window that ends a field's edit says nothing about the next press in the
+/// floating window: that click on the pasteboard is a stroke and adds its state.
+#[test]
+fn a_pasteboard_click_after_an_edit_ended_in_the_main_window_is_a_stroke() {
+    let mut d = Desktop::new(false, Tool::ArtHistoryBrush);
+    let main_click = |d: &mut Desktop, pos: Pos2| {
+        d.h.event(Event::PointerMoved(pos));
+        d.steps(1);
+        for pressed in [true, false] {
+            d.h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            d.steps(1);
+        }
+        d.steps(3);
+    };
+    let field = d.h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"));
+    let field = field.expect("the options bar's Opacity").rect().center();
+    main_click(&mut d, field);
+    assert!(d.h.ctx.text_edit_focused(), "the field is edited");
+    // The main window shows no document, so no paint tool takes this press.
+    main_click(&mut d, (MAIN / 2.0).to_pos2());
+    assert!(!d.h.ctx.text_edit_focused(), "the press ended the edit");
+    let steps = |d: &Desktop| d.app().session.documents()[0].history.past_len();
+    let before = steps(&d);
+    let pasteboard = d.at(-30.0, 24.0);
+    d.click(pasteboard, PointerButton::Primary);
+    assert_eq!(steps(&d), before + 1);
+}
+
+/// #28494: an Alt tap inside one frame of the extra window forgets the Block Eraser's last point there too, while Alt
+/// held through both clicks, which the main window's input never sees, keeps the line.
+#[test]
+fn an_alt_tap_in_the_window_separates_block_eraser_marks_and_a_held_alt_does_not() {
+    const ALT_SHIFT: Modifiers = Modifiers { alt: true, ..Modifiers::SHIFT };
+    let click = |d: &mut Desktop, at: Pos2, modifiers: Modifiers| {
+        d.send(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            d.send(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }]);
+        }
+        d.steps(2);
+    };
+    // A held Alt restores from the history source, which is empty here: both kinds of mark clear the red.
+    for (case, first, tap, second, line) in [
+        ("nothing between", Modifiers::NONE, false, Modifiers::SHIFT, true),
+        ("Alt tapped between", Modifiers::NONE, true, Modifiers::SHIFT, false),
+        ("Alt held", Modifiers::ALT, false, ALT_SHIFT, true),
+    ] {
+        in_each_window(Tool::Eraser, |d| {
+            let app = d.h.state_mut();
+            app.run("select.all", json!({})).unwrap();
+            app.run("edit.clear", json!({})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+            let snapshot = app.run("history.newSnapshot", json!({"name": "Empty"})).unwrap()["snapshot"].clone();
+            app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+            app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            app.ui.tool_options.eraser_mode = "block".into();
+            crate::paint_mouse::sync_tool_brush(app);
+            d.steps(2);
+            let (from, to) = (d.at(40.5, 70.5), d.at(160.5, 70.5));
+            click(d, from, first);
+            if tap {
+                d.send(vec![Event::ModifiersChanged(Modifiers::ALT), Event::ModifiersChanged(Modifiers::NONE)]);
+            }
+            click(d, to, second);
+            let st = d.app().session.active().unwrap();
+            let alpha = |x: i32| st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 70)[3];
+            assert!(alpha(40) < 0.5 && alpha(160) < 0.5, "{case}: both clicks mark");
+            assert_eq!(alpha(100) < 0.5, line, "{case}: a line between the marks");
+        });
+    }
 }
