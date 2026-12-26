@@ -148,14 +148,26 @@ fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// The `check_params` hook: an `autoLeading` or a hyphenation limit outside its range is refused before a floating selection drops, so a
-/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// Refuses an `antialias` that names no method, instead of reading it as Smooth (#32314). `null` keeps the layer's own.
+fn check_antialias(p: &Value) -> std::result::Result<(), String> {
+    match p.get("antialias").filter(|v| !v.is_null()) {
+        Some(v) if !matches!(v.as_str(), Some("none" | "sharp" | "crisp" | "strong" | "smooth" | "windows" | "windowsLcd")) => {
+            Err("antialias must be none, sharp, crisp, strong, smooth, windows or windowsLcd".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The `check_params` hook: an `autoLeading` or a hyphenation limit outside its range, or a `type.edit` `antialias` that
+/// names no method, is refused before a floating selection drops, so a refused call changes nothing and adds no History
+/// step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
     // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
     if id == "type.edit" {
+        check_antialias(p).map_err(|m| bad(id, m))?;
         return match p.get("paragraph") {
             Some(para) => check_paragraph_ranges(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
@@ -1727,6 +1739,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
+                check_antialias(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                     check_paragraph_ranges(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
@@ -2217,6 +2230,9 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[cfg(test)]
+#[path = "type_edit_antialias_values_tests.rs"]
+mod edit_antialias_values_tests;
 #[cfg(test)]
 #[path = "type_hyphenation_limits_tests.rs"]
 mod hyphenation_limits_tests;
