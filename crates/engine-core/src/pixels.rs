@@ -70,6 +70,8 @@ pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::Pix
             let band = Rect::new(inside.x0, y, inside.x1, y.saturating_add(rows).min(inside.y1));
             shown.read_region_into(band, &mut px);
             out.write_region(band, &px);
+            // Writing stores every tile it crosses: the ones left transparent go again.
+            out.prune_in(band);
             y = band.y1;
         }
     }

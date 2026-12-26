@@ -107,3 +107,25 @@ fn merge_visible_keeps_the_picture_at_the_canvas_edge_under_layers_that_read_nei
         assert!(worst < 0.01, "{name}: the picture changed by up to {worst}");
     }
 }
+
+/// Merging sparse artwork under such a layer stores no blank tiles for the transparent canvas.
+#[test]
+fn merge_visible_under_a_filter_layer_stores_no_blank_tiles() {
+    use photocraft_doc::{FilterLayer, LayerContent};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1500, "height": 1200, "background": "transparent"})).unwrap();
+    painted(&mut s, Rect::new(-40, -40, 60, 60));
+    painted(&mut s, Rect::new(1450, 1150, 1540, 1240));
+    let blur = LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 4.0}) });
+    s.edit("blur", |doc, _| {
+        doc.layers.push(Layer::new("Blur", blur));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.mergeVisible", json!({})).unwrap();
+    let merged = layers(&s)[0].surface().unwrap();
+    let mut pruned = merged.clone();
+    pruned.prune();
+    assert!(pruned.tile_count() > 0);
+    assert_eq!(merged.tile_count(), pruned.tile_count(), "blank tiles are stored");
+}
