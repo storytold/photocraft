@@ -25,7 +25,7 @@ fn the_shared_key_pastes_text_attributes_only_while_type_is_edited() {
     let underlined = |app: &PhotocraftApp| -> Vec<bool> { text(app).char_runs().iter().flat_map(|r| vec![r.style.underline; r.len]).collect() };
     let mut style = text(app).char_runs()[0].style.clone();
     style.underline = true;
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new() });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new(), paragraph: None });
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
     h.run_steps(8);

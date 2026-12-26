@@ -149,6 +149,17 @@ fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &pho
     style.variations.clone_from(&chosen.variations);
 }
 
+/// Runs a command that changes no character at the caret, so the style chosen there for the characters typed next stays.
+pub(crate) fn run_keeping_caret_style(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> Result<(), String> {
+    let kept = pending(app).cloned();
+    app.run(command, params)?;
+    if let (Some(mut kept), Some(st)) = (kept, app.session.active()) {
+        kept.revision = st.revision;
+        app.ui.type_insertion_style = Some(kept);
+    }
+    Ok(())
+}
+
 /// Keeps pending choices after a character change at the same caret. Metrics just written to the
 /// document are inherited from it, and pending overrides for other metrics stay in the layer's own units.
 pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
@@ -238,9 +249,10 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
+    let paragraph = Some(photocraft_engine::type_cmds::paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph });
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
