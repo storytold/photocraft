@@ -119,7 +119,9 @@ fn edit_menu_stores_targeted_saved_path_and_combines_with_shape_layer() {
     assert_eq!(combined.subpaths.len(), 2, "both the shape layer and targeted saved path are stored");
     assert_eq!(combined.control_bounds(), Some((20.0, 80.0, 190.0, 210.0)));
 
-    // With the shape layer's own path targeted in a document without other paths, that path is stored.
+    // With the shape layer's own path targeted, that path alone is stored, also in a document without other paths.
+    h.state_mut().ui.selected_path = Some("layer".into());
+    assert_eq!(confirm_edit_menu(&mut h, "Card of several").unwrap(), layer_shape);
     h.state_mut()
         .session
         .edit("no other paths", |doc, _| {

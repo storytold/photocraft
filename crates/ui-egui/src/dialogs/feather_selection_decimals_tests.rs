@@ -137,6 +137,7 @@ fn a_radius_is_sent_as_the_tenths_the_field_shows() {
     assert_eq!(shown(&h), radius.to_string(), "dragged: the field shows what OK sends");
 
     set(h.state_mut(), id, "radius", json!(2.5)).unwrap();
+    assert_eq!(sent(&h, id, FEATHER), 2.5, "before the next draw");
     h.run_steps(3);
     assert_eq!((shown(&h).as_str(), sent(&h, id, FEATHER)), ("2.5", 2.5), "a script's fraction is kept");
 }

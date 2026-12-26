@@ -57,7 +57,9 @@ fn width_and_height_clamp_to_4_to_32000_when_the_field_is_left() {
     let (mut h, id) = dialog();
     assert_eq!((int(&h, id, "width"), int(&h, id, "height")), (Some(20), Some(30)), "opens at the layers' size");
     // (field, key, typed, kept)
-    for (name, key, typed, kept) in [("Width", "width", "99999", 32_000), ("Height", "height", "99999", 32_000), ("Height", "height", "1", 4)] {
+    for (name, key, typed, kept) in
+        [("Width", "width", "1", 4), ("Width", "width", "99999", 32_000), ("Height", "height", "99999", 32_000), ("Height", "height", "1", 4)]
+    {
         type_and_tab(&mut h, name, typed);
         assert_eq!(int(&h, id, key), Some(kept), "{name} {typed}");
         // The framework's range alert says the closest value was kept; OK on it keeps the value.
