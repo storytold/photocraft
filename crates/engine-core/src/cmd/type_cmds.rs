@@ -130,7 +130,7 @@ fn check_para_values(p: &Value) -> std::result::Result<(), String> {
         Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => return Err("autoLeading must be between 0 and 500 %".into()),
         _ => {}
     }
-    match p.get("leadingReference").filter(|v| !v.is_null()) {
+    match p.get("leadingReference") {
         Some(v) if leading_reference_of(v).is_none() => Err("leadingReference must be \"bottomToBottom\" or \"topToTop\"".into()),
         _ => Ok(()),
     }
@@ -1463,7 +1463,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"leadingReference":"bottomToBottom|topToTop"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {

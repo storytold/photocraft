@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
-use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
+use photocraft_doc::text::{CharStyle, Kerning, LeadingReference, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
@@ -878,7 +878,12 @@ impl Para<'_> {
             // font's hhea ascent. See `first_line_height` for a font without a 'd'.
             (None, None) if env.is_box => box_y + first_ascent(line).unwrap_or(ascent),
             (None, None) => 0.0,
-            (None, Some(b)) => b + self.line_step(m, flow) + flow.pending_space,
+            (None, Some(b)) => {
+                let next = b + self.line_step(m, flow) + flow.pending_space;
+                // Measured (#31473): a small line under a large one with little leading can step
+                // back up, but its top never goes above the box.
+                if env.is_box && !env.vertical && self.ps.leading_reference == LeadingReference::TopToTop { next.max(box_y + m.top) } else { next }
+            }
         };
         flow.pending_space = 0.0;
         // Photoshop keeps a horizontal line whose baseline is inside the box and lets

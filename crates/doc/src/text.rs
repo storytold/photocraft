@@ -101,7 +101,8 @@ pub struct CharStyle {
     pub color: Color,
     /// Letter spacing in 1/1000 em.
     pub tracking: f32,
-    /// Baseline-to-baseline distance in points; `None` = auto (paragraph `auto_leading` × size).
+    /// Distance between lines in points, measured as the paragraph's `leading_reference` says;
+    /// `None` = auto (paragraph `auto_leading` × size).
     pub leading_pt: Option<f32>,
     /// Positive raises the text.
     pub baseline_shift_pt: f32,

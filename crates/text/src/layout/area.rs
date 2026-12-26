@@ -258,9 +258,10 @@ pub(super) fn line_metrics(
     };
     let top = match (env.top_to_top, vertical) {
         (false, _) => 0.0,
-        // A column's leading runs from right edge to right edge.
+        // A column's leading runs from right edge to right edge, as wide as it is drawn: the first
+        // one touches the box with that width.
         (true, true) => ascent,
-        (true, false) => super::style::leading_top(line, styles, k).unwrap_or(first_px * super::style::DEFAULT_TOP_EM),
+        (true, false) => super::style::leading_top(line, styles, k).unwrap_or(super::style::type_size(fallback) * k * super::style::DEFAULT_TOP_EM),
     };
     LineMetrics { ascent, descent, leading, top }
 }

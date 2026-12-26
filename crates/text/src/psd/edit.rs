@@ -183,6 +183,43 @@ pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
     Some(object)
 }
 
+/// Writes each paragraph's leading type (its length in UTF-16 units, then the value) into the
+/// paragraph runs (`/5`) of the `Txt2` text model `model`, one run per paragraph, each kept from the
+/// run its text starts in. Measured (#31473): the reference application takes paragraph settings
+/// from these runs, not from EngineData. Whether anything changed: runs that already agree stay as
+/// the file has them, as do runs without paragraph settings.
+pub(super) fn set_leading_types(model: &mut E, paragraphs: &[(usize, i64)]) -> bool {
+    let Some(runs) = model.path(&["5", "0"]).and_then(E::as_array).filter(|r| !r.is_empty()) else { return false };
+    let len = |i: usize| runs.get(i).and_then(|r| r.get("1")).and_then(E::as_i64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
+    let (mut run, mut run_end, mut at, mut changed) = (0, len(0), 0usize, false);
+    let mut out = Vec::new();
+    for &(n, value) in paragraphs {
+        while run_end <= at && run + 1 < runs.len() {
+            run += 1;
+            run_end = run_end.saturating_add(len(run));
+        }
+        let (Some(source), Ok(length)) = (runs.get(run), i64::try_from(n)) else { return false };
+        if !fits_budget(source, &mut nodes, &mut bytes) {
+            return false;
+        }
+        let mut r = source.clone();
+        r.set("1", E::Int(length));
+        if let Some(settings @ E::Dict(_)) = r.get_mut("0").and_then(|s| s.get_mut("0")).and_then(|s| s.get_mut("5"))
+            && settings.get("8").and_then(E::as_i64).unwrap_or(0) != value
+        {
+            settings.set("8", E::Int(value));
+            changed = true;
+        }
+        out.push(r);
+        at = at.saturating_add(n);
+    }
+    if changed && let Some(list) = model.get_mut("5") {
+        list.set("0", E::Array(out));
+    }
+    changed
+}
+
 /// The older Photoshop's `Txt2` text object `object` (`<< /Model << /Text … /ParagraphRun … >>
 /// /View … >>`) for the changed engine text `text` (`\r` breaks, trailing `\r`): the model's text
 /// replaced and every run array of the model refitted the way [`edited_object`] refits the

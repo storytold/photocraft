@@ -2,7 +2,7 @@
 //! measured in the reference application, and that a saved PSD keeps the choice.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, LeadingReference, Orientation, ParagraphRun, ParagraphStyle, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, FontBaseline, LeadingReference, Orientation, ParagraphRun, ParagraphStyle, TextRun, TextShape};
 
 use crate::TextEngine;
 
@@ -32,17 +32,16 @@ fn layer(paragraphs: &[(f32, f32, LeadingReference)]) -> TextLayer {
     }
 }
 
-/// The distances between the lines.
-fn steps(layer: &TextLayer) -> Vec<f32> {
+/// The baselines of the lines (for vertical type, the columns' centres).
+fn baselines(layer: &TextLayer) -> Vec<f32> {
     let mut e = TextEngine::new();
     e.register_font_data_as(crate::first_baseline_tests::face_without_d(0.716), "Cap");
-    let l = e.layout(layer, 72.0);
-    l.lines.windows(2).map(|w| w[1].baseline - w[0].baseline).collect()
+    e.layout(layer, 72.0).lines.iter().map(|l| l.baseline).collect()
 }
 
 #[track_caller]
 fn measured(layer: &TextLayer, expected: &[f32]) {
-    let got = steps(layer);
+    let got: Vec<f32> = baselines(layer).windows(2).map(|w| w[1] - w[0]).collect();
     assert!(got.len() == expected.len() && got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.3), "{got:?}, measured {expected:?}");
 }
 
@@ -51,6 +50,22 @@ fn lines_stand_where_the_reference_puts_them() {
     // The upper line's leading, from top to top.
     measured(&layer(&[(18.0, 20.0, T), (18.0, 30.0, T), (18.0, 50.0, T), (18.0, 25.0, T)]), &[20.0, 30.0, 50.0]);
     measured(&layer(&[(18.0, 40.0, T), (36.0, 40.0, T), (18.0, 40.0, T)]), &[55.25, 24.75]);
+    // Superscript does not lower a line's top, and the largest type of a line counts.
+    let mut mixed = layer(&[(18.0, 40.0, T), (36.0, 40.0, T), (18.0, 40.0, T)]);
+    mixed.runs[1].style.baseline = FontBaseline::Superscript;
+    measured(&mixed, &[55.25, 24.75]);
+    mixed.text.insert(3, 'H');
+    mixed.runs[2].len += 1;
+    mixed.paragraphs[1].len += 1;
+    mixed.runs.swap(1, 2);
+    mixed.runs[1].len = 1;
+    mixed.runs[2].len = 2;
+    measured(&mixed, &[55.25, 24.75]);
+    // A small line steps back up under a large one, but not above the box; the first line stays.
+    let tight = |choice| baselines(&layer(&[(100.0, 10.0, choice), (10.0, 10.0, choice), (10.0, 20.0, choice)]));
+    let (top, bottom) = (tight(T), tight(B));
+    assert_eq!(top[0], bottom[0]);
+    assert!((top[1] - 8.5).abs() < 0.3 && (top[2] - 18.5).abs() < 0.3, "{top:?}, measured 8.5 and 18.5");
     // The lower line's leading, from baseline to baseline.
     measured(&layer(&[(18.0, 20.0, B), (18.0, 30.0, B), (18.0, 50.0, B), (18.0, 25.0, B)]), &[30.0, 50.0, 25.0]);
     // Where the choice changes, the lower line's paragraph decides.
@@ -66,4 +81,22 @@ fn a_saved_psd_keeps_the_choice() {
     let saved = crate::psd::build_tysh(&layer(&[(18.0, 20.0, T), (18.0, 30.0, B)]), 72.0, None).unwrap();
     let opened = crate::psd::text_layer_from_tysh(&saved, 72.0).unwrap();
     assert_eq!(opened.paragraph_runs().iter().map(|p| p.style.leading_reference).collect::<Vec<_>>(), [T, B]);
+}
+
+/// The reference application takes paragraph settings from the document's text block: a choice set
+/// on a file that has one is written there too, for its own paragraph only.
+#[test]
+fn an_edited_choice_reaches_the_files_text_block() {
+    use crate::engine_data::Value as E;
+    let settings = "/0 << /0 << /0 () /5 << /0 2 /8 0 >> >> >>";
+    let block = format!("/1 << /1 [ << /0 << /0 (H\\rH\\r) /5 << /0 [ << {settings} /1 4 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>");
+    let written = |second| {
+        let out = crate::psd::build_txt2(&[(0, &layer(&[(18.0, 20.0, B), (18.0, 30.0, second)]))], Some(block.as_bytes()));
+        let object = crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).and_then(E::as_array).unwrap()[0].clone();
+        let number = |r: &E, path: &[&str]| r.path(path).and_then(E::as_i64).unwrap();
+        let runs = object.path(&["0", "5", "0"]).and_then(E::as_array).unwrap().to_vec();
+        runs.iter().map(|r| (number(r, &["1"]), number(r, &["0", "0", "5", "8"]), number(r, &["0", "0", "5", "0"]))).collect::<Vec<_>>()
+    };
+    assert_eq!(written(B), [(4, 0, 2)], "nothing to change");
+    assert_eq!(written(T), [(2, 0, 2), (2, 1, 2)], "(length, choice, alignment kept)");
 }

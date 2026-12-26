@@ -780,8 +780,8 @@ impl<'a> Para<'a> {
         }
     }
 
-    /// Where an area paragraph's first row goes: no higher than one leading (plus paragraph
-    /// spacing) below the previous paragraph's last line.
+    /// Where an area paragraph's first row goes: no higher than one [`Self::line_step`] (plus
+    /// paragraph spacing) below the previous paragraph's last line.
     fn area_origin(&self, m: LineMetrics, flow: &Flow) -> f32 {
         let space_before = if flow.prev_baseline.is_some() { self.ps.space_before_pt * self.env.k } else { 0.0 };
         match (&self.env.area, flow.prev_baseline) {

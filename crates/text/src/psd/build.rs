@@ -79,6 +79,27 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     E::Dict(dict)
 }
 
+/// A paragraph's leading choice as PSD files number it.
+fn leading_type(p: &ParagraphStyle) -> i64 {
+    i64::from(p.leading_reference == LeadingReference::TopToTop)
+}
+
+/// Each paragraph of the engine text `text` of `layer`: its length in UTF-16 units and [`leading_type`].
+fn leading_types(layer: &TextLayer, text: &str) -> Vec<(usize, i64)> {
+    let runs = layer.paragraph_runs();
+    let (mut run, mut run_end, mut at) = (0, runs.first().map_or(0, |r| r.len), 0);
+    text.split_inclusive('\r')
+        .map(|p| {
+            while run_end <= at && run + 1 < runs.len() {
+                run += 1;
+                run_end += runs.get(run).map_or(0, |r| r.len);
+            }
+            at += p.len();
+            (p.encode_utf16().count(), runs.get(run).map_or(0, |r| leading_type(&r.style)))
+        })
+        .collect()
+}
+
 pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
     let j = match p.align {
         TextAlign::Left => 0,
@@ -98,7 +119,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("SpaceAfter".into(), real(p.space_after_pt / k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("AutoLeading".into(), real(p.auto_leading)),
-        ("LeadingType".into(), E::Int(i64::from(p.leading_reference == LeadingReference::TopToTop))),
+        ("LeadingType".into(), E::Int(leading_type(p))),
     ])
 }
 
@@ -962,6 +983,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 })
                 .collect()
         });
+        if super::edit::set_leading_types(&mut model, &leading_types(layer, &text))
+            && let E::Dict(items) = &mut object
+        {
+            // The glyph pen positions belong to the old line places.
+            items.retain(|(key, _)| key != "21");
+        }
         model.set("0", E::String(text));
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),

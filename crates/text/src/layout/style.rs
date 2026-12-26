@@ -257,6 +257,12 @@ pub(super) fn first_ascent(line: &parley::Line<'_, RunBrush>) -> Option<f32> {
     best
 }
 
+/// The type size of a resolved style in points: superscript and subscript are resolved to the size
+/// they are drawn at.
+pub(super) fn type_size(st: &CharStyle) -> f32 {
+    if st.baseline == FontBaseline::Normal { st.size_pt } else { st.size_pt / SCRIPT_SIZE }
+}
+
 /// The top of a line without a font to ask, in ems above the baseline.
 pub(super) const DEFAULT_TOP_EM: f32 = 0.88;
 
@@ -269,7 +275,7 @@ pub(super) fn leading_top(line: &parley::Line<'_, RunBrush>, styles: &[CharStyle
     for item in line.items() {
         let parley::PositionedLayoutItem::GlyphRun(gr) = item else { continue };
         let Some(st) = styles.get(gr.style().brush.0 as usize) else { continue };
-        let size = if st.baseline == FontBaseline::Normal { st.size_pt } else { st.size_pt / SCRIPT_SIZE } * k;
+        let size = type_size(st) * k;
         let run = gr.run();
         let fd = run.font();
         let coords: Vec<skrifa::instance::NormalizedCoord> = run.normalized_coords().iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
