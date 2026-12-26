@@ -35,7 +35,24 @@ fn the_check_goes_to_the_first_entry_that_shows_the_factor() {
         assert_eq!(checked(&app), [id]);
     }
 
+    // A saved factor 1 leaves the check on Square.
+    invoke(&mut app, "custom", json!({"name": "One", "ratio": 1}));
+    assert_eq!(checked(&app), ["square"]);
+
     // A factor in use that is no longer saved does not leave a second check on Custom….
     app.ui.view.pixel_aspect = "custom:0.91:Gone".into();
     assert_eq!(checked(&app), ["d1DvNtsc"]);
+
+    // A deleted factory entry has no check to take.
+    invoke(&mut app, "delete", json!({"preset": "d1DvNtsc"}));
+    invoke(&mut app, "custom", json!({"name": "Kept", "ratio": 0.91}));
+    assert_eq!(checked(&app), ["saved.Kept"]);
+}
+
+/// The label counts before the entry's own factor, which may have more decimals than it shows.
+#[test]
+fn a_factor_finds_the_entry_that_shows_it_or_has_it() {
+    let listed = [("square", 1.0), ("d1DvNtsc", 0.9091)];
+    let found = [0.91, 0.9091, 0.909].map(|factor| crate::workspace_ui::par_for_factor(&listed, factor));
+    assert_eq!(found, [Some("d1DvNtsc"), Some("d1DvNtsc"), None]);
 }
