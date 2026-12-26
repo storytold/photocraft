@@ -144,7 +144,7 @@ pub const FILL_KEY_IDS: [&str; 5] =
 fn edits_mask(id: &str) -> bool {
     id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, &Value::Null).is_some()
-        || matches!(id, "edit.fill" | "edit.stroke" | "image.applyImage")
+        || matches!(id, "edit.fill" | "edit.stroke" | "image.applyImage" | "image.adjustments.equalize")
         // Copying a targeted mask (#2928).
         || matches!(id, "edit.copy" | "edit.cut" | "edit.clear")
         || FILL_KEY_IDS.contains(&id)
