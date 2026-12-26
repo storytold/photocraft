@@ -178,7 +178,7 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 /// or the work path), type on that path; inside a closed one, area type. The work path counts only
 /// while the canvas draws it (selected in the Paths panel, #6551): a hidden Work Path left after
 /// Load as Selection must not turn a plain click into type on or in it (#12704). None while
-/// View › Show › Target Path (or Extras) hides paths.
+/// View › Show › Target Path hides paths, or Extras does (not with Target Path left out in Show Extras Options).
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
     if !app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path) {

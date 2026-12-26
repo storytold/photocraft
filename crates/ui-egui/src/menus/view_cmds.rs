@@ -146,7 +146,7 @@ pub struct ViewOptions {
     pub extras: bool,
     pub show: Show,
     /// Show Extras Options: the Show items View › Extras hides (#31966). One left out stays visible with Extras off. The
-    /// same for every document.
+    /// same for every document. Mesh, Edit Pins and Brush Preview keep their choice too, though Extras hides none of them.
     pub in_extras: Show,
     /// The active document's View › Snap To targets; the remembered ones when no document is open.
     pub snap_to: SnapTo,

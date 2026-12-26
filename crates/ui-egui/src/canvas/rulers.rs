@@ -191,7 +191,8 @@ pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: 
     app.reveal_guide_kinds(GuideKinds { canvas: !on_board, artboard: on_board });
 }
 
-/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
+/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden. A kind Extras hides
+/// keeps its Show item: turning it on would show nothing.
 pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
     let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
     let result = app.run_typed(command, params)?;
@@ -200,7 +201,8 @@ pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: 
         // The command adds its guides after those already there.
         added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
         added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
-        let kinds = GuideKinds::among(&st.doc, &added);
+        let (kinds, view) = (GuideKinds::among(&st.doc, &added), &app.ui.view);
+        let kinds = GuideKinds { canvas: view.shows_item(kinds.canvas, |s| s.canvas_guides), artboard: view.shows_item(kinds.artboard, |s| s.artboard_guides) };
         app.reveal_guide_kinds(kinds);
     }
     Ok(result)

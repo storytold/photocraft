@@ -61,6 +61,11 @@ fn an_item_left_out_stays_as_it_is_when_extras_goes_off_and_on() {
     // The dash says that Extras hides the item, so the ants' entry keeps its check.
     assert_eq!(mark(&app, "view.show.selectionEdges"), Some(ItemKind::Check(true)));
     assert_eq!(mark(&app, "view.show.canvasGuides"), Some(ItemKind::Mixed));
+    let enabled = |app: &PhotocraftApp| crate::view_cmds::is_enabled(app, "view.snapTo.guides");
+    assert_eq!(enabled(&app), Some(false));
+    app.ui.view.in_extras.canvas_guides = false;
+    assert_eq!((shown(&app), enabled(&app)), ((true, true), Some(true)), "a guide that shows can be snapped to");
+    app.ui.view.in_extras.canvas_guides = true;
     menu(&mut app, "view.extras");
     assert_eq!((app.ui.view.show, shown(&app)), (show, (true, true)), "Extras on brings the guide back");
 
@@ -81,6 +86,8 @@ fn the_choices_are_the_same_in_every_document_and_after_a_restart() {
     let chosen = Show { selection_edges: false, artboard_guides: false, ..Show::every(true) };
     new_document(&mut app);
     assert_eq!(app.ui.view.in_extras, chosen, "a second document has the same choices");
+    let opened = leave_out_selection_edges(&mut app);
+    assert_eq!((&opened["selection_edges"], &opened["notes"]), (&json!(false), &json!(true)), "the dialog opens on them");
 
     crate::view_cmds::persist(&mut app, &ctx);
     let saved = app.session.prefs().view_extras.clone();
@@ -89,5 +96,6 @@ fn the_choices_are_the_same_in_every_document_and_after_a_restart() {
     let mut next = PhotocraftApp::new(session, Services::default());
     new_document(&mut next);
     assert_eq!(next.ui.view.in_extras, chosen, "kept over a restart");
-    assert_eq!(shown(&next), (true, true), "the Show items are on");
+    menu(&mut next, "view.extras");
+    assert_eq!(shown(&next), (true, false), "and followed");
 }

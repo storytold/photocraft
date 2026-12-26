@@ -71,11 +71,12 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 // The scale box
 
 /// The tools that show the box, while View › Extras and View › Show › Target Path show paths
-/// (hidden handles take no press).
+/// (hidden handles take no press). Leaving Target Path out in Show Extras Options keeps the path, not this box: transform
+/// handles always follow Extras (#31966).
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && !crate::blur_pins::gallery_open(app)
-        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
