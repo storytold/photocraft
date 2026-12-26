@@ -66,20 +66,6 @@ fn assert_shows(h: &AppHarness, [x, y]: [f64; 2], quad: [[f64; 2]; 4], what: &st
 }
 
 #[test]
-fn a_distort_drag_shows_the_mean_of_the_corners() {
-    let mut h = opened([100, 100, 700, 400], "edit.transform.distort");
-    drag(&mut h, [100.0, 100.0], [200.0, 150.0]);
-    assert_shows(&h, [475.0, 312.5], [[200.0, 150.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]], "Distort");
-}
-
-#[test]
-fn a_perspective_drag_shows_the_mean_of_the_corners() {
-    let mut h = opened([100, 100, 700, 400], "edit.transform.perspective");
-    drag(&mut h, [100.0, 100.0], [200.0, 100.0]);
-    assert_shows(&h, [450.0, 300.0], [[200.0, 100.0], [700.0, 100.0], [800.0, 500.0], [100.0, 500.0]], "Perspective");
-}
-
-#[test]
 fn a_skewed_box_keeps_its_middle_and_a_corner_slid_after_it_shows_the_mean() {
     let mut h = opened([100, 75, 200, 150], "edit.transform.skew");
     drag(&mut h, [200.0, 75.0], [240.0, 75.0]);

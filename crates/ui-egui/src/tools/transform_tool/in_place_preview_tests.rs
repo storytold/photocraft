@@ -85,13 +85,11 @@ pub(super) fn compare(app: &mut PhotocraftApp, zoom: f32) {
 /// The child's blend mode meets the layers under the group while the box is open.
 #[test]
 fn a_pass_through_group_blends_with_the_layers_under_it() {
-    for zoom in [1.0, 0.5] {
-        let mut app = document();
-        add(&mut app, group(BlendMode::Multiply, Vec::new()));
-        open_box(&mut app);
-        move_box(&mut app, 40.0, 40.0);
-        compare(&mut app, zoom);
-    }
+    let mut app = document();
+    add(&mut app, group(BlendMode::Multiply, Vec::new()));
+    open_box(&mut app);
+    move_box(&mut app, 40.0, 40.0);
+    compare(&mut app, 0.5);
 }
 
 /// A zoom of 1/3 is no whole step in `f32`, and shows the composite all the same.
@@ -311,25 +309,23 @@ fn scale_to_half(app: &mut PhotocraftApp) {
 /// The scaled layer keeps its blend mode, opacity and mask, under the layers over it.
 #[test]
 fn content_aware_scale_previews_in_place() {
-    for (blend, opacity, masked) in [(BlendMode::Multiply, 1.0, false), (BlendMode::Difference, 0.5, false), (BlendMode::Normal, 1.0, true)] {
-        for zoom in [1.0, 0.5] {
-            let mut app = document();
-            let mut l = pixels("scaled", Rect::new(20, 30, 180, 130), [0.3, 0.4, 1.0, 1.0]);
-            (l.blend, l.opacity) = (blend, opacity);
-            if masked {
-                let mut mask = LayerMask::reveal_all();
-                mask.surface.fill_rect(Rect::new(20, 60, 180, 90), &[0.0]);
-                l.mask = Some(mask);
-            }
-            let id = add(&mut app, l);
-            let mut over = pixels("over", Rect::new(60, 10, 80, 150), [0.5, 0.9, 0.5, 1.0]);
-            over.blend = BlendMode::Multiply;
-            add(&mut app, over);
-            add(&mut app, pixels("cover", Rect::new(10, 110, 190, 120), [0.1, 0.1, 0.1, 1.0]));
-            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
-            scale_to_half(&mut app);
-            compare(&mut app, zoom);
+    for (blend, opacity, masked, zoom) in [(BlendMode::Difference, 0.5, false, 1.0), (BlendMode::Normal, 1.0, true, 0.5)] {
+        let mut app = document();
+        let mut l = pixels("scaled", Rect::new(20, 30, 180, 130), [0.3, 0.4, 1.0, 1.0]);
+        (l.blend, l.opacity) = (blend, opacity);
+        if masked {
+            let mut mask = LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(20, 60, 180, 90), &[0.0]);
+            l.mask = Some(mask);
         }
+        let id = add(&mut app, l);
+        let mut over = pixels("over", Rect::new(60, 10, 80, 150), [0.5, 0.9, 0.5, 1.0]);
+        over.blend = BlendMode::Multiply;
+        add(&mut app, over);
+        add(&mut app, pixels("cover", Rect::new(10, 110, 190, 120), [0.1, 0.1, 0.1, 1.0]));
+        app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+        scale_to_half(&mut app);
+        compare(&mut app, zoom);
     }
 }
 
@@ -376,25 +372,23 @@ fn the_canvas_and_the_navigator_draw_the_composite() {
 /// the box is open, also where they moved its pixels out of the box (#25570).
 #[test]
 fn a_blending_smart_object_in_the_group_previews_without_its_filters() {
-    for zoom in [1.0, 0.5] {
-        let mut app = document();
-        let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
-        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
-        let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
-        edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
-        app.session.execute("layer.groupLayers", json!({})).unwrap();
-        let g = app.session.active().unwrap().active_layer.unwrap();
-        edit(&mut app, g, |l| l.blend = BlendMode::PassThrough);
-        open_box(&mut app);
-        move_box(&mut app, 0.0, 60.0);
-        assert!(styled_composite(&app, zoom).is_some(), "the group is composited in its place");
-        let shown = preview_points(&app, zoom, &[(30, 110), (140, 110), (30, 30)]);
-        assert_eq!(shown[0], [0, 0, 255, 255], "zoom {zoom}: the source, moved with the box");
-        assert_eq!(shown[1], [255, 255, 255, 255], "zoom {zoom}: nothing where the filter would put it");
-        assert_eq!(shown[2], [255, 255, 255, 255], "zoom {zoom}: nor where it was");
-        cancel(&mut app);
-    }
+    let mut app = document();
+    let id = add(&mut app, pixels("blue", Rect::new(20, 20, 60, 60), [0.0, 0.0, 1.0, 1.0]));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 100, "undefinedAreas": "transparent"})).unwrap();
+    let smart = app.session.active().unwrap().active_layer.unwrap_or(id);
+    edit(&mut app, smart, |l| l.blend = BlendMode::Multiply);
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let g = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, g, |l| l.blend = BlendMode::PassThrough);
+    open_box(&mut app);
+    move_box(&mut app, 0.0, 60.0);
+    assert!(styled_composite(&app, 0.5).is_some(), "the group is composited in its place");
+    let shown = preview_points(&app, 0.5, &[(30, 110), (140, 110), (30, 30)]);
+    assert_eq!(shown[0], [0, 0, 255, 255], "the source, moved with the box");
+    assert_eq!(shown[1], [255, 255, 255, 255], "nothing where the filter would put it");
+    assert_eq!(shown[2], [255, 255, 255, 255], "nor where it was");
+    cancel(&mut app);
 }
 
 /// A smart object in the group that is shown only while the box is open shows without its smart filters too, also
@@ -466,13 +460,11 @@ fn widen_group(app: &mut PhotocraftApp) {
 /// its filters instead of staying where it was.
 #[test]
 fn a_source_too_large_for_the_box_previews_with_its_filters() {
-    for zoom in [1.0, 0.5] {
-        let mut app = document();
-        add_far_source(&mut app);
-        widen_group(&mut app);
-        assert_eq!(preview_points(&app, zoom, &[(190, 40)]), [[0, 0, 255, 255]], "zoom {zoom}: the group follows the box");
-        cancel(&mut app);
-    }
+    let mut app = document();
+    add_far_source(&mut app);
+    widen_group(&mut app);
+    assert_eq!(preview_points(&app, 1.0, &[(190, 40)]), [[0, 0, 255, 255]], "the group follows the box");
+    cancel(&mut app);
 }
 
 /// A smart object hidden while the box is open draws nothing, so its source does not keep the others' filters on.

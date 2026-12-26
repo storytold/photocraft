@@ -1,6 +1,6 @@
 //! #25352: Edit > Transform > Skew, Distort and Perspective refused for a locked layer among several selected ones say
 //! "Could not transform because the layer is locked."; Free Transform keeps its own text, and so do Scale and Rotate
-//! unless the Background is the locked layer (`scale_rotate_locked_alert_tests`).
+//! unless the Background is the locked layer (#28316).
 
 use serde_json::{Value, json};
 
@@ -54,23 +54,27 @@ fn alert_messages(app: &PhotocraftApp) -> Vec<String> {
 fn refused_with(setup: Setup, id: &str) -> Vec<String> {
     let (mut app, ctx) = setup();
     let before = app.session.active().unwrap().doc.clone();
-    assert!(invoke(&mut app, &ctx, id, json!({})).is_err(), "{id} is refused");
+    let refusal = invoke(&mut app, &ctx, id, json!({})).expect_err(id);
     assert!(app.ui.transform.is_none(), "{id}: no box opens");
     assert!(app.session.active().unwrap().doc == before, "{id}: nothing changed");
-    alert_messages(&app)
+    // An automation caller reads the text the alert shows.
+    assert_eq!(alert_messages(&app), [refusal.clone()], "{id}");
+    vec![refusal]
 }
 
 #[test]
 fn skew_distort_and_perspective_say_could_not_transform() {
-    for setup in [background_and_a as Setup, a_and_locked_b] {
-        for id in ["edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
-            assert_eq!(refused_with(setup, id), [TRANSFORM_LOCKED], "{id}");
-        }
+    // The three commands share one entry.
+    for (setup, id) in [(background_and_a as Setup, "edit.transform.skew"), (a_and_locked_b, "edit.transform.perspective")] {
+        assert_eq!(refused_with(setup, id), [TRANSFORM_LOCKED], "{id}");
     }
 }
 
 #[test]
-fn scale_rotate_and_free_transform_keep_their_text() {
+fn scale_and_rotate_change_their_text_for_the_background_and_free_transform_does_not() {
+    for id in ["edit.transform.scale", "edit.transform.rotate"] {
+        assert_eq!(refused_with(background_and_a, id), [TRANSFORM_LOCKED], "{id}");
+    }
     for id in ["edit.transform.scale", "edit.transform.rotate", "edit.freeTransform"] {
         assert_eq!(refused_with(a_and_locked_b, id), [FREE_TRANSFORM_LOCKED], "{id}");
     }

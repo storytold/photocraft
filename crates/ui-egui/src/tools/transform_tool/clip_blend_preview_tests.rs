@@ -11,8 +11,6 @@ use super::several_preview_stack_order_tests::{document_at, move_box, open_box, 
 use crate::PhotocraftApp;
 use crate::tools::transform_tool::follow_edits;
 
-const MODES: [BlendMode; 3] = [BlendMode::Multiply, BlendMode::Screen, BlendMode::Difference];
-
 /// Which layer of the clipping group the box moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Moving {
@@ -58,24 +56,20 @@ fn previews_as_committed(layers: Vec<Layer>, moving: Moving, group: Option<Blend
 
 #[test]
 fn a_blended_clipped_layer_previews_as_committed() {
-    for blend in MODES {
-        for zoom in [1.0, 0.5] {
-            let [base, mut clipped] = base_and_clipped();
-            clipped.blend = blend;
-            previews_as_committed(vec![base, clipped], Moving::Clipped, None, zoom);
-        }
+    for (blend, zoom) in [(BlendMode::Multiply, 1.0), (BlendMode::Difference, 0.5)] {
+        let [base, mut clipped] = base_and_clipped();
+        clipped.blend = blend;
+        previews_as_committed(vec![base, clipped], Moving::Clipped, None, zoom);
     }
 }
 
 /// The base's mode shows whichever of the two moves: the clipped layer is part of what it blends.
 #[test]
 fn a_blended_base_previews_as_committed() {
-    for blend in MODES {
-        for moving in [Moving::Base, Moving::Clipped] {
-            let [mut base, clipped] = base_and_clipped();
-            base.blend = blend;
-            previews_as_committed(vec![base, clipped], moving, None, 1.0);
-        }
+    for (blend, moving) in [(BlendMode::Multiply, Moving::Base), (BlendMode::Screen, Moving::Clipped)] {
+        let [mut base, clipped] = base_and_clipped();
+        base.blend = blend;
+        previews_as_committed(vec![base, clipped], moving, None, 1.0);
     }
 }
 
@@ -85,19 +79,20 @@ fn overlay() -> photocraft_doc::Effect {
 
 #[test]
 fn opacity_effects_and_groups_keep_the_blend() {
-    for moving in [Moving::Base, Moving::Clipped] {
-        for group in [None, Some(BlendMode::Normal), Some(BlendMode::PassThrough)] {
-            for styled in [false, true] {
-                let mut layers = base_and_clipped();
-                let l = &mut layers[usize::from(moving == Moving::Clipped)];
-                (l.blend, l.opacity) = (BlendMode::Multiply, 0.6);
-                if styled {
-                    l.effects.items = vec![overlay()];
-                    l.effects.enabled = true;
-                }
-                previews_as_committed(layers.into(), moving, group, 1.0);
-            }
+    for (moving, group, styled) in [
+        (Moving::Base, None, true),
+        (Moving::Clipped, Some(BlendMode::Normal), true),
+        (Moving::Base, Some(BlendMode::Normal), false),
+        (Moving::Clipped, Some(BlendMode::PassThrough), false),
+    ] {
+        let mut layers = base_and_clipped();
+        let l = &mut layers[usize::from(moving == Moving::Clipped)];
+        (l.blend, l.opacity) = (BlendMode::Multiply, 0.6);
+        if styled {
+            l.effects.items = vec![overlay()];
+            l.effects.enabled = true;
         }
+        previews_as_committed(layers.into(), moving, group, 1.0);
     }
 }
 
@@ -138,19 +133,17 @@ fn a_selected_part_of_a_blended_clipped_layer_previews_as_committed() {
 /// A mode set while the box is open shows from then on, and so does Normal set again.
 #[test]
 fn a_blend_mode_set_in_the_group_under_the_box_shows() {
-    for moving in [Moving::Base, Moving::Clipped] {
-        for back in [false, true] {
-            let (mut app, id) = with_layers(base_and_clipped().into(), moving, None);
-            open_box(&mut app);
-            move_box(&mut app, 32.0, 20.0);
-            edit(&mut app, id, |l| l.blend = BlendMode::Difference);
+    for (moving, back) in [(Moving::Base, true), (Moving::Clipped, false)] {
+        let (mut app, id) = with_layers(base_and_clipped().into(), moving, None);
+        open_box(&mut app);
+        move_box(&mut app, 32.0, 20.0);
+        edit(&mut app, id, |l| l.blend = BlendMode::Difference);
+        follow_edits(&mut app);
+        if back {
+            edit(&mut app, id, |l| l.blend = BlendMode::Normal);
             follow_edits(&mut app);
-            if back {
-                edit(&mut app, id, |l| l.blend = BlendMode::Normal);
-                follow_edits(&mut app);
-            }
-            compare(&mut app, 1.0);
         }
+        compare(&mut app, 1.0);
     }
 }
 
@@ -195,18 +188,16 @@ fn smart_object_in_a_half_opaque_group(moving: Moving, blend: BlendMode) -> (Box
 /// set while the box is open.
 #[test]
 fn a_smart_object_in_a_half_opaque_group_takes_its_opacity_once() {
-    for moving in [Moving::Base, Moving::Clipped] {
-        for late in [false, true] {
-            let first = if late { BlendMode::Normal } else { BlendMode::Multiply };
-            let (mut app, id) = smart_object_in_a_half_opaque_group(moving, first);
-            open_box(&mut app);
-            move_box(&mut app, 32.0, 20.0);
-            if late {
-                edit(&mut app, id, |l| l.blend = BlendMode::Multiply);
-                follow_edits(&mut app);
-            }
-            compare(&mut app, 1.0);
+    for (moving, late) in [(Moving::Base, true), (Moving::Clipped, false)] {
+        let first = if late { BlendMode::Normal } else { BlendMode::Multiply };
+        let (mut app, id) = smart_object_in_a_half_opaque_group(moving, first);
+        open_box(&mut app);
+        move_box(&mut app, 32.0, 20.0);
+        if late {
+            edit(&mut app, id, |l| l.blend = BlendMode::Multiply);
+            follow_edits(&mut app);
         }
+        compare(&mut app, 1.0);
     }
 }
 

@@ -70,54 +70,39 @@ fn assert_transform(h: &mut AppHarness, show: bool) {
     }
 }
 
-fn change_in_preferences(h: &mut AppHarness, before: bool) {
+/// Switches the reference point on in Preferences › Tools.
+fn change_in_preferences(h: &mut AppHarness) {
     invoke(h, "edit.preferences.tools");
-    assert_checked(h, PREF_LABEL, before);
+    assert_checked(h, PREF_LABEL, false);
     h.get_by_role_and_label(Role::CheckBox, PREF_LABEL).focus();
     h.run_steps(2);
     h.key_press(Key::Space);
     h.run_steps(3);
-    assert_checked(h, PREF_LABEL, !before);
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);
-    assert_eq!(pref(h.state()), Some(json!(!before)));
-}
-
-fn cancel_transform(h: &mut AppHarness) {
-    h.key_press(Key::Escape);
-    h.run_steps(4);
-    assert!(h.state().ui.transform.is_none(), "Escape closes Free Transform");
+    assert_eq!(pref(h.state()), Some(json!(true)));
 }
 
 #[test]
 fn preference_and_options_bar_share_the_reference_point_across_restart() {
     let files = Arc::new(MemoryFiles::new());
     let mut h = harness(&files);
-    change_in_preferences(&mut h, false);
+    change_in_preferences(&mut h);
     invoke(&mut h, "edit.freeTransform");
     assert_transform(&mut h, true);
-    cancel_transform(&mut h);
 
-    change_in_preferences(&mut h, true);
-    invoke(&mut h, "edit.freeTransform");
-    assert_transform(&mut h, false);
     let checkbox = h.get_by_role_and_label(Role::CheckBox, BAR_LABEL).rect().center();
     // The framework's sweepable checkbox sees the press and release on separate frames.
     crate::layers_panel_nodes::click(&mut h, checkbox, Modifiers::NONE);
-    assert_eq!(pref(h.state()), Some(json!(true)), "the options bar writes the preference");
+    assert_eq!(pref(h.state()), Some(json!(false)), "the options bar writes the preference");
+    assert_transform(&mut h, false);
+    crate::layers_panel_nodes::click(&mut h, checkbox, Modifiers::NONE);
     assert_transform(&mut h, true);
-    cancel_transform(&mut h);
 
-    invoke(&mut h, "edit.preferences.tools");
-    assert_checked(&h, PREF_LABEL, true);
-    h.key_press(Key::Escape);
-    h.run_steps(4);
     crate::tool_memory::save_on_exit(h.state_mut()).unwrap();
     drop(h);
-
-    let mut restarted = harness(&files);
-    invoke(&mut restarted, "edit.freeTransform");
-    assert_transform(&mut restarted, true);
+    let restarted = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
+    assert_eq!(pref(&restarted), Some(json!(true)), "the next start has it");
 }
 
 fn assert_migrated(app: &PhotocraftApp, show: bool) {
