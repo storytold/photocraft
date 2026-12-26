@@ -126,16 +126,17 @@ pub(crate) struct WaveSpec {
     pub seed: u32,
 }
 
-fn shape(t: WaveType, phase: f32) -> f32 {
-    let p = phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+fn shape(t: WaveType, position: f32, length: f32, phase: f32) -> f32 {
+    // Triangle and Square start at the first pixel, not its half-pixel centre.
+    let p = ((position - 0.5) / length).rem_euclid(1.0);
     match t {
-        WaveType::Sine => (phase).sin(),
-        WaveType::Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
+        WaveType::Sine => (std::f32::consts::TAU * position / length + phase).sin(),
+        WaveType::Triangle => (25.0 / 64.0) * (1.0 - 4.0 * (p - 0.5).abs()),
         WaveType::Square => {
             if p < 0.5 {
-                1.0
+                25.0 / 32.0
             } else {
-                -1.0
+                -25.0 / 32.0
             }
         }
     }
@@ -156,8 +157,8 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
         let (mut dx, mut dy) = (0.0, 0.0);
         for &(len, amp, p1, p2) in &gens {
-            dx += amp * shape(w.wave_type, std::f32::consts::TAU * ly / len + p1);
-            dy += amp * shape(w.wave_type, std::f32::consts::TAU * lx / len + p2);
+            dx += amp * shape(w.wave_type, ly, len, p1);
+            dy += amp * shape(w.wave_type, lx, len, p2);
         }
         (x + dx / n as f32, y + dy / n as f32)
     })
