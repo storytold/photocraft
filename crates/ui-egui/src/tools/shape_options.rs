@@ -354,7 +354,8 @@ struct LineSizeAlerts {
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
 /// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
 /// becomes the closest end, and its range alert comes back for the bar to show. Enter over an emptied W takes the
-/// smallest length with no alert (#28401); an emptied H, not measured, keeps the thickness. Text the fields cannot read
+/// smallest length with no alert (#28401), which a line whose arrowheads need more refuses like a typed 1; an emptied H,
+/// not measured, keeps the thickness. Text the fields cannot read
 /// (`100.5` under a decimal comma, `50%`) keeps the number it begins with, or the old size, and comes back as an
 /// invalid entry (#28395). A length typed in another unit converts at `ppi`, and a live line's field shows that unit
 /// from then on when it is one of the bar's units and the line took the size (#28400).
@@ -415,7 +416,8 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             let smallest = (axis == "w" && w_emptied && committed).then_some(*LINE_SIZE_RANGE.start());
             let Some(value) = number_proposal(event).or(smallest) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
-            // A cleared, zero, negative or non-finite value is not a size: no edit. A size under the
+            // A zero, negative or non-finite value is not a size: no edit, and neither is a cleared one, except for
+            // the smallest W above. A size under the
             // line's minimum is no edit either, and says why.
             let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else {
                 if let Some(message) = line_size_limit(&live, length, thickness) {
