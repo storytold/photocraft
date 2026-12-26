@@ -210,8 +210,8 @@ fn a_file_another_open_document_wrote_to_the_folder_stays() {
     assert_eq!(listed(dir.path()), ["red.png", "red2.png"]);
 }
 
-/// A composed and a decomposed accent are one name to a file system that normalizes: the other layer, which failed to
-/// write, still names the old file.
+/// A composed and a decomposed accent are one name to a file system that normalizes: the other layer, which has nothing
+/// to write, still names the old file.
 #[test]
 fn another_spelling_of_the_name_keeps_the_file() {
     let (mut s, ids) = document(&["e\u{301}.png", "plain"], &["plain"]);
@@ -220,6 +220,6 @@ fn another_spelling_of_the_name_keeps_the_file() {
     rename(&mut s, ids[0], "other.png");
     rename(&mut s, ids[1], "\u{e9}.png");
     let reply = run(&mut s, ASSETS, json!({"on": true, "dir": dir.path().to_string_lossy()}));
-    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(reply["files"].as_array().map(Vec::len), Some(1), "only other.png is written: {reply}");
     assert_eq!(listed(dir.path()).len(), 2, "{:?}", listed(dir.path()));
 }
