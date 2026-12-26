@@ -172,6 +172,7 @@ fn alt_swapped_blur_and_sharpen_strokes_use_the_pressed_tools_strength() {
             tool_event(&mut app, ToolEvent::Move { x: 40.0, y, pressure: 1.0 }, alt);
         }
         tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 50.0 }, alt);
+        assert!(app.retouch_from_live, "{tool:?}: the ⌥ release took the live preview's pixels, so the preview used the same Strength");
         let moved: f32 = before.iter().zip(row(&app)).map(|(a, b)| (a - b).abs()).sum();
         (moved, app.session.active().unwrap().history.undo_label().map(str::to_owned))
     };
