@@ -511,6 +511,9 @@ fn check_new_params(params: &Value) -> Result<(), String> {
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<Value, String>> {
     let parsed = WorkspaceCommands::from_ref(command)?;
     let checked = match parsed {
+        WorkspaceCommands::New | WorkspaceCommands::Delete if !(command.params.is_object() || command.params.is_null()) => {
+            Err("params must be a JSON object".into())
+        }
         WorkspaceCommands::New => check_new_params(&command.params),
         WorkspaceCommands::Delete => check_name_type(&command.params),
         _ => Ok(()),

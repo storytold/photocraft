@@ -41,7 +41,19 @@ fn delete_workspace_refuses_a_name_that_is_not_a_string() {
     }
 }
 
-/// The menu id replies `null` whatever happens; its refusal is the status message.
+#[test]
+fn params_that_are_not_an_object_are_refused_and_open_no_dialog() {
+    for id in ["window.workspace.newWorkspace", "window.workspace.deleteWorkspace"] {
+        let mut app = app();
+        for params in [json!("Retouch"), json!(["Retouch"])] {
+            let error = invoke(&mut app, id, params).unwrap_err();
+            assert!(error.contains("object"), "{id}: {error}");
+        }
+        assert!(invoke(&mut app, id, Value::Null).is_ok(), "{id} without params asks");
+    }
+}
+
+/// The menu id replies `null` whatever the command did; its refusal is the status message.
 #[test]
 fn the_menu_id_shows_the_refusal_in_the_status_and_saves_nothing() {
     let mut app = app();
