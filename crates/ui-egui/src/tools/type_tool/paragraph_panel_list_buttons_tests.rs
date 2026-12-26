@@ -13,6 +13,10 @@ use crate::PhotocraftApp;
 use crate::app::framework::BuildApp;
 use crate::state::Tool;
 
+// The panel's number fields' tooltips (#31467), tested beside the other Paragraph panel tests.
+#[path = "paragraph_panel_field_tooltip_tests.rs"]
+mod paragraph_panel_field_tooltip_tests;
+
 const BULLETED: &str = "Bulleted list";
 const NUMBERED: &str = "Numbered list";
 
