@@ -232,7 +232,7 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) => {
+        (SmartBlurMode::Normal, 4, true) if lin.len() >= 25 && !inner.is_empty() && dense_rgba::eligible(src, inner) => {
             dense_rgba::blur(src, out, inner, &lin, t, &mut res);
             inner
         }
