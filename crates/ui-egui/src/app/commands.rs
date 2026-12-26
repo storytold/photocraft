@@ -812,10 +812,8 @@ impl PhotocraftApp {
             self.clip_external = false;
             self.export_os_clipboard();
         }
-        if matches!(id, "edit.purge.clipboard" | "edit.purge.all")
-            && result.as_ref().is_ok_and(|v| v["purged"].as_array().is_some_and(|items| items.iter().any(|item| item == "clipboard")))
-        {
-            self.after_clipboard_purge();
+        if let Ok(reply) = result {
+            self.after_clipboard_purge(id, reply);
         }
     }
 

@@ -191,10 +191,15 @@ impl PhotocraftApp {
         self.session.clipboard.is_none() && self.os_clip_ours && self.os_clip_sig == Some(sig)
     }
 
-    /// Edit › Purge emptied the session clipboard (#29695): a copy still being converted no longer
-    /// goes to the OS clipboard, and Paste greys unless another application's image is there. The
-    /// purge is an explicit request, so the OS clipboard is read here, as for a paste.
-    pub(super) fn after_clipboard_purge(&mut self) {
+    /// Command `id` ran with this `reply`. When it was an Edit › Purge that emptied the session
+    /// clipboard (#29695), a copy still being converted no longer goes to the OS clipboard, and
+    /// Paste greys unless another application's image is there. The purge is an explicit request,
+    /// so the OS clipboard is read here, as for a paste.
+    pub(crate) fn after_clipboard_purge(&mut self, id: &str, reply: &serde_json::Value) {
+        let emptied = || reply["purged"].as_array().is_some_and(|items| items.iter().any(|item| item == "clipboard"));
+        if !matches!(id, "edit.purge.clipboard" | "edit.purge.all") || !emptied() {
+            return;
+        }
         self.drop_os_clipboard_export();
         let image = self.services.clipboard_get_image.as_mut().and_then(|get| get().ok().flatten());
         let from_another_app = image.is_some_and(|(w, h, bytes)| holds_pixels(w, h, &bytes) && !self.is_purged_copy(clip_signature(w, h, &bytes)));

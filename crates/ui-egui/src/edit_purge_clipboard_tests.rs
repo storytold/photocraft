@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
@@ -70,12 +71,14 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
         invoke(&mut app, "edit.paste").unwrap();
         assert!(app.session.active().unwrap().doc.layers.len() > before.layers.len());
 
-        // A copy still being converted when the purge runs does not reach the OS clipboard.
+        // A copy still being converted when the purge runs, here as an action's step, does not reach the OS clipboard.
         *os.lock().unwrap() = None;
         app.background_jobs = true;
         app.export_os_clipboard();
         assert!(app.os_clip_export.is_some());
-        invoke(&mut app, purge).unwrap();
+        app.session.actions_mut().list.push(Action::new("Purge", vec![ActionStep::new(purge, json!({}))])).unwrap();
+        let played = app.run("actions.play", json!({"action": "Purge"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
         let ctx = egui::Context::default();
         for _ in 0..20 {
             app.poll_os_clipboard_export(&ctx);
