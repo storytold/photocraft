@@ -316,6 +316,14 @@ fn would_replace_mask(id: &str, layer: &Layer) -> bool {
         )
 }
 
+/// Whether Layer › Layer Mask is greyed as a whole: with no layer selected, with several, and on a layer with a Lock All
+/// of its own (#30512). A Lock All held by a group was not measured, so it keeps its state. Only the menu greys: scripts,
+/// actions, shortcuts and the Layers panel go by [`crate::menus::can_run`], and still add a mask to every selected layer.
+pub(crate) fn layer_mask_menu_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    id.starts_with("layer.layerMask.")
+        && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 || st.active_layer.and_then(|a| st.doc.layer(a)).is_none_or(|l| l.locks.all))
+}
+
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
 /// layers selected the reference greys them, including layers inside a group (#18501, #20025), a
 /// group plus a layer, and a layer with a linked partner.
@@ -891,7 +899,8 @@ mod tests {
                     if copied && cmd != "layer.layerStyle.pasteLayerStyle" {
                         continue;
                     }
-                    let enabled = crate::menus::is_enabled(&app, cmd);
+                    // `can_run`: the Layer menu greys Layer Mask for several layers on top of this (#30512).
+                    let enabled = crate::menus::can_run(&app, cmd);
                     let mut s = world(&source, &ids, sel, copied);
                     let before = fingerprint(&s);
                     let r = s.execute(cmd, json!({}));
@@ -1024,3 +1033,7 @@ mod combine_shapes_enabled_states_tests;
 #[cfg(test)]
 #[path = "layer_mask_existing_tests.rs"]
 mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_locked_multi_tests.rs"]
+mod layer_mask_locked_multi_tests;
