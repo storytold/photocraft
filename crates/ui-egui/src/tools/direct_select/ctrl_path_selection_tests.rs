@@ -80,3 +80,43 @@ fn a_ctrl_drag_from_empty_canvas_still_selects_anchors() {
     assert_eq!(app.ui.direct_selection.anchors, [[0, 0]]);
     assert_eq!(anchors(&app, [0.0; 2]), start());
 }
+
+/// Once the lend is over (⌘/Ctrl let go, or the pointer moved off the path with it held) the keys are the overlay's
+/// again: the clicked anchor has the focus back.
+#[test]
+fn the_clicked_anchor_has_its_keys_again_after_the_lend() {
+    for (mods, to) in [(Modifiers::NONE, [120.0, 40.0]), (Modifiers::COMMAND, [180.0, 20.0])] {
+        let mut app = app();
+        testing::click(&mut app, [120.0, 40.0], Modifiers::NONE);
+        testing::modifiers(&mut app, Modifiers::COMMAND);
+        testing::move_to(&mut app, to, mods);
+        testing::modifiers(&mut app, mods);
+        testing::key(&mut app, egui::Key::ArrowRight, mods);
+        let after = anchors(&app, [0.0; 2]);
+        assert!(after[1][0] > start()[1][0], "{mods:?}: the clicked anchor moved: {after:?}");
+        assert_eq!(after[0], start()[0], "{mods:?}: it alone");
+        testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 6, "{mods:?}: every anchor of the path");
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{mods:?}: no pixel selection was made");
+    }
+}
+
+/// The anchors a Ctrl+drag leaves selected take Direct Selection's keys, though nothing was clicked before it.
+#[test]
+fn the_anchors_left_by_a_ctrl_drag_take_the_arrows() {
+    let mut app = app();
+    // A smooth first anchor: the arrows must move the anchors, not one of its handles.
+    let smooth = json!({"anchor": [40, 40], "in": [20, 40], "out": [60, 40], "smooth": true});
+    let square = json!({"closed": true, "knots": [smooth, [120, 40], [120, 120], [40, 120]]});
+    let path = json!({"subpaths": [square, {"closed": false, "knots": LINE}]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    drag(&mut app, [120.0, 80.0], [140.0, 90.0], Modifiers::COMMAND);
+    testing::modifiers(&mut app, Modifiers::NONE);
+    let before = anchors(&app, [0.0; 2]);
+    testing::key(&mut app, egui::Key::ArrowRight, Modifiers::NONE);
+    let after = anchors(&app, [0.0; 2]);
+    for i in 0..4 {
+        assert!(after[i][0] > before[i][0], "anchor {i} of the square moved: {before:?} -> {after:?}");
+    }
+    assert_eq!(after[4..], before[4..], "the line stayed");
+}

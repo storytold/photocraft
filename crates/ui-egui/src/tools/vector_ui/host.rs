@@ -6,13 +6,14 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::geometry::{SnapKind, SnapKinds};
-use craft::behavior::{CancelReason, CanvasView, Cursor, EditEvent, PointerButton};
+use craft::behavior::{CancelReason, CanvasView, Cursor, EditEvent, PartRef, PointerButton};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::Draw;
+use photocraft_doc::DocId;
 use serde_json::json;
 
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
@@ -39,6 +40,18 @@ pub(crate) struct VectorTools {
     pub(crate) press_mods: Mods,
     /// The last pass lent Path Selection to Direct Selection with no button down: ⌘ is held over a component.
     pub(crate) hover_lent: bool,
+    /// The keyboard focus Direct Selection's overlay is owed once it no longer lends Path Selection.
+    pub(crate) lent_focus: Option<LentFocus>,
+}
+
+/// Where the focus of Direct Selection's overlay goes back to after a lend (`overlay::keep_lent_focus`).
+#[derive(Clone, Copy)]
+pub(crate) struct LentFocus {
+    /// The document the lend was on.
+    pub(crate) doc: DocId,
+    /// The overlay and its part that had the focus when a hover lent it; `None` after a lent press, whose component
+    /// stays selected: one of its anchors takes the focus then.
+    pub(crate) part: Option<(egui::Id, PartRef)>,
 }
 
 impl Default for VectorTools {
@@ -50,6 +63,7 @@ impl Default for VectorTools {
             path_selection: Default::default(),
             press_mods: Mods::default(),
             hover_lent: false,
+            lent_focus: None,
         }
     }
 }
@@ -61,7 +75,8 @@ impl VectorTools {
     /// drawing was not measured, #25463). Direct Selection lends it over a component only: ⌘ off every one was not
     /// measured and stays its marquee (#13213). The overlay under Path Selection declares no parts, so a hover that lends
     /// it takes the keyboard focus from the overlay's anchor too: [`Self::hover_lent`] then keeps ⌘A and ⌘ arrows
-    /// Direct Selection's (`direct_select::lent_select_all`, `lent_nudge`). `view` is the canvas's, `None` where it does not show the active document.
+    /// Direct Selection's (`direct_select::lent_select_all`, `lent_nudge`), and [`Self::lent_focus`] gives the focus back
+    /// when the lend ends. `view` is the canvas's, `None` where it does not show the active document.
     pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context, view: Option<&CanvasView>) -> bool {
         let tool = app.ui.tool;
         if !crate::direct_select::lender(tool) {
@@ -89,9 +104,12 @@ impl VectorTools {
                 super::path_ops::lent_press_lands(app, [at.x, at.y])
             })
         };
+        // A key that comes with ⌘ itself (injected input sends them together) is still the focused overlay's: its hover
+        // lend starts on the next pass. Once the focus is noted (`lent_focus`) the app's routes have the keys.
+        let key_first = || frame.press.is_none() && self.lent_focus.is_none() && craft::ui::runtime::keys::keyed(ctx);
         crate::direct_select::lends_path_selection(tool, mods)
             && (super::shapes::is_shape_tool(tool) || !drawing())
-            && (tool != Tool::DirectSelection || lands())
+            && (tool != Tool::DirectSelection || (!key_first() && lands()))
     }
 }
 
@@ -498,6 +516,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
         if app.ui.tool == Tool::DirectSelection {
             app.ui.direct_selection.lent = false;
+            // The press took the focus from the overlay: its keys act on the anchors left selected.
+            state.lent_focus = app.session.active().map(|st| LentFocus { doc: st.doc.id, part: None });
+            // The focus goes back in a pass after the release: run one before the next key.
+            app.ctx().request_repaint();
         } else {
             crate::path_components::deselect_components(app);
         }
