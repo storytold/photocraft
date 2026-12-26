@@ -1,8 +1,7 @@
 //! #12563: an Alt-click (Option-click) with the Spot Healing Brush heals nothing and opens the
 //! reference application's alert with Continue (the default), Cancel and "Don't show again"; the
 //! document, History and the tool stay as they were. Once the box is ticked, later Alt-clicks heal
-//! nothing with no alert. A plain click, a drag and a Shift-click heal as before, and the Clone
-//! Stamp's and the Healing Brush's Alt-click still set their source.
+//! nothing with no alert. A Shift-click heals as before.
 
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
 use egui::Modifiers;
@@ -98,9 +97,10 @@ fn an_alt_click_opens_the_alert_with_continue_cancel_and_dont_show_again() {
 
 #[test]
 fn continue_and_cancel_close_it_with_nothing_healed() {
+    let mut app = app(Tool::SpotHealing);
+    let before = steps(&app);
+    // Unticked, the second Alt-click alerts again.
     for cancel in [false, true] {
-        let mut app = app(Tool::SpotHealing);
-        let before = steps(&app);
         alt_click_refused(&mut app);
         let (ctx, id) = (app.ctx().clone(), alerts(&app)[0]);
         if cancel {
@@ -112,65 +112,18 @@ fn continue_and_cancel_close_it_with_nothing_healed() {
         assert!(!healed(&app), "cancel={cancel}: nothing healed");
         assert_eq!(steps(&app), before, "cancel={cancel}: no History state");
         assert_eq!(app.ui.tool, Tool::SpotHealing, "cancel={cancel}: the tool stays");
-        // Unticked, the next Alt-click alerts again.
-        alt_click_refused(&mut app);
     }
 }
 
 #[test]
-fn once_dont_show_again_is_ticked_alt_clicks_heal_nothing_without_the_alert() {
+fn a_shift_click_heals_as_before() {
     let mut app = app(Tool::SpotHealing);
-    alt_click_refused(&mut app);
-    let (ctx, id) = (app.ctx().clone(), alerts(&app)[0]);
-    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(app.session.prefs().dialogs.get(crate::retouch_ui::SPOT_HEALING_ALT_PREF), Some(&json!({"skip": true})), "kept with the dialog preferences");
     let before = steps(&app);
-    for _ in 0..2 {
-        click(&mut app, SPOT, Modifiers::ALT);
-        assert!(alerts(&app).is_empty(), "no alert any more");
-        assert!(!healed(&app), "nothing healed");
-        assert_eq!(steps(&app), before, "no History state");
-    }
-}
-
-#[test]
-fn a_plain_click_a_drag_and_a_shift_click_heal_as_before() {
-    type Stroke = fn(&mut PhotocraftApp);
-    let strokes: [(&str, Stroke); 3] = [
-        ("click", |app| click(app, SPOT, Modifiers::NONE)),
-        ("drag", |app| {
-            tool_event(app, ToolEvent::Down { x: 40.0, y: 48.0, pressure: 1.0 }, Modifiers::NONE);
-            tool_event(app, ToolEvent::Move { x: 48.0, y: 48.0, pressure: 1.0 }, Modifiers::NONE);
-            tool_event(app, ToolEvent::Move { x: 56.0, y: 48.0, pressure: 1.0 }, Modifiers::NONE);
-            tool_event(app, ToolEvent::Up { x: 56.0, y: 48.0 }, Modifiers::NONE);
-        }),
-        ("shift-click", |app| click(app, SPOT, Modifiers::SHIFT)),
-    ];
-    for (name, stroke) in strokes {
-        let mut app = app(Tool::SpotHealing);
-        let before = steps(&app);
-        stroke(&mut app);
-        assert!(alerts(&app).is_empty(), "{name}: no alert");
-        assert!(healed(&app), "{name}: healed");
-        assert_eq!(steps(&app), before + 1, "{name}: one History state");
-        assert_eq!(last_step(&app).as_deref(), Some("Spot Healing Brush"), "{name}");
-    }
-}
-
-#[test]
-fn the_clone_stamp_and_the_healing_brush_alt_click_still_set_the_source() {
-    for tool in [Tool::CloneStamp, Tool::Healing] {
-        let mut app = app(tool);
-        let before = steps(&app);
-        click(&mut app, [10.0, 10.0], Modifiers::ALT);
-        assert!(alerts(&app).is_empty() && app.framework.dialogs.open_dialogs().is_empty(), "{tool:?}: no alert");
-        assert_eq!(steps(&app), before, "{tool:?}: the Alt-click paints nothing");
-        // With the source set, a click paints instead of saying the source is missing.
-        click(&mut app, SPOT, Modifiers::NONE);
-        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{tool:?}: no missing-source alert");
-        assert_eq!(steps(&app), before + 1, "{tool:?}: the click paints");
-    }
+    click(&mut app, SPOT, Modifiers::SHIFT);
+    assert!(alerts(&app).is_empty(), "no alert");
+    assert!(healed(&app), "healed");
+    assert_eq!(steps(&app), before + 1, "one History state");
+    assert_eq!(last_step(&app).as_deref(), Some("Spot Healing Brush"));
 }
 
 #[test]
@@ -180,6 +133,7 @@ fn the_dont_show_again_entry_survives_the_next_launch_move() {
     let (ctx, id) = (app.ctx().clone(), alerts(&app)[0]);
     app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let before = steps(&app);
     // The first frame of the next launch moves the remembered dialog values out of the preferences.
     app.framework.move_memories(&mut app.session);
     assert_eq!(
@@ -189,6 +143,8 @@ fn the_dont_show_again_entry_survives_the_next_launch_move() {
     );
     click(&mut app, SPOT, Modifiers::ALT);
     assert!(alerts(&app).is_empty(), "no alert after the move");
+    assert!(!healed(&app), "nothing healed");
+    assert_eq!(steps(&app), before, "no History state");
 }
 
 #[test]

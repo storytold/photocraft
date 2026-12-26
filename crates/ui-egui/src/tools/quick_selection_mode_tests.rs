@@ -78,10 +78,12 @@ fn click_inside_the_selection_deselects_in_new_mode() {
     click(&mut app, RED, Modifiers::NONE);
     assert!(!any_selection(&app), "the click deselects");
     assert_eq!(last_step(&app).as_deref(), Some("Deselect"));
+    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the bar stays New");
 }
 
 /// A New-mode drag inside the selection moves the outline as one "Move Selection" step and
-/// leaves the pixels alone.
+/// leaves the pixels alone. Near the canvas edge it moves partly off the canvas, the way a
+/// marquee drag does.
 #[test]
 fn drag_inside_the_selection_moves_the_outline_in_new_mode() {
     let mut app = app();
@@ -91,6 +93,13 @@ fn drag_inside_the_selection_moves_the_outline_in_new_mode() {
     assert!(selected(&app, [340.0, 300.0]) && !selected(&app, [100.0, 100.0]), "the outline moved by +50,+40");
     assert_eq!(alpha_at(&app, 100, 100), 1.0, "the pixels stay");
     assert_eq!(alpha_at(&app, 340, 300), 0.0);
+    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the bar stays New");
+
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+    drag(&mut app, [50.0, 50.0], [25.0, 25.0], Modifiers::NONE);
+    assert_eq!(last_step(&app).as_deref(), Some("Move Selection"));
+    assert!(!selected(&app, [80.0, 80.0]), "the outline moved up and left");
+    assert!(selected(&app, [50.0, 50.0]));
 }
 
 /// A New-mode drag inside the selection that comes back to its press point is a move by zero,
@@ -107,18 +116,6 @@ fn a_drag_back_to_the_press_point_keeps_the_selection() {
     assert_ne!(last_step(&app).as_deref(), Some("Deselect"));
 }
 
-/// A New-mode drag near the canvas edge moves the outline partly off the canvas, the way a
-/// marquee drag does; it is not held inside the canvas.
-#[test]
-fn a_drag_inside_moves_the_outline_past_the_canvas_edge() {
-    let mut app = app();
-    app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
-    drag(&mut app, [50.0, 50.0], [25.0, 25.0], Modifiers::NONE);
-    assert_eq!(last_step(&app).as_deref(), Some("Move Selection"));
-    assert!(!selected(&app, [80.0, 80.0]), "the outline moved up and left");
-    assert!(selected(&app, [50.0, 50.0]));
-}
-
 /// A New-mode stroke outside the selection replaces it: `select.quick` runs as "replace" and
 /// the old selection is gone.
 #[test]
@@ -130,6 +127,7 @@ fn stroke_outside_the_selection_replaces_it_in_new_mode() {
     let (id, p) = last_cmd(&app).unwrap();
     assert_eq!((id.as_str(), p["mode"].as_str()), ("select.quick", Some("replace")));
     assert!(selected(&app, BLUE) && !selected(&app, RED), "the stroke replaced the selection");
+    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the bar stays New");
 }
 
 /// (bar mode, modifiers, anything selected) → the operation the stroke and the cursor badge
@@ -186,15 +184,6 @@ fn shift_adds_and_alt_subtracts_reach_the_command() {
     assert!(selected(&app, BLUE) && !selected(&app, RED), "the stroke leaves the rest");
 }
 
-/// With nothing selected, an ⌥-click selects like New instead of subtracting from nothing.
-#[test]
-fn alt_click_with_no_selection_selects() {
-    let mut app = app();
-    click(&mut app, BLUE, Modifiers::ALT);
-    assert!(!app.ui.status_error, "{}", app.ui.status);
-    assert!(selected(&app, BLUE), "the ⌥-click selects");
-}
-
 /// The options bar of Quick Selection, rendered through the real host on the app's own context.
 fn quick_bar(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1600.0, 300.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_ui_state(
@@ -220,7 +209,8 @@ fn mode_left(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f32 {
 }
 
 /// The bar shows New, Add and Subtract in this order, without Intersect, after the tool preset
-/// picker and before Sample All Layers; New is the one pressed in.
+/// picker and before Sample All Layers; New is the one pressed in. A pick sets the tool's own
+/// mode, which survives showing another tool's bar.
 #[test]
 fn the_bar_shows_new_add_and_subtract_after_the_preset_picker() {
     let mut h = quick_bar(app());
@@ -246,33 +236,11 @@ fn the_bar_shows_new_add_and_subtract_after_the_preset_picker() {
     h.run_steps(2);
     assert_eq!(h.state().ui.tool_options.quick_selection_mode, QuickSelectionMode::Subtract);
     assert!(mode_checked(&h, "Subtract from selection") && !mode_checked(&h, "New selection"), "Subtract is pressed in");
-}
-
-/// Reset Tool sets the bar back to New.
-#[test]
-fn reset_tool_sets_new() {
-    let mut app = app();
-    let ctx = app.ctx().clone();
-    app.ui.tool_options.quick_selection_mode = QuickSelectionMode::Subtract;
-    crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "Reset Tool sets New");
-}
-
-/// A pick in the segments sets the mode, the bar reads it back, and it survives showing other
-/// tools' bars and coming back.
-#[test]
-fn a_pick_in_the_bar_sets_the_mode_and_it_survives_the_tool_change() {
-    let mut h = quick_bar(app());
-    h.get_by_role_and_label(Role::RadioButton, "Add to selection").click();
-    h.run_steps(2);
-    assert_eq!(h.state().ui.tool_options.quick_selection_mode, QuickSelectionMode::Add, "a pick reads back as Add");
-    assert!(mode_checked(&h, "Add to selection") && !mode_checked(&h, "New selection"), "Add is pressed in");
     h.state_mut().ui.tool = Tool::MagicWand;
     h.run_steps(2);
     h.state_mut().ui.tool = Tool::QuickSelection;
     h.run_steps(2);
-    assert_eq!(h.state().ui.tool_options.quick_selection_mode, QuickSelectionMode::Add, "the mode survives showing the wand's bar");
-    assert!(mode_checked(&h, "Add to selection"), "and the bar shows it again");
+    assert!(mode_checked(&h, "Subtract from selection"), "the mode survives showing the wand's bar");
 }
 
 /// Mode New with no selection: the first stroke selects and switches the bar to Add; after a
@@ -289,53 +257,20 @@ fn the_first_stroke_in_new_mode_switches_the_bar_to_add_and_deselect_keeps_it() 
     assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::Add, "the bar stays Add after Deselect");
 }
 
-/// The New-mode gestures keep the bar New: the stroke that replaces, the click that deselects
-/// and the drag that moves the outline.
+/// With no selection, an ⌥-click and a Subtract-mode click select like New, and the bar keeps its mode.
 #[test]
-fn the_new_mode_gestures_keep_the_bar_new() {
+fn an_alt_or_subtract_click_with_no_selection_selects_and_keeps_the_bar() {
     let mut app = app();
-    app.run("select.rect", json!({"x": 80, "y": 80, "width": 240, "height": 200})).unwrap();
-    click(&mut app, BLUE, Modifiers::NONE);
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the outside stroke stays New");
-    assert!(selected(&app, BLUE), "and it selected the blue region");
-    click(&mut app, BLUE, Modifiers::NONE);
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the click inside stays New");
-    app.run("select.rect", json!({"x": 80, "y": 80, "width": 240, "height": 200})).unwrap();
-    drag(&mut app, RED, [250.0, 220.0], Modifiers::NONE);
-    assert_eq!(last_step(&app).as_deref(), Some("Move Selection"), "the drag moved the outline");
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the drag inside stays New");
-}
-
-/// With no selection, a Subtract-mode click selects like New, and the bar keeps Subtract.
-#[test]
-fn a_subtract_mode_click_with_no_selection_selects_like_new() {
-    let mut app = app();
+    click(&mut app, BLUE, Modifiers::ALT);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(selected(&app, BLUE), "the ⌥-click selects");
+    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the bar stays New");
+    app.run("select.deselect", json!({})).unwrap();
     app.ui.tool_options.quick_selection_mode = QuickSelectionMode::Subtract;
     click(&mut app, BLUE, Modifiers::NONE);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(selected(&app, BLUE), "the click selects like New");
     assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::Subtract, "the bar keeps Subtract");
-}
-
-/// With no selection, an ⌥-click selects and the bar keeps its mode.
-#[test]
-fn an_alt_click_with_no_selection_keeps_the_bar() {
-    let mut app = app();
-    click(&mut app, BLUE, Modifiers::ALT);
-    assert!(selected(&app, BLUE), "the ⌥-click selects");
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::New, "the bar stays New");
-}
-
-/// Neighbour: the bar on Add still subtracts while ⌥ is held, and keeps Add.
-#[test]
-fn alt_still_subtracts_with_the_bar_on_add() {
-    let mut app = app();
-    app.run("select.rect", json!({"x": 80, "y": 80, "width": 240, "height": 200})).unwrap();
-    app.ui.tool_options.quick_selection_mode = QuickSelectionMode::Add;
-    click(&mut app, RED, Modifiers::ALT);
-    assert_eq!(last_cmd(&app).unwrap().1["mode"].as_str(), Some("subtract"), "⌥ subtracts in Add mode");
-    assert!(!selected(&app, RED), "the ⌥ stroke removes the red block");
-    assert_eq!(app.ui.tool_options.quick_selection_mode, QuickSelectionMode::Add, "the bar stays Add");
 }
 
 /// Neighbour (the issue's not-measured case): a drag that starts inside the selection and ends

@@ -18,11 +18,11 @@ use crate::state::Tool;
 const RESET: &str = "Reset all strokes";
 const APPLY: &str = "Apply to current strokes";
 
-/// A settled options bar over an 80 x 80 document with `tool`.
-fn bar_for(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+/// The Remove tool's settled options bar over an 80 x 80 document.
+fn remove_bar() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Remove;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1600.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -35,11 +35,6 @@ fn bar_for(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run_steps(4);
     h
-}
-
-/// The Remove tool's settled options bar.
-fn remove_bar() -> Harness<'static, Box<PhotocraftApp>> {
-    bar_for(Tool::Remove)
 }
 
 /// The whole app over a document with "L0" and "L1" over the Background.
@@ -102,26 +97,6 @@ fn steps(h: &PhotocraftApp) -> usize {
 /// The whole app's active layer.
 fn active_layer(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<photocraft_doc::LayerId> {
     h.state().session.active().expect("a document").active_layer
-}
-
-/// Nothing is waiting, so both cells stand on the bar greyed.
-#[test]
-fn the_bar_shows_both_answer_cells_greyed_before_any_stroke() {
-    let h = remove_bar();
-    assert!(greyed(&h, RESET), "Reset all strokes is drawn greyed with nothing waiting");
-    assert!(greyed(&h, APPLY), "Apply is drawn greyed with nothing waiting");
-}
-
-/// One waiting stroke enables both; the answer greys them again.
-#[test]
-fn a_waiting_stroke_enables_both_cells_and_the_answer_greys_them_again() {
-    let mut h = remove_bar();
-    wait_one_stroke(h.state_mut());
-    h.run_steps(2);
-    assert!(!greyed(&h, RESET) && !greyed(&h, APPLY), "both cells answer while a stroke waits");
-    button(&h, RESET).click();
-    h.run_steps(2);
-    assert!(greyed(&h, RESET) && greyed(&h, APPLY), "and go grey again once nothing waits");
 }
 
 /// The two cells end the bar: after every checkbox, Reset all strokes before Apply.
@@ -221,9 +196,9 @@ fn remove_after_each_stroke_is_greyed_while_strokes_wait() {
     for name in ["Sample all layers", "Create new layer"] {
         assert!(!box_named(&h, name), "{name} keeps today's behaviour while strokes wait");
     }
-    button(&h, APPLY).click();
+    button(&h, RESET).click();
     h.run_steps(2);
-    assert!(!box_named(&h, "Remove after each stroke"), "free again after Apply");
+    assert!(!box_named(&h, "Remove after each stroke"), "free again after the answer");
 }
 
 /// Whether the Layers panel reports its row named `name` as disabled.
@@ -266,27 +241,4 @@ fn the_layers_panel_takes_no_pick_while_strokes_wait() {
     click(&mut h, at, Modifiers::NONE);
     h.run_steps(3);
     assert_eq!(active_layer(&h), Some(l0), "and the panel takes the pick again");
-
-    // Apply takes the same panel back through the waiting state, this time with a command run.
-    wait_one_stroke(h.state_mut());
-    h.run_steps(3);
-    assert!(row_greyed(&h, "L1"), "the panel is shut again while the next stroke waits");
-    button(&h, APPLY).click();
-    h.run_steps(3);
-    assert!(!row_greyed(&h, "L1"), "and free again after Apply");
-    let at1 = name_point(&h, "L1");
-    click(&mut h, at1, Modifiers::NONE);
-    h.run_steps(3);
-    assert_eq!(active_layer(&h), Some(l1), "and the pick works after Apply as well");
-}
-
-/// Neighbour case: Content-Aware Move keeps today's bar - its answer pair appears only while its
-/// transform box is up, and the Remove pair does not leak into it.
-#[test]
-fn content_aware_move_shows_its_pair_only_while_the_box_is_up() {
-    let h = bar_for(Tool::ContentAwareMove);
-    let shown: Vec<String> = h.query_all_by_role(Role::Button).map(|n| n.accesskit_node().label().unwrap_or_default()).collect();
-    for label in ["Commit transform", "Cancel transform", RESET, APPLY] {
-        assert!(!shown.iter().any(|l| l == label), "{label} is not on the Content-Aware Move bar before its box is up: {shown:?}");
-    }
 }

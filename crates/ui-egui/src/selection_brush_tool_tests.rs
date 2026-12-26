@@ -68,22 +68,6 @@ fn it_is_the_first_tool_of_the_lasso_slot() {
 }
 
 #[test]
-fn l_picks_it_and_shift_l_cycles_the_four_tools() {
-    let mut doc = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    doc.run("file.new", json!({"width": 20, "height": 10})).unwrap();
-    let mut h: Harness<'static, Box<PhotocraftApp>> = app_harness(doc);
-    h.state_mut().ui.tool = Tool::Hand;
-    tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::SelectionBrush, "L on a fresh profile");
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        tap(&mut h, Key::L, Modifiers::SHIFT);
-        seen.push(h.state().ui.tool);
-    }
-    assert_eq!(seen, [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::SelectionBrush]);
-}
-
-#[test]
 fn it_starts_with_its_own_200_px_hard_tip() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();

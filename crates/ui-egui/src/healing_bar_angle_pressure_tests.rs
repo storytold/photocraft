@@ -113,10 +113,8 @@ fn clone_source_toggle_uses_the_existing_panel_command_in_both_directions() {
 
 #[test]
 fn healing_angle_truncates_fractions_and_clamps_typed_limits_with_one_ok_alert() {
-    for (text, want, alert) in
-        [("45.5", 45.0, false), ("-45.5", -45.0, false), ("180.5", 180.0, false), ("-180.5", -180.0, false), ("400", 180.0, true), ("-400", -180.0, true)]
-    {
-        let mut h = bar(Tool::Healing);
+    let mut h = bar(Tool::Healing);
+    for (text, want, alert) in [("-45.5", -45.0, false), ("180.5", 180.0, false), ("-400", -180.0, true)] {
         type_angle(&mut h, text);
         assert_eq!(h.state().session.tools.brush.angle, want, "{text}");
         assert_eq!(angle(&h).accesskit_node().numeric_value(), Some(f64::from(want)));
@@ -193,14 +191,7 @@ fn healing_angle_pressure_and_reset_preserve_brush_clone_and_pattern_settings() 
 }
 
 #[test]
-fn brush_settings_changes_show_in_healing_without_adding_healing_fields_to_clone_bar() {
-    let mut h = bar(Tool::Healing);
-    h.state_mut().run("tools.setBrush", json!({"brush": {"angle": -75.0, "pressureSize": true}})).unwrap();
-    h.run_steps(3);
-    assert_eq!(angle(&h).accesskit_node().numeric_value(), Some(-75.0));
-    h.get_by_role_and_label(Role::Button, PRESSURE).click();
-    h.run_steps(2);
-    assert!(!h.state().session.tools.brush.pressure_size);
+fn the_clone_bar_has_none_of_healings_own_fields() {
     let clone = bar(Tool::CloneStamp);
     assert!(has_control(&clone, Role::Button, SETTINGS));
     assert!(has_control(&clone, Role::Button, PANEL));

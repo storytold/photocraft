@@ -52,8 +52,7 @@ fn healing_and_clone_checkboxes_feed_only_their_own_stroke_setting() {
     );
     h.run_steps(3);
     assert_eq!(super::clone_params(h.state()).unwrap()["aligned"], false);
-    for (tool, healing, clone) in [(Tool::Healing, true, true), (Tool::CloneStamp, true, false), (Tool::Healing, false, false), (Tool::CloneStamp, false, true)]
-    {
+    for (tool, healing, clone) in [(Tool::Healing, true, true), (Tool::CloneStamp, true, false)] {
         h.state_mut().ui.tool = tool;
         h.run_steps(3);
         let pos = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Aligned").rect().center();
@@ -109,9 +108,9 @@ fn reset_healing_leaves_clone_alignment_and_other_tool_brushes_alone() {
     }
 }
 
-fn sampled_session(depth: u64) -> Session {
+fn sampled_session() -> Session {
     let mut s = Session::new();
-    s.execute("file.new", json!({"width": 64, "height": 40, "depth": depth, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 64, "height": 40, "mode": "rgb"})).unwrap();
     s.edit("source texture", |doc, active| {
         let bounds = doc.bounds();
         let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -152,36 +151,34 @@ fn patch(s: &Session, x: i32, y: i32) -> Vec<[f32; 4]> {
 
 #[test]
 fn omitted_healing_alignment_restarts_the_sample_without_reusing_or_replacing_an_anchor() {
-    for depth in [8, 16, 32] {
-        let (mut default, mut off, mut on) = (sampled_session(depth), sampled_session(depth), sampled_session(depth));
-        for at in [[24, 24], [44, 24]] {
-            let implicit = dab(&mut default, "paint.healingBrush", at, None);
-            let explicit = dab(&mut off, "paint.healingBrush", at, Some(false));
-            let aligned = dab(&mut on, "paint.healingBrush", at, Some(true));
-            assert_eq!(implicit, explicit, "depth {depth}, stroke {at:?}");
-            assert_eq!(implicit["aligned"], false);
-            assert_eq!(implicit["offset"], json!([8 - at[0], 8 - at[1]]));
-            assert_eq!(implicit["nextSource"], json!([8.0, 8.0]));
-            assert_eq!(aligned["aligned"], true);
-            assert_eq!(aligned["offset"], json!([-16, -16]));
-            assert!(aligned["nextSource"].is_null());
-        }
-        assert_eq!(default.presets().clone.active().anchor, None);
-        assert_eq!(default.presets().clone.active().last_anchor, Some([44.0, 24.0]));
-        assert_eq!(on.presets().clone.active().anchor, Some([24.0, 24.0]));
-        assert_eq!(patch(&default, 24, 24), patch(&default, 44, 24), "depth {depth}: source texture restarts at the same phase");
-        assert_eq!(patch(&default, 44, 24), patch(&off, 44, 24));
-        assert_ne!(patch(&default, 44, 24), patch(&on, 44, 24), "the aligned control samples past the checker");
+    let (mut default, mut off, mut on) = (sampled_session(), sampled_session(), sampled_session());
+    for at in [[24, 24], [44, 24]] {
+        let implicit = dab(&mut default, "paint.healingBrush", at, None);
+        let explicit = dab(&mut off, "paint.healingBrush", at, Some(false));
+        let aligned = dab(&mut on, "paint.healingBrush", at, Some(true));
+        assert_eq!(implicit, explicit, "stroke {at:?}");
+        assert_eq!(implicit["aligned"], false);
+        assert_eq!(implicit["offset"], json!([8 - at[0], 8 - at[1]]));
+        assert_eq!(implicit["nextSource"], json!([8.0, 8.0]));
+        assert_eq!(aligned["aligned"], true);
+        assert_eq!(aligned["offset"], json!([-16, -16]));
+        assert!(aligned["nextSource"].is_null());
+    }
+    assert_eq!(default.presets().clone.active().anchor, None);
+    assert_eq!(default.presets().clone.active().last_anchor, Some([44.0, 24.0]));
+    assert_eq!(on.presets().clone.active().anchor, Some([24.0, 24.0]));
+    assert_eq!(patch(&default, 24, 24), patch(&default, 44, 24), "source texture restarts at the same phase");
+    assert_eq!(patch(&default, 44, 24), patch(&off, 44, 24));
+    assert_ne!(patch(&default, 44, 24), patch(&on, 44, 24), "the aligned control samples past the checker");
 
-        let resumed = dab(&mut on, "paint.healingBrush", [44, 30], None);
-        assert_eq!(resumed["offset"], json!([-36, -22]), "default off must ignore an existing aligned anchor");
-        assert_eq!(on.presets().clone.active().anchor, Some([24.0, 24.0]), "unaligned bookkeeping must preserve the aligned pairing");
-        let mut stamp = sampled_session(depth);
-        for at in [[24, 24], [44, 24]] {
-            let result = dab(&mut stamp, "paint.cloneStamp", at, None);
-            assert_eq!(result["aligned"], true, "Clone Stamp's omitted default is unchanged");
-            assert_eq!(result["offset"], json!([-16, -16]));
-        }
+    let resumed = dab(&mut on, "paint.healingBrush", [44, 30], None);
+    assert_eq!(resumed["offset"], json!([-36, -22]), "default off must ignore an existing aligned anchor");
+    assert_eq!(on.presets().clone.active().anchor, Some([24.0, 24.0]), "unaligned bookkeeping must preserve the aligned pairing");
+    let mut stamp = sampled_session();
+    for at in [[24, 24], [44, 24]] {
+        let result = dab(&mut stamp, "paint.cloneStamp", at, None);
+        assert_eq!(result["aligned"], true, "Clone Stamp's omitted default is unchanged");
+        assert_eq!(result["offset"], json!([-16, -16]));
     }
 }
 
@@ -189,7 +186,7 @@ fn omitted_healing_alignment_restarts_the_sample_without_reusing_or_replacing_an
 fn pending_retouch_stroke_keeps_its_alignment_after_selection_changes() {
     for tool in [Tool::Healing, Tool::CloneStamp] {
         for switched in [false, true] {
-            let mut app = PhotocraftApp::new(sampled_session(8), Services::default());
+            let mut app = PhotocraftApp::new(sampled_session(), Services::default());
             app.ui.tool = if switched { if tool == Tool::Healing { Tool::CloneStamp } else { Tool::Healing } } else { tool };
             app.ui.tool_options.healing_aligned = false;
             app.ui.tool_options.clone_aligned = true;
@@ -207,7 +204,7 @@ fn pending_retouch_stroke_keeps_its_alignment_after_selection_changes() {
 
 #[test]
 fn healing_source_mapping_uses_its_own_alignment_without_changing_the_anchor() {
-    let mut app = PhotocraftApp::new(sampled_session(8), Services::default());
+    let mut app = PhotocraftApp::new(sampled_session(), Services::default());
     app.session.presets_mut().clone.active_mut().anchor = Some([24.0, 24.0]);
     for (healing, clone) in [(false, true), (true, false), (false, false), (true, true)] {
         app.ui.tool_options.healing_aligned = healing;

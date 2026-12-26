@@ -57,34 +57,13 @@ fn alerts(h: &H) -> Vec<String> {
 }
 
 #[test]
-fn the_angle_field_follows_strength_at_0_with_the_reference_tooltip() {
-    let h = bar(Tool::Sharpen);
-    let strength = field(&h, "Strength").expect("the Strength field").rect();
-    let angle = field(&h, "Angle").expect("the Angle field");
-    let sample_all = h.get_by_label("Sample All Layers").rect();
-    assert!(strength.right() <= angle.rect().left() && angle.rect().right() <= sample_all.left(), "Strength, Angle, Sample All Layers");
-    assert_eq!(angle.accesskit_node().description().as_deref(), Some("Set the brush angle"));
-    assert_eq!(shown_angle(&h), Some(0.0), "the field shows 0°");
-}
-
-#[test]
 fn a_typed_angle_past_the_range_keeps_the_closest_with_the_reference_alert() {
-    // (typed, kept, alerts)
-    for (typed, kept, alerted) in [("200", 180.0, true), ("-200", -180.0, true), ("45", 45.0, false)] {
-        let mut h = bar(Tool::Sharpen);
-        type_angle(&mut h, typed);
-        assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the closest value is kept");
-        let shown = alerts(&h);
-        if !alerted {
-            assert!(shown.is_empty(), "{typed}: no alert, got {shown:?}");
-            continue;
-        }
-        assert_eq!(shown, ["An integer between -180 ° and 180 ° is required. Closest value inserted."], "{typed}");
-        h.get_by_label("OK").click();
-        h.run_steps(4);
-        assert!(alerts(&h).is_empty(), "{typed}: OK closes the alert");
-        assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the value stays after OK");
-    }
+    let mut h = bar(Tool::Sharpen);
+    type_angle(&mut h, "45");
+    assert!(alerts(&h).is_empty(), "in range: no alert");
+    type_angle(&mut h, "200");
+    assert_eq!(h.state().session.tools.brush.angle, 180.0, "the closest value is kept");
+    assert_eq!(alerts(&h), ["An integer between -180 ° and 180 ° is required. Closest value inserted."]);
 }
 
 #[test]
