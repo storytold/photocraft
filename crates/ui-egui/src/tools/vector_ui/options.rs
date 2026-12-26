@@ -513,7 +513,36 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
         fw::ShapeChange::StarRatio(f) => plain("star", json!({"starRatio": f})),
         fw::ShapeChange::Weight(w) => plain("weight", json!({"weight": w})),
         fw::ShapeChange::Arrowheads(a) => {
-            plain("arrow", json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}))
+            // Only the field that changed, so the step is named after it, as in the reference application (#31390); a
+            // change of several at once sends them all, as before. A field reports the value it applied as typed again
+            // when it commits: that is no edit. Sent as all five, it is refused on a head scaled past a new size's range.
+            let now = match sh.live.as_ref() {
+                Some(photocraft_doc::vector::LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
+                _ => {
+                    let d = Arrowheads::new();
+                    (d.start, d.end, d.width, d.length, d.concavity)
+                }
+            };
+            let differs = |x: f64, y: f64| (x - y).abs() > f64::EPSILON;
+            let changed: Vec<(&str, Value)> = [
+                ("arrowStart", a.start != now.0, json!(a.start)),
+                ("arrowEnd", a.end != now.1, json!(a.end)),
+                ("arrowWidth", differs(a.width, now.2), json!(a.width)),
+                ("arrowLength", differs(a.length, now.3), json!(a.length)),
+                ("arrowConcavity", differs(a.concavity, now.4), json!(a.concavity)),
+            ]
+            .into_iter()
+            .filter(|(_, changed, _)| *changed)
+            .map(|(key, _, value)| (key, value))
+            .collect();
+            match changed.as_slice() {
+                [] => None,
+                [(key, value)] => plain("arrow", json!({ *key: value })),
+                _ => plain(
+                    "arrow",
+                    json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}),
+                ),
+            }
         }
         _ => None,
     }
@@ -639,6 +668,9 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     }
 }
 
+#[cfg(test)]
+#[path = "arrowhead_panel_history_tests.rs"]
+mod arrowhead_panel_history_tests;
 #[cfg(test)]
 #[path = "line_arrow_concavity_field_tests.rs"]
 mod line_arrow_concavity_field_tests;
