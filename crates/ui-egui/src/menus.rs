@@ -229,6 +229,9 @@ mod layer_mask_block_order_tests;
 mod rasterize_layers_label_tests;
 
 #[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
