@@ -55,6 +55,8 @@ pub struct CanvasDisplay {
     pub source: Arc<Profile>,
     /// The monitor profile.
     pub monitor: Arc<Profile>,
+    /// The monitor shows sRGB values as they are (within half an 8-bit step).
+    pub monitor_is_srgb: bool,
     /// Texture values → monitor; `None` when that is the identity (within half an 8-bit step).
     pub transform: Option<Arc<Transform>>,
     /// Color Settings › Desaturate Monitor Colors By, 0 (off) to 1, applied to the monitor values
@@ -514,8 +516,10 @@ impl ColorState {
         // resolves to, because this runs on every frame and `working` would clone the profile's
         // tables (or read its `.icc` file) each time. Every other mode keeps the built-in default
         // and stays keyed 0.
+        // A profile file on a silent server is replaced by the default until it answers, so the revision of what
+        // answers joins too, read here, before the profile is resolved.
         let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
-            Some(hash_of((self.working_space_spec(doc.mode), self.settings.intent().id())))
+            Some(hash_of((self.working_space_spec(doc.mode), crate::silent_path::revision(), self.settings.intent().id())))
         } else {
             None
         };
@@ -535,8 +539,12 @@ impl ColorState {
             let t = Transform::new(&source, &monitor, DISPLAY_INTENT, DISPLAY_BPC).map_err(|e| EngineError::Other(format!("colour management: {e}")))?;
             (!is_identity(&t, space == ColorSpace::Gray)).then(|| Arc::new(t))
         };
+        let srgb = Builtin::Srgb.profile();
+        let monitor_is_srgb =
+            srgb.content_hash() == monitor.content_hash() || Transform::new(srgb, &monitor, DISPLAY_INTENT, DISPLAY_BPC).is_ok_and(|t| is_identity(&t, false));
         let d = Arc::new(CanvasDisplay {
             encode_srgb,
+            monitor_is_srgb,
             key: hash_of((source.content_hash(), monitor.content_hash(), encode_srgb, transform.is_some(), desaturate.to_bits())),
             texture_key: hash_of((source.content_hash(), encode_srgb)),
             source,

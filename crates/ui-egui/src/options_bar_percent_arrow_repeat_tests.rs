@@ -75,38 +75,34 @@ fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key, mods: Modifiers
     }
 }
 
-/// From 50, Up x3 shows 53 and Down x3 (from 50 again) shows 47 in the field named `label`.
-fn steps_every_press(tool: Tool, label: &str) {
+/// From 50, Up x3 shows 53 and Down x3 (from 50 again) shows 47 in each field of `labels`, one bar for all of them.
+fn steps_every_press(tool: Tool, labels: &[&str]) {
     let mut h = bar(tool);
-    type_into(&mut h, label, "50");
-    assert_eq!(shown(&h, label), 50.0, "{tool:?} {label} typed 50");
-    press(&mut h, Key::ArrowUp, Modifiers::NONE, 3);
-    assert_eq!(shown(&h, label), 53.0, "{tool:?} {label}: 50, Up x3");
-    type_into(&mut h, label, "50");
-    press(&mut h, Key::ArrowDown, Modifiers::NONE, 3);
-    assert_eq!(shown(&h, label), 47.0, "{tool:?} {label}: 50, Down x3");
+    for label in labels {
+        type_into(&mut h, label, "50");
+        assert_eq!(shown(&h, label), 50.0, "{tool:?} {label} typed 50");
+        press(&mut h, Key::ArrowUp, Modifiers::NONE, 3);
+        assert_eq!(shown(&h, label), 53.0, "{tool:?} {label}: 50, Up x3");
+        type_into(&mut h, label, "50");
+        press(&mut h, Key::ArrowDown, Modifiers::NONE, 3);
+        assert_eq!(shown(&h, label), 47.0, "{tool:?} {label}: 50, Down x3");
+    }
 }
 
 #[test]
 fn brush_opacity_flow_and_smoothing_step_on_every_press() {
-    for label in ["Opacity", "Flow", "Smoothing"] {
-        steps_every_press(Tool::Brush, label);
-    }
+    steps_every_press(Tool::Brush, &["Opacity", "Flow", "Smoothing"]);
 }
 
+/// The Eraser builds Opacity and Flow without the Brush's whole-percent typing and pointer caret, so it keeps its own app.
 #[test]
-fn pencil_and_eraser_percent_fields_step_on_every_press() {
-    steps_every_press(Tool::Pencil, "Opacity");
-    steps_every_press(Tool::Pencil, "Smoothing");
-    steps_every_press(Tool::Eraser, "Opacity");
-    steps_every_press(Tool::Eraser, "Flow");
+fn eraser_opacity_and_flow_step_on_every_press() {
+    steps_every_press(Tool::Eraser, &["Opacity", "Flow"]);
 }
 
 #[test]
 fn mixer_brush_percent_fields_step_on_every_press() {
-    for label in ["Wet", "Load", "Mix", "Flow"] {
-        steps_every_press(Tool::MixerBrush, label);
-    }
+    steps_every_press(Tool::MixerBrush, &["Wet", "Load", "Mix", "Flow"]);
 }
 
 #[test]

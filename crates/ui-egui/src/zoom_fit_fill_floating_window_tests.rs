@@ -100,12 +100,6 @@ pub(super) fn pass_with(app: &mut PhotocraftApp, ctx: &Context, windows: &Window
     if !events.is_empty() {
         FLOATING_FOCUSED.set(false);
     }
-    // The window system has moved the windows by now; the app keeps their places as `follow_os_window` does.
-    for (_, rect) in &mut app.ui.document_windows.floating {
-        if let Some(moved) = windows.borrow().values().next() {
-            *rect = *moved;
-        }
-    }
     let scale = ctx.zoom_factor();
     let local = Rect::from_min_size(Pos2::ZERO, APP_SIZE / scale);
     let root = local.translate(APP_ORIGIN.to_vec2() / scale);
@@ -155,7 +149,7 @@ pub(super) fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) 
 
 /// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
 /// smaller than the desktop's own points the window and the screen are measured in.
-fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+pub(super) fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
     // A fresh window system: the main window has the keyboard and no keys are queued, whatever an earlier setup on
     // this thread sent to its floating window.
     FLOATING_FOCUSED.set(false);
@@ -277,6 +271,32 @@ fn move_to_second_monitor(app: &mut PhotocraftApp, ctx: &Context, windows: &Wind
     *windows.borrow_mut().values_mut().next().unwrap() = initial.translate(second_origin.to_vec2());
     pass(app, ctx, windows);
     Rect::from_min_size(second_origin, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / scale)
+}
+
+/// #27773: with a transform box larger than the image, Fit Screen sizes the window to the image and the box.
+#[test]
+fn fit_screen_sizes_the_floating_window_to_the_transform_box_too() {
+    let (mut app, ctx, windows) = floating(false);
+    for (command, params) in [
+        ("image.canvasSize", json!({"width": 3200, "height": 1200, "anchor": "topLeft"})),
+        ("layer.new.layer", json!({})),
+        ("edit.fill", json!({"contents": "color", "color": "#28a046"})),
+        ("image.canvasSize", json!({"width": 800, "height": 1200, "anchor": "topLeft"})),
+    ] {
+        app.run(command, params).unwrap();
+    }
+    app.ui.tool_options.move_show_transform = false;
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let image = window_rect(&app, &windows);
+    assert!(image.width() < image.height(), "without a box the window is as tall as the image: {image:?}");
+
+    run(&mut app, &ctx, &windows, "edit.freeTransform");
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let boxed = window_rect(&app, &windows);
+    // The image stays centred, so the window spans the box's far edge on both sides of the image's middle.
+    let reach = 2.0 * (3200.0 - 400.0) * app.ui.views[0].zoom / ctx.pixels_per_point();
+    assert!(boxed.width() > reach, "the window holds the box: {boxed:?}, {reach} wide");
+    assert!(boxed.width() > boxed.height(), "a wide box gives a wide window: {boxed:?}");
 }
 
 #[test]

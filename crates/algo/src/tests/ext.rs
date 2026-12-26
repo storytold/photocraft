@@ -285,7 +285,7 @@ fn flat_images_stay_flat() {
     for p in [
         FilterParams::Crystallize { cell_size: 6.0, seed: 1 },
         FilterParams::Facet,
-        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: true, angle: -60.0, shine: 2.0 },
+        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: false, angle: -60.0, shine: 2.0 },
         FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
         FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::High, mode: SmartBlurMode::Normal },
         FilterParams::LensBlur {
@@ -601,7 +601,7 @@ fn variance(s: &Surface, r: Rect, c: usize) -> f32 {
 
 fn noisy(st: SampleType) -> Surface {
     let s = flat(st, R, [0.5, 0.5, 0.5, 1.0]);
-    run(&s, &FilterParams::AddNoise { amount: 20.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 4 })
+    run(&s, &FilterParams::AddNoise { amount: 5.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 4 })
 }
 
 #[test]

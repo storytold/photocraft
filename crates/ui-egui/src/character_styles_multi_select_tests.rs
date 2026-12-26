@@ -122,9 +122,12 @@ fn ctrl_click_selects_both_rows_and_applies_nothing_until_a_plain_click() {
 #[test]
 fn several_rows_leave_only_delete_in_the_footer_and_the_panel_menu() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = harness("characterStyles");
+    let (mut h, layer) = harness("characterStyles");
     for several in [false, true] {
         click_row(&mut h, "Loud", Modifiers::NONE);
+        // The footer offers Redefine only for overrides (#27586).
+        h.state_mut().run("type.setStyle", json!({"layer": layer, "size": 30})).unwrap();
+        h.run_steps(6);
         if several {
             click_row(&mut h, "Plain", Modifiers::COMMAND);
         }
@@ -134,7 +137,7 @@ fn several_rows_leave_only_delete_in_the_footer_and_the_panel_menu() {
         assert!(enabled(&h, Role::Button, TRASH));
         panel(&h).get_by_role_and_label(Role::Button, "Panel Menu").click();
         h.run_steps(12);
-        for name in ["New Style", "Redefine Style", "Duplicate Style", "Style Options…"] {
+        for name in ["New Character Style", "Redefine Style", "Duplicate Style", "Style Options…"] {
             assert_eq!(enabled(&h, Role::MenuItem, name), !several, "menu {name}, several {several}");
         }
         assert!(enabled(&h, Role::MenuItem, "Delete Style"));

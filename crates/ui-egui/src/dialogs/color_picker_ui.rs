@@ -387,8 +387,8 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     let rgb = [color[0], color[1], color[2]];
     let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
-    // Quick Mask's swatches are transient and must not authorize a persistent role profile.
-    if !app.session.tools.quick_mask_on {
+    // The swatches of Quick Mask and of every ink together are transient and must not authorize a persistent role profile.
+    if !app.session.tools.session_pair_shown() {
         let pair = usize::from(app.session.tools.mask_swatches_active());
         let role = usize::from(matches!(target, PickTarget::Background));
         app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));
@@ -403,12 +403,19 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
         .rev()
         .find(|(c, k, _)| *c == rgb && same_inks(*k, inks))
         .is_none_or(|(_, _, current)| !current.profile().same_bytes(converter.profile()));
-    // A swatch (including the pair put aside by Quick Mask) can outlive the recent picks.
+    // A swatch (including the pairs put aside by Quick Mask or every ink together, whichever is current) can outlive the recent picks.
     let tools = &app.session.tools;
-    let outer = tools.outer_pair().1;
+    let aside = [tools.quick_mask_aside.1, tools.several_aside.1];
     app.tool_ink_converters.retain(|(c, k, _)| {
         (*c != rgb || !same_inks(*k, inks))
-            && tools.cmyk_roles.iter().flatten().chain(outer.iter()).flatten().chain(tools.cmyk_picks.iter()).any(|(r, i)| r == c && same_inks(*i, *k))
+            && tools
+                .cmyk_roles
+                .iter()
+                .flatten()
+                .chain(aside.iter().flatten())
+                .flatten()
+                .chain(tools.cmyk_picks.iter())
+                .any(|(r, i)| r == c && same_inks(*i, *k))
     });
     app.tool_ink_converters.push((rgb, inks, converter));
     if profile_changed {
@@ -481,6 +488,13 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     }
     let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
     launch(app, domain.configure(dialog), None, if background { PickTarget::Background } else { PickTarget::Foreground })
+}
+
+/// Opens the foreground colour's picker on `rgb` instead of the foreground: the colour of new type a tool preset set.
+pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> DialogId {
+    let dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    launch(app, domain.configure(dialog), None, PickTarget::Foreground)
 }
 
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
