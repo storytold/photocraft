@@ -148,6 +148,21 @@ fn a_floating_panel_keeps_the_hand_hint_when_the_pointer_leaves_right_after_the_
 }
 
 #[test]
+fn the_hand_hint_returns_at_the_release_of_a_drag_that_began_off_the_canvas() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = layered();
+    let on = to_screen(h.state(), [200.0, 150.0]);
+    let beside = egui::pos2(crate::canvas::testing::view(h.state()).expect("the canvas shows a view").rect.left() - 10.0, on.y);
+    move_pointer(&mut h, beside);
+    press(&mut h, beside, PointerButton::Primary, true, Modifiers::NONE);
+    move_pointer(&mut h, on);
+    assert!(crate::panels::info::hover_pixel(h.state()).is_some() && !shown(&h, HAND), "the press began off the image and keeps no line");
+    // The release moves nothing the panel reads but the button.
+    press(&mut h, on, PointerButton::Primary, false, Modifiers::NONE);
+    assert!(shown(&h, HAND), "the release shows the line of the pointer's place");
+}
+
+#[test]
 fn the_hand_hint_is_empty_while_the_canvas_turns_the_hand_off() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = layered();

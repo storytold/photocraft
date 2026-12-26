@@ -45,12 +45,13 @@ fn hover_frame_id() -> egui::Id {
     egui::Id::unique("info-hover-frame")
 }
 
-/// The viewport of the canvas that measured the pointer, and the number of its frame (each viewport counts its own).
+/// The viewport of the canvas that measured the pointer, and the number of the root viewport's frame it measured in. The
+/// root's count is the one clock the viewports share: every other window is run from inside the root's pass.
 type HoverFrame = (egui::ViewportId, u64);
 
 /// The canvas of the active document's own view measured the pointer's place in this pass.
 pub(crate) fn note_hover_frame(ctx: &egui::Context) {
-    let stamp: HoverFrame = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+    let stamp: HoverFrame = (ctx.viewport_id(), ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
     ctx.data_mut(|data| data.insert_temp(hover_frame_id(), stamp));
 }
 
@@ -71,19 +72,15 @@ fn canvas_mods(ctx: &egui::Context) -> craft::keymap::Mods {
     }
 }
 
-/// Whether the canvas has measured the pointer's place already in this pass of the panel's frame, so [`hover_pixel`] is
-/// not the place of an earlier frame.
+/// Whether the canvas has measured the pointer's place already in this frame of the app, so [`hover_pixel`] is not the
+/// place of an earlier frame.
 ///
-/// In the panel's own viewport that is the frame number the canvas stamped: a docked panel draws before the canvas (the
-/// dock's tree holds it) and a floating one inside the app window after it (the dock's windows follow the tree). Frame
-/// numbers are per viewport, so they say nothing across two: a panel in an OS window of its own is shown from the
-/// dock's windows, after the canvas of the same pass, and counts as drawn after it.
+/// The stamp holds the root viewport's frame number, which every window shares, so it answers for a panel in any window
+/// and a canvas in any window: a docked panel draws before the canvas (the dock's tree holds it), a floating one after it
+/// (the dock's windows follow the tree), and the canvas of a floating document window is drawn after the dock, so a panel
+/// in the app window or in an OS window of its own of that layout draws before it.
 fn canvas_measured_first(ctx: &egui::Context) -> bool {
-    match ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())) {
-        Some((viewport, frame)) if viewport == ctx.viewport_id() => frame == ctx.cumulative_frame_nr(),
-        Some(_) => true,
-        None => false,
-    }
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).is_some_and(|(_, frame)| frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
 }
 
 /// The active document's pixel under the pointer, if the pointer is over the image.
@@ -705,10 +702,11 @@ fn show_quick_mask_info(
 /// What the Zoom and Hand tools' Info hints read from the app rather than the pointer and keys: the options bar's zoom
 /// direction, which it changes without a command, whether a canvas drag is on, whose end shows the hint for the
 /// keys held then, and whether the canvas has turned the selected Hand off, which a dialog's page, an eyedropper or the
-/// HUD Color Picker does without a command, whether a button is pressed in this frame and the keys the Hand's hint
-/// reads: the Hand's panel then runs in the press frame, which is where it reads the keys the drag keeps its line of.
-/// The press and the keys are those of the viewport that shows the canvas, which a panel in an OS window of its own does
-/// not get in its own input. The Info panel's version holds it, so the panel does not replay a stale hint.
+/// HUD Color Picker does without a command, whether a button is pressed in this frame or down, and the keys the Hand's
+/// hint reads: the Hand's panel then runs in the press frame, which is where it reads the keys the drag keeps its line
+/// of, and in the frame of the release, which ends the kept line. The buttons and the keys are those of the viewport
+/// that shows the canvas, which a panel in an OS window of its own does not get in its own input. The Info panel's
+/// version holds it, so the panel does not replay a stale hint.
 pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<ZoomHintInputs> {
     use crate::state::Tool;
 
@@ -721,14 +719,15 @@ pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<ZoomHintInputs> {
             app.ui.tool_options.zoom_in,
             crate::canvas::tools::in_gesture(app),
             hand && hand_is_off(app),
-            hand && ctx.input_for(canvas, |input| input.pointer.any_pressed()),
+            hand.then(|| ctx.input_for(canvas, |input| (input.pointer.any_pressed(), input.pointer.any_down()))),
             hand.then_some((mods.alt, mods.cmd || mods.ctrl)),
         )
     })
 }
 
-/// [`zoom_hint_inputs`]: the zoom direction, a drag, the Hand turned off, a press, and the Hand's Alt and Ctrl.
-pub(crate) type ZoomHintInputs = (bool, bool, bool, bool, Option<(bool, bool)>);
+/// [`zoom_hint_inputs`]: the zoom direction, a drag, the Hand turned off, the Hand's press and held button, and its Alt
+/// and Ctrl.
+pub(crate) type ZoomHintInputs = (bool, bool, bool, Option<(bool, bool)>, Option<(bool, bool)>);
 
 /// Whether the canvas has turned off what the selected Hand does: a dialog's pick takes the drag, a transform box holds
 /// the canvas (one still committing in the background included), or the HUD Color Picker is up.
