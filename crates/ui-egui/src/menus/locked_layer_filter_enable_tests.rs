@@ -8,15 +8,13 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// Not measured on a locked layer: kept as they are today.
-const UNMEASURED: [&str; 2] = ["filter.lastFilter", "filter.render.lightingEffects"];
 /// Available in Photoshop with either lock on a pixel layer.
 const RENDER_KEPT: [&str; 3] = ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"];
 const CONVERT: &str = "filter.convertForSmartFilters";
 
-/// Every Filter menu item but the unmeasured ones.
+/// Every Filter menu item.
 fn filters() -> impl Iterator<Item = &'static str> {
-    crate::menu_catalog::CATALOG.iter().filter(|c| c.0.first() == Some(&"Filter") && c.3 != "---").map(|c| c.3).filter(|id| !UNMEASURED.contains(id))
+    crate::menu_catalog::CATALOG.iter().filter(|c| c.0.first() == Some(&"Filter") && c.3 != "---").map(|c| c.3)
 }
 
 /// A 100 × 100 document with an active pixel layer "Paint" holding a red block.
