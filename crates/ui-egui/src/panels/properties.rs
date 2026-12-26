@@ -29,6 +29,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "properties_frame_header_tests.rs"]
+mod frame_header_tests;
+
+#[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
 mod combine_shapes_visibility_tests;
 
@@ -121,8 +125,11 @@ impl DisplayOrder<usize> for InvertPages {
 impl ItemSource<usize> for InvertPages {}
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> IconId {
-    match content {
+fn kind_icon(layer: &Layer) -> IconId {
+    if layer.frame.is_some() {
+        return IconId::new("frame_placeholder");
+    }
+    match &layer.content {
         LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
         LayerContent::Group(_) => IconId::new("folder"),
         LayerContent::Fill(_) => IconId::new("paint_bucket"),
@@ -209,9 +216,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
         Some(l) if shown != Body::Document && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
-            inspector.header(tl!("Invert")).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
+            inspector.header(tl!("Invert")).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
         }
-        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
