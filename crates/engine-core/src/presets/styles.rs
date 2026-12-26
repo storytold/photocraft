@@ -69,7 +69,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
         Group::new(
             "Basics",
             vec![
-                s("Default Style (None)", json!([]), None),
+                s("Default Style (None)", json!([]), Some(1.0)),
                 s("Drop Shadow", json!([["dropShadow", {"distance": 6, "size": 8, "opacity": 60}]]), None),
                 s("Soft Shadow", json!([["dropShadow", {"distance": 2, "size": 16, "opacity": 45}]]), None),
                 s("Black Stroke", json!([["stroke", {"size": 3, "color": "#000000", "position": "outside"}]]), None),
@@ -217,8 +217,6 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
         }
         if let Some(f) = style.fill_opacity {
             l.fill_opacity = f;
-        } else if !add {
-            l.fill_opacity = 1.0;
         }
         if let Some(o) = style.opacity {
             l.opacity = o;
@@ -423,3 +421,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "styles_fill_tests.rs"]
+mod styles_fill_tests;
