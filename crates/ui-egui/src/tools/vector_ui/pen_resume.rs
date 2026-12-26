@@ -24,6 +24,9 @@ pub(crate) struct FinishedPen {
     at: Option<u64>,
     /// The document the path was finished in: a new step there clears only its own Redo.
     document: DocId,
+    /// The admission serial of that open document: a document closed and opened again can get the same id and History
+    /// state ids again, which must not take its finishes for this one's.
+    serial: Option<u64>,
     /// The History state the finish made. Redo must bring back this state, not just a document
     /// (`Session::redo` may hand back a copy of it).
     state: Option<u64>,
@@ -40,12 +43,16 @@ fn is_current(app: &PhotocraftApp, doc: &Weak<Document>) -> bool {
 /// History state's id is never used again, so it names the state whatever changed beside History (the file's name, the
 /// mask display options, a layer's visibility when that is not undoable).
 fn is_on_doc(app: &PhotocraftApp, f: &FinishedPen) -> bool {
-    is_current(app, &f.doc) || (f.at.is_some() && f.at == history_state(app, false) && app.session.active().is_some_and(|st| st.doc.id == f.document))
+    is_current(app, &f.doc)
+        || (f.at.is_some()
+            && f.at == history_state(app, false)
+            && app.session.active().is_some_and(|st| st.doc.id == f.document && app.session.document_serial(st.doc.id) == f.serial))
 }
 
 /// Does History still hold the state the finish `f` made, in the list or ahead of it for Redo?
 fn history_holds(session: &photocraft_engine::Session, f: &FinishedPen) -> bool {
-    session.documents().iter().find(|st| st.doc.id == f.document).is_some_and(|st| st.history.row_ids().any(|id| Some(id) == f.state))
+    session.document_serial(f.document) == f.serial
+        && session.documents().iter().find(|st| st.doc.id == f.document).is_some_and(|st| st.history.row_ids().any(|id| Some(id) == f.state))
 }
 
 /// The id of the active document's current History state (`History::row_id`); `next` for the
@@ -83,7 +90,8 @@ pub(super) fn remember_finish(app: &mut PhotocraftApp, draft: PenPath, before: &
     let session = &app.session;
     // A History panel snapshot can still hold a document whose state left the list.
     app.finished_pens.retain(|f| !(f.resumed && f.document == document) && (f.doc.strong_count() > 0 || history_holds(session, f)));
-    app.finished_pens.push(FinishedPen { draft, doc, at: state, document, state, resumed: false });
+    let serial = app.session.document_serial(document);
+    app.finished_pens.push(FinishedPen { draft, doc, at: state, document, serial, state, resumed: false });
 }
 
 /// The draft given back belongs to the document state Undo went back to: its owner moves to that

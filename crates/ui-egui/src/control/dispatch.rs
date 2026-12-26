@@ -265,6 +265,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
                 crate::type_box_preview::end_drag(app);
             }
+            // Save a Copy and Save Contents write the path being drawn too, as from the menu (#33131).
+            if let Some(done) = crate::menus::draft_before_save(app, id) {
+                return done.map_err(EngineError::Other);
+            }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let missing_document = app.session.active().is_none() && matches!(id, "document.inspect" | "document.activate" | "file.close");

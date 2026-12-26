@@ -817,8 +817,17 @@ fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> Engi
 /// them and the drawing ends over it (#33131). `Some` ends the command with that result.
 fn before_save(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let done = crate::transform_tool::before_save(app, id, params);
-    if done.is_some() || !matches!(id, "file.saveACopy" | photocraft_engine::actions_cmds::SAVE_CONTENTS) {
+    if done.is_some() {
         return done;
+    }
+    draft_before_save(app, id)
+}
+
+/// Save a Copy and Save Contents put the path being drawn into the document before the engine's command writes (#33131),
+/// whichever route runs them: the menu, a script, an action or `engine.execute`. `Some` ends the command with that result.
+pub(crate) fn draft_before_save(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    if !matches!(id, "file.saveACopy" | photocraft_engine::actions_cmds::SAVE_CONTENTS) {
+        return None;
     }
     // On a document that is no smart object's contents Save Contents is refused whatever is drawn.
     if id == photocraft_engine::actions_cmds::SAVE_CONTENTS && !app.session.is_enabled(id) {

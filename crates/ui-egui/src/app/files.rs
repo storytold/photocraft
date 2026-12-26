@@ -581,7 +581,9 @@ impl PhotocraftApp {
             // raster, so it is never flattened over (#3531, #3806), and only while that file held
             // just this one image (#5733). A flat file's recorded Targa, DDS or JPEG answer writes
             // the same way, without asking (#2223).
-            if self.session.active().is_some_and(|st| replay_save_file(st).is_none()) {
+            // A shape being drawn becomes a layer, which a flat file can't keep: refused before it goes in.
+            let adds_layer = crate::vector_ui::draft_adds_layer(self);
+            if self.session.active().is_some_and(|st| replay_save_file(st).is_none() || (adds_layer && own_file_holding(st).is_none())) {
                 return Err(REPLAY_SAVE_OWN_FILE.into());
             }
             crate::vector_ui::save_draft(self)?;
