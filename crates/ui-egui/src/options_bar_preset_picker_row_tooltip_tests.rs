@@ -143,6 +143,8 @@ fn a_click_below_the_rows_deselects_without_applying_anything() {
         h.run_steps(3);
         assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
         assert_eq!(lit(&h), [name], "only the selected row is highlighted");
+        let focused = h.query_all(By::new()).find(|n| n.accesskit_node().is_focused()).and_then(|n| n.accesskit_node().label());
+        assert!(focused.as_ref().is_some_and(|label| label.contains(name)), "assistive focus is on the selected row {name}: {focused:?}");
     }
 }
 
