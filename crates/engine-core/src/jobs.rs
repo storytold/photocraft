@@ -2219,6 +2219,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2250,6 +2253,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();
