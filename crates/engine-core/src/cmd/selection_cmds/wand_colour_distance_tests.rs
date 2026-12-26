@@ -52,7 +52,11 @@ fn a_default_click_gives_another_hue_a_soft_edge_at_most() {
         let mut s = swatches(SampleType::U8, 255, &[neighbour]);
         s.execute("select.magicWand", json!({"x": 0, "y": 0})).unwrap();
         let edge = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(1, 0, 0);
-        assert_eq!(edge == 1.0, whole, "{neighbour:?}: {edge}");
+        if whole {
+            assert_eq!(edge, 1.0, "{neighbour:?}: {edge}");
+        } else {
+            assert!(edge > 0.0 && edge < 1.0, "{neighbour:?}: {edge}");
+        }
     }
 }
 
