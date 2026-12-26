@@ -42,7 +42,7 @@ fn type_40(h: &mut H, name: &str) {
 }
 
 #[test]
-fn lock_all_greys_the_fields_and_they_refuse_input() {
+fn lock_all_greys_the_fields_and_partial_locks_leave_them_live() {
     let mut h = opacity_fill_harness();
     assert_disabled(&h, false, "on an unlocked layer");
     set_locks(&mut h, json!({"all": true}));
@@ -67,8 +67,8 @@ fn lock_all_greys_the_fields_and_they_refuse_input() {
     assert!(h.query_all_by_label("Darken").next().is_none(), "the greyed blend mode opens no list");
     assert_eq!(layer_and_history(&h), before, "the locked layer is unchanged");
 
-    set_locks(&mut h, json!({"all": false}));
-    assert_disabled(&h, false, "after Lock All is off");
+    set_locks(&mut h, json!({"all": false, "position": true, "pixels": true, "transparency": true}));
+    assert_disabled(&h, false, "with Lock All off and every partial lock on");
     type_40(&mut h, "Opacity");
     type_40(&mut h, "Fill");
     let (_, opacity, fill, _) = layer_and_history(&h);
@@ -76,15 +76,4 @@ fn lock_all_greys_the_fields_and_they_refuse_input() {
     let at = h.get_by_role_and_label(Role::ComboBox, "Blend Mode").rect().center();
     click(&mut h, at, Modifiers::NONE);
     assert!(h.query_all_by_label("Darken").next().is_some(), "the blend mode opens its list again");
-}
-
-#[test]
-fn partial_locks_keep_the_fields_live() {
-    for lock in ["position", "pixels", "transparency"] {
-        let mut h = opacity_fill_harness();
-        set_locks(&mut h, json!({ lock: true }));
-        assert_disabled(&h, false, lock);
-        type_40(&mut h, "Opacity");
-        assert!((layer_and_history(&h).1 - 0.4).abs() < 1e-3, "Opacity takes typing with {lock} locked");
-    }
 }

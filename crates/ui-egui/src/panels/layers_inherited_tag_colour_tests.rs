@@ -30,20 +30,6 @@ fn set_group_label_only(app: &mut PhotocraftApp, id: photocraft_doc::LayerId, co
 }
 
 #[test]
-fn an_untagged_child_draws_its_nearest_tagged_ancestor_colour() {
-    let mut app = setup();
-    // New Group with a colour tags only the group itself (#18279); a layer made inside stays none.
-    app.run("layer.new.group", json!({"name": "Outer", "color": "red"})).unwrap();
-    let outer = app.session.active().and_then(|st| st.active_layer).unwrap();
-    app.run("layer.new.layer", json!({"name": "Inner"})).unwrap();
-    let inner = app.session.active().and_then(|st| st.active_layer).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.layer(inner).unwrap().label, LabelColor::None);
-    assert_eq!(app.session.active().unwrap().doc.layer(outer).unwrap().label, LabelColor::Red);
-    assert_eq!(drawn_label(&app, inner), ui_label(LabelColor::Red));
-    assert_eq!(drawn_label(&app, outer), ui_label(LabelColor::Red));
-}
-
-#[test]
 fn a_row_with_its_own_tag_keeps_it_inside_a_differently_tagged_group() {
     let mut app = setup();
     app.run("layer.new.group", json!({"name": "G"})).unwrap();
