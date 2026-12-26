@@ -80,3 +80,40 @@ fn columns_end_in_a_turned_hyphen_centred_under_the_last_letter() {
         }
     }
 }
+
+/// The hyphen of a word with Roman letters set upright follows the letter it ends the column
+/// after: a halfwidth katakana letter stays turned (it keeps the turned class), so the hyphen is
+/// turned on its baseline too, not centred under the upright "A" before it.
+#[test]
+fn a_hyphen_after_a_turned_halfwidth_letter_turns_with_it() {
+    const WORD: &str = "Aｶｷｸternationalcommunication";
+    // Built without craft-i18n's hyphenation data (CRAFT_I18N_DIR) there are no points to test.
+    if craft::proof::hyphen::hyphen_points_in(WORD, &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let style = CharStyle { font_family: "Inter".into(), size_pt: 16.0, rotate_roman: false, ..Default::default() };
+    let mut e = TextEngine::new();
+    // The first column ends after the third halfwidth letter ("Aｶｷｸ" is 10 bytes) at some height.
+    let mut checked = 0;
+    for height in (30..=80).map(|h| h as f32) {
+        let layer = TextLayer {
+            text: WORD.into(),
+            runs: vec![TextRun { len: WORD.len(), style: style.clone() }],
+            paragraphs: vec![ParagraphRun { len: WORD.len(), style: ParagraphStyle { hyphenate: true, ..Default::default() } }],
+            shape: TextShape::Box { x: 0.0, y: 0.0, width: 150.0, height },
+            orientation: Orientation::Vertical,
+            ..Default::default()
+        };
+        let l = e.layout(&layer, 72.0);
+        let Some(line) = l.lines.iter().find(|line| line.range.end == "Aｶｷｸ".len()) else { continue };
+        let glyphs: Vec<_> = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| r.end == line.range.end).map(|(g, _)| g).collect();
+        let [letter, hyphen] = glyphs[..] else { continue };
+        checked += 1;
+        assert_eq!(letter.orient, GlyphOrient::Rotated, "the halfwidth letter is turned at {height}");
+        assert_eq!(hyphen.orient, GlyphOrient::Rotated, "the hyphen turns with its letter at {height}");
+        // On the turned letters' baseline, not moved by where the "A" before them is centred.
+        assert!((hyphen.x - letter.x).abs() < 2.0, "{letter:?} {hyphen:?} at {height}");
+    }
+    assert!(checked > 0, "no column ends in a hyphen after the halfwidth letters");
+}
