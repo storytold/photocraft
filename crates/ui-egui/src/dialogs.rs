@@ -775,6 +775,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     caf_ui::take,
     liquify_ui::take,
     gallery_ui::take,
+    trap_ui::take,
     wide_angle_ui::take,
     vp_ui::take,
     camera_raw_ui::take,
@@ -944,6 +945,9 @@ pub(crate) fn cancel_for_closed(app: &mut PhotocraftApp, ctx: &egui::Context, cl
 /// Slice options and Divide, the adjustment editor for `image.adjustments.*`, the schema dialog for filters, otherwise a
 /// bare command form. The error is an opener's refusal text.
 pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) -> Result<DialogId, String> {
+    if command == trap_ui::COMMAND {
+        return trap_ui::open(app);
+    }
     if command == crate::import_data_set_dialog::COMMAND {
         return crate::import_data_set_dialog::open(app);
     }
@@ -1316,6 +1320,7 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+pub(crate) mod trap_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
