@@ -144,7 +144,7 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = source.sample_format(surf);
         // The stroke's source texture: the pattern tile laid at its placement, or the sampled
         // clone read. Both arrive in the sampling format, with a coverage channel for pixels.
-        let src = match &healed_from {
+        let mut src = match &healed_from {
             HealedSource::Pattern(tile, phase) => paint_region(tile, &pattern_placement(*phase), &fmt, g),
             HealedSource::Sampled(map) => clone_sample(pre, id, surf, which, &source, g, map, wrap, CMD)?,
         };
@@ -162,10 +162,21 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             // source, so healing onto an empty layer matches that composite.
             let dst = if wrap { periodic::sample(pre, id, surf, which, g, CMD)? } else { super::sample(pre, id, surf, which, g) };
             let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
-            let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
+            let has_src: Vec<bool> = src.data.chunks_exact(fmt.channels()).map(has_source).collect();
+            // Pixels without a sampled source bound the solve. They take the destination's colour, so
+            // the source passes unshifted there as in the reference, not pulled bright by a 0 (#33232).
+            // Transparent parts of a pattern are not measured and stay as they were.
+            if let (HealedSource::Sampled(_), Some(a)) = (&healed_from, alpha) {
+                for ((pixel, ground), has) in src.data.chunks_exact_mut(fmt.channels()).zip(dst.data.chunks_exact(fmt.channels())).zip(&has_src) {
+                    if !has {
+                        pixel[..a].copy_from_slice(&ground[..a]);
+                    }
+                }
+            }
+            let mask: Vec<bool> = cov.iter().zip(&has_src).map(|(c, has)| *c > 0.0 && *has).collect();
             let mut healed = heal_region(&fmt, &src, &dst, &mask);
-            for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
-                if !has_source(sample) {
+            for (pixel, has) in healed.data.chunks_exact_mut(fmt.channels()).zip(&has_src) {
+                if !has {
                     pixel.fill(0.0);
                 }
             }
@@ -1096,6 +1107,10 @@ mod history_brush_transparency_tests;
 #[cfg(test)]
 #[path = "heal_pattern_tests.rs"]
 mod heal_pattern_tests;
+
+#[cfg(test)]
+#[path = "heal_source_edge_tests.rs"]
+mod heal_source_edge_tests;
 
 #[cfg(test)]
 #[path = "heal_replace_tests.rs"]

@@ -198,7 +198,8 @@ fn small_set_tips_at_high_pressure_keep_the_full_ceiling() {
     }
     // A 2.9 px tip is thin because it was set so, not because of light pressure.
     assert_legacy_coverage(&stroke(eraser(2.9), 0.99));
-    let rows = alpha_rows(&paint(&stroke(eraser(1.0), 0.99), PixelFormat::RGBA8));
+    // Along the middle of a row: between two rows a 1 px tip clears half of each (#31954).
+    let rows = alpha_rows(&paint(&stroke_at(1.0, 0.99, 100.5), PixelFormat::RGBA8));
     assert!(rows.iter().all(|a| *a < 128), "{rows:?}");
 }
 

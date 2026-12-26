@@ -1466,7 +1466,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Subject",
             ["Select"],
             r##"{"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the selected layer; the composite when no pixel layer is selected)"##,
-            has_doc,
+            crate::select_extra_cmds::subject_or_sky_enabled,
             select_subject
         ),
         spec!(

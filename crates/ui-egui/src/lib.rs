@@ -486,12 +486,13 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
-    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    /// History as the last stroke left it, which ends the Eraser's and the Pencil's ⇧-click line once it moves (#28495, #33044).
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
+    /// Its pen tilt is `Stylus::stroke_end_tilt`.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
@@ -1285,6 +1286,8 @@ mod type_missing_font_edit_alert_tests;
 
 #[cfg(test)]
 mod type_manage_missing_fonts_dialog_tests;
+#[cfg(test)]
+mod type_paste_attributes_shortcut_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -1357,6 +1360,8 @@ mod edit_clear_targeted_path_tests;
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
+#[cfg(test)]
+mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
@@ -1550,6 +1555,9 @@ mod hidden_layer_tests;
 mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
+mod lock_layers_initial_state_tests;
+
+#[cfg(test)]
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
@@ -1651,6 +1659,9 @@ mod guide_lock_deselect_tests;
 
 #[cfg(test)]
 mod canvas_menu_tests;
+
+#[cfg(test)]
+mod clone_source_scale_range_tests;
 
 #[cfg(test)]
 mod nudge_bundle_tests;
@@ -1799,6 +1810,8 @@ mod mixer_reset_transfer_flow_tests;
 #[cfg(test)]
 #[path = "tools/quick_selection_reset_tests.rs"]
 mod quick_selection_reset_tests;
+#[cfg(test)]
+mod radial_blur_slider_integer_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]

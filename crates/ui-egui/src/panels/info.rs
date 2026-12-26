@@ -22,6 +22,10 @@ use crate::canvas::document_display::CanvasHost;
 mod info_cmyk_values_tests;
 
 #[cfg(test)]
+#[path = "info_quick_mask_cmyk_tests.rs"]
+mod info_quick_mask_cmyk_tests;
+
+#[cfg(test)]
 #[path = "info_document_sizes_tests.rs"]
 mod info_document_sizes_tests;
 
@@ -145,17 +149,22 @@ fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Resolve a custom ICC file only when its working-space setting changes, not every pointer frame.
+/// Resolve a custom ICC file only when its working-space setting changes, or when its server stops or starts answering
+/// (the built-in converter stands in for it meanwhile), not every pointer frame.
 fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConverter {
-    let spec = &app.session.color().settings.working_cmyk;
+    let color = app.session.color();
+    let spec = &color.settings.working_cmyk;
     let key = egui::Id::unique("Info working CMYK converter");
-    if let Some((stored, converter)) = app.ctx().data(|data| data.get_temp::<(String, craft::cms::convert::CmykConverter)>(key))
+    // Read before the converter is built, so one built from the stand-in is not kept once the file answers.
+    let revision = color.working_space_revision();
+    if let Some((stored, at, converter)) = app.ctx().data(|data| data.get_temp::<(String, u64, craft::cms::convert::CmykConverter)>(key))
         && stored == *spec
+        && at == revision
     {
         return converter;
     }
     let converter = photocraft_engine::sampler_cmds::working_cmyk(&app.session);
-    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), converter.clone())));
+    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), revision, converter.clone())));
     converter
 }
 
@@ -163,6 +172,18 @@ fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConve
 pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let mask = app.session.active()?.doc.quick_mask.as_ref()?;
     Some(byte(mask.surface.sample_channel(x, y, 0)))
+}
+
+/// The CMYK cell in Quick Mask on an RGB 32-bit document (#28223): C, M and Y 0 % and K = 100 x (1 - mask) %, rounded.
+/// `None` for the cases that were not measured (8- and 16-bit, other colour modes, a mask value below 0 or above 1),
+/// which keep the composite under the pointer.
+fn quick_mask_cmyk(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<[u8; 4]> {
+    let doc = &app.session.active()?.doc;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let mask = f64::from(doc.quick_mask.as_ref()?.surface.sample_channel(x, y, 0));
+    (0.0..=1.0).contains(&mask).then(|| [0, 0, 0, ((1.0 - mask) * 100.0).round() as u8])
 }
 
 /// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
@@ -325,13 +346,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
     let index = indexed.then(|| sampled.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
-        // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
-        // pointer, as today (*not measured* for Quick Mask).
+        // First readout: the Quick Mask channel as K. Second readout (CMYK): K = 100 x (1 - mask) in an RGB 32-bit
+        // document (#28223); the other cases stay the composite under the pointer (*not measured*).
         match sampled.and_then(|p| quick_mask_k(app, p)) {
             Some(k) => {
-                let cmyk = match rgba {
-                    Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
-                    None => [0, 0, 0, 0],
+                let cmyk = match (sampled.and_then(|p| quick_mask_cmyk(app, p)), rgba) {
+                    (Some(inks), _) => inks,
+                    (None, Some(c)) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
+                    (None, None) => [0, 0, 0, 0],
                 };
                 Some(InfoColor::from_parts([k, k, k], cmyk))
             }
@@ -655,11 +677,16 @@ fn show_quick_mask_info(
     picked
 }
 
+/// Whether a Zoom tool click zooms in: the option, or the tool held by its key.
+fn zooms_in(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom)
+}
+
 /// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
 /// which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the keys held
 /// then. The Info panel's version holds it, so the panel does not replay a stale hint.
 pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
-    (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
+    (app.ui.tool == crate::state::Tool::Zoom).then(|| (zooms_in(app), crate::canvas::tools::in_gesture(app)))
 }
 
 /// A held Hand or a Move press supersedes the Rotate View hint.
@@ -699,7 +726,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     let mods = pointer::mods(ctx);
     let command = mods.cmd || mods.ctrl;
     let space = keys::held(ctx).contains(&craft::keymap::Key::Space);
-    let mode_in = app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom);
+    let mode_in = zooms_in(app);
     let general = tl!("Click or drag over the image to enlarge it. The options bar sets the zoom direction.");
     let hint = if command && (!space || mods.alt) {
         None
@@ -977,8 +1004,8 @@ mod info_magic_wand_hint_tests;
 mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
-/// drag carries one) they were composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
+/// drag carries one, whether the working CMYK file answered) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, u64, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -993,7 +1020,8 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     // A drag that carries a point shows its colour before the release places it (#14734).
     let points = crate::analysis::canvas::live_samplers(app);
     let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
-    let key = (st.doc.id, st.revision, size, working, carried);
+    // Read before the readouts resolve the profile: when its file answers late, the key changes and they are redone.
+    let key = (st.doc.id, st.revision, size, working, app.session.color().working_space_revision(), carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {
