@@ -213,6 +213,25 @@ fn operation_override_is_per_drag_and_undo_redo_restore_the_component() {
     assert_eq!(active(&app).1.path.subpaths[2].op, PathOp::Exclude, "next plain drag returns to the options bar");
 }
 
+/// #33961: in Path mode Shift or Alt at the press picks the Work Path component's operation.
+#[test]
+fn path_mode_presses_choose_the_work_path_operation() {
+    for tool in [Tool::EllipseShape, Tool::Line] {
+        let mut app = app();
+        app.ui.tool = tool;
+        app.ui.tool_options.shape_mode = VectorMode::Path;
+        // The first component combines whatever the press asks for; modifiers held only later do not count.
+        for (press, rest) in
+            [(Modifiers::ALT, Modifiers::ALT), (Modifiers::ALT, Modifiers::NONE), (Modifiers::SHIFT, Modifiers::ALT), (Modifiers::NONE, Modifiers::SHIFT)]
+        {
+            drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, rest);
+        }
+        let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        let ops: Vec<PathOp> = path.subpaths.iter().map(|sub| sub.op).collect();
+        assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Combine, PathOp::Exclude], "{tool:?}");
+    }
+}
+
 #[test]
 fn unmeasured_modes_and_modifier_combinations_keep_options_bar_rule() {
     let geometry = ShapeGeometry::Ellipse { rect: Rect::new(450.0, 250.0, 550.0, 350.0) };
@@ -222,10 +241,12 @@ fn unmeasured_modes_and_modifier_combinations_keep_options_bar_rule() {
         app.ui.tool_options.shape_path_op = "exclude".into();
         if mode == VectorMode::Path {
             // The first Work Path component always combines, so add one with a plain press; the
-            // Shift-pressed second component must then keep the options bar's Exclude.
+            // Shift+Alt-pressed second component must then keep the options bar's Exclude.
             super::shapes::finish_drag_pressed(&mut app, ShapeKind::Ellipse, &geometry, Mods::NONE, Mods::NONE);
         }
-        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Ellipse, &geometry, Mods::NONE, Mods::SHIFT);
+        // In Path mode Shift alone is measured (#33961); Shift+Alt is not.
+        let press = Mods { shift: true, alt: mode == VectorMode::Path, ..Mods::NONE };
+        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Ellipse, &geometry, Mods::NONE, press);
         assert_eq!(active(&app).1.path.subpaths.len(), if mode == VectorMode::Path { 1 } else { 2 });
         let op = if mode == VectorMode::Path {
             let work_path = app.session.active().unwrap().doc.work_path.clone().unwrap();
