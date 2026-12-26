@@ -118,6 +118,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
             && let Some(why) = crate::file_cmds::revert_refusal(self)
@@ -237,6 +239,11 @@ impl Session {
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
+        }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;

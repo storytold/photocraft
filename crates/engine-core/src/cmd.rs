@@ -127,6 +127,8 @@ mod layer_mask_delete_no_mask_tests;
 #[cfg(test)]
 mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
+#[cfg(test)]
+mod layer_mask_toggle_history_tests;
 pub mod layer_menu_cmds;
 #[cfg(test)]
 mod layer_merge_clipping_mask_tests;
