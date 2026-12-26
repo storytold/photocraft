@@ -746,7 +746,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "---", None, "---"),
     (&["View"], "32-bit Preview Options…", None, "view.thirtyTwoBitPreviewOptions"),
     (&["View"], "---", None, "---"),
-    (&["View"], "Zoom In", Some("Cmd+="), "view.zoomIn"),
+    (&["View"], "Zoom In", Some("Cmd++"), "view.zoomIn"),
     (&["View"], "Zoom Out", Some("Cmd+-"), "view.zoomOut"),
     (&["View"], "Fit on Screen", Some("Cmd+0"), "view.fitOnScreen"),
     (&["View"], "Fit Layer(s) on Screen", None, "view.fitLayersOnScreen"),
