@@ -1066,9 +1066,12 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+/// Pressure for Size replaces the size control and its Tilt Scale (#28482); flat and sampled tips
+/// were not measured with it and still stretch.
 fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
-    if !sd.enabled || sd.size.control != Control::PenTilt {
+    let replaced = b.pressure_size && b.roundness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round);
+    if !sd.enabled || sd.size.control != Control::PenTilt || replaced {
         return 1.0;
     }
     let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
