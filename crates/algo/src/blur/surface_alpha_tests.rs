@@ -88,6 +88,45 @@ fn a_faint_donor_keeps_its_colour_after_strong_ones_left_the_window() {
     }
 }
 
+/// A sample that is not finite beside a window, on either side of it or at the end of the layer, is not in its sum.
+#[test]
+fn a_colour_that_is_not_finite_outside_the_window_does_not_reach_it() {
+    let mut shapes = layer(SampleType::F32);
+    shapes.fill_rect(Rect::new(21, 0, 22, 40), &RED);
+    for nan in [
+        Rect::new(0, 0, 1, 40),
+        Rect::new(39, 0, 40, 40),
+        Rect::new(0, 0, 40, 1),
+        Rect::new(0, 39, 40, 40),
+        Rect::new(10, 10, 11, 11),
+        Rect::new(30, 30, 31, 31),
+    ] {
+        shapes.fill_rect(nan, &[f32::NAN, f32::INFINITY, f32::NAN, 0.5]);
+    }
+    let px = blurred(&shapes, 2.0, 255.0).pixel(20, 20);
+    assert!(px[3] > 0.0 && px[..3] == RED[..3], "{px:?}");
+}
+
+/// Colours too large for their sum to be a float still lend their colour.
+#[test]
+fn donors_of_a_huge_colour_lend_it_without_overflowing() {
+    let mut shapes = layer(SampleType::F32);
+    shapes.fill_rect(CANVAS, &[1e38, 0.0, 0.0, 0.5]);
+    shapes.fill_rect(Rect::new(20, 20, 21, 21), &[0.0, 0.0, 0.0, 0.0]);
+    let px = blurred(&shapes, 2.0, 255.0).pixel(20, 20);
+    assert!(px[3] > 0.0 && px[0].is_finite() && (px[0] / 1e38 - 1.0).abs() < 1e-5 && px[1] == 0.0, "{px:?}");
+}
+
+/// Strong donors in the layer, even far from a window, leave no trace in the colour of a pixel that only a faint donor makes visible.
+#[test]
+fn a_faint_donor_keeps_its_colour_among_strong_donors_of_a_large_scale() {
+    let mut shapes = layer(SampleType::F32);
+    shapes.fill_rect(Rect::new(0, 0, 10, 40), &[1e9, 0.0, 0.0, 0.3]);
+    shapes.fill_rect(Rect::new(28, 0, 29, 40), &[0.0, 1.0, 0.0, 1.0 - f32::EPSILON / 2.0]);
+    let px = blurred(&shapes, 8.0, 102.0).pixel(22, 20);
+    assert!(px[3] > 0.0 && px[0].abs() < 1e-3 && (px[1] - 1.0).abs() < 1e-4, "{px:?}");
+}
+
 /// 8 bits take a histogram and the other depths ranked sums at a large radius, and all of them the direct sum at a small one.
 #[test]
 fn all_depths_agree_on_soft_edges() {

@@ -742,7 +742,7 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
         colour.iter_mut().for_each(|c| *c = if share > 0.0 { *c * share } else { 0.0 });
         a[0] = share;
     }
-    let lent = window_sums(&lent, out, radius.max(0.0).round().min(MAX_BOX_RADIUS) as usize);
+    let lent = window_means(&lent, out, radius.max(0.0).round().min(MAX_BOX_RADIUS) as usize);
     for ((px, lent), a) in res.chunks_exact_mut(n).zip(lent.chunks_exact(n)).zip(alpha) {
         if px[n - 1] <= 0.0 && a > 0.0 {
             let total = lent[n - 1];
@@ -754,11 +754,13 @@ pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold:
     res
 }
 
-/// The sums, not the means, of `src` over the square windows of `2 * r + 1` pixels around each pixel
-/// of `out`, edges repeated as [`box_blur`] does. Each window sum comes from prefix sums in f64, so
-/// the rounding of a strong neighbour that has left the window cannot linger in the sum of a faint
-/// one, as it does in the f32 running sums of [`box_pass`].
-fn window_sums(src: &Image, out: Rect, r: usize) -> Vec<f32> {
+/// The means of `src` over the square windows of `2 * r + 1` pixels around each pixel of `out`, edges
+/// repeated as [`box_blur`] does (the ratio of two means is the ratio of the sums, and a mean cannot
+/// overflow where a sum of large samples would). Every window is summed from its own samples only
+/// (in f64, see [`lane_means`]), so neither the rounding of a strong neighbour that has left the window,
+/// as in the f32 running sums of [`box_pass`], nor a sample that is not finite beside the window shows
+/// in the mean of a faint one.
+fn window_means(src: &Image, out: Rect, r: usize) -> Vec<f32> {
     let n = src.ch;
     let (sw, sh) = (src.rect.width() as usize, src.rect.height() as usize);
     let (ow, oh) = (out.width() as usize, out.height() as usize);
@@ -766,14 +768,14 @@ fn window_sums(src: &Image, out: Rect, r: usize) -> Vec<f32> {
     if n == 0 || sw == 0 || sh == 0 || ow == 0 || oh == 0 {
         return res;
     }
-    let mut prefix = Vec::new();
-    // Along each row: `mid` holds the sums for the columns of `out`, over all rows of `src`.
+    let mut lane = Lane::default();
+    // Along each row: `mid` holds the means for the columns of `out`, over all rows of `src`.
     let mut mid = vec![0.0f32; ow * sh * n];
     let first = i64::from(out.x0) - i64::from(src.rect.x0);
     for y in 0..sh {
         for c in 0..n {
             let row = src.data[y * sw * n..(y + 1) * sw * n].iter().skip(c).step_by(n).copied();
-            lane_sums(row, sw, first, r, ow, &mut prefix, |ox, s| mid[(y * ow + ox) * n + c] = s);
+            lane.means(row, first, r, ow, |ox, s| mid[(y * ow + ox) * n + c] = s);
         }
     }
     // Along each column of `mid`, for the rows of `out`.
@@ -781,33 +783,50 @@ fn window_sums(src: &Image, out: Rect, r: usize) -> Vec<f32> {
     for ox in 0..ow {
         for c in 0..n {
             let column = (0..sh).map(|y| mid[(y * ow + ox) * n + c]);
-            lane_sums(column, sh, first, r, oh, &mut prefix, |oy, s| res[(oy * ow + ox) * n + c] = s);
+            lane.means(column, first, r, oh, |oy, s| res[(oy * ow + ox) * n + c] = s);
         }
     }
     res
 }
 
-/// The sums of `2 * r + 1` samples of a lane of `len` samples centred on `first`, `first + 1`, ... for
-/// `count` positions, the lane's end samples repeated beyond it, handed to `put` with the position.
-fn lane_sums(lane: impl Iterator<Item = f32>, len: usize, first: i64, r: usize, count: usize, prefix: &mut Vec<f64>, mut put: impl FnMut(usize, f32)) {
-    prefix.clear();
-    prefix.push(0.0);
-    let (mut head, mut tail) = (0.0f64, 0.0f64);
-    for (i, v) in lane.enumerate() {
-        let v = f64::from(v);
-        if i == 0 {
-            head = v;
+/// Scratch of [`Lane::means`]: the samples of a lane and the running sums from the start and to the end
+/// of each block.
+#[derive(Default)]
+struct Lane {
+    samples: Vec<f32>,
+    from_start: Vec<f64>,
+    to_end: Vec<f64>,
+}
+
+impl Lane {
+    /// The means of `2 * r + 1` samples of a lane, centred on its sample `first`, `first + 1`, ... for `count`
+    /// positions, the lane's end samples repeated beyond it, handed to `put` with the position.
+    ///
+    /// The samples a window reaches are cut into blocks of its width, so that each window is the sum of
+    /// the end of one block and the start of the next (or one whole block): every sum holds samples of
+    /// the window only.
+    fn means(&mut self, values: impl Iterator<Item = f32>, first: i64, r: usize, count: usize, mut put: impl FnMut(usize, f32)) {
+        let Lane { samples, from_start, to_end } = self;
+        samples.clear();
+        samples.extend(values);
+        let Some(last) = samples.len().checked_sub(1) else { return };
+        let (w, reach) = (2 * r + 1, count + 2 * r);
+        let at = |k: usize| f64::from(samples[(first - r as i64 + k as i64).clamp(0, last as i64) as usize]);
+        from_start.clear();
+        for k in 0..reach {
+            let sum = if k % w == 0 { 0.0 } else { from_start[k - 1] };
+            from_start.push(sum + at(k));
         }
-        tail = v;
-        prefix.push(prefix[i] + v);
-    }
-    let (len, r) = (len as i64, r as i64);
-    for i in 0..count {
-        let (a, b) = (first + i as i64 - r, first + i as i64 + r + 1);
-        let (lo, hi) = (a.clamp(0, len) as usize, b.clamp(0, len) as usize);
-        let before = (b.min(0) - a).max(0) as f64;
-        let after = (b - a.max(len)).max(0) as f64;
-        put(i, (before * head + (prefix[hi] - prefix[lo]) + after * tail) as f32);
+        to_end.clear();
+        to_end.resize(reach, 0.0);
+        for k in (0..reach).rev() {
+            let sum = if k % w == w - 1 || k + 1 == reach { 0.0 } else { to_end[k + 1] };
+            to_end[k] = sum + at(k);
+        }
+        for i in 0..count {
+            let total = if i % w == 0 { from_start[i + w - 1] } else { to_end[i] + from_start[i + w - 1] };
+            put(i, (total / w as f64) as f32);
+        }
     }
 }
 
