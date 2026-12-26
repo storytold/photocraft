@@ -165,12 +165,22 @@ fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
     assert_eq!(alerts(&click), 0);
     assert_eq!(history(&click), before, "a click is not a committed ellipse drag");
 
-    for tool in [Tool::EllipseMarquee, Tool::RectMarquee, Tool::Lasso] {
+    for tool in [Tool::EllipseMarquee, Tool::RectMarquee] {
         let mut app = app(8);
         app.ui.tool = tool;
         drag(&mut app, 12.0, 12.0, Modifiers::NONE);
         assert_eq!(alerts(&app), 0, "{tool:?}: nonempty/other tool");
     }
+
+    // The Lasso needs an outline with an area: along a line it selects nothing and warns (#34060).
+    let mut lasso = app(8);
+    lasso.ui.tool = Tool::Lasso;
+    tool_event(&mut lasso, ToolEvent::Down { x: 20.1, y: 20.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Move { x: 35.1, y: 20.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Move { x: 35.1, y: 35.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Up { x: 35.1, y: 35.1 }, Modifiers::NONE);
+    assert!(!no_selection(&lasso), "the outline selects pixels");
+    assert_eq!(alerts(&lasso), 0, "a nonempty Lasso drag doesn't warn");
 
     let mut add = app(8);
     add.run("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
