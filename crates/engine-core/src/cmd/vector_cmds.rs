@@ -141,7 +141,8 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: false,
         },
-        spec!("shape.rasterize", "Rasterize Shape", ["Layer", "Rasterize"], r##"{"layer":id?}"##, has_layer, shape_rasterize),
+        // No menu path: Layer › Rasterize has its own Shape entry, `layer.rasterize.shape` (#30594).
+        spec!("shape.rasterize", "Rasterize Shape", [], r##"{"layer":id?}"##, has_layer, shape_rasterize),
         CommandSpec {
             id: "path.list",
             label: "List Paths",
