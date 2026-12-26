@@ -386,6 +386,8 @@ fn mixer_brush_clean_brush_and_the_automatic_load_keep_the_foreground_out() {
 /// `section` selected.
 fn harness(panel: &'static str, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = app();
+    // The Move tool, the default, greys every page.
+    app.ui.tool = crate::state::Tool::Brush;
     app.ui.brush_section = section;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0)).build_app(
         move |ui, app: &mut PhotocraftApp| {
@@ -410,9 +412,10 @@ fn checkbox_only_rows_cannot_restore_an_empty_properties_pane() {
     }
 }
 
+/// The Pencil's: the Brush's field is greyed while smoothing is off (#27463).
 #[test]
 fn editing_the_options_bar_amount_reenables_smoothing() {
-    let mut h = options_bar_harness(crate::state::Tool::Brush);
+    let mut h = options_bar_harness(crate::state::Tool::Pencil);
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();

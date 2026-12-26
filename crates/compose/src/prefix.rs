@@ -16,7 +16,7 @@
 //! brush stroke misses, and only adds entries while the budget has room. The result is bit for
 //! bit the one [`crate::render`] gives: a tile resumed from a cached composite runs the same
 //! per-pixel steps as one drawn from its backdrop.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use photocraft_doc::{DocId, Document, Layer};
@@ -48,6 +48,8 @@ struct Inner {
     tiles: HashMap<Rect, Entry>,
     bytes: u64,
     budget: u64,
+    /// Documents [`PrefixCache::release`] turned the cache off for.
+    released: HashSet<DocId>,
     /// Bumped whenever the layers change or the cache is cleared: entries carry the generation of the render that stored
     /// them, so a render still running on an older document (a background redraw an edit
     /// restarted) can't hand its tiles to a newer one.
@@ -102,6 +104,7 @@ impl PrefixCache {
             tiles: HashMap::new(),
             bytes: 0,
             budget: bytes,
+            released: HashSet::new(),
             generation: 0,
             scratch: photocraft_raster::spill::read_error_generation(),
             hits: 0,
@@ -131,9 +134,27 @@ impl PrefixCache {
     pub fn retain(&self, keep: impl Fn(DocId) -> bool) {
         super::retain_haze(&keep);
         let mut inner = self.lock();
+        inner.released.retain(|&d| keep(d));
         if inner.context.as_ref().is_some_and(|d| !keep(d.id)) {
             inner.clear();
         }
+    }
+
+    /// The CPU compositor stopped drawing `doc`: drops its composites and keeps nothing of it until the
+    /// next [`PrefixCache::set_budget`] for it, so a cancelled render still finishing can't fill the
+    /// cache again. Other documents' composites and renders are left alone.
+    pub fn release(&self, doc: DocId) {
+        let mut inner = self.lock();
+        if inner.context.as_ref().is_some_and(|d| d.id == doc) {
+            inner.clear();
+        }
+        inner.released.insert(doc);
+    }
+
+    /// The document whose composites are held.
+    pub fn owner(&self) -> Option<DocId> {
+        let inner = self.lock();
+        inner.context.as_ref().filter(|_| inner.bytes > 0).map(|d| d.id)
     }
 
     /// Bytes of composites held.
@@ -146,9 +167,10 @@ impl PrefixCache {
         self.lock().hits
     }
 
-    /// Caps the memory held at `bytes`, dropping everything when more is held already.
-    pub fn set_budget(&self, bytes: u64) {
+    /// Caps the memory held at `bytes` for drawing `doc`, dropping everything when more is held already.
+    pub fn set_budget(&self, doc: DocId, bytes: u64) {
         let mut inner = self.lock();
+        inner.released.remove(&doc);
         inner.budget = bytes;
         if inner.bytes > bytes {
             inner.clear();
@@ -159,6 +181,9 @@ impl PrefixCache {
     /// invalidated and returns the root layer index this render captures at, if any.
     pub(crate) fn prepare(&self, doc: &Document) -> Option<Prepared> {
         let mut inner = self.lock();
+        if inner.released.contains(&doc.id) {
+            return None;
+        }
         if inner.budget == 0 {
             inner.clear();
             return None;
