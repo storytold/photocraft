@@ -189,3 +189,35 @@ fn new_selected_areas_channel_starts_white_and_a_black_fill_blackens_only_the_se
         assert!(if black { v < 0.01 } else { v > 0.99 }, "({x}, {y}) is {v}, expected {}", if black { "black" } else { "white" });
     }
 }
+
+/// #32064: Quick Mask Options' Opacity shows its %, and the range alert still names plain bounds.
+#[test]
+fn quick_mask_opacity_shows_percent_and_its_range_alert_does_not() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = app();
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+    open(&mut app, &json!("quickMask")).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(800.0, 600.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    h.run_steps(4);
+    let shown = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role(Role::SpinButton).accesskit_node().value();
+    assert!(shown(&h).is_some_and(|text| text.contains('%')), "the field shows its unit: {:?}", shown(&h));
+
+    h.get_by_role(Role::SpinButton).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("150".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    let dialogs = h.state().framework.dialogs.open_dialogs();
+    let alert = dialogs.iter().find(|d| d.key.as_deref() == Some("alert")).expect("150 raises the range alert");
+    let message = alert.fields.as_ref().and_then(|f| f.get("message")).and_then(Value::as_str).unwrap();
+    assert!(message.contains("100") && !message.contains('%'), "{message}");
+}

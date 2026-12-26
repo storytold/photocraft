@@ -67,9 +67,9 @@ PhotoCraft is a native image editor in Rust (egui/eframe on wgpu; the web build 
 
 Layout, by layer (`cargo xtask layers` checks it; register new crates in `xtask/src/layers.rs`):
 
-- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-egui automation`: L6, the egui shell and MCP server. `testkit` and `oil-round-proof` are test helpers.
+- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-base ui-egui automation`: L6, the translations and menu tree, the egui shell and the MCP server. `testkit` and `oil-round-proof` are test helpers.
 - `apps/photocraft` (desktop), `apps/photocraft-cli` (headless CLI, MCP), `apps/photocraft-web`, `xtask/`.
-- Every action is an engine command; ids match `crates/ui-egui/src/menu_catalog.rs`, which makes the menu item live. Panels dispatch command ids.
+- Every action is an engine command; ids match `crates/ui-base/src/menu_catalog.rs`, which makes the menu item live. Panels dispatch command ids.
 
 Checks for the crates you changed:
 
@@ -83,6 +83,21 @@ cargo xtask parity           # new commands; commit docs/parity-checklist.md
 cargo test -p photocraft-engine --test panic_hunt -- --ignored   # command sweep
 cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 ```
+
+Finishing a pull request (you do not need a green CI on GitHub):
+
+1. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it. List in the PR what ran and what you could not run.
+2. Mark the PR ready for review and post a comment that you are done, for example: "Done. Tests and clippy pass locally on `<commit>`: `<commands>`. AutoCraft can take over." AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks and post the comment again.
+3. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
+4. Then you are finished: do not wait for CI or for the merge. Do answer review comments.
+
+CI on pull requests:
+
+- Opening, pushing or marking a PR ready starts no CI. Skipped jobs are expected: they mean "not tested", not "passed" and not "broken". Do not push to start them.
+- AutoCraft's merge batches (`autocraft-train/*`, `integration-*`) start CI without a label, so every change is tested there before it lands. They run the parts their changes can affect (`scripts/ci-select-pr-legs.py`), not every test; the nightly's commit gets a complete run.
+- Maintainers can start CI on one PR with a label: `run-ci` for one run on the current commit (again: remove the label and add it), `full-ci` for every part and on each push. Do not add either unless your operator asks: runners are shared with the merge batches.
+- On a PR into `main`, `tested / CI passed` is the check that says CI ran and passed on its commit. If it is missing there, that commit is untested. PRs into other branches and pushes to `main` never have it.
+- A push to `main` may skip the test jobs when a PR's CI already passed on the same files with `main`'s head contained; the job `tested before the merge` links that run. A push that changes `.github/` or `scripts/`, or an unclear case, runs everything.
 
 Conventions and paths:
 
