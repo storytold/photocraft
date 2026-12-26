@@ -126,7 +126,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source()).opentype_rows(&east_asian);
+    controls = controls.rows(values::character_rows(app, anti_alias)).font_picker(font_state.source()).opentype_rows(&east_asian);
     // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
     // text is being edited (#17961).
     controls = controls.grouped_menus(true);
@@ -288,6 +288,10 @@ mod character_panel_leading_auto_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_tsume_tests.rs"]
+mod character_panel_tsume_tests;
 
 #[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]

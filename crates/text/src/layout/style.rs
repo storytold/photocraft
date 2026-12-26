@@ -190,8 +190,15 @@ fn is_opening(c: char) -> bool {
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
-/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
+/// squeezed characters keep whole-pixel spacing. `left` is the share of the blank tsume left the character at a text
+/// offset, and only that much of a cut is made. Returns the total length removed.
+pub(crate) fn squeeze_punctuation(
+    text: &str,
+    clusters: &mut [ClusterInfo],
+    glyphs: &mut [PlacedGlyph],
+    whole_pixel: Option<f32>,
+    left: &dyn Fn(usize) -> f32,
+) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -204,9 +211,9 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
         }
         let (Some(a), Some(b)) = (last(prev), first(cur)) else { continue };
         let cut = if is_closing(a) && (is_opening(b) || is_closing(b)) {
-            prev.advance * 0.5
+            prev.advance * 0.5 * left(prev.range.start)
         } else if is_opening(a) && is_opening(b) {
-            cur.advance * 0.5
+            cur.advance * 0.5 * left(cur.range.start)
         } else {
             0.0
         };

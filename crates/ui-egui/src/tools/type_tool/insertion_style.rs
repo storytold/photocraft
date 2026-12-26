@@ -281,6 +281,7 @@ fn run_props(
         // The float channels and the alpha, not an 8-bit opaque hex; a CMYK or Lab colour arrives as its sRGB conversion.
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
+        "tsume": style.tsume * 100.0,
         "baselineShift": style.baseline_shift_pt,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,

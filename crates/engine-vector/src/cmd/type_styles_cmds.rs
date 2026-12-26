@@ -94,6 +94,7 @@ fn perturbed_char() -> CharStyle {
         size_pt: -1.0,
         color: photocraft_doc::Color::rgba(0.123, 0.456, 0.789, 0.5),
         tracking: -12345.0,
+        tsume: -1.0,
         leading_pt: Some(-1.0),
         baseline_shift_pt: -1.0,
         horizontal_scale: -1.0,

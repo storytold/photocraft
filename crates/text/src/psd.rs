@@ -236,6 +236,20 @@ mod nonfinite_tests {
         }
     }
 
+    /// #32330: tsume is saved, a run's own 0 wins over its sheet's value, and a value outside 0 to 1 is brought inside.
+    #[test]
+    fn tsume_round_trips() {
+        let sheet = parse(b"<< /Tsume .5 >>").unwrap();
+        for tsume in [0.0, 0.6] {
+            let data = style_sheet_data(&CharStyle { tsume, ..Default::default() }, 0, 1.0);
+            assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).tsume, tsume);
+        }
+        for (hostile, read) in [("7", 1.0), ("-3", 0.0), ("nan", 0.0)] {
+            let d = parse(format!("<< /Tsume {hostile} >>").as_bytes()).unwrap();
+            assert_eq!(char_style(&[], &d, &[], 1.0).tsume, read, "{hostile}");
+        }
+    }
+
     /// #5645: `FontBaseline` (1 superscript, 2 subscript) is read and written back.
     #[test]
     fn font_baseline_round_trips() {

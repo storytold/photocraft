@@ -34,6 +34,9 @@ mod navigate;
 mod paragraphs;
 mod shaping;
 mod style;
+mod tsume;
+#[cfg(test)]
+mod tsume_tests;
 mod type_box;
 mod vertical;
 

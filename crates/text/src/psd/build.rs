@@ -47,6 +47,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
         ("HorizontalScale".into(), real(s.horizontal_scale)),
         ("VerticalScale".into(), real(s.vertical_scale)),
         ("Tracking".into(), E::Int(s.tracking.round() as i64)),
+        ("Tsume".into(), real(s.tsume)),
         ("AutoKerning".into(), E::Bool(s.kerning != Kerning::Off)),
         ("Kerning".into(), E::Int(kern_units(s.kern))),
         ("BaselineShift".into(), real(s.baseline_shift_pt / k)),
@@ -229,7 +230,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 19;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -265,6 +266,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         style.set("6", real(s.horizontal_scale));
         style.set("7", real(s.vertical_scale));
         style.set("8", E::Int(s.tracking.round() as i64));
+        style.set(TXT2_TSUME, real(s.tsume));
         if let Some(paint @ E::Dict(_)) = style.get_mut("53").and_then(|p| p.get_mut("0")) {
             let (kind, values) = fill_color(&s.color);
             paint.set("0", E::Int(kind));
@@ -380,6 +382,10 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
         return false;
     }
+    // A run without the key has none.
+    if !close(style.get(TXT2_TSUME).and_then(E::as_f64).unwrap_or(0.0), f64::from(s.tsume)) {
+        return false;
+    }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
         let (kind, values) = fill_color(&s.color);
         if paint.get("0").and_then(E::as_i64).is_some_and(|v| v != kind) {
@@ -402,6 +408,9 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
     style.get(TXT2_STYLISTIC_SETS).and_then(E::as_i64).filter(|m| (0..1 << 20).contains(m)).unwrap_or(0) == sets
 }
+
+/// The `Txt2` style key of tsume, a share of 0 to 1 as EngineData's `Tsume`.
+const TXT2_TSUME: &str = "36";
 
 /// EngineData's `FontCaps` code of a style: 0 normal, 1 small caps, 2 all caps.
 fn caps_code(s: &CharStyle) -> i64 {
@@ -459,6 +468,9 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     if !(number("HorizontalScale", s.horizontal_scale) && number("VerticalScale", s.vertical_scale) && number("Tracking", s.tracking.round())) {
+        return false;
+    }
+    if !close(style.get("Tsume").and_then(E::as_f64).unwrap_or(0.0), f64::from(s.tsume)) {
         return false;
     }
     // Per run, like the rest: a baseline shift, the case and baseline position, the underline and
@@ -564,6 +576,9 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
         features.set("HorizontalScale", real(s.horizontal_scale));
         features.set("VerticalScale", real(s.vertical_scale));
         features.set("Tracking", E::Int(s.tracking.round() as i64));
+        if s.tsume != 0.0 || features.get("Tsume").is_some() {
+            features.set("Tsume", real(s.tsume));
+        }
         features.set("AutoKern", E::Int(txt2_mode(s)));
         features.set("BaselineShift", real(s.baseline_shift_pt * k));
         features.set("FontCaps", E::Int(caps_code(s)));

@@ -91,6 +91,7 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
         "HorizontalScale" => &["horizontal_scale"],
         "VerticalScale" => &["vertical_scale"],
         "Tracking" => &["tracking"],
+        "Tsume" => &["tsume"],
         "AutoKerning" => &["kerning"],
         "Kerning" => &["kern"],
         "BaselineShift" => &["baseline_shift_pt"],

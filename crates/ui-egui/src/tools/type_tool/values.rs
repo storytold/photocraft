@@ -37,9 +37,11 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     DocUnit::new(kind, f64::from(dpi))
 }
 
-/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
-pub(crate) fn character_rows() -> CharacterRows {
-    CharacterRows::default() | CharacterRows::SUPERSCRIPT
+/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`. The
+/// Character panel (`panel`) has the Tsume row too while Type › Language Options is on East Asian Features (#32330).
+pub(crate) fn character_rows(app: &PhotocraftApp, panel: bool) -> CharacterRows {
+    let rows = CharacterRows::default() | CharacterRows::SUPERSCRIPT;
+    rows.with(CharacterRows::TSUME, panel && app.ui.view.language_features == "eastAsianFeatures")
 }
 
 /// Whether the Character panel's text is being edited (#17961): `true` with a caret or a range in a type layer's text,
@@ -673,6 +675,7 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             }));
         }
         CharacterChange::Tracking(v) => json!({"tracking": v}),
+        CharacterChange::Tsume(v) => json!({"tsume": v}),
         CharacterChange::VerticalScale(v) => json!({"verticalScale": v}),
         CharacterChange::HorizontalScale(v) => json!({"horizontalScale": v}),
         CharacterChange::BaselineShift(v) => json!({"baselineShift": v}),

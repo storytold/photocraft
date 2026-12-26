@@ -762,6 +762,7 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
         s.leading_pt = Some(v);
     }
     s.tracking = numk("Tracking", 1.0).unwrap_or(0.0);
+    s.tsume = numk("Tsume", 1.0).unwrap_or(0.0).clamp(0.0, 1.0);
     s.baseline_shift_pt = numk("BaselineShift", k).unwrap_or(0.0);
     s.horizontal_scale = numk("HorizontalScale", 1.0).unwrap_or(1.0);
     s.vertical_scale = numk("VerticalScale", 1.0).unwrap_or(1.0);

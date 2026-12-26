@@ -676,8 +676,9 @@ impl<'a> Para<'a> {
         if scale > 0.0 { scale } else { 1.0 }
     }
 
-    /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px).
-    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], roman_spacing: &[f32]) -> Layout<RunBrush> {
+    /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px), the other characters by
+    /// theirs in `spacing`.
+    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], spacing: &Spacing) -> Layout<RunBrush> {
         let env = self.env;
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
@@ -741,7 +742,10 @@ impl<'a> Para<'a> {
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
         }
-        for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
+        for (range, width) in &spacing.tsume {
+            b.push(StyleProperty::LetterSpacing(*width), range.clone());
+        }
+        for ((range, _, _, ri), &spacing) in self.roman.iter().zip(&spacing.roman) {
             b.push(StyleProperty::LetterSpacing(spacing), range.clone());
             let mut feats = feature_list(&env.styles[*ri], env.small_caps[*ri]);
             feats.extend(["kern", "liga", "clig", "dlig"].map(|f| format!("\"{f}\" 0")));
@@ -847,22 +851,30 @@ impl<'a> Para<'a> {
     /// that layout gives until they agree; if they don't settle, keep the safe layout.
     pub(super) fn break_paragraph(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, flow: &Flow) -> (Layout<RunBrush>, Vec<Slot>, bool) {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
-        let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
-        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        let mut spacing = Spacing { roman: self.roman.iter().map(|r| r.1).collect(), tsume: Vec::new() };
+        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
         // Only the layout returned counts the points found without room for their hyphen and the
         // re-breaks spent on them: those of a layout thrown away are given back.
         let start = self.tight_state();
-        if !self.roman.is_empty() {
+        let tsume = self.env.styles.get(self.si0..self.si_end).is_some_and(|styles| styles.iter().any(|s| super::tsume::share(s.tsume) > 0.0));
+        if !self.roman.is_empty() || tsume {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
             let advances = cluster_advances(&layout, &self.roman);
-            roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
-            layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+            spacing.roman = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
+            // Tsume takes its share of the blank the first shaping shows beside each character.
+            for (range, cut) in if tsume { self.tsume_cuts(&layout) } else { Vec::new() } {
+                match self.roman.binary_search_by_key(&range.start, |r| r.0.start).ok().and_then(|i| spacing.roman.get_mut(i)) {
+                    Some(roman) => *roman -= cut,
+                    None => spacing.tsume.push((range.clone(), self.spacing_at(range.start) - cut)),
+                }
+            }
+            layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
         if self.env.wraps && !self.tabs.is_empty() {
             let safe = self.tight_state();
-            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing, &start) {
+            if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &spacing, &start) {
                 layout = settled;
                 slots = settled_slots;
                 full = settled_full;
@@ -893,19 +905,19 @@ impl<'a> Para<'a> {
         fcx: &mut parley::FontContext,
         layout: &Layout<RunBrush>,
         flow: &Flow,
-        roman_spacing: &[f32],
+        spacing: &Spacing,
         start: &(Vec<usize>, usize),
     ) -> Option<(Layout<RunBrush>, Vec<Slot>, bool)> {
         let first = self.tab_widths(layout);
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
-            let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
+            let tab_spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
             // A tab in a run at 0 % horizontal scale divides by zero (#17962): shape no further and
             // keep the safe layout, so no non-finite spacing reaches the glyph positions.
-            if spacing.iter().any(|s| !s.is_finite()) {
+            if tab_spacing.iter().any(|s| !s.is_finite()) {
                 return None;
             }
-            let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
+            let mut next = self.shape(lcx, fcx, &tab_spacing, spacing);
             self.restore_tight_state(start);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
@@ -935,6 +947,14 @@ impl<'a> Para<'a> {
     }
 }
 
+/// The letter spacing (px) the first shaping of a paragraph gives its characters.
+struct Spacing {
+    /// Of each of the paragraph's upright roman characters (`Para::roman`).
+    roman: Vec<f32>,
+    /// Of the other characters tsume takes blank from.
+    tsume: Vec<(Range<usize>, f32)>,
+}
+
 /// Breaks `layout` into lines `max` wide, each line in `tight` (its index and an advance) that
 /// much narrower.
 fn break_tight(layout: &mut Layout<RunBrush>, max: f32, tight: &[(usize, f32)]) {
@@ -955,7 +975,7 @@ fn break_tight(layout: &mut Layout<RunBrush>, max: f32, tight: &[(usize, f32)]) 
 
 /// Whether vertical type sets `c` upright when its style doesn't rotate roman text (#9470): the
 /// rotating class except half-width katakana and Hangul, which keep their rotated setting.
-fn upright_roman(c: char) -> bool {
+pub(super) fn upright_roman(c: char) -> bool {
     vertical_class(c) == VClass::Rotate && !(0xFF61..=0xFFDC).contains(&(c as u32))
 }
 

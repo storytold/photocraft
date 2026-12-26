@@ -39,6 +39,8 @@ struct KernSlot {
     advance: f32,
     /// What horizontal scale adds to the shaped advance (px; negative below 100%).
     growth: f32,
+    /// What tsume took from before its ink (px, horizontal scale included): how far its glyphs move back.
+    trim: f32,
     /// A tab, shaped as a space; it advances to the next tab stop.
     tab: bool,
     /// Vertical type, upright glyph (its outline doesn't run along the column).
@@ -167,6 +169,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         }
         line_runs.push(run.index());
         let scales = cluster_scales(run, env.styles);
+        let bearings = para.tsume_bearings(run);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
         for (c, &hs) in run.visual_clusters().zip(&scales) {
             let mut gl = c.glyphs();
@@ -195,6 +198,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
+                trim: bearings.as_ref().map_or(0.0, |face| para.tsume_trim(face, &c).before * hs),
                 tab: para.tabs.binary_search(&c.text_range().start).is_ok(),
             });
         }
@@ -953,7 +957,8 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel);
+            let left = |at: usize| 1.0 - super::tsume::share(env.styles[env.style_at(at)].tsume);
+            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &left);
         }
         let extra_before = state.extra;
         let slack = self.justify_avail(f) - (width + added(state.extra));
@@ -1134,6 +1139,7 @@ impl Para<'_> {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
+            let trim = slot.and_then(|slot| lc.slots.get(slot)).map_or(0.0, |s| s.trim);
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
@@ -1170,7 +1176,7 @@ impl Para<'_> {
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + state.extra,
+                x: lc.dx + pen + g.x + state.extra - trim,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
