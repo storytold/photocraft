@@ -78,7 +78,7 @@ pub fn curve_map_outputs(points: &[CurvePoint]) -> Vec<f32> {
                     } else {
                         let i = pts.partition_point(|p| p.0 < x);
                         match (pts.get(i.wrapping_sub(1)), pts.get(i)) {
-                            (Some(p0), Some(p1)) if p1.0 > p0.0 => p0.1 + (p1.1 - p0.1) * (x - p0.0) / (p1.0 - p0.0),
+                            (Some(p0), Some(p1)) if x < p1.0 && p1.0 > p0.0 => p0.1 + (p1.1 - p0.1) * (x - p0.0) / (p1.0 - p0.0),
                             (_, Some(p1)) => p1.1,
                             _ => b.1,
                         }
@@ -516,6 +516,18 @@ fn grain_default_roughness() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pencil_map_keeps_the_exact_output_at_each_sample() {
+        // Interpolating through the second point can turn 26.5 into 26.499998 before PSD rounding.
+        let map = curve_map(&[10.0 / 255.0, 26.5 / 255.0]);
+        let outputs = curve_map_outputs(&map);
+        for (point, output) in map.iter().zip(outputs) {
+            assert_eq!(point.output, output);
+        }
+        let sparse = [CurvePoint { input: 0.0, output: 1.0 }, CurvePoint { input: 2.0 / 255.0, output: 0.0 }];
+        assert_eq!(curve_map_outputs(&sparse)[1], 0.5);
+    }
 
     #[test]
     fn hue_range_weights() {
