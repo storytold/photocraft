@@ -1,8 +1,8 @@
 //! Character and paragraph styles ⇄ the PSD text engine's style sheets (see
 //! `photocraft_text::psd_styles`). Import merges the named sheets of every type layer into the
 //! document's [`TextStyles`] by name and sets the runs' style references; export rewrites each
-//! type layer's sheets from the document's styles. Files without named styles are left as they
-//! are (byte-exact).
+//! type layer's sheets from the document's styles. What Basic Paragraph sets goes the same way.
+//! Files without named styles or changes to Basic Paragraph are left as they are (byte-exact).
 
 use std::collections::HashMap;
 
@@ -22,13 +22,22 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     for id in ids {
         let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
         let Some(raw) = t.psd_raw.clone() else { continue };
-        if !photocraft_text::psd_styles::has_named_sheets(&raw) {
+        if !photocraft_text::psd_styles::has_styles(&raw) {
             continue;
         }
         let Some(sh) = photocraft_text::psd_styles::read_style_sheets(&raw, dpi) else { continue };
+        // Every type layer has the same entry: the first one counts, as for a style's name.
+        if let Some((para_attrs, char_attrs)) = sh.basic.clone()
+            && styles.basic.para_attrs.is_empty()
+            && styles.basic.char_attrs.is_empty()
+        {
+            (styles.basic.para_attrs, styles.basic.char_attrs) = (para_attrs, char_attrs);
+            // As for the named styles, whose own family would otherwise come with this face name.
+            styles.basic.char_attrs.remove("postscript_name");
+        }
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
         let mut pmap: HashMap<usize, u32> = HashMap::new();
-        for (ix, name, p, cs) in &sh.para_sheets {
+        for (((ix, name, p, cs), para_set), char_set) in sh.para_sheets.iter().zip(&sh.para_attrs).zip(&sh.para_char_attrs) {
             let id = if let Some(id) = para_ids.get(name).copied() {
                 id
             } else {
@@ -36,9 +45,10 @@ pub fn import(doc: &mut Document) -> Vec<String> {
                     warnings.push(format!("paragraph style {:?} was not imported: style id space exhausted", name));
                     continue;
                 };
-                let mut char_attrs = cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char)).unwrap_or_default();
+                let mut char_attrs = char_set.clone().or_else(|| cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char))).unwrap_or_default();
                 char_attrs.remove("postscript_name");
-                styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs: diff_attrs(p, &sh.normal_para), char_attrs });
+                let para_attrs = para_set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
+                styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
                 para_ids.insert(name.clone(), id);
                 id
             };
@@ -146,17 +156,17 @@ fn link(
 }
 
 /// The `TySh` data to write for a type layer, with its style sheets regenerated from
-/// `styles`; None when neither the document nor the data has named styles (write as is).
+/// `styles`; None when neither the document nor the data has styles (write as is).
 pub fn export_tysh(data: &[u8], t: &TextLayer, styles: &TextStyles, dpi: f32) -> Option<Vec<u8>> {
-    let named = !styles.character.is_empty() || !styles.paragraph.is_empty();
-    if !named && !photocraft_text::psd_styles::has_named_sheets(data) {
+    if styles.is_empty() && !photocraft_text::psd_styles::has_styles(data) {
         return None;
     }
     photocraft_text::psd_styles::write_style_sheets(data, t, styles, dpi)
 }
 
-/// Warnings for the named styles a PSD of `doc` leaves out: they are kept in the text data of the
-/// type layers ([`export_tysh`]), so a document without one has no place for them (#27569).
+/// Warnings for the styles a PSD of `doc` leaves out: they are kept in the text data of the
+/// type layers ([`export_tysh`]), so a document without one has no place for them (#27569). A
+/// changed Basic Paragraph counts as a paragraph style.
 /// `layered` is whether the file has a layer section: the Indexed, Bitmap and Multichannel
 /// writers have none, so they write no type layer even when the document has one.
 pub(crate) fn unsaved_style_warnings(doc: &Document, layered: bool) -> Vec<String> {
@@ -165,7 +175,9 @@ pub(crate) fn unsaved_style_warnings(doc: &Document, layered: bool) -> Vec<Strin
         return Vec::new();
     }
     let why = if has_type_layer { "this color mode has no layers" } else { "this document has none" };
-    [("character", doc.text_styles.character.is_empty()), ("paragraph", doc.text_styles.paragraph.is_empty())]
+    let TextStyles { character, paragraph, basic, .. } = &doc.text_styles;
+    let no_paragraph = paragraph.is_empty() && basic.para_attrs.is_empty() && basic.char_attrs.is_empty();
+    [("character", character.is_empty()), ("paragraph", no_paragraph)]
         .into_iter()
         .filter(|(_, none)| !none)
         .map(|(kind, _)| format!("{kind} styles were not saved: the file keeps them with its type layers, and {why}"))
