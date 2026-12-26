@@ -42,9 +42,9 @@ fn the_submenu_has_the_four_measured_groups_all_enabled() {
             last.push(label.as_str());
         }
     }
-    // Brightness/Contrast… holds Light…'s place until PhotoCraft has a Light kind.
+    // Brightness/Contrast… stays below Light… until a Light layer can be switched to it (#25577).
     let expected: Vec<Vec<&str>> = vec![
-        vec!["Brightness/Contrast…", "Color and vibrance…", "Clarity and dehaze…", "Grain…"],
+        vec!["Light…", "Brightness/Contrast…", "Color and vibrance…", "Clarity and dehaze…", "Grain…"],
         vec!["Levels…", "Curves…", "Exposure…"],
         vec!["Hue/Saturation…", "Color Balance…", "Black & White…", "Photo Filter…", "Channel Mixer…", "Color Lookup…", "Selective Color…"],
         vec!["Invert…", "Posterize…", "Threshold…", "Gradient Map…"],
