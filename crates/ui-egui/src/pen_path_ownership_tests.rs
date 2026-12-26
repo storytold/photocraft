@@ -342,6 +342,29 @@ fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
     }
 }
 
+/// #33419: Space let go and the primary button pressed in one pass: the canvas judges the press before the pass, with the
+/// Hand still held from the last one, yet the click is the Curvature Pen's and joins the path instead of replacing it.
+#[test]
+fn a_click_in_the_pass_that_lets_go_of_space_does_not_replace_the_curvature_path() {
+    let mut app = app(Tool::CurvaturePen);
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), space(true)]);
+    assert!(app.canvas_tools.momentary.held().is_some(), "the Hand is held");
+    testing::raw_frame(&mut app, vec![space(false), button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    click(&mut app, 160.0, 150.0);
+    vector_ui::pen_commit(&mut app, false);
+    let joined = path(&app, "work");
+    assert_eq!(joined.subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2]);
+    assert_eq!(joined.subpaths[0], original.subpaths[0]);
+}
+
 #[test]
 fn reopened_same_id_and_revision_do_not_reuse_the_saved_path_selection() {
     let mut app = app(Tool::Pen);

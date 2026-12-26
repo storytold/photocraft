@@ -586,6 +586,9 @@ fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>) {
 /// The app's draft, created at the first edit with the destination captured then.
 fn ensure_draft(app: &mut PhotocraftApp) -> Option<&mut PenPath> {
     if app.ui.pen.is_none() {
+        if app.ui.tool == Tool::CurvaturePen {
+            super::pen_resume::join_interrupted(app);
+        }
         let owner = capture_pen_owner(app)?;
         app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
         app.ui.pen = Some(PenPath { owner: Some(owner), curvature: app.ui.tool == Tool::CurvaturePen, ..Default::default() });

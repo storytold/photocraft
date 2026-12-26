@@ -160,8 +160,8 @@ pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, befo
 /// Before a canvas pass on the active document: gives the Curvature Pen back the path a switch to another document
 /// interrupted there. A path the switch committed stays in the document, where a save finds it, until a press
 /// (`pressed`) carries it on; a draft the document holds or never held changes nothing there and comes back at once.
-/// When the draft can't come back (the document changed meanwhile), the press adds to the path instead of replacing it.
-/// Another tool ends the path, as it ends one being drawn.
+/// When the draft can't come back (the document changed meanwhile, or the press was not known here: [`join_interrupted`]),
+/// the press adds to the path instead of replacing it. Another tool ends the path, as it ends one being drawn.
 pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
     let Some((active, source)) = active_opening(app) else { return };
     // An entry of an earlier opening of this document (closed and reopened under its id) is not this one's.
@@ -209,6 +209,21 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
         if app.session.is_enabled("edit.undo") && undo_the_switch(app) {
             return;
         }
+    }
+    select_path_of(app, &draft, committed);
+}
+
+/// The Pen starts a new draft (`host::ensure_draft`) while a path a switch interrupted waits in the active document: a
+/// press [`resume_interrupted`] was not told of, as the canvas judges it before the pass and a held key (Space) let go
+/// in the same pass leaves it unsure whether a momentary tool takes the press. The draft is not given back (the Pen has
+/// its new anchor already), but the path is selected, so the new path joins it instead of replacing it.
+pub(super) fn join_interrupted(app: &mut PhotocraftApp) {
+    let active = active_opening(app);
+    let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return };
+    let InterruptedPen { draft, committed, .. } = app.interrupted_pens.remove(i);
+    // Another path picked in the Paths panel since is where the press draws.
+    if app.ui.selected_path.is_some() && app.ui.selected_path.as_ref() != target_name(&draft) {
+        return;
     }
     select_path_of(app, &draft, committed);
 }
