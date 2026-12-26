@@ -185,11 +185,11 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     // Region: 0 = inside (× the shape's alpha), 1 = under the layer's edge and outside.
     // A pixel is on the bevel where its height is raised. Emboss styles also shade the last pixel
     // past the blur's reach (a raised 4-neighbour: it still slopes; psd-tools layer_effects'
-    // emboss shadow runs one row past it), outer bevels don't (Photoshop oracle
-    // bevel-outer-smooth).
-    // Outer chisel bevels too: the pixel where their ramp reaches zero still slopes (Photoshop
-    // 27.11 shades it, half strength, at `size + 1½` px out).
-    let reach_past = g.paint == BevelPaint::Both || (g.paint == BevelPaint::Outer && b.technique != BevelTechnique::Smooth);
+    // emboss shadow runs one row past it).
+    // Outer bevels too: the pixel where the ramp or the blur reaches zero still slopes, so an
+    // outer Smooth bevel shades `size` pixels outside the shape, and an outer chisel bevel shades
+    // it at half strength, at `size + 1½` px out (Photoshop 27.11).
+    let reach_past = g.paint != BevelPaint::Inner;
     let on_bevel = |x: i64, y: i64| {
         hmap.get(x, y) > BEVEL_H_EPS || (reach_past && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| hmap.get(x + dx, y + dy) > BEVEL_H_EPS))
     };
