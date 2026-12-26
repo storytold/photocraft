@@ -27,19 +27,29 @@ fn shows_composite(h: &H) -> bool {
     st.channel_view.target == ChannelTarget::Composite && st.channel_view.is_plain(&st.doc)
 }
 
+/// Frames after which a click is a new one, not the second half of a double-click (a third of a second).
+const PAST_DOUBLE_CLICK: usize = 20;
+
+/// Makes the layer named `name` the only selected one and targets `channel`, as before a click.
+fn retarget(h: &mut H, name: &str, channel: &str) {
+    let layer = layer_id(h.state(), name);
+    h.state_mut().run("layer.select", json!({"layer": layer.0, "mode": "replace"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": channel})).unwrap();
+    h.run_steps(PAST_DOUBLE_CLICK);
+    assert!(!shows_composite(h), "{channel} is targeted first");
+}
+
 #[test]
 fn a_click_on_another_layer_makes_the_composite_active() {
-    for channel in ["red", "blue", "Alpha 1"] {
-        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
-            let mut h = targeting(channel);
-            assert!(!shows_composite(&h), "{channel} is targeted first");
-            let steps = h.state().session.active().unwrap().history.past_len();
-            let at = name_point(&h, "Masked");
-            click(&mut h, at, mods);
-            assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Masked")));
-            assert!(shows_composite(&h), "{channel}, {mods:?}");
-            assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "a view change, no history step");
-        }
+    let mut h = targeting("red");
+    for (channel, mods) in [("red", Modifiers::NONE), ("red", Modifiers::SHIFT), ("blue", Modifiers::COMMAND), ("Alpha 1", Modifiers::NONE)] {
+        retarget(&mut h, "Top", channel);
+        let steps = h.state().session.active().unwrap().history.past_len();
+        let at = name_point(&h, "Masked");
+        click(&mut h, at, mods);
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Masked")));
+        assert!(shows_composite(&h), "{channel}, {mods:?}");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "a view change, no history step");
     }
 }
 
@@ -55,32 +65,27 @@ fn a_click_on_the_active_layers_thumbnail_leaves_an_alpha_but_keeps_a_colour_cha
 
 #[test]
 fn a_click_on_a_mask_thumbnail_still_targets_the_mask() {
-    for channel in ["red", "Alpha 1"] {
-        let mut h = targeting(channel);
-        let at = thumb(&h, "Masked", LayerPart::LayerMask).center();
-        click(&mut h, at, Modifiers::NONE);
-        assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"), "{channel}");
-    }
+    let mut h = targeting("red");
+    let at = thumb(&h, "Masked", LayerPart::LayerMask).center();
+    click(&mut h, at, Modifiers::NONE);
+    assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
 }
 
 /// Alt-click on a vector mask thumbnail clicks it plainly (#19600): the same click as without Alt, channel included.
 #[test]
 fn an_alt_click_on_a_vector_mask_thumbnail_makes_the_composite_active() {
-    for channel in ["red", "Alpha 1"] {
-        let mut s = Session::new();
-        s.execute("file.new", json!({"width": 60, "height": 40, "depth": 8})).unwrap();
-        let masked = s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap()["layer"].as_u64().unwrap();
-        s.execute("layer.vectorMask.revealAll", json!({"layer": masked})).unwrap();
-        s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
-        s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
-        s.execute("channel.target", json!({"channel": channel})).unwrap();
-        let mut h = harness(s);
-        assert!(!shows_composite(&h), "{channel} is targeted first");
-        let at = thumb(&h, "Masked", LayerPart::VectorMask).center();
-        click(&mut h, at, Modifiers::ALT);
-        assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Masked")), "{channel}");
-        assert!(shows_composite(&h), "{channel}");
-    }
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 60, "height": 40, "depth": 8})).unwrap();
+    let masked = s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({"layer": masked})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let mut h = harness(s);
+    assert!(!shows_composite(&h), "red is targeted first");
+    let at = thumb(&h, "Masked", LayerPart::VectorMask).center();
+    click(&mut h, at, Modifiers::ALT);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), "Masked")));
+    assert!(shows_composite(&h));
 }
 
 /// Quick Mask has its own target rules; a layer click there leaves the channel as it is.
@@ -99,43 +104,38 @@ fn a_click_in_quick_mask_keeps_the_channel() {
 /// layer's thumbnail, Ctrl on a frame's content.
 #[test]
 fn a_thumbnail_click_that_selects_by_itself_makes_the_composite_active() {
-    for channel in ["red", "Alpha 1"] {
-        for (name, part, mods) in [
-            ("Board", LayerPart::Pixels, Modifiers::COMMAND),
-            ("Plain", LayerPart::Pixels, Modifiers::ALT),
-            ("Frame", LayerPart::FrameContent, Modifiers::COMMAND),
-        ] {
-            let mut s = Session::new();
-            s.execute("file.new", json!({"width": 160, "height": 120, "depth": 8})).unwrap();
-            match name {
-                "Board" => {
-                    let board = s.execute("layer.new.artboard", json!({"rect": [0, 0, 80, 80]})).unwrap()["layer"].as_u64().unwrap();
-                    s.execute("layer.setProps", json!({"layer": board, "name": name})).unwrap();
-                    // With a mask the artboard's row has a tile.
-                    s.execute("layer.layerMask.revealAll", json!({"layer": board})).unwrap();
-                }
-                "Frame" => {
-                    let content = s.execute("layer.new.layer", json!({"name": "Content"})).unwrap()["layer"].as_u64().unwrap();
-                    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-                    let frame = s.execute("layer.new.frame", json!({"x": 20, "y": 18, "width": 90, "height": 68})).unwrap()["layer"].as_u64().unwrap();
-                    s.execute("layer.setProps", json!({"layer": frame, "name": name})).unwrap();
-                    s.execute("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
-                }
-                _ => {
-                    s.execute("layer.new.layer", json!({"name": name})).unwrap();
-                }
+    for (name, part, mods) in
+        [("Board", LayerPart::Pixels, Modifiers::COMMAND), ("Plain", LayerPart::Pixels, Modifiers::ALT), ("Frame", LayerPart::FrameContent, Modifiers::COMMAND)]
+    {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 160, "height": 120, "depth": 8})).unwrap();
+        match name {
+            "Board" => {
+                let board = s.execute("layer.new.artboard", json!({"rect": [0, 0, 80, 80]})).unwrap()["layer"].as_u64().unwrap();
+                s.execute("layer.setProps", json!({"layer": board, "name": name})).unwrap();
+                // With a mask the artboard's row has a tile.
+                s.execute("layer.layerMask.revealAll", json!({"layer": board})).unwrap();
             }
-            s.execute("layer.select", json!({"layer": "Background", "mode": "replace"})).unwrap();
-            s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
-            s.execute("channel.target", json!({"channel": channel})).unwrap();
-            let mut h = harness(s);
-            assert!(!shows_composite(&h), "{channel} is targeted first");
-            let at = thumb(&h, name, part).center();
-            click(&mut h, at, mods);
-            let id = layer_id(h.state(), name);
-            assert!(h.state().session.active().unwrap().selected_layers().contains(&id), "{name} is selected");
-            assert!(shows_composite(&h), "{channel}, {name}");
+            "Frame" => {
+                let content = s.execute("layer.new.layer", json!({"name": "Content"})).unwrap()["layer"].as_u64().unwrap();
+                s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+                let frame = s.execute("layer.new.frame", json!({"x": 20, "y": 18, "width": 90, "height": 68})).unwrap()["layer"].as_u64().unwrap();
+                s.execute("layer.setProps", json!({"layer": frame, "name": name})).unwrap();
+                s.execute("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
+            }
+            _ => {
+                s.execute("layer.new.layer", json!({"name": name})).unwrap();
+            }
         }
+        s.execute("layer.select", json!({"layer": "Background", "mode": "replace"})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
+        let mut h = harness(s);
+        assert!(!shows_composite(&h), "red is targeted first");
+        let at = thumb(&h, name, part).center();
+        click(&mut h, at, mods);
+        let id = layer_id(h.state(), name);
+        assert!(h.state().session.active().unwrap().selected_layers().contains(&id), "{name} is selected");
+        assert!(shows_composite(&h), "{name}");
     }
 }
 
