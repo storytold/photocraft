@@ -119,6 +119,10 @@ fn app_with_layer() -> Box<PhotocraftApp> {
 fn native_component_liquify_preserves_proxy_detail_and_captured_commit_targets() {
     for mode in ["rgb", "cmyk", "lab"] {
         for depth in [8, 16, 32] {
+            // Liquify is greyed in 32-bit RGB (#30785).
+            if mode == "rgb" && depth == 32 {
+                continue;
+            }
             for alpha in [true, false] {
                 let fixture = crate::distort_ui::component_tests::app(mode, depth);
                 let mut app = if alpha { fixture } else { crate::distort_ui::component_tests::without_alpha(fixture) };
@@ -983,7 +987,8 @@ fn close_to(a: Color32, b: Color32) -> bool {
 #[test]
 fn the_preview_and_backdrop_match_the_canvas_on_a_managed_document() {
     for profile in ["srgb", "prophoto-compat", "linear-srgb"] {
-        for depth in [8, 16, 32] {
+        // Liquify is greyed in 32-bit RGB (#30785), so the workspace can't open there.
+        for depth in [8, 16] {
             for alpha in [1.0, 0.37, 0.0] {
                 for component in [false, true] {
                     let mut app = managed_app(profile, depth, [0.55, 0.35, 0.25, alpha]);

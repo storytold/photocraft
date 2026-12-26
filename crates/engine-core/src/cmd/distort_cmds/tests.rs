@@ -39,7 +39,7 @@ fn smart(s: &Session) -> photocraft_doc::SmartObject {
 
 #[test]
 fn liquify_identity_stroke_displacement_reconstruct_and_undo() {
-    for depth in [8u64, 16, 32] {
+    for depth in [8u64, 16] {
         let mut s = session(depth);
         let before = active_surface(&s);
         let r = s.execute(LIQUIFY, json!({})).unwrap();
@@ -378,7 +378,7 @@ fn perspective_warp_is_unavailable_on_a_smart_object_with_a_selection() {
 
 #[test]
 fn smart_objects_store_distortions_as_smart_filters_losslessly() {
-    for depth in [8u64, 16, 32] {
+    for depth in [8u64, 16] {
         let mut s = session(depth);
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         let original = active_surface(&s);
@@ -402,6 +402,23 @@ fn smart_objects_store_distortions_as_smart_filters_losslessly() {
         s.undo();
         assert_eq!(active_surface(&s), liq);
     }
+}
+
+/// Liquify is greyed in RGB 32-bit (#30785), so the 32-bit smart object takes the other two.
+#[test]
+fn smart_objects_store_puppet_and_perspective_at_32_bits() {
+    let mut s = session(32);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let original = active_surface(&s);
+    s.execute(PUPPET_SMART, json!({"pins": [{"src": [30, 25], "dst": [34, 25]}], "mode": "rigid"})).unwrap();
+    let q = [[10.0, 10.0], [60.0, 10.0], [60.0, 40.0], [10.0, 40.0]];
+    s.execute(PERSPECTIVE_SMART, json!({"planes": [{"src": q, "dst": [[12.0, 10.0], [58.0, 10.0], [60.0, 40.0], [10.0, 40.0]]}]})).unwrap();
+    let sm = smart(&s);
+    let ids: Vec<&str> = sm.smart_filters.iter().map(|f| f.command.as_str()).collect();
+    assert_eq!(ids, [PUPPET_SMART, PERSPECTIVE_SMART]);
+    s.execute("layer.smartFilter.delete", json!({})).unwrap();
+    s.execute("layer.smartFilter.delete", json!({})).unwrap();
+    assert_eq!(active_surface(&s), original);
 }
 
 #[test]
@@ -431,7 +448,7 @@ fn background_layer_is_floated_by_geometric_warps() {
 #[test]
 fn liquify_with_a_far_off_stroke_point_returns() {
     // #937: the issue's request walked ~3.3e14 dab steps along a segment to (1e15, 0).
-    for depth in [8u64, 16, 32] {
+    for depth in [8u64, 16] {
         let mut s = session(depth);
         let r = s.execute(LIQUIFY, json!({"strokes": [{"tool": "forwardWarp", "size": 30, "points": [[0, 0], [1e15, 0]]}]})).unwrap();
         assert_eq!(r["changed"], true, "{depth}: the start of the stroke is on the canvas");
