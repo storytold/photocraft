@@ -7,8 +7,9 @@
 //! a Layers panel drag centres the layers on it. A Move-tool drag of one whole layer released on
 //! the canvas of the document whose tab it passed also centres the layer on the drop point
 //! (#30970). With ⇧, or when released on the tab itself, they keep their place when both
-//! documents have the same pixel size and are centred otherwise (Photoshop's ⇧-drag). Dropping onto a floating window's frame centres the layers. With Window › Arrange
-//! tiling several documents, releasing over another document's tile drops there.
+//! documents have the same pixel size and are centred otherwise (Photoshop's ⇧-drag).
+//! Dropping onto a floating window's frame centres the layers. With Window › Arrange tiling
+//! several documents, releasing over another document's tile drops there.
 //!
 //! A Move drag with a pixel selection copies only those pixels into a new layer.
 
