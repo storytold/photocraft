@@ -52,7 +52,8 @@ fn field_unit(units: &GuideUnits) -> UnitKind {
 }
 
 /// `px` document pixels rounded to what a field shows in its opening unit, back in pixels: OK without an
-/// edit makes a box of the size shown (1.4 in is 100.8 px), not of the drag's exact one.
+/// edit makes a box of the size shown (1.4 in is 100.8 px), not of the drag's exact one. A side too small to show, which
+/// would round to 0, keeps its dragged size, so OK can still make the box.
 fn as_shown(px: f64, units: &GuideUnits) -> f64 {
     let unit = field_unit(units);
     let scale = 10f64.powi(DECIMALS as i32);
@@ -60,14 +61,16 @@ fn as_shown(px: f64, units: &GuideUnits) -> f64 {
     units
         .from_pixels(px, unit, units.width_px)
         .and_then(|shown| units.to_pixels(GuideLength::new((shown * scale).round() / scale, unit), units.width_px))
+        .filter(|rounded| *rounded > 0.0)
         .unwrap_or(px)
 }
 
 /// The two rows, Width and Height, kept in document pixels and shown in the ruler unit or the unit last
-/// typed. No range is measured, so `type.create` refuses a box it cannot make.
+/// typed. The arrows step by that unit's own step. No range is measured, so `type.create` refuses a box it cannot make.
 fn build(w: f64, h: f64, lengths: LengthUnits) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields: &mut DialogFields| {
-        let row = |key, label, px| Param::number(key, label, px, 1.0, DECIMALS as u32).length(lengths).length_decimals(DECIMALS).keep_typed_unit();
+        let row =
+            |key, label, px| Param::number(key, label, px, lengths.shown.step(), DECIMALS as u32).length(lengths).length_decimals(DECIMALS).keep_typed_unit();
         ParamDialog::new(KEY, tl!("Paragraph Text Size"), vec![row(WIDTH, tl!("Width"), w), row(HEIGHT, tl!("Height"), h)]).values(Bind::bound(fields))
     }
 }

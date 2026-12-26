@@ -11,13 +11,16 @@ use super::*;
 use crate::canvas::testing::{ToolEvent, tool_event};
 
 /// With percent rulers at 300 ppi a 101 px drag opens at 0.34 in, the size OK would make. A typed unit stays in its
-/// field, the other field keeps the inches, and the pixels automation sets are taken as they are.
+/// field, the other field keeps the inches, and the pixels automation sets are taken as they are. An arrow press moves
+/// by a tenth of an inch, and a side too small to show is not prefilled as 0.
 #[test]
 fn the_fields_open_in_the_ruler_unit_and_take_typed_units() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "resolution": 300})).unwrap();
     app.sync_views();
     app.session.edit_prefs(|p| p.units_and_rulers.rulers = Unit::Percent);
+    let units = crate::dialogs::guide_layout_ui::guide_units(&app);
+    assert!(as_shown(1.0, &units) > 0.0, "OK can make the box of a 1 px side");
     app.ui.tool = crate::state::Tool::Type;
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, Modifiers::ALT);
     tool_event(&mut app, ToolEvent::Move { x: 111.0, y: 60.0, pressure: 1.0 }, Modifiers::ALT);
@@ -49,6 +52,8 @@ fn the_fields_open_in_the_ruler_unit_and_take_typed_units() {
     // The dialog opens with Width focused, and a field that takes the focus has its text selected.
     assert_eq!(keys("", Modifiers::NONE, Key::Tab), Some(101.0), "leaving the field without an edit keeps the pixels automation set");
     keys("", Modifiers::SHIFT, Key::Tab);
+    let stepped = keys("", Modifiers::NONE, Key::ArrowUp).expect("the dialog is still open");
+    assert!(stepped > 101.0 && stepped < 150.0, "one press moves less than half an inch: {stepped}");
     let typed = keys("1cm", Modifiers::NONE, Key::Tab).expect("the dialog is still open");
     assert!((typed - 118.11).abs() < 0.01, "automation reads the typed length in pixels: {typed}");
     keys("2", Modifiers::SHIFT, Key::Tab);
