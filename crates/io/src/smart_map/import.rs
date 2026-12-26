@@ -502,9 +502,13 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
-        // Rebuilding an editable NTSC entry drops fields outside the settings-free form.
+        // Rebuilding uses the registry name and black/white colours. Keep the original
+        // descriptor if those defaults would overwrite stored metadata.
         None if class == "NTSC"
             && (!matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
+                || item.get("Nm  ").is_some_and(|v| *v != Value::Text(UnicodeString::new_nul(k.name)))
+                || item.get("FrgC").is_some_and(|v| *v != rgbc(0.0))
+                || item.get("BckC").is_some_and(|v| *v != rgbc(255.0))
                 || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])) =>
         {
             return None;

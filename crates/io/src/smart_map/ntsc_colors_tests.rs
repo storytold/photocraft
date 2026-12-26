@@ -31,6 +31,12 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
         .with("enab", Value::Boolean(true))
         .with("hasoptions", Value::Integer(1))
         .with("filterID", Value::Integer(FILTER_ID));
+    for (key, value) in [("FrgC", rgbc(32.0)), ("BckC", rgbc(192.0)), ("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))] {
+        let mut entry = item_for_filter(&filter).unwrap();
+        set(&mut entry, key, value);
+        let kept = filter_from_item(&entry);
+        assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), entry.to_bytes(), "{key}");
+    }
     let extra = item_for_filter(&filter).unwrap().with("futureOption", Value::Integer(7));
     for item in [with_settings, item, unreadable_flag, extra] {
         let kept = filter_from_item(&item);
