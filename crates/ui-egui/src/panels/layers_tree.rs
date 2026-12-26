@@ -604,9 +604,11 @@ impl LayerTree for PhotoLayers {
             info.thumb_badge = Some(ThumbBadge::MissingFont);
         }
         // Warped type shows a T over an arc instead of the plain T, and says so to a screen reader (#32431). Beside the
-        // missing-font warning the plain T stays.
-        if info.thumb_badge.is_none() && is_warped_type(l) {
-            info.icon = Some(IconId::new(crate::icons::TYPE_WARPED));
+        // missing-font warning the plain T stays, and the row still says it.
+        if is_warped_type(l) {
+            if info.thumb_badge != Some(ThumbBadge::MissingFont) {
+                info.icon = Some(IconId::new(crate::icons::TYPE_WARPED));
+            }
             let warped = tl!("Warped text");
             info.description = Some(info.description.map_or_else(|| warped.to_string(), |said| format!("{said}, {warped}")));
         }

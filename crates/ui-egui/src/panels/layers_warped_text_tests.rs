@@ -22,6 +22,13 @@ fn a_type_layers_row_shows_its_warp_until_it_is_removed_or_undone() {
     assert!(warped.icon.is_some_and(|icon| craft::ui::primitives::has_icon(&icon)), "and it is one the app has");
     assert!(warped.description.is_some_and(|said| said.contains("Warped text")));
 
+    // With its font missing, the layer keeps the plain T beside the warning and still says that it is warped.
+    let mut tree = PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
+    tree.missing_fonts.insert(id);
+    let missing = tree.info(&id);
+    assert_eq!(missing.icon, plain.icon);
+    assert!(missing.description.is_some_and(|said| said.contains("Warped text")));
+
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!((row(&app).icon, row(&app).description), (plain.icon.clone(), plain.description.clone()), "undo brings the plain T back");
 
