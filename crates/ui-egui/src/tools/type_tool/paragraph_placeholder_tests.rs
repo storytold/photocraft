@@ -1,7 +1,7 @@
 //! #12046: a paragraph box dragged with the Horizontal or Vertical Type tool starts with the whole
 //! Lorem ipsum paragraph, selected, so typing replaces it. A click keeps "Lorem Ipsum". With the
-//! placeholder preference off both start empty. The Horizontal Type Mask's box follows the Type
-//! tool's (#12072); the Vertical Type Mask still starts empty.
+//! placeholder preference off both start empty. The Type Mask tools' boxes follow the Type
+//! tool's (#12072, #29459).
 
 use egui::Modifiers;
 use photocraft_doc::LayerId;
@@ -70,11 +70,11 @@ fn with_the_preference_off_both_start_empty() {
 
 #[test]
 fn the_type_mask_tools_follow_the_type_tool_as_today() {
-    // #12072 measured the Horizontal Type Mask's box starting with the Type tool's box text.
-    let mut app = app_with(Tool::HorizontalTypeMask, true);
-    drag(&mut app);
-    assert_eq!(started(&app).0, PARAGRAPH);
-    let mut app = app_with(Tool::VerticalTypeMask, true);
-    drag(&mut app);
-    assert_eq!(started(&app).0, "", "the Vertical Type Mask still starts empty");
+    // #12072 measured the Horizontal Type Mask's box starting with the Type tool's box text;
+    // #29459 measured the Vertical Type Mask's box the same way.
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = app_with(tool, true);
+        drag(&mut app);
+        assert_eq!(started(&app), (PARAGRAPH.to_string(), (0, PARAGRAPH.chars().count())), "{tool:?}");
+    }
 }
