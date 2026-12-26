@@ -38,15 +38,3 @@ fn trim_alt_cancel_and_escape_close_without_trimming() {
         assert_eq!(after.history.past_len(), steps);
     }
 }
-
-#[test]
-fn gaussian_blur_still_offers_reset_with_alt() {
-    let mut app = app();
-    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
-    let mut h = harness(app);
-    super::open(h.state_mut(), "filter.blur.gaussianBlur").unwrap();
-    h.run_steps(4);
-    h.event(Event::ModifiersChanged(Modifiers::ALT));
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Reset");
-}

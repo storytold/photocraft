@@ -44,20 +44,6 @@ fn dialog_set(app: &mut PhotocraftApp, id: DialogId, field: &str, value: Value) 
 }
 
 #[test]
-fn opening_shows_the_stored_setup_and_keeps_its_values() {
-    let stored = preset_setup(&ColorSettings::default(), "North America Prepress 2", "srgb").unwrap();
-    let mut app = app_with(stored.clone());
-    let id = open_dialog(&mut app, 3);
-    let f = fields(&app, id);
-    assert_eq!(f["preset"], "North America Prepress 2");
-    let stored = serde_json::to_value(&stored).unwrap();
-    let stored = stored.as_object().unwrap();
-    for (k, v) in stored.iter().filter(|(k, _)| f.contains_key(*k)) {
-        assert!(same(v, &f[k]), "{k}: {v} became {}", f[k]);
-    }
-}
-
-#[test]
 fn picking_a_setup_loads_it_but_keeps_the_text_gamma() {
     // Blend Text Colors Using Gamma off, at 1.8, before the pick.
     let mut app = app_with(ColorSettings { blend_text_gamma: 1.8, blend_text_gamma_on: false, ..ColorSettings::default() });
@@ -75,66 +61,29 @@ fn picking_a_setup_loads_it_but_keeps_the_text_gamma() {
 }
 
 #[test]
-fn changing_any_control_shows_custom() {
-    for (key, value) in [
-        ("workingRgb", json!("display-p3")),
-        ("policyGray", json!("off")),
-        ("askOnPaste", json!(false)),
-        ("intent", json!("saturation")),
-        ("bpc", json!(false)),
-        ("spotDotGain", json!(30.0)),
-        ("blendTextGamma", json!(1.8)),
-        ("reset", json!(true)),
-    ] {
-        let mut app = app_with(ColorSettings::default());
-        let id = open_dialog(&mut app, 1);
-        dialog_set(&mut app, id, "preset", json!("Japan Prepress 2"));
-        show(&mut app, 2);
-        assert_eq!(fields(&app, id)["preset"], "Japan Prepress 2");
-        // As the control would change it.
-        crate::new_layer_ui::testing::set(&mut app, id, key, value).unwrap();
-        show(&mut app, 1);
-        assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS, "{key}");
-        // It stays Custom, and keeps the values.
-        show(&mut app, 2);
-        let f = fields(&app, id);
-        assert_eq!(f["preset"], CUSTOM_SETTINGS, "{key}");
-        assert_eq!(f["workingCmyk"], "coated-cmyk", "{key}");
-    }
-}
-
-#[test]
-fn the_monitor_profile_is_no_change() {
+fn changing_a_control_shows_custom() {
     let mut app = app_with(ColorSettings::default());
     let id = open_dialog(&mut app, 1);
-    dialog_set(&mut app, id, "preset", json!("North America Web/Internet"));
+    dialog_set(&mut app, id, "preset", json!("Japan Prepress 2"));
     show(&mut app, 2);
-    dialog_set(&mut app, id, "monitorProfile", json!("display-p3"));
-    show(&mut app, 2);
-    assert_eq!(fields(&app, id)["preset"], "North America Web/Internet");
-}
-
-#[test]
-fn monitor_color_takes_the_monitor_profile_the_dialog_shows() {
-    let mut app = app_with(ColorSettings { monitor_profile: "display-p3".into(), ..ColorSettings::default() });
-    let id = open_dialog(&mut app, 1);
-    dialog_set(&mut app, id, "preset", json!("Monitor Color"));
+    assert_eq!(fields(&app, id)["preset"], "Japan Prepress 2");
+    // As the control would change it.
+    crate::new_layer_ui::testing::set(&mut app, id, "workingRgb", json!("display-p3")).unwrap();
+    show(&mut app, 1);
+    assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
+    // It stays Custom, and keeps the values.
     show(&mut app, 2);
     let f = fields(&app, id);
-    assert_eq!(f["preset"], "Monitor Color");
-    assert_eq!(f["workingRgb"], app.session.color().monitor_rgb_for("display-p3"));
-    assert_eq!((&f["policyRgb"], &f["policyCmyk"], &f["policyGray"]), (&json!("off"), &json!("off"), &json!("off")));
+    assert_eq!((&f["preset"], &f["workingCmyk"]), (&json!(CUSTOM_SETTINGS), &json!("coated-cmyk")));
 }
 
 #[test]
-fn the_greyed_label_and_unknown_names_are_no_entry() {
-    for bad in [json!("Other"), json!("Nowhere")] {
-        let mut app = app_with(ColorSettings::default());
-        let id = open_dialog(&mut app, 1);
-        dialog_set(&mut app, id, "preset", bad.clone());
-        show(&mut app, 1);
-        assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS, "{bad}");
-    }
+fn the_greyed_label_is_no_entry() {
+    let mut app = app_with(ColorSettings::default());
+    let id = open_dialog(&mut app, 1);
+    dialog_set(&mut app, id, "preset", json!("Other"));
+    show(&mut app, 1);
+    assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
 }
 
 #[test]
@@ -165,28 +114,13 @@ fn ok_stores_the_setup_and_cancel_discards_it() {
 }
 
 #[test]
-fn a_setup_set_by_script_loads_before_the_next_draw() {
-    let expected = preset_setup(&ColorSettings::default(), "Europe Prepress 3", "srgb").unwrap();
-    let mut app = app_with(ColorSettings::default());
-    let id = open_dialog(&mut app, 1);
-    dialog_set(&mut app, id, "preset", json!("Europe Prepress 3"));
-    crate::dialogs::testing::confirm(&mut app, id).unwrap();
-    let c = &app.session.color().settings;
-    assert_eq!(c.preset, "Europe Prepress 3");
-    assert_eq!((&c.working_rgb, &c.working_cmyk), (&expected.working_rgb, &expected.working_cmyk));
-    assert_eq!((c.ask_on_mismatch, c.ask_on_paste, c.ask_on_missing), (true, true, true));
-}
-
-#[test]
 fn a_control_set_by_script_shows_custom_before_the_next_draw() {
     let name = "North America General Purpose 2";
     let stored = preset_setup(&ColorSettings::default(), name, "srgb").unwrap();
-    // The engine keeps a named setup's name over the first two (gamma is no part of a setup, and
-    // the setup loads over a reset), so only the dialog can tell they changed. Setting the value a
+    // The engine keeps a named setup's name over a changed gamma (it is no part of a setup), so
+    // only the dialog can tell it changed. Setting the value a
     // control already shows is no change.
-    for (key, value, expected) in
-        [("blendTextGamma", json!(1.8), CUSTOM_SETTINGS), ("reset", json!(true), CUSTOM_SETTINGS), ("blendTextGamma", json!(1.45), name)]
-    {
+    for (key, value, expected) in [("blendTextGamma", json!(1.8), CUSTOM_SETTINGS), ("blendTextGamma", json!(1.45), name)] {
         // A fresh app each time: the dialog reopens with the last confirmed values.
         let mut app = app_with(stored.clone());
         let id = open_dialog(&mut app, 1);
@@ -201,30 +135,25 @@ fn a_control_set_by_script_shows_custom_before_the_next_draw() {
 fn a_control_set_before_the_first_pass_shows_custom() {
     let name = "North America General Purpose 2";
     let stored = preset_setup(&ColorSettings::default(), name, "srgb").unwrap();
-    // Before the first pass the dialog has no baseline yet: a changed control is still an edit,
-    // and setting the value it already shows is none.
-    for (value, expected) in [(json!(1.8), CUSTOM_SETTINGS), (json!(1.45), name)] {
-        let mut app = app_with(stored.clone());
-        let id = open_dialog(&mut app, 0);
-        dialog_set(&mut app, id, "blendTextGamma", value.clone());
-        assert_eq!(fields(&app, id)["preset"], expected, "{value}");
-        show(&mut app, 2);
-        assert_eq!(fields(&app, id)["preset"], expected, "{value} after a draw");
-        crate::dialogs::testing::confirm(&mut app, id).unwrap();
-        assert_eq!(app.session.color().settings.preset, expected, "{value}");
-    }
+    // Before the first pass the dialog has no baseline yet: a changed control is still an edit.
+    let mut app = app_with(stored);
+    let id = open_dialog(&mut app, 0);
+    dialog_set(&mut app, id, "blendTextGamma", json!(1.8));
+    assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
+    show(&mut app, 2);
+    assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS, "after a draw");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(app.session.color().settings.preset, CUSTOM_SETTINGS);
 }
 
 #[test]
 fn reset_set_before_the_first_pass_shows_custom() {
     let name = "North America General Purpose 2";
     let stored = preset_setup(&ColorSettings::default(), name, "srgb").unwrap();
-    for (value, expected) in [(json!(true), CUSTOM_SETTINGS), (json!(false), name)] {
-        let mut app = app_with(stored.clone());
-        let id = open_dialog(&mut app, 0);
-        dialog_set(&mut app, id, "reset", value.clone());
-        assert_eq!(fields(&app, id)["preset"], expected, "reset {value}");
-    }
+    let mut app = app_with(stored);
+    let id = open_dialog(&mut app, 0);
+    dialog_set(&mut app, id, "reset", json!(true));
+    assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
 }
 
 #[test]

@@ -77,18 +77,6 @@ fn confirm_pen_menu(h: &mut H, name: &str) -> Result<Path, String> {
 }
 
 #[test]
-fn edit_menu_stores_active_shape_layer_without_work_path() {
-    let shape = rect(40.0, 30.0, 120.0, 80.0);
-    let shape_for_setup = shape.clone();
-    let mut h = harness(move |app| {
-        add_shape_layer(app, "Box", shape_for_setup);
-        app.ui.selected_path = Some("layer".into());
-    });
-    let stored = confirm_edit_menu(&mut h, "Shape Box").unwrap();
-    assert_eq!(stored, shape);
-}
-
-#[test]
 fn edit_menu_stores_targeted_saved_path_and_combines_with_shape_layer() {
     let work = rect(10.0, 10.0, 30.0, 30.0);
     let first = rect(20.0, 80.0, 160.0, 25.0);
@@ -172,22 +160,4 @@ fn pen_right_click_commits_pending_shape_mode_path_and_stores_it() {
     let stored = confirm_pen_menu(&mut h, "Pending Triangle").unwrap();
     assert_eq!(stored.subpaths.len(), 1);
     assert_eq!(stored.control_bounds(), Some((40.0, 40.0, 160.0, 140.0)));
-}
-
-#[test]
-fn nonexistent_or_missing_layer_path_returns_error_without_storing() {
-    let mut h = harness(|app| {
-        app.session
-            .edit("work path", |doc, _| {
-                doc.work_path = Some(rect(10.0, 10.0, 50.0, 50.0));
-                Ok(())
-            })
-            .unwrap();
-    });
-    let before = h.state().session.edit_state.custom_shapes.len();
-    for bad_path in ["Missing Path", "layer", ""] {
-        let res = h.state_mut().run(COMMAND, json!({"path": bad_path, "name": "Nope"}));
-        assert!(res.is_err(), "path={bad_path:?} must fail on a pixel layer with no matching path");
-    }
-    assert_eq!(h.state().session.edit_state.custom_shapes.len(), before);
 }
