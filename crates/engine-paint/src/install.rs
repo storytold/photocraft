@@ -80,6 +80,10 @@ pub fn register(install: &mut Install) {
         if id == "paint.redEye" {
             return crate::redeye_cmds::target_refusal(s, params);
         }
+        // Adjustment Brush's Add new adjustment, for a kind the document can't take, likewise.
+        if id == crate::adjustment_brush_cmds::ADD_LAYER {
+            return crate::adjustment_brush_cmds::add_layer_admit(s, id, params);
+        }
         let refusal = match id {
             // After the mode and target refusals, a locked layer before a generative one, as the commands do.
             "paint.magicEraser" => match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {

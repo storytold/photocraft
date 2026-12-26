@@ -408,6 +408,32 @@ fn take_starting_mask(doc: &mut Document) -> Result<(LayerMask, photocraft_geom:
 /// `paint.adjustmentBrush.addLayer`: a layer of the entry's kind above the active one, also when that one is of the
 /// same kind, with its mask targeted. The colours stay, so a tool set to Subtract keeps subtracting.
 fn run_add_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let (kind, entry) = add_layer_refusal(s, p)?;
+    let (mode, depth) = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        (st.doc.mode, st.doc.depth)
+    };
+    let label = format!("New {} Layer", starting_adjustment(kind, mode, depth)?.layer_label());
+    let (id, revealed) = s.edit(&label, |doc, active| {
+        let (mask, revealed) = take_starting_mask(doc)?;
+        let mut l = Layer::new(doc.next_layer_name(entry.label), LayerContent::Adjustment(new_adjustment(kind, mode, depth)?));
+        l.mask = Some(mask);
+        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
+        *active = Some(id);
+        Ok((id, revealed.intersect(&doc.bounds())))
+    })?;
+    s.hint_damage(revealed);
+    // Targeting the mask swaps in the mask's own pair, so the tool's colours (Subtract's black and white) are put back.
+    let (fg, bg) = (s.tools.foreground, s.tools.background);
+    crate::commands::channel_cmds::target_layer_mask(s);
+    s.tools.foreground = fg;
+    s.tools.background = bg;
+    Ok(json!({"layer": id.0}))
+}
+
+/// Why `paint.adjustmentBrush.addLayer` with `p` can't make its layer, else the entry's kind and the entry. Also run
+/// before a floating selection is dropped (`Session::admit`), so a refusal leaves the piece floating.
+fn add_layer_refusal<'a>(s: &Session, p: &'a Value) -> Result<(&'a str, &'static Entry)> {
     let bad = |msg: String| EngineError::BadParams { cmd: ADD_LAYER.into(), msg };
     let (mode, depth) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -424,18 +450,16 @@ fn run_add_layer(s: &mut Session, p: &Value) -> Result<Value> {
     if !enabled_in(kind, mode, depth) {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
-    let label = format!("New {} Layer", starting_adjustment(kind, mode, depth)?.layer_label());
-    let (id, revealed) = s.edit(&label, |doc, active| {
-        let (mask, revealed) = take_starting_mask(doc)?;
-        let mut l = Layer::new(doc.next_layer_name(entry.label), LayerContent::Adjustment(new_adjustment(kind, mode, depth)?));
-        l.mask = Some(mask);
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
-        *active = Some(id);
-        Ok((id, revealed.intersect(&doc.bounds())))
-    })?;
-    s.hint_damage(revealed);
-    crate::commands::channel_cmds::target_layer_mask(s);
-    Ok(json!({"layer": id.0}))
+    starting_adjustment(kind, mode, depth)?;
+    Ok((kind, entry))
+}
+
+/// The refusals of `paint.adjustmentBrush.addLayer` for `Session::admit`, run before a floating selection drops.
+pub(crate) fn add_layer_admit(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != ADD_LAYER {
+        return Ok(());
+    }
+    add_layer_refusal(s, p).map(|_| ())
 }
 
 /// `paint.adjustmentBrush`.

@@ -368,6 +368,34 @@ fn add_new_adjustment_makes_an_unpainted_layer_even_of_the_active_kind() {
     assert!(mask_at(&s, 600, 450) > 200.0);
 }
 
+/// With the composite targeted, Subtract's colours sit on the pixel pair; targeting the new mask must not swap them out.
+#[test]
+fn add_new_adjustment_keeps_subtracts_colours_when_the_composite_was_targeted() {
+    let mut s = doc();
+    s.execute(CMD, dab("posterize")).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(!s.tools.mask_targeted, "the composite is the target");
+    s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
+    s.execute(ADD_LAYER, json!({"kind": "levels"})).unwrap();
+    assert!(s.tools.mask_targeted, "the new mask is the target");
+    assert_eq!((s.tools.foreground, s.tools.background), ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]), "Subtract stays");
+}
+
+/// A kind the document can't take is refused as the command is admitted, so a moved selection is not dropped.
+#[test]
+fn a_refused_add_new_adjustment_leaves_a_floating_selection_floating() {
+    let mut s = doc();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let steps = past(&s);
+    // Unknown, missing and not-a-string kinds.
+    for p in [json!({"kind": "nope"}), json!({}), json!({"kind": 3})] {
+        assert!(s.execute(ADD_LAYER, p).is_err());
+        assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+        assert_eq!(past(&s), steps, "no Move step");
+    }
+}
+
 #[test]
 fn add_new_adjustment_reveals_the_selection() {
     let mut s = doc();
