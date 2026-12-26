@@ -42,6 +42,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // A ⌘-press picks the anchor also when it was selected already, which reports no selection (#33474).
+        if mods.cmd {
+            app.ui.direct_selection.after_delete = false;
+        }
     }
     let mut commit = false;
     let mut dragged = false;
