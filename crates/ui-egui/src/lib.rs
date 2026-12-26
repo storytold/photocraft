@@ -1082,6 +1082,8 @@ mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
+mod smart_sharpen_noise_unit_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
