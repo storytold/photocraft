@@ -95,3 +95,65 @@ fn convert_point_escape_keeps_screen_and_pixel_selection_behavior_without_a_targ
     escape(&mut app);
     assert!(app.session.active().unwrap().doc.selection.is_none());
 }
+
+/// #12745: the active shape layer's path and the Work Path go away too, not only a saved path.
+#[test]
+fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
+    let mut app = app();
+    app.ui.selected_path = None;
+    let square = |x: i32, y: i32| json!({"subpaths": [{"closed": true, "knots": [[x, y], [x + 200, y], [x + 200, y + 150], [x, y + 150]]}]});
+    let id = app.run("path.toShape", json!({"path": square(450, 100), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("path.set", json!({"name": "work", "path": square(100, 100)})).unwrap();
+    app.sync_views();
+    app.ui.selected_path = Some("work".into());
+    let paths = [PathRef::Layer(id), PathRef::Work];
+    let corners = [[450.0, 100.0], [100.0, 100.0]];
+    let n = steps(&app);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
+
+    // With an anchor picked the first Escape only deselects it.
+    click(&mut app, corners[1], Modifiers::COMMAND);
+    assert!(!app.ui.direct_selection.anchors.is_empty());
+    escape(&mut app);
+    assert!(app.ui.direct_selection.anchors.is_empty() && paths.iter().all(|path| shown(&app, *path).is_some()));
+    escape(&mut app);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_none()), "both outlines are hidden");
+    assert_eq!(app.ui.selected_path, None);
+    assert_eq!(crate::vector_ui::active_path_name(&app), None, "the path commands of the menus reach neither");
+    for [x, y] in corners {
+        drag(&mut app, [x, y], [x + 40.0, y - 30.0], Modifiers::NONE);
+    }
+    assert_eq!(steps(&app), n, "a drag from either corner changes nothing");
+
+    // Another tool brings both back.
+    crate::tool_memory::select(&mut app, Tool::DirectSelection);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
+    crate::tool_memory::select(&mut app, Tool::ConvertPoint);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
+
+    // A change to the shape's path (an Undo of a conversion, say) brings its outline back; the Work Path stays away.
+    escape(&mut app);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_none()));
+    app.run("shape.edit", json!({"layer": id, "path": square(460, 110)})).unwrap();
+    app.sync_views();
+    assert!(shown(&app, PathRef::Layer(id)).is_some(), "the changed shape path is shown again");
+    assert!(shown(&app, PathRef::Work).is_none());
+    assert_eq!(crate::vector_ui::active_path_name(&app).as_deref(), Some("layer"));
+    let n = steps(&app);
+
+    // So does selecting the Work Path in the Paths panel, and it converts again.
+    crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Work)));
+    drag(&mut app, corners[1], [140.0, 70.0], Modifiers::NONE);
+    assert_eq!(steps(&app), n + 1);
+
+    // And so does selecting a saved path, also one called like the layer's own path.
+    app.run("path.set", json!({"name": "layer", "saved": true, "path": square(100, 400)})).unwrap();
+    app.ui.selected_path = None;
+    escape(&mut app);
+    escape(&mut app);
+    assert!(!crate::vector_ui::work_path_shown(&app));
+    let index = app.session.active().unwrap().doc.paths.iter().position(|p| p.name == "layer").unwrap();
+    crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Saved(index))));
+    assert_eq!(crate::vector_ui::selected_saved_path_index(&app).map(|(i, _)| i), Some(index));
+    assert!(crate::vector_ui::work_path_shown(&app));
+}

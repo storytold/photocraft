@@ -632,10 +632,13 @@ pub struct UiState {
     /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
     #[serde(skip)]
     pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
-    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
-    /// [`crate::direct_select::escape_put_away_shape`].
+    /// The document, shape layer, tool and path of the shape that Escape put away with Add Anchor Point (#33102) or
+    /// Convert Point (#12745): see [`crate::direct_select::escape_put_away_shape`]. The shape's path changing ends it.
     #[serde(skip)]
-    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool, photocraft_doc::Path)>,
+    /// The document and Work Path that Convert Point's Escape put away (#12745), for that tool only.
+    #[serde(skip)]
+    pub(crate) put_away_work: Option<(photocraft_doc::DocId, photocraft_doc::Path)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -955,6 +958,7 @@ impl Default for UiState {
             hidden_work_path: None,
             drawn_work_path: None,
             put_away_shape: None,
+            put_away_work: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
