@@ -316,8 +316,9 @@ fn the_script_path_is_never_opened() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     s.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file(flame(missing, DEFAULT_TEXT)))})).unwrap();
-    let r = s.execute("actions.play", json!({"action": "Render"}));
-    assert!(r.is_ok(), "{r:?}");
+    // A failing step is reported in `failed` rather than as an error, so check the step itself ran.
+    let r = s.execute("actions.play", json!({"action": "Render"})).unwrap();
+    assert_eq!((r.get("failed"), &r["ran"]), (None, &json!(1)), "{r}");
 }
 
 /// Done when 6: saving the imported step gives an equal text and the same other values.
