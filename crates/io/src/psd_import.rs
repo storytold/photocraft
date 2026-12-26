@@ -158,6 +158,19 @@ fn selected_real_mask(rec: &LayerRecord) -> Option<craft_psd::RealMask> {
     rec.layer_mask()?.real
 }
 
+/// A feathered mask fades a solid colour fill layer in past the layer's bounds, where its stored
+/// pixels stop: the colour is rendered instead, as a soft pattern shape's fill is. Other fills
+/// keep their stored pixels, which may be all the file holds of them (a noise gradient's colours
+/// aren't stored), and so does a fill whose pixels could not be decoded, which stays empty.
+fn render_feathered_fill(l: &mut Layer) {
+    let feathered = l.mask.as_ref().is_some_and(|m| m.enabled && m.feather > 0.0) || l.vector_mask.as_ref().is_some_and(|m| m.enabled && m.feather > 0.0);
+    let solid = matches!(l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(_)));
+    let decoded = l.fill_cache.as_ref().is_some_and(|c| c.surface.tile_count() != 0);
+    if feathered && solid && decoded {
+        l.fill_cache = None;
+    }
+}
+
 /// The (density, feather) a shape layer's mask parameters give its path, which is its vector
 /// mask: (1, 0) without them.
 fn shape_mask_params(rec: &LayerRecord) -> (f32, f32) {
@@ -785,6 +798,7 @@ impl Ctx<'_> {
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
         }
+        render_feathered_fill(&mut l);
         self.pattern_phase_from_mask(&mut l);
         l
     }
