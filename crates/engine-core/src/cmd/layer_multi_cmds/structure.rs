@@ -29,9 +29,13 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = s.edit(label, |doc, _| {
         // Already one link group (or a single linked layer): unlink, like Photoshop's toggle.
         let unlink = requested.map_or(same_group, |linked| !linked) || sel.len() < 2;
-        // A loaded file can store any id up to u64::MAX, so the new id must not be a bare
-        // max + 1 (#961). Unlinking needs no new id at all.
-        let next = if unlink { None } else { Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?) };
+        // Layers added to one existing link group join it. Otherwise the id is a new one, not a bare
+        // max + 1: a loaded file can store any id up to u64::MAX (#961). Unlinking needs none.
+        let next = match only_group(&groups).filter(|group| holds_several(doc, *group)) {
+            _ if unlink => None,
+            Some(group) => Some(group),
+            None => Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?),
+        };
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             l.link_group = next;
@@ -53,6 +57,18 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(!unlink)
     })?;
     Ok(json!({"linked": linked}))
+}
+
+/// The link group of the linked layers in `groups`, when they are all in the same one.
+fn only_group(groups: &[Option<u64>]) -> Option<u64> {
+    let mut linked = groups.iter().flatten();
+    let first = linked.next()?;
+    linked.all(|group| group == first).then_some(*first)
+}
+
+/// A group with one layer left links nothing.
+fn holds_several(doc: &Document, group: u64) -> bool {
+    doc.walk().iter().filter(|(_, _, layer)| layer.link_group == Some(group)).count() > 1
 }
 
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
@@ -644,6 +660,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
     let mut typed = None;
     let (copies, active) = s.edit(label, |doc, active| {
         let ids = top_level(doc, &sel);
+        let originals = ids.clone();
         // The copies go above the topmost selected original as one block, keeping their
         // originals' order, as the reference application does (#11915, measured in #14631). That
         // holds across groups too: the copy of a layer from another group leaves it and joins the
@@ -671,6 +688,20 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
                 new_active = Some(nid);
             }
             copies.push(nid);
+        }
+        // The Move tool's ⌥-drag copy (`as_set`) was not measured and keeps the clipping above it (#32898).
+        if !as_set {
+            if block {
+                if let Some(top) = above {
+                    crate::clip_group::release_above_copy(doc, top);
+                }
+            } else {
+                // Each ordinary copy sits right above its original, so the unselected clipped layers above it
+                // are released too; the selected originals and the copies keep their own clipping. An artboard's
+                // copy changes nothing.
+                let keep: Vec<LayerId> = originals.iter().chain(&copies).copied().collect();
+                crate::clip_group::release_above_copies(doc, &copies, &keep);
+            }
         }
         if let (Some(name), [only]) = (name.filter(|n| !n.is_empty()), copies.as_slice())
             && let Some(copy) = doc.layer_mut(*only)
@@ -778,6 +809,10 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../link_extend_tests.rs"]
+mod link_extend_tests;
 
 #[cfg(test)]
 #[path = "../lock_layers_replace_order_tests.rs"]
