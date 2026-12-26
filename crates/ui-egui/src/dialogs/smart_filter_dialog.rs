@@ -112,6 +112,9 @@ pub(crate) fn blend_command(app: &PhotocraftApp, target: &Value, fields: &Dialog
     if let Some(p) = params.as_object_mut() {
         p.insert("layer".into(), json!(layer.0));
         p.insert("index".into(), json!(index));
+        if target["filter"]["visible"].as_bool() == Some(false) {
+            p.insert("showFilter".into(), json!(true));
+        }
     }
     Ok((COMMAND.into(), params))
 }
@@ -172,3 +175,6 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod hidden_filter_tests;

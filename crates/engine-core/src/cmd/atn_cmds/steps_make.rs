@@ -1494,7 +1494,8 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
         }
         "layer.layerStyle.blendingOptions" => blending_options_to(p)?,
         "layer.smartFilter.blendingOptions" => {
-            if p.get("layer").is_some() {
+            // The filterFX blend event cannot also reveal a hidden filter.
+            if p.get("layer").is_some() || jbool(p, "showFilter") == Some(true) {
                 return None;
             }
             let index = u32::try_from(p.get("index")?.as_u64()?).ok()?.checked_add(1)?;
