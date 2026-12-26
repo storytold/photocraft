@@ -289,7 +289,7 @@ fn with_a_selection_an_active_text_layer_greys_the_selection_menu_as_measured() 
         "measured with a text layer active"
     );
     assert!(h.get_by_label("Free Transform").accesskit_node().is_disabled(), "the menu exposes Free Transform as disabled");
-    assert!(crate::menus::is_enabled(app, "edit.freeTransform"), "the Edit menu still transforms the whole text layer (#2630)");
+    assert!(!crate::menus::is_enabled(app, "edit.freeTransform"), "the Edit menu greys Free Transform too, as measured (#29669)");
     for (label, id) in [
         ("Layer Via Copy", "layer.new.layerViaCopy"),
         ("New Layer…", "layer.new.layer"),

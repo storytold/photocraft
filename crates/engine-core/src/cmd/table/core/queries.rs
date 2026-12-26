@@ -98,7 +98,15 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: always,
-            run: |s, _| Ok(Value::Array(command_specs().iter().map(|c| list_entry(s, c, (c.enabled)(s).err())).collect())),
+            run: |s, _| {
+                // A mask or channel can enable an edit on a layer without pixels, or veto a pixel-only command.
+                let targeted = crate::channel_cmds::filters_target_a_channel(s);
+                let rows = command_specs().iter().map(|c| {
+                    let reason = if targeted { s.spec_disabled_reason(c, c.id, &Value::Null) } else { (c.enabled)(s).err() };
+                    list_entry(s, c, reason)
+                });
+                Ok(Value::Array(rows.collect()))
+            },
             journal: false,
         },
         CommandSpec {
@@ -122,4 +130,42 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_list_follows_the_mask_or_channel_used_by_execution() {
+        let blur = "filter.blur.gaussianBlur";
+        let lens = "filter.lensCorrection";
+        for target in ["composite", "mask", "alpha", "quickMask"] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+            match target {
+                "mask" => {
+                    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+                    s.execute("channel.target", json!({"channel":"mask"})).unwrap();
+                }
+                "alpha" => {
+                    s.execute("channel.new", json!({})).unwrap();
+                }
+                "quickMask" => {
+                    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+                }
+                _ => {}
+            }
+            let list = s.execute("command.list", json!({})).unwrap();
+            for id in [blur, lens] {
+                let row = list.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+                let reason = s.disabled_reason(id);
+                assert_eq!(row["enabled"], reason.is_none(), "{target}: {id}");
+                assert_eq!(row["disabledReason"], json!(reason), "{target}: {id}");
+            }
+            assert_eq!(s.execute(blur, json!({})).is_ok(), target != "composite", "{target}");
+            assert!(matches!(s.execute(lens, json!({})), Err(EngineError::Disabled(..))), "{target}");
+        }
+    }
 }
