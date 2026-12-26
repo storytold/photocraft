@@ -1,0 +1,36 @@
+//! #32431: a warped type layer's row has a glyph of its own and tells a screen reader that the text is warped.
+
+use craft::layers::ui::tree::{LayerInfo, LayerTree};
+use serde_json::json;
+
+use super::PhotoLayers;
+use crate::PhotocraftApp;
+
+#[test]
+fn a_type_layers_row_shows_its_warp_until_it_is_removed_or_undone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    app.run("type.create", json!({"text": "Hi", "x": 2, "y": 12, "size": 10})).unwrap();
+    let id = app.session.active().unwrap().active_layer().unwrap();
+    let row = |app: &PhotocraftApp| -> LayerInfo { PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None).info(&id) };
+    let plain = row(&app);
+
+    app.run("type.warpText", json!({"style": "arc"})).unwrap();
+    let warped = row(&app);
+    assert_ne!(warped.icon, plain.icon, "a warped layer has its own glyph");
+    assert!(warped.description.is_some_and(|said| said.contains("Warped text")));
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((row(&app).icon, row(&app).description), (plain.icon.clone(), plain.description.clone()), "undo brings the plain T back");
+
+    app.run("type.warpText", json!({"style": "flag"})).unwrap();
+    app.run("type.warpText", json!({"style": "none"})).unwrap();
+    assert_eq!((row(&app).icon, row(&app).description), (plain.icon, plain.description), "so does the style None");
+
+    // In a locked group the row says both.
+    app.run("type.warpText", json!({"style": "arc"})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({"name": "Group 1"})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let said = row(&app).description.unwrap_or_default();
+    assert!(said.contains("Locked by group") && said.contains("Warped text"), "{said}");
+}

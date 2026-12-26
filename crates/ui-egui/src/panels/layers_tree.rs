@@ -27,7 +27,7 @@ use craft::ui::style::StyleCx;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::Buffer;
-use photocraft_doc::text::Orientation;
+use photocraft_doc::text::{Orientation, TextShape};
 use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_engine::DocState;
 use photocraft_engine::display_color::CanvasDisplay;
@@ -433,6 +433,13 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
     }
 }
 
+/// Whether `l` is a type layer with a Warp Text style other than None. Type on a path keeps the plain T: what the
+/// reference shows there is not measured.
+fn is_warped_type(l: &Layer) -> bool {
+    let LayerContent::Text(t) = &l.content else { return false };
+    !matches!(t.shape, TextShape::Path { .. }) && t.warp.as_ref().is_some_and(|w| w.style != "warpNone")
+}
+
 /// What the Background's lock means, after its "Unlock Background": it keeps the layer in place and opaque, and its
 /// pixels still take paint unless the user also locked them (#6740). In a Multichannel document whose image is only
 /// in the ink channels, the row takes no paint at all (`ink_background_refusal`): the hint sends the user to a channel.
@@ -593,6 +600,13 @@ impl LayerTree for PhotoLayers {
         // description names as well (#18326).
         if info.thumb_badge.is_none() && self.missing_fonts.contains(id) {
             info.thumb_badge = Some(ThumbBadge::MissingFont);
+        }
+        // Warped type shows a T over an arc instead of the plain T, and says so to a screen reader (#32431). Beside the
+        // missing-font warning the plain T stays.
+        if info.thumb_badge.is_none() && is_warped_type(l) {
+            info.icon = Some(IconId::new(crate::icons::TYPE_WARPED));
+            let warped = tl!("Warped text");
+            info.description = Some(info.description.map_or_else(|| warped.to_string(), |said| format!("{said}, {warped}")));
         }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
@@ -1929,6 +1943,9 @@ mod layers_inherited_lock_icon_tests;
 #[cfg(test)]
 #[path = "layers_row_tip_tests.rs"]
 mod layers_row_tip_tests;
+#[cfg(test)]
+#[path = "layers_warped_text_tests.rs"]
+mod layers_warped_text_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]

@@ -34,6 +34,8 @@ pub const FOOTER_DELETE: &str = "trash";
 pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
 /// The Dynamic Text toggle of the type task bar and the Type options bar.
 pub const TYPE_DYNAMIC: &str = "type-dynamic";
+/// The Layers panel's thumbnail glyph of a warped type layer: a T over an arc (#32431).
+pub const TYPE_WARPED: &str = "type-warped";
 
 /// The icon of tool `t`: the one its command names (`ToolCommand`'s `icon` attribute), which the tool rail also draws.
 pub fn tool_icon(t: Tool) -> IconId {
