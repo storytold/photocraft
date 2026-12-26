@@ -541,6 +541,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
+    // Layer Style › Copy Layer Style, Create Layer and Global Light… need a single selected layer: the first two would
+    // act on the active one only (#30520). The commands themselves still take a named layer.
+    if matches!(id, "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.createLayer" | "layer.layerStyle.globalLight") && st.selected_layers().len() > 1 {
+        return true;
+    }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
     if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
@@ -1034,6 +1039,10 @@ mod quick_mask_menus_greyed_tests;
 #[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
 mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "layer_style_multi_select_tests.rs"]
+mod layer_style_multi_select_tests;
 
 #[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
