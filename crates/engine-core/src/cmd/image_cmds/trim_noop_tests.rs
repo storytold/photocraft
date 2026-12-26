@@ -52,7 +52,9 @@ fn trim_with_all_sides_disabled_leaves_trimmable_pixels_alone() {
 
 #[test]
 fn trim_with_content_spanning_the_canvas_still_records_one_edit() {
-    let mut s = document("white");
+    // An opaque layer, not a Background: a visible Background refuses Transparent pixels (#26687).
+    let mut s = document("transparent");
+    super::trim_background_tests::paint(&mut s, Rect::new(0, 0, 8, 6), [1.0, 1.0, 1.0, 1.0]);
     let steps = s.active().unwrap().history.past_len();
     let result = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
     assert_eq!(result, json!({"x": 0, "y": 0, "width": 8, "height": 6}));
