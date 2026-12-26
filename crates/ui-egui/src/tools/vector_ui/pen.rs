@@ -76,7 +76,7 @@ pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<()
     }
     if cancel_stale_pen(app) {
         // A refused path finished from another document is finished, not interrupted.
-        app.interrupted_pens.retain(|p| Some(p.document) != retried);
+        app.interrupted_pens.retain(|p| Some(p.document()) != retried);
         return if app.ui.pen.is_none() { Ok(()) } else { Err(app.ui.status.clone()) };
     }
     let Some(mut pen) = app.ui.pen.take() else { return Ok(()) };
