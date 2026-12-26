@@ -173,12 +173,18 @@ fn check_frame_growth(frames: usize, original_frames: Option<usize>) -> Result<(
     Ok(())
 }
 
+/// The rate of the timeline New Blank Video Layer makes: 29.97 fps in a 1920 x 1080 px document,
+/// as measured in the reference application (#30668). Other sizes are not measured and keep 30 fps.
+fn new_timeline_fps(width: u32, height: u32) -> f32 {
+    if (width, height) == (1920, 1080) { 29.97 } else { 30.0 }
+}
+
 fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
         if doc.timeline.is_none() {
-            doc.timeline = Some(Timeline::new(1, 30.0));
+            doc.timeline = Some(Timeline::new(1, new_timeline_fps(doc.size.width, doc.size.height)));
         }
         let fps = doc.timeline.as_ref().map_or(30.0, |t| t.fps);
         let n = doc.timeline.as_ref().map_or(1, |t| t.duration).max(1);
@@ -995,6 +1001,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod blank_rate_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]
