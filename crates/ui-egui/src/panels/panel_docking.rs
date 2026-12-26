@@ -493,7 +493,8 @@ fn shows_place(shell: &ShellCx, layout: &Layout<String>, place: &PanelPlace) -> 
 }
 
 /// The panels to keep while `shell` hides the others: the group of the panel [`show_over_hidden`] showed, with the
-/// toolbar when `tools` stay. Once the shell shows the panel, or it left the workspace, there are none.
+/// toolbar when `tools` stay, or with every docked panel but the toolbar while Shift+Tab flipped the docks in Full
+/// Screen. Once the shell shows the panel, or it left the workspace, there are none.
 fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: bool) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
     let over = app.dock_model.over_hidden.as_mut()?;
     let layout = app.ui.docking.layout();
@@ -505,7 +506,7 @@ fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: boo
         return None;
     };
     // In Full Screen, Shift+Tab after Tab hides the end dock beside panels that show: end that, so it shows with them.
-    if resting.is_some_and(|shell| shell.dock_flipped() && !shell.dock_visible(PaneEdge::End)) {
+    if resting.as_ref().is_some_and(|shell| shell.dock_flipped() && !shell.dock_visible(PaneEdge::End)) {
         app.dock_model.over_hidden = None;
         request_chrome_toggle(app.ctx(), egui::ViewportId::ROOT, ChromeToggle::ShowPanels);
         app.ctx().request_repaint();
@@ -516,7 +517,12 @@ fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: boo
         (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(PanelKey::of).collect(),
         _ => BTreeSet::from([PanelKey::of(&over.panel)]),
     };
-    if tools {
+    // Shift+Tab in Full Screen shows the docked panels without the toolbar, which the group keeps showing beside the
+    // floating one. The dock runs in a shell that hides the panels alone ([`show`]), so it needs them named.
+    if resting.as_ref().is_some_and(|shell| shell.dock_flipped()) {
+        let docked = layout.panels().into_iter().filter(|panel| panel.as_str() != TOOLBAR && !matches!(layout.place(panel), Some(PanelPlace::Floating { .. })));
+        keep.extend(docked.map(PanelKey::of));
+    } else if tools {
         keep.insert(PanelKey::of(TOOLBAR));
     }
     // The set's revision keys the dock's pruned layout, so it moves only with the set.
@@ -1079,8 +1085,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         kept || shell.as_ref().is_none_or(shows)
     });
     // The dock keeps named panels only while the shell says that it hides the panels alone, so after Tab it is told that.
+    // Shift+Tab in Full Screen flips the docks to show, which would make the dock show every panel, so the flip is left out.
     let own_shell = shell.filter(|_| over_hidden.is_some());
-    let dock_shell = own_shell.clone().map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true));
+    let dock_shell = own_shell.clone().map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true).with_dock_flipped(false));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).

@@ -286,16 +286,42 @@ fn in_full_screen_with_only_the_end_dock_hidden_layers_shows_again() {
     type_the_name(&mut h);
 }
 
-/// Shift+Tab in Full Screen shows the end dock alone, and Layers is in the start dock.
+/// Shift+Tab in Full Screen shows every docked panel but the toolbar, and Layers is in the start dock.
 #[test]
 fn in_full_screen_with_only_the_end_dock_shown_layers_shows_from_the_start_dock() {
     let mut h = window();
     invoke(&mut h, "ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "layers", "side": "start"}}));
     full_screen(&mut h);
+    assert!(!layers_drawn(&h));
     press(&mut h, Modifiers::SHIFT, Key::Tab);
-    assert!(!layers_drawn(&h) && tab_drawn(&h, "Properties"));
+    assert!(layers_drawn(&h) && tab_drawn(&h, "Properties") && !tools_drawn(&h), "Shift+Tab shows the docks without the toolbar");
     rename(&mut h);
-    assert!(tab_drawn(&h, "Properties"), "the end dock stays");
+    assert!(tab_drawn(&h, "Properties") && !tools_drawn(&h), "the end dock stays and the toolbar stays hidden");
+    type_the_name(&mut h);
+    assert!(!tools_drawn(&h), "the toolbar stays hidden");
+}
+
+/// With Layers floating, Shift+Tab in Full Screen hides it with the other floating windows; the rename shows it and its
+/// group beside the docks, and nothing else.
+#[test]
+fn in_full_screen_after_shift_tab_a_floating_layers_shows_without_the_toolbar_or_other_windows() {
+    let mut h = window();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "layers", "x": 300, "y": 120, "width": 300, "height": 400})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "info", "x": 700, "y": 120, "width": 300, "height": 300})).unwrap();
+    h.run_steps(6);
+    // The panel's own body and the other window's tab, as drawn in the window.
+    let info_drawn = |h: &H| tab_drawn(h, "Info");
+    assert!(layers_drawn(&h) && info_drawn(&h), "both windows show");
+    full_screen(&mut h);
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(!layers_drawn(&h) && !info_drawn(&h) && !tools_drawn(&h), "floating windows are hidden");
+    assert!(tab_drawn(&h, "Properties"), "the docks show");
+    rename(&mut h);
+    assert!(field_open(&h) && layers_drawn(&h), "Layers shows with the field");
+    assert!(tab_drawn(&h, "Properties"), "the docks stay");
+    assert!(!tools_drawn(&h), "the toolbar stays hidden");
+    assert!(!info_drawn(&h), "another floating window stays hidden");
     type_the_name(&mut h);
 }
 
