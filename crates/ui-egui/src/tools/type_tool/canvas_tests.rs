@@ -462,7 +462,7 @@ mod panel_defaults {
 
     #[test]
     fn opentype_numerals_menu_replaces_the_default_figure_style() {
-        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, feature_on, numerals_style_of};
         let mut app = new_app();
         app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
         let ctx = app.ctx().clone();
@@ -475,10 +475,12 @@ mod panel_defaults {
         assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::ProportionalOldstyle));
         crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
         assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
-        // `app.run` leaves the tool's figures at the normal ones, so the tabular ones can only come from the layer.
-        app.run("type.openType.numerals.tabular", json!({})).unwrap();
+        // `app.run` leaves the tool's figures at the normal ones, so the tabular lining ones can only come from the
+        // layer. With Oldstyle they are a mix without a Numerals entry.
+        app.run("type.openType.numerals.tabularLining", json!({})).unwrap();
         crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
-        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularOldstyle));
+        let next = new_style_from_options(&app);
+        assert_eq!(["lnum", "onum", "pnum", "tnum"].map(|tag| feature_on(&next, tag)), [true, true, false, true]);
     }
 
     /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
