@@ -834,6 +834,12 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     }
 }
 
+/// Space moves the layer marquee instead of sizing it. With Shift or Alt it keeps sizing: what the reference
+/// application does there is not measured (#28545).
+fn repositions(pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
+    cx.held(Key::Space) && !pointer.mods.shift && !pointer.mods.alt
+}
+
 impl CanvasTool for MoveRun<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
@@ -892,8 +898,9 @@ impl CanvasTool for MoveRun<'_> {
         let at = space.view.to_doc(pointer.pos);
         match run.kind {
             Kind::Marquee => {
+                let reposition = repositions(pointer, cx);
                 self.scope.with_app(|app| {
-                    crate::move_box::drag_to(app, [at.x, at.y]);
+                    crate::move_box::drag_to(app, [at.x, at.y], reposition);
                     crate::move_box::readout(app, cx);
                 });
             }
@@ -955,7 +962,7 @@ impl CanvasTool for MoveRun<'_> {
         }
         self.scope.with_app(|app| match run.kind {
             Kind::Marquee => {
-                crate::move_box::release(app, [at.x, at.y]);
+                crate::move_box::release(app, [at.x, at.y], repositions(pointer, cx));
             }
             Kind::Refused | Kind::LockedDrag => {}
             Kind::Background(target) => {

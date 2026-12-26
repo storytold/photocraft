@@ -102,7 +102,7 @@ impl Desktop {
             app.run("select.deselect", json!({})).unwrap();
             app
         });
-        h.run_steps(4);
+        h.run_steps(2);
         let ctx = h.ctx.clone();
         if second {
             crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -161,20 +161,14 @@ impl Desktop {
     }
 
     fn click(&mut self, pos: Pos2, button: PointerButton) {
-        self.send(vec![Event::PointerMoved(pos)]);
         self.button(pos, button, true);
         self.button(pos, button, false);
-        self.steps(2);
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
-        self.send(vec![Event::PointerMoved(from)]);
         self.button(from, PointerButton::Primary, true);
-        for t in [0.3, 0.6, 1.0] {
-            self.send(vec![Event::PointerMoved(from + (to - from) * t)]);
-        }
+        self.send(vec![Event::PointerMoved(from + (to - from) * 0.5)]);
         self.button(to, PointerButton::Primary, false);
-        self.steps(2);
     }
 
     fn press(&mut self, key: Key, modifiers: Modifiers) {
@@ -182,11 +176,9 @@ impl Desktop {
     }
 
     fn press_physical(&mut self, key: Key, physical_key: Option<Key>, modifiers: Modifiers) {
-        self.send(vec![Event::ModifiersChanged(modifiers)]);
-        for pressed in [true, false] {
-            self.send(vec![Event::Key { key, physical_key, pressed, repeat: false, modifiers }]);
-        }
-        self.send(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        let event = |pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers };
+        self.send(vec![Event::ModifiersChanged(modifiers), event(true)]);
+        self.send(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)]);
     }
 
     /// Where the window shows its first `role` named `name`.
