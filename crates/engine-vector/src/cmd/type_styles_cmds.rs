@@ -255,14 +255,19 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses unusable `attrs` of the style commands that take them and all that `rename` and `set` refuse when they
+/// run, before a floating selection drops, so such a call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
     }
-    Ok(())
+    let Some(styles) = s.active().map(|st| &st.doc.text_styles) else { return Ok(()) };
+    let paragraph = id.starts_with("type.paragraphStyle.");
+    match id {
+        "type.characterStyle.rename" | "type.paragraphStyle.rename" => new_name(id, styles, p, paragraph).map(|_| ()),
+        "type.characterStyle.set" | "type.paragraphStyle.set" => checked_options(styles.clone(), p, paragraph).map(|_| ()),
+        _ => Ok(()),
+    }
 }
 
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
@@ -779,11 +784,74 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
+/// Why a character or paragraph style can't take a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleNameFault {
+    /// The name is empty or only spaces.
+    Empty,
+    /// Another style of the same kind has the name.
+    InUse,
+}
+
+impl StyleNameFault {
+    fn error(self, cmd: &str, name: &str, paragraph: bool) -> EngineError {
+        bad(
+            cmd,
+            match self {
+                StyleNameFault::Empty => "the style name is empty".to_owned(),
+                StyleNameFault::InUse => {
+                    format!("another {} style is already named \"{name}\"", if paragraph { "paragraph" } else { "character" })
+                }
+            },
+        )
+    }
+}
+
+/// Whether character style `id` can be named `name`: not empty and no other character style's name. A name the style
+/// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around them.
+pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    check_style_name(styles.character.iter().map(|d| (d.id, d.name.as_str())), id, name)
+}
+
+/// [`check_character_style_name`] for paragraph style `id`; Basic Paragraph (id 0) counts as one of them.
+pub fn check_paragraph_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let named = std::iter::once((0, styles.basic.name.as_str())).chain(styles.paragraph.iter().map(|d| (d.id, d.name.as_str())));
+    check_style_name(named, id, name)
+}
+
+fn check_style_name<'a>(named: impl Iterator<Item = (u32, &'a str)>, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let name = name.trim();
+    let (mut kept, mut used) = (false, false);
+    for (other, _) in named.filter(|(_, taken)| taken.trim() == name) {
+        if other == id { kept = true } else { used = true }
+    }
+    match (kept, used) {
+        (true, _) => Ok(()),
+        _ if name.is_empty() => Err(StyleNameFault::Empty),
+        (_, true) => Err(StyleNameFault::InUse),
+        _ => Ok(()),
+    }
+}
+
+/// The check of the `name` in the parameters of `cmd`, when it has one.
+fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value, paragraph: bool) -> Result<()> {
+    let Some(name) = p.get("name").and_then(Value::as_str).map(str::trim) else { return Ok(()) };
+    let checked = if paragraph { check_paragraph_style_name(styles, id, name) } else { check_character_style_name(styles, id, name) };
+    checked.map_err(|fault| fault.error(cmd, name, paragraph))
+}
+
+/// The style that `rename` with `p` changes and its new name.
+fn new_name(cmd: &str, styles: &TextStyles, p: &Value, paragraph: bool) -> Result<(u32, String)> {
+    let id = lookup_id(cmd, styles, p, paragraph, false)?;
+    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `name`"))?;
+    check_name_param(cmd, styles, id, p, paragraph)?;
+    Ok((id, name.trim().to_owned()))
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
-    let id = lookup_id(cmd, &st, p, paragraph, false)?;
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let (id, name) = new_name(cmd, &st, p, paragraph)?;
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
@@ -842,6 +910,19 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
     Ok((st, id))
 }
 
+/// [`prepare_options`] for the `set` command, which refuses a name the style can't take. A preview shows the look and does
+/// not fail over a name (#29179).
+fn checked_options(styles: TextStyles, p: &Value, paragraph: bool) -> Result<(TextStyles, u32)> {
+    let cmd = if paragraph { "type.paragraphStyle.set" } else { "type.characterStyle.set" };
+    check_name_param(cmd, &styles, lookup_id(cmd, &styles, p, paragraph, paragraph)?, p, paragraph)?;
+    prepare_options(styles, p, paragraph)
+}
+
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
+}
+
 /// Apply Style Options to an isolated document, using exactly the command's resolution and
 /// rendering logic. The source document and the caller's session/history remain untouched.
 pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Document> {
@@ -864,7 +945,7 @@ fn active_layer_uses(s: &Session, id: u32) -> bool {
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let state = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
     let before = state(s);
-    let (st, id) = prepare_options(styles(s)?, p, paragraph)?;
+    let (st, id) = checked_options(styles(s)?, p, paragraph)?;
     let in_use = paragraph || s.active().is_some_and(|d| character_style_in_use(&d.doc, id));
     let layers = if in_use {
         commit(s, "Style Options", st, &[], Op::default())?
@@ -1115,13 +1196,13 @@ macro_rules! style_specs {
             },
             CommandSpec { id: concat!($prefix, ".duplicate"), label: "Duplicate Style", menu: &[], shortcut: None, params: r#"{"id":u32}"#, enabled: has_doc, journal: true, run: |s, p| duplicate(s, p, $paragraph) },
             CommandSpec { id: concat!($prefix, ".delete"), label: "Delete Style", menu: &[], shortcut: None, params: r#"{"id":u32} (text keeps its formatting as overrides)"#, enabled: has_doc, journal: true, run: |s, p| delete(s, p, $paragraph) },
-            CommandSpec { id: concat!($prefix, ".rename"), label: "Rename Style", menu: &[], shortcut: None, params: r#"{"id":u32,"name":str}"#, enabled: has_doc, journal: true, run: |s, p| rename(s, p, $paragraph) },
+            CommandSpec { id: concat!($prefix, ".rename"), label: "Rename Style", menu: &[], shortcut: None, params: r#"{"id":u32,"name":str (not empty, not the name of another style of its kind; the name it has is fine)}"#, enabled: has_doc, journal: true, run: |s, p| rename(s, p, $paragraph) },
             CommandSpec {
                 id: concat!($prefix, ".set"),
                 label: concat!($noun, " Style Options"),
                 menu: &[],
                 shortcut: None,
-                params: concat!(r#"{"id":u32 (paragraph: 0 = Basic Paragraph),"name":str?,"#, attrs_doc!(), r#","replace":bool=false (drop attributes not given),"clear":[field]?} (text using the style updates, overrides kept)"#),
+                params: concat!(r#"{"id":u32 (paragraph: 0 = Basic Paragraph, which keeps its name),"name":str? (not empty, not the name of another style of its kind; the name it has is fine),"#, attrs_doc!(), r#","replace":bool=false (drop attributes not given),"clear":[field]?} (text using the style updates, overrides kept)"#),
                 enabled: has_doc,
                 journal: true,
                 run: |s, p| set_options(s, p, $paragraph),
@@ -1206,3 +1287,11 @@ mod paragraph_styles_duplicate_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../character_style_name_check_tests.rs"]
+mod character_style_name_check_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_style_name_check_tests.rs"]
+mod paragraph_style_name_check_tests;
