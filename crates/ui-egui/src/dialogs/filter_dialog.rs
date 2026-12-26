@@ -3220,7 +3220,9 @@ mod multi_channel_dialog_tests {
 
     #[test]
     fn mask_view_dialogs_capture_the_mask_for_preview_and_confirmation() {
-        for (command, mode, depth) in [("image.adjustments.levels", "lab", 16), ("image.adjustments.curves", "rgb", 8), ("filter.blur.gaussianBlur", "cmyk", 32)] {
+        for (command, mode, depth) in
+            [("image.adjustments.levels", "lab", 16), ("image.adjustments.curves", "rgb", 8), ("filter.blur.gaussianBlur", "cmyk", 32)]
+        {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
             let ctx = app.ctx().clone();
             app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
