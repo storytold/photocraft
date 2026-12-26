@@ -55,6 +55,22 @@ pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &
     out
 }
 
+/// `src` blended onto `dst` in `mode`: the texture a Healing Brush stroke in a blend mode heals in
+/// (#33968). Pixels without a source are `dst`. All three cover the same rect.
+fn blended_source(fmt: &PixelFormat, src: &Region, dst: &Region, mode: BlendMode) -> Region {
+    let (n, alpha) = (fmt.channels(), super::alpha_index(fmt));
+    let mut out = dst.clone();
+    for (pixel, sample) in out.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)) {
+        // Skipped before an RGB round trip changes native CMYK or Lab values.
+        if alpha.and_then(|a| sample.get(a)).is_some_and(|value| *value <= 0.0) {
+            continue;
+        }
+        let blended = photocraft_color::blend::composite(mode, super::to_rgba(fmt, pixel), super::to_rgba(fmt, sample), 1.0);
+        super::from_rgba_into(fmt, blended, pixel);
+    }
+    out
+}
+
 /// The reference's alert for the Healing Brush in an Indexed Color document (#12112). Bitmap,
 /// Duotone and Multichannel weren't measured and heal as before.
 const INDEXED_REFUSAL: &str = "Could not set the clone source because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
@@ -103,7 +119,7 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mode = blend_param(p, CMD)?;
     // The options bar's Replace row (#12101): the stroke copies the source pixels without the
-    // healing solve, composited through `mode` (Normal). It is the command's word, not a blend
+    // healing solve, composited through Normal. It is the command's word, not a blend
     // mode; `blend_param` already accepted it for this command alone.
     let replace = p.get("mode").and_then(Value::as_str) == Some("replace");
     let aligned = flag(p, "aligned", false);
@@ -174,7 +190,10 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let mask: Vec<bool> = cov.iter().zip(&has_src).map(|(c, has)| *c > 0.0 && *has).collect();
-            let mut healed = heal_region(&fmt, &src, &dst, &mask);
+            // The mode blends the source with the destination before the solve, as in the reference:
+            // blending the healed result instead changes plain areas (#33968).
+            let blended = (mode != BlendMode::Normal).then(|| blended_source(&fmt, &src, &dst, mode));
+            let mut healed = heal_region(&fmt, blended.as_ref().unwrap_or(&src), &dst, &mask);
             for (pixel, has) in healed.data.chunks_exact_mut(fmt.channels()).zip(&has_src) {
                 if !has {
                     pixel.fill(0.0);
@@ -183,12 +202,12 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             healed
         };
         if wrap {
-            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, false, CMD, fmt, |_, r| {
+            return periodic::stroke(pre, surf, &stroke, sel, lock, BlendMode::Normal, false, CMD, fmt, |_, r| {
                 let part = healed.crop(r);
                 if part.rect == r { Ok(part) } else { Err(bad(CMD, "the healed patch does not cover the stroke")) }
             });
         }
-        Ok(apply_clone_coverage(surf, g, &cov, stroke.brush.opacity, sel, lock, &healed, mode))
+        Ok(apply_clone_coverage(surf, g, &cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
     };
     run_stroke_job(s, "Healing Brush", id, p, work, finish)
 }
@@ -1087,6 +1106,10 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "heal_indexed_tests.rs"]
 mod heal_indexed_tests;
+
+#[cfg(test)]
+#[path = "heal_blend_mode_tests.rs"]
+mod heal_blend_mode_tests;
 
 #[cfg(test)]
 #[path = "spot_healing_indexed_tests.rs"]
