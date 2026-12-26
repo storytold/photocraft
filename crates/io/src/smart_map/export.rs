@@ -162,15 +162,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             .with("SmBQ", enum_param(p, "quality", "high", "SmBQ", &SMART_BLUR_QUALITY)?)
             .with("SmBM", enum_param(p, "mode", "normal", "SmBM", &SMART_BLUR_MODE)?),
         "RdlB" => {
-            // Photoshop wrote no centre key for a centred blur; an off-centre one is unmeasured.
-            for k in ["centerX", "centerY"] {
-                if (pf_range(p, k, 0.5, 0.0, 1.0)? - 0.5).abs() > 1e-9 {
-                    return Err("an off-centre Radial Blur centre is not written to PSD".into());
-                }
-            }
-            d.with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
+            let d = d
+                .with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
                 .with("BlrM", enum_param(p, "method", "spin", "BlrM", &RADIAL_METHOD)?)
-                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?)
+                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?);
+            // An explicit centre is stored even at the midpoint or beyond the edge (#30154).
+            if p["centerX"].is_null() && p["centerY"].is_null() {
+                d
+            } else {
+                let coordinate = |key: &str| match p.get(key) {
+                    None | Some(J::Null) => Ok(Value::Double(0.5)),
+                    Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Value::Double).ok_or_else(|| format!("setting `{key}` is not a number")),
+                };
+                let centre = Descriptor::new("Pnt ").with("Hrzn", coordinate("centerX")?).with("Vrtc", coordinate("centerY")?);
+                d.with("Cntr", Value::Descriptor(centre))
+            }
         }
         "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
