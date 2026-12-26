@@ -48,6 +48,20 @@ fn type_into(h: &mut H, label: &str, text: &str) {
     h.run_steps(3);
 }
 
+/// A field that reports the value it has already applied again is no edit: sent as all five values, it was refused on a
+/// head scaled wider than the 10,000 px the engine accepts for a new width, after the edit had applied.
+#[test]
+fn a_scaled_wide_head_takes_a_concavity_edit_without_an_error() {
+    let mut h = properties(json!({"arrowEnd": true, "arrowWidth": 8000, "arrowLength": 10}));
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("shape.edit", json!({"layer": layer, "transform": [1, 0, 0, 2, 0, -300]})).unwrap();
+    h.run_steps(3);
+    let (before, _) = last_step(&h);
+    type_into(&mut h, "Concavity", "20");
+    assert_eq!(last_step(&h), (before + 1, Some("Change Arrowhead Concavity".to_owned())));
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
 #[test]
 fn each_arrowhead_field_is_one_step_named_after_it() {
     let mut h = properties(json!({"arrowEnd": true, "arrowWidth": 5, "arrowLength": 10}));
