@@ -38,11 +38,14 @@ fn in_category(c: char, category: &str) -> bool {
 /// The faces [`describe_char`] keeps characters of: more than the panel's own and those of the 25 recent glyphs.
 const KEPT_FACES: usize = 32;
 
-/// The glyph id of `c` in `family`'s face `style` and its Unicode name. Kept until the fonts change: the panel asks for
-/// every shown cell in every frame.
+/// What [`describe_char`] found per face (family and style) and character.
+type Described = HashMap<(String, String), HashMap<char, CellInfo>>;
+
+/// The glyph id of `c` in `family`'s face `style` and its Unicode name. Kept until the fonts change or too many faces
+/// were asked for: the panel asks for every shown cell in every frame.
 fn describe_char(family: &str, style: &str, revision: u64, c: char) -> CellInfo {
     thread_local! {
-        static FACES: RefCell<(u64, HashMap<(String, String), HashMap<char, CellInfo>>)> = RefCell::default();
+        static FACES: RefCell<(u64, Described)> = RefCell::default();
     }
     let face = (family.to_owned(), style.to_owned());
     let kept = FACES.with_borrow(|(at, faces)| (*at == revision).then(|| faces.get(&face)?.get(&c).cloned()).flatten());
