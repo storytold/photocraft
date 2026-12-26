@@ -13,9 +13,11 @@ use crate::panels::comps_ui;
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "layerComp.delete.confirmation";
 
-/// The comp the open question is about. The id counts only at `revision`: a deleted comp's id can go to a new one.
+/// The comp the open question is about. The id counts only at `revision` of this opening of `document`: a deleted
+/// comp's id can go to a new one, and a closed document's id to another opening of it.
 pub(crate) struct DeleteComp {
     document: DocId,
+    opening: Option<u64>,
     revision: u64,
     comp: u32,
 }
@@ -24,7 +26,7 @@ pub(crate) struct DeleteComp {
 pub(crate) fn delete(app: &mut PhotocraftApp, comp: u32) {
     let Some(st) = app.session.active() else { return };
     let Some(name) = st.doc.comp(comp).map(|comp| comp.name.clone()) else { return };
-    let asked = DeleteComp { document: st.doc.id, revision: st.revision, comp };
+    let asked = DeleteComp { document: st.doc.id, opening: app.session.document_serial(st.doc.id), revision: st.revision, comp };
     if alerts::dismissed(app, PREF) {
         let deleted = run(app, asked);
         return report(app, deleted);
@@ -55,7 +57,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Deletes the comp from the document it was asked about and leaves none selected.
 fn run(app: &mut PhotocraftApp, asked: DeleteComp) -> Result<(), String> {
-    let unchanged = app.session.active().is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision));
+    let unchanged = app
+        .session
+        .active()
+        .is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision) && app.session.document_serial(st.doc.id) == asked.opening);
     if !unchanged {
         return Err(tl!("The document changed before the comp could be deleted.").into());
     }
