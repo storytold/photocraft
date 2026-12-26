@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "7ef9e8269e882f00b9b0f4337683eb5e3b603d43" }
+craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "db31ef14767d2da7d0018f00a8d8baa0be92052d" }
 
 [lints]
 workspace = true
