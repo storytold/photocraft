@@ -1084,6 +1084,8 @@ mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
+mod spherize_slider_integer_tests;
+#[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
@@ -1803,6 +1805,8 @@ mod quick_selection_reset_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
+mod ripple_slider_integer_tests;
+#[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
@@ -1878,6 +1882,8 @@ mod brush_transfer_control_entries_tests;
 
 #[cfg(test)]
 mod background_eraser_shift_line_spacing_tests;
+#[cfg(test)]
+mod shape_blur_slider_whole_pixels_tests;
 #[cfg(test)]
 mod shape_stroke_width_alert_title_tests;
 

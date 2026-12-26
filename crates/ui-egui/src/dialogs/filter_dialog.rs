@@ -661,6 +661,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.decimals(0);
             }
             p = crystallize_size_row(command, p);
+            if whole_slider(command) == Some(p.key.as_str()) {
+                p = p.decimals(0);
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
@@ -1814,6 +1817,15 @@ fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
 }
 
+/// The filter dialog shows these sliders in whole percent or pixels.
+fn whole_slider(command: &str) -> Option<&'static str> {
+    match command {
+        "filter.distort.spherize" | "filter.distort.ripple" => Some("amount"),
+        "filter.blur.shapeBlur" => Some("radius"),
+        _ => None,
+    }
+}
+
 /// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
 fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == "filter.pixelate.crystallize"
@@ -1916,6 +1928,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthChannel".into(), json!(index));
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    // Match the displayed value even for a fraction saved before the slider used integer stops.
+    if let Some(key) = whole_slider(command)
+        && let Some(value) = fields.number(key)
+    {
+        map.insert(key.into(), json!(value.round_ties_even()));
+    }
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
