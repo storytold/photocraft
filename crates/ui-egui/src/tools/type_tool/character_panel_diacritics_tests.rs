@@ -38,14 +38,25 @@ fn middle_eastern_features_show_two_positions_that_restyle_the_selected_layer() 
     }
     app.borrow_mut().run("type.languageOptions.middleEasternFeatures", json!({})).unwrap();
     f.settle();
+    let below = |name: &str| f.by_label(name).unwrap_or_else(|| panic!("the {name} control")).rect;
+    let select = below("Anti-aliasing method");
+    for field in [X, Y] {
+        assert!(below(field).top() >= select.bottom(), "{field} stands under the anti-aliasing select");
+    }
+    let shows = |text: &str| f.texts().iter().any(|t| t.text == text);
+    assert!(shows("0") && shows("100"), "the defaults show");
     let steps = app.borrow().session.active().unwrap().history.entries().len();
     for (field, text) in [(X, "-250"), (Y, "300")] {
         let target = f.by_label(field).unwrap_or_else(|| panic!("the {field} field"));
         f.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
     }
+    let target = f.by_label(X).expect("the horizontal field");
+    f.click(&target).key(Key::A, Modifiers::COMMAND).type_text("2000").key(Key::Enter, Modifiers::NONE).settle();
     let app = app.borrow();
+    let alerts = app.framework.dialogs.open_dialogs().len();
+    assert_eq!(alerts, 1, "a value past the range names the range");
     let st = app.session.active().unwrap();
     let style = super::super::text_layer(&st.doc, id).unwrap().char_runs()[0].style.clone();
-    assert_eq!((style.diacritic_x, style.diacritic_y), (-250.0, 300.0), "each field sets its own position");
-    assert_eq!(st.history.entries().len(), steps + 2, "one history state each");
+    assert_eq!((style.diacritic_x, style.diacritic_y), (1000.0, 300.0), "each field sets its own position, held to the range");
+    assert_eq!(st.history.entries().len(), steps + 3, "one history state each");
 }

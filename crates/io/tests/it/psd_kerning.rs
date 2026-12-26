@@ -362,19 +362,35 @@ fn edited_text_layer_takes_its_own_style_runs() {
 /// #32331: the diacritic positions, which only `Txt2` holds, come back from a saved PSD on the characters that had them.
 #[test]
 fn diacritic_positions_round_trip_through_psd() {
-    let mut t = layer("Il36", &[(2, Kerning::Metrics, 0.0), (2, Kerning::Metrics, 0.0)]);
-    if let Some(run) = t.runs.first_mut() {
-        (run.style.diacritic_x, run.style.diacritic_y) = (-250.0, 300.0);
+    // A new document, then a layer of an opened file whose style run is otherwise what the layer has but has no
+    // diacritic keys: what it lacks is the default, so a set position rewrites it.
+    for opened in [false, true] {
+        let len = if opened { 4 } else { 2 };
+        let mut t = layer("Il36", &[(len, Kerning::Metrics, 0.0), (4 - len, Kerning::Metrics, 0.0)]);
+        t.runs.retain(|r| r.len > 0);
+        for run in &mut t.runs {
+            run.style.size_pt = 12.0;
+            run.style.postscript_name = Some("MyriadPro-Regular".into());
+        }
+        if let Some(run) = t.runs.first_mut() {
+            (run.style.diacritic_x, run.style.diacritic_y) = (-250.0, 999.0);
+        }
+        t.sync_summary();
+        let mut doc = Document::new("k", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
+        if opened {
+            let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
+            t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 0).unwrap()));
+            doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Txt2", std::sync::Arc::new(photoshop_txt2(&[("Il36", "")])))];
+        }
+        doc.layers.push(Layer::new("marks", LayerContent::Text(t)));
+        let bytes = photocraft_io::export(&doc, "k.psd", &Default::default()).unwrap().bytes;
+        let back = photocraft_io::import("k.psd", &bytes).unwrap().document;
+        let LayerContent::Text(t) = &back.layers[0].content else { panic!("not text") };
+        let positions: Vec<_> = t.char_runs().iter().map(|r| (r.len, r.style.diacritic_x, r.style.diacritic_y)).collect();
+        let expected = if opened { vec![(4, -250.0, 999.0)] } else { vec![(2, -250.0, 999.0), (2, 0.0, 100.0)] };
+        assert_eq!(positions, expected, "opened file: {opened}");
     }
-    t.sync_summary();
-    let mut doc = Document::new("k", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
-    photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-    doc.layers.push(Layer::new("marks", LayerContent::Text(t)));
-    let bytes = photocraft_io::export(&doc, "k.psd", &Default::default()).unwrap().bytes;
-    let back = photocraft_io::import("k.psd", &bytes).unwrap().document;
-    let LayerContent::Text(t) = &back.layers[0].content else { panic!("not text") };
-    let positions: Vec<_> = t.char_runs().iter().map(|r| (r.len, r.style.diacritic_x, r.style.diacritic_y)).collect();
-    assert_eq!(positions, [(2, -250.0, 300.0), (2, 0.0, 100.0)]);
 }
 
 /// Stylistic Sets (#10285) on a type layer of an opened file save into its `Txt2` object as the

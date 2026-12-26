@@ -66,8 +66,8 @@ struct KernCursor {
     glyph_slot: Vec<usize>,
     /// Layer-text byte range represented by each glyph, parallel to `glyph_slot`.
     glyph_range: Vec<std::ops::Range<usize>>,
-    /// The mark each glyph draws ([`diacritics::glyph_marks`]), parallel to `glyph_slot`; empty when no mark moves.
-    glyph_mark: Vec<Option<diacritics::Mark>>,
+    /// The mark each glyph draws and its style ([`diacritics::glyph_marks`]), parallel to `glyph_slot`; empty when no mark moves.
+    glyph_mark: Vec<Option<(diacritics::Mark, usize)>>,
     /// Glyphs emitted so far.
     emitted: usize,
     /// First slot whose kerning isn't applied yet.
@@ -1150,10 +1150,8 @@ impl Para<'_> {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
             let mut id = g.id;
-            let (mark_x, mark_y) = match (moved_mark, self.env.styles.get(gr.style().brush.0 as usize)) {
-                (Some(mark), Some(style)) => diacritics::offset(mark, style, run.font_size()),
-                _ => (0.0, 0.0),
-            };
+            let (mark_x, mark_y) =
+                moved_mark.and_then(|(mark, style)| Some(diacritics::offset(mark, self.env.styles.get(style)?, run.font_size()))).unwrap_or_default();
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
             if self.is_soft_hyphen(&source_range) {
                 // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The

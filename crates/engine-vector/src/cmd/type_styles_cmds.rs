@@ -17,7 +17,9 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{
+    DIACRITIC_MAX, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range,
+};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -189,6 +191,14 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
     }
     if let Some(kerning) = obj.get("kerning") {
         check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    // By their panel keys and by their model field names.
+    for key in ["diacriticX", "diacriticY", "diacritic_x", "diacritic_y"] {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| x.abs() <= DIACRITIC_MAX)
+        {
+            return Err(format!("{key} must be between -{DIACRITIC_MAX} and {DIACRITIC_MAX} (1/1000 em)"));
+        }
     }
     Ok(())
 }

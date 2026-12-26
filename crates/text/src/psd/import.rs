@@ -68,13 +68,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
-            let position = |key: &str| txt2_style.get(key).and_then(E::as_f64).filter(|v| v.is_finite()).map(|v| v.clamp(-1000.0, 1000.0) as f32);
-            if let Some(x) = position(TXT2_DIACRITIC_X) {
-                style.diacritic_x = x;
-            }
-            if let Some(y) = position(TXT2_DIACRITIC_Y) {
-                style.diacritic_y = y;
-            }
+            (style.diacritic_x, style.diacritic_y) = txt2_diacritics(txt2_style);
         }
     });
     // A character's own alternate goes after its run's flag for that feature (0 when the run has it
@@ -309,6 +303,14 @@ pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("
 /// The `Txt2` style keys of the horizontal and vertical diacritic positions, which EngineData has no field for (#32331).
 pub const TXT2_DIACRITIC_X: &str = "72";
 pub const TXT2_DIACRITIC_Y: &str = "87";
+
+/// The horizontal and vertical diacritic positions of a `Txt2` style: whole numbers within the range the reference
+/// application keeps, the default where the style has none.
+pub(super) fn txt2_diacritics(style: &E) -> (f32, f32) {
+    let read =
+        |key: &str, default: f32| style.get(key).and_then(E::as_f64).filter(|v| v.is_finite()).map_or(default, |v| v.clamp(-1000.0, 1000.0).round() as f32);
+    (read(TXT2_DIACRITIC_X, 0.0), read(TXT2_DIACRITIC_Y, photocraft_doc::text::DIACRITIC_Y_DEFAULT))
+}
 
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1
 /// (`ss01`..`ss20`).

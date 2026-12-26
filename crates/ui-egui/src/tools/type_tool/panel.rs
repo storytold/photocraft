@@ -184,6 +184,7 @@ fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &Characte
         (words.diacritic_y.clone(), "Á↕", shown.diacritic_y, CharacterChange::DiacriticY),
     ];
     let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
+    let mut alert = None;
     Grid::new(&[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)]).fill_width().show(ui, |ui, _| {
         for (label, mark, value, change) in fields {
             let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(mark)));
@@ -197,14 +198,17 @@ fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &Characte
                     .sizing(Sizing::FillWidth)
                     .edit_target(edit_target.with(mark))
                     .show(ui)
-                    .edit
-                    .events
             });
-            let events = field.inner.unwrap_or_default().into_iter().filter(|event| !matches!(event.value(), Some(None)));
+            let Some(out) = field.inner else { continue };
+            alert = out.out_of_range.or(alert.take());
+            let events = out.edit.events.into_iter().filter(|event| !matches!(event.value(), Some(None)));
             edits.extend(events.map(|event| event.map(|v| change(v.unwrap_or_default() as f32))));
         }
     });
     values::apply_character_events(app, &edits);
+    if let Some(alert) = alert {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
 }
 
 /// The Character panel's anti-aliasing select under an "aa" mark: the Type Options methods, the Windows ones after a

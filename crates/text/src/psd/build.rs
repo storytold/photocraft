@@ -4,7 +4,7 @@ use super::edit::{
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_DIACRITIC_X, TXT2_DIACRITIC_Y, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text,
-    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real, txt2_diacritics,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -379,9 +379,12 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if style.get("4").and_then(E::as_bool) == Some(false) && !auto_leading && !number("5", s.leading_pt.unwrap_or(0.0) * k) {
         return false;
     }
-    if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round()))
-        || !(number(TXT2_DIACRITIC_X, s.diacritic_x) && number(TXT2_DIACRITIC_Y, s.diacritic_y))
-    {
+    if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
+        return false;
+    }
+    // A missing key is the default, as import reads it, so a run without one still has to be rewritten for a set position.
+    let (x, y) = txt2_diacritics(style);
+    if (x - s.diacritic_x).abs() > 0.01 || (y - s.diacritic_y).abs() > 0.01 {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
