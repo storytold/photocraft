@@ -112,12 +112,14 @@ fn make_shape_after_a_freeform_stroke_in_indexed_color_alerts_and_changes_nothin
     assert!(!h.state().ui.status_error, "no status-bar error besides the alert");
 }
 
-/// The mode is shared by the pens: Shape chosen with the Curvature Pen turns to Path once the
-/// Freeform Pen's bar shows, and its stroke makes the Work Path, no shape layer.
+/// The mode is shared by the pens: a Shape mode set outside the dropdown (a tool preset, `penMode`)
+/// with the Curvature Pen turns to Path once the Freeform Pen's bar shows, and its stroke makes the
+/// Work Path, no shape layer.
 #[test]
-fn a_shape_mode_chosen_with_another_pen_turns_to_path_on_the_freeform_pen() {
+fn a_shape_mode_set_with_another_pen_turns_to_path_on_the_freeform_pen() {
     let mut h = app_in(Tool::CurvaturePen, true);
-    choose_mode(&mut h, "Shape");
+    h.state_mut().ui.tool_options.vector_mode = VectorMode::Shape;
+    h.run_steps(2);
     assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape);
     h.state_mut().ui.tool = Tool::FreeformPen;
     h.run_steps(4);
