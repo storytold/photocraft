@@ -528,11 +528,11 @@ fn a_menu_click_that_names_its_layer_is_checked_against_that_layer_not_the_selec
     assert_ne!(typo["errorCode"], "command_disabled", "{typo}");
 }
 
-/// A selection that mixes languages keeps a row that any of its runs has the feature for, since the command formats all
-/// of them: two selected layers, one Dutch (the active one) and one English; and one layer with a Dutch run before an
-/// English one (#18314).
+/// With several type layers selected the rows follow the one selected first, and the command formats all of them
+/// (#32342); one layer with a Dutch run before an English one keeps a row that any of its runs has the feature for
+/// (#18314).
 #[test]
-fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
+fn the_rows_follow_the_type_layer_selected_first_and_any_run_of_it() {
     const FAMILY: &str = "OpenType Mixed Languages Mono";
     let (mut app, ctx) = app_with(1);
     photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
@@ -545,11 +545,11 @@ fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
     let dutch = make(&mut app, 150, "Breuk 1/2", "nl");
     let enabled = |app: &PhotocraftApp| settled(|| crate::menus::is_enabled(app, "type.openType.fractions"));
     assert!(!enabled(&app), "the Dutch layer alone greys Fractions");
-    // Both selected, the Dutch one active: the command formats both, and English has Fractions.
+    // English selected first, the Dutch one active: English has Fractions, and the command formats both.
     app.run("layer.select", json!({"layer": english})).unwrap();
     app.run("layer.select", json!({"layer": dutch, "mode": "add"})).unwrap();
     assert_eq!(app.session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(dutch)));
-    assert!(enabled(&app), "a selected English layer keeps Fractions");
+    assert!(enabled(&app), "the English layer was selected first");
     assert_eq!(opentype_submenu_enabled(&app), Some(true));
     wait_for_free_font_engine();
     let (request, _response) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "type.openType.fractions", "params": {}}));
@@ -559,10 +559,14 @@ fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
         photocraft_doc::LayerContent::Text(t) => photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "frac"),
         _ => panic!("a type layer"),
     };
-    assert!(frac_in(&app, english), "the English layer got Fractions");
-    // Only the Dutch layer selected again: greyed.
+    assert!(frac_in(&app, english) && frac_in(&app, dutch), "both layers got Fractions");
+    // Dutch first: greyed, also once a third layer joins (the English one is the lowest, so not by document order).
+    let third = make(&mut app, 200, "Fraction 3/4", "en");
     app.run("layer.select", json!({"layer": dutch})).unwrap();
-    assert!(!enabled(&app));
+    for added in [english, third] {
+        app.run("layer.select", json!({"layer": added, "mode": "toggle"})).unwrap();
+        assert!(!enabled(&app), "the Dutch layer was selected first");
+    }
     // One layer in two languages: Dutch first, English after.
     let mixed = make(&mut app, 250, "Breuk Fraction", "nl");
     app.run("type.setStyle", json!({"layer": mixed, "range": [6, 14], "language": "en"})).unwrap();
