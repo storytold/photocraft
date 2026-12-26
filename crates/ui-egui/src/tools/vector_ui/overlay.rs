@@ -231,7 +231,11 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
-    let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
+    let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection)
+        .tool(tool)
+        .anchors(anchors)
+        .path_options(&app.ui.tool_options.path_options)
+        .constrain_path_dragging(app.ui.tool == Tool::DirectSelection && app.ui.tool_options.path_constrain_dragging);
     // Command temporarily edits with Direct Selection, but the selected tool still decides the cursor. A path being drawn
     // is told apart from a Type Path, which takes no copies either (#27211). A Freeform Pen trace left open at a tool
     // switch is not one the other tools are drawing.

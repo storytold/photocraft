@@ -218,7 +218,11 @@ fn bend_segment(s: &mut Session, p: &Value) -> Result<Value> {
         None => 0.5,
     };
     let d = offset(CMD, p)?;
-    edit_path(s, CMD, p, "Drag Segment", |path| edit::bend_segment(path, k, t, d))
+    let constrain = match p.get("constrain") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`constrain` must be true or false"))?,
+    };
+    edit_path(s, CMD, p, "Drag Segment", |path| if constrain { edit::bend_segment_constrained(path, k, d) } else { edit::bend_segment(path, k, t, d) })
 }
 
 fn convert_point(s: &mut Session, p: &Value) -> Result<Value> {
@@ -434,7 +438,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.bendSegment",
             "Drag Segment",
-            r#""subpath":i,"knot":j (the segment leaving it),"t":0..1=0.5 (where it was grabbed),"move":[dx,dy] (a straight segment moves with its anchors; a curve reshapes through the dragged point)"#.into(),
+            r#""subpath":i,"knot":j (the segment leaving it),"t":0..1=0.5 (where it was grabbed),"move":[dx,dy] (a straight segment moves with its anchors; a curve reshapes through the dragged point),"constrain":bool=false (Direct Selection's Constrain Path Dragging: a curve's two handles stay on their own lines and only change length, whatever `t` is; a straight segment moves as without it)"#.into(),
             bend_segment,
         ),
         spec(
@@ -996,6 +1000,7 @@ mod tests {
             ("path.moveHandle", json!({"subpath": -1, "knot": 0, "handle": "in", "to": [1, 1]})),
             ("path.bendSegment", json!({"subpath": 0, "knot": 0, "t": 2, "move": [1, 1]})),
             ("path.bendSegment", json!({"subpath": 5, "knot": 0, "move": [1, 1]})),
+            ("path.bendSegment", json!({"subpath": 0, "knot": 0, "move": [1, 1], "constrain": "yes"})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 4})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 0, "out": "x"})),
             ("path.convertPoint", json!({"name": "nope", "subpath": 0, "knot": 0})),

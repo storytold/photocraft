@@ -720,6 +720,9 @@ mod live_shape_warning_tests;
 mod history_names_tests;
 
 #[cfg(test)]
+mod constrain_segment_tests;
+
+#[cfg(test)]
 mod options_bar_tests;
 
 #[cfg(test)]

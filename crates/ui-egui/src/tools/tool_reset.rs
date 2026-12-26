@@ -245,6 +245,11 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if keys.is_empty() {
         return;
     }
+    // Direct Selection's one flag goes back without the round trip below, for the same reason as the next lines (#13214).
+    if tool == Tool::DirectSelection {
+        o.path_constrain_dragging = false;
+        return;
+    }
     // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
@@ -534,12 +539,12 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         }
         Tool::MixerBrush => reset!(mixer_combination),
         Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
+        Tool::DirectSelection => reset!(path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::HistoryBrush
-        | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint
         | Tool::DeleteAnchorPoint

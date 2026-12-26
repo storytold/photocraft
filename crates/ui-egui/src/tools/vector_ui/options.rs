@@ -66,6 +66,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         // PLAN: assumed the bar's popover flags live in the body's shown-memory slot (`BodyCx::memory.shown`); the contract lists no public accessor.
         let open = cx.memory.shown::<BarOpen>(cx.id);
         bar(app, ui, tool, open);
+        // Last on the bar, whatever is selected (#13214).
+        if tool == Tool::DirectSelection {
+            if selected_shape(&app.session).is_some() {
+                Divider::vertical().show(ui);
+            }
+            Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+        }
     });
     true
 }
@@ -194,7 +201,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 /// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
 /// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
 /// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
-/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
+/// and colour. Constrain Path Dragging only stores its value here: its effect with this tool was not measured.
 fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
     let live = target.filter(|id| {
         matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)

@@ -242,6 +242,52 @@ pub fn bend_segment(path: &mut Path, knot: [usize; 2], t: f64, d: [f64; 2]) -> R
     Ok(())
 }
 
+/// Constrain Path Dragging (#13214): drags the segment leaving `knot` by `d` with its two handles kept on their own
+/// lines. Only their lengths change; a drag can take a handle through its anchor to the other side. A straight segment
+/// (both handles retracted) moves as in [`bend_segment`]. As measured in the reference application, where the curve
+/// is grabbed does not matter:
+///
+/// - Lines clearly at an angle (measured from 21 degrees): `d` is split along the two directions, with the weight that
+///   keeps the middle of the curve under the pointer.
+/// - Lines close to parallel (measured up to 20.2 degrees), or one handle retracted: each handle takes the length it
+///   would have if its end moved by `d`. A retracted handle has no direction and stays retracted.
+///
+/// The drag's preview is the shared overlay's copy of this rule (`PathEdit::BendSegment` in craft-draw): change both.
+pub fn bend_segment_constrained(path: &mut Path, knot: [usize; 2], d: [f64; 2]) -> Result<(), String> {
+    let end = segment_end(path, knot)?;
+    let a = *knot_mut(path, knot)?;
+    let b = *knot_mut(path, end)?;
+    if straight(&a, &b) {
+        return move_anchors(path, &[knot, end], d);
+    }
+    let unit = |h: Point, anchor: Point| {
+        let l = dist(h, anchor);
+        if l < 1e-9 { [0.0, 0.0] } else { [(h.x - anchor.x) / l, (h.y - anchor.y) / l] }
+    };
+    let cross = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    let (va, vb) = (unit(a.out_ctrl, a.anchor), unit(b.in_ctrl, b.anchor));
+    let det = cross(va, vb);
+    let (out, into) = if det.abs() < 0.35 {
+        let along = |h: Point, anchor: Point, v: [f64; 2]| {
+            let to = [h.x - anchor.x + d[0], h.y - anchor.y + d[1]];
+            let l = to[0].hypot(to[1]).copysign(to[0] * v[0] + to[1] * v[1]);
+            add(anchor, [v[0] * l, v[1] * l])
+        };
+        (along(a.out_ctrl, a.anchor, va), along(b.in_ctrl, b.anchor, vb))
+    } else {
+        // At t = 1/2 the point moves by 3/8 of the sum of the two changes.
+        let d = [d[0] * 8.0 / 3.0, d[1] * 8.0 / 3.0];
+        let (da, db) = (cross(d, vb) / det, cross(va, d) / det);
+        (add(a.out_ctrl, [va[0] * da, va[1] * da]), add(b.in_ctrl, [vb[0] * db, vb[1] * db]))
+    };
+    if ![out.x, out.y, into.x, into.y].iter().all(|v| v.is_finite()) {
+        return Err("the drag is too long for this segment".into());
+    }
+    knot_mut(path, knot)?.out_ctrl = out;
+    knot_mut(path, end)?.in_ctrl = into;
+    Ok(())
+}
+
 fn lerp(a: Point, b: Point, t: f64) -> Point {
     Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
@@ -1234,3 +1280,7 @@ mod edit_add_anchor_straight_tests;
 #[cfg(test)]
 #[path = "edit_split_beside_anchor_tests.rs"]
 mod edit_split_beside_anchor_tests;
+
+#[cfg(test)]
+#[path = "edit_constrain_segment_tests.rs"]
+mod edit_constrain_segment_tests;

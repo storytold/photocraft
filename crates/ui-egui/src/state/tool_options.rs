@@ -695,8 +695,9 @@ pub struct ToolOptions {
     /// path colour and the line thickness.
     #[serde(default)]
     pub path_options: PathOptionsSettings,
-    /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
-    /// only stores its value: what it changes while dragging was not measured.
+    /// Constrain Path Dragging on the Path Selection and Direct Selection bars, off by default (#13279, #13214).
+    /// Reset Tool clears it. With it on, a curved segment dragged with Direct Selection keeps its two handles on their
+    /// own lines; what it changes while dragging with Path Selection was not measured.
     #[serde(default)]
     pub path_constrain_dragging: bool,
     /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
