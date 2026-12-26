@@ -9,16 +9,19 @@ pub(crate) mod cells;
 #[cfg(test)]
 mod crystallize_cell_count_tests;
 mod facet;
+mod mezzotint;
 #[cfg(test)]
 mod reference;
 mod screen;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use mezzotint::mezzotint;
+
+use crate::Ctx;
 use crate::fxutil::{MAXC, cell_point, luma, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
 use crate::image::Image;
 use crate::noise::hash01;
-use crate::{Ctx, MezzotintType};
 
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
@@ -260,55 +263,6 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
             }
             crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
             res.extend_from_slice(&acc[..n]);
-        }
-    }
-    res
-}
-
-/// Random threshold for Mezzotint pattern `kind` at a pixel.
-fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
-    let lines = |len: i32| {
-        let phase = (hash01(0, y, c + 40, seed) * len as f32) as i32;
-        hash01((x + phase).div_euclid(len), y, c, seed)
-    };
-    let strokes = |len: i32| {
-        let d = x - y;
-        let phase = (hash01(d, 0, c + 50, seed) * len as f32) as i32;
-        hash01((x + y + phase).div_euclid(len), d, c + 60, seed)
-    };
-    match kind {
-        MezzotintType::FineDots => hash01(x, y, c, seed),
-        MezzotintType::MediumDots => hash01(x.div_euclid(2), y.div_euclid(2), c, seed),
-        MezzotintType::GrainyDots => 0.5 * hash01(x, y, c, seed) + 0.5 * hash01(x.div_euclid(3), y.div_euclid(3), c + 7, seed),
-        MezzotintType::CoarseDots => hash01(x.div_euclid(3), y.div_euclid(3), c, seed),
-        MezzotintType::ShortLines => lines(6),
-        MezzotintType::MediumLines => lines(14),
-        MezzotintType::LongLines => lines(32),
-        MezzotintType::ShortStrokes => strokes(5),
-        MezzotintType::MediumStrokes => strokes(10),
-        MezzotintType::LongStrokes => strokes(20),
-    }
-}
-
-/// Mezzotint: every colour channel is thresholded against a random pattern,
-/// giving pure channel values (fully saturated dots/lines in colour images).
-pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, seed: u32) -> Vec<f32> {
-    let n = src.ch;
-    let cc = ncol(ctx, n);
-    let rgb = via_rgb(ctx);
-    let mut res = src.crop(out);
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        if rgb {
-            let mut c = rgba(ctx, px);
-            for (k, v) in c.iter_mut().enumerate().take(3) {
-                *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
-            }
-            set_rgba(ctx, px, c);
-        } else {
-            for (k, v) in px.iter_mut().enumerate().take(cc) {
-                *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
-            }
         }
     }
     res
