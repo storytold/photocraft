@@ -314,13 +314,15 @@ pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
 pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_json::Value) {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, JapaneseForm, NUMERAL_FEATURE_TAGS, NumeralsStyle};
 
-    // Oldstyle reports both its feature and the figures the text now has: new type gets the same figures (#32339).
-    if let Some(style) = result.get("numerals").and_then(serde_json::Value::as_str).and_then(NumeralsStyle::from_id) {
-        let features: serde_json::Map<String, serde_json::Value> =
-            NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(style.tags().contains(&tag)))).collect();
+    if let Some(features) = result.get("features").filter(|features| features.is_object()) {
+        // Oldstyle reports all the figure tags its text now has: new type gets the same figures (#32339).
         apply_defaults(app, &json!({"features": features}));
     } else if let (Some(tag), Some(on)) = (result.get("feature").and_then(serde_json::Value::as_str), result.get("on").and_then(serde_json::Value::as_bool)) {
         apply_defaults(app, &opentype_props(tag, on));
+    } else if let Some(style) = result.get("numerals").and_then(serde_json::Value::as_str).and_then(NumeralsStyle::from_id) {
+        let features: serde_json::Map<String, serde_json::Value> =
+            NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(style.tags().contains(&tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
     } else if let Some(form) = result.get("japaneseForm").and_then(serde_json::Value::as_str) {
         let active = JapaneseForm::from_id(form).and_then(JapaneseForm::tag);
         let features: serde_json::Map<String, serde_json::Value> = JAPANESE_FORM_TAGS.into_iter().map(|tag| (tag.into(), json!(active == Some(tag)))).collect();

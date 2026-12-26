@@ -475,6 +475,10 @@ mod panel_defaults {
         assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::ProportionalOldstyle));
         crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
         assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::Default));
+        // `app.run` leaves the tool's figures at the normal ones, so the tabular ones can only come from the layer.
+        app.run("type.openType.numerals.tabular", json!({})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&new_style_from_options(&app)), Some(NumeralsStyle::TabularOldstyle));
     }
 
     /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
