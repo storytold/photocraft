@@ -235,7 +235,7 @@ impl Tracer {
         // Sobel reads one ring beyond the gradient, which reaches two beyond the area.
         let ext = wide.inflate(3).intersect(&self.bounds);
         let px = self.pixels(fetch, ext);
-        let mut f = Field::new(wide, ext, &px);
+        let mut f = Field::new(area, wide, ext, &px);
         f.set_limits(s);
         f.crop(area)
     }
@@ -309,8 +309,10 @@ struct Field {
 
 impl Field {
     /// Features over `area` from the straight RGBA8 pixels `px` of `ext` (the area plus up to three
-    /// pixels around it, inside the image; beyond it the edge pixels repeat).
-    fn new(area: Rect, ext: Rect, px: &[[u8; 4]]) -> Field {
+    /// pixels around it, inside the image; beyond it the edge pixels repeat). Whether a pixel is
+    /// sharp is worked out inside `core` and on ridge pixels elsewhere, which is all
+    /// [`Field::set_limits`] reads there.
+    fn new(core: Rect, area: Rect, ext: Rect, px: &[[u8; 4]]) -> Field {
         let (ew, eh) = (ext.width() as i32, ext.height() as i32);
         // Premultiplied channels: an opaque shape on transparency has an edge, transparent
         // pixels of different colours do not.
@@ -348,21 +350,34 @@ impl Field {
             (best.0.sqrt(), best.1)
         };
         let scaled = |mag: f32| (mag / 4.0).min(1.0);
-        // Gradients over the area plus one ring (the neighbours across an edge).
+        // Each channel's gradient over the area plus two rings: the neighbours across an edge (one
+        // ring, inside the image) and the pixels two away from an edge, which the sharpness reads.
+        let g2 = area.inflate(2);
+        let g2w = g2.width() as usize;
         let g1 = area.inflate(1).intersect(&ext);
         let gw = g1.width() as usize;
+        let mut grads = vec![[[0.0f32; 2]; 4]; g2w * g2.height() as usize];
         let mut st = vec![0.0f32; gw * g1.height() as usize];
         let mut gd = vec![[0.0f32; 2]; st.len()];
-        for y in g1.y0..g1.y1 {
-            for x in g1.x0..g1.x1 {
-                let (mag, g) = steepest(&sobel(x, y));
-                let i = (y - g1.y0) as usize * gw + (x - g1.x0) as usize;
-                if let (Some(sv), Some(gv)) = (st.get_mut(i), gd.get_mut(i)) {
-                    *sv = scaled(mag);
-                    *gv = if mag > 1e-6 { [g[0] / mag, g[1] / mag] } else { [0.0; 2] };
+        for y in g2.y0..g2.y1 {
+            for x in g2.x0..g2.x1 {
+                let g4 = sobel(x, y);
+                if let Some(v) = grads.get_mut((y - g2.y0) as usize * g2w + (x - g2.x0) as usize) {
+                    *v = g4;
+                }
+                if g1.contains(x, y) {
+                    let (mag, g) = steepest(&g4);
+                    let i = (y - g1.y0) as usize * gw + (x - g1.x0) as usize;
+                    if let (Some(sv), Some(gv)) = (st.get_mut(i), gd.get_mut(i)) {
+                        *sv = scaled(mag);
+                        *gv = if mag > 1e-6 { [g[0] / mag, g[1] / mag] } else { [0.0; 2] };
+                    }
                 }
             }
         }
+        let grad_at = |x: i32, y: i32| -> [[f32; 2]; 4] {
+            if g2.contains(x, y) { grads.get((y - g2.y0) as usize * g2w + (x - g2.x0) as usize).copied().unwrap_or_default() } else { [[0.0; 2]; 4] }
+        };
         let s_at =
             |x: i32, y: i32| -> f32 { if g1.contains(x, y) { st.get((y - g1.y0) as usize * gw + (x - g1.x0) as usize).copied().unwrap_or(0.0) } else { 0.0 } };
         let w = area.width() as usize;
@@ -395,15 +410,16 @@ impl Field {
                 let q = |v: f32, o: f32| if v.abs() >= 0.4142 * o.abs() { v.signum() as i32 } else { 0 };
                 let (dx, dy) = (q(g[0], g[1]), q(g[1], g[0]));
                 let (sm, sp) = (s_at(x - dx, y - dy), s_at(x + dx, y + dy));
-                if let Some(v) = f.sharp.get_mut(i) {
+                let ridge = s0 > 0.0 && s0 >= sm && s0 >= sp;
+                if let Some(v) = f.sharp.get_mut(i).filter(|_| ridge || core.contains(x, y)) {
                     let third = s0 / 3.0;
-                    let here = sobel(x, y);
+                    let here = grad_at(x, y);
                     // Two pixels away on one side: whether the strength falls there, and whether a
                     // channel steps back there. The image's edge pixels repeat beyond its border, so
                     // a gradient running into the border keeps its strength along it.
                     let steep = |g: &[f32; 2]| scaled(g[0].hypot(g[1])) > third;
                     let side = |sign: i32| {
-                        let far = sobel(x + 2 * sign * dx, y + 2 * sign * dy);
+                        let far = grad_at(x + 2 * sign * dx, y + 2 * sign * dy);
                         // Only the channels that are steep here count: a weaker step of another
                         // channel beside the edge does not make it a stretch of a gradient.
                         let falls = here.iter().zip(&far).all(|(a, b)| !steep(a) || !steep(b));
@@ -413,7 +429,7 @@ impl Field {
                     let ((fall_m, back_m), (fall_p, back_p)) = (side(-1), side(1));
                     *v = (fall_m && (fall_p || back_p)) || (fall_p && back_m);
                 }
-                if s0 > 0.0 && s0 >= sm && s0 >= sp {
+                if ridge {
                     if let Some(v) = f.ridge.get_mut(i) {
                         *v = true;
                     }
