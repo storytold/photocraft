@@ -409,7 +409,8 @@ pub(crate) struct PcSelection {
     has_selection: bool,
     selection: Option<photocraft_raster::Surface>,
     /// The selection's inside test is shifted one pixel left and up (#18123): measured only for a hard-edged
-    /// rectangle at 100% zoom, so other zooms, feathered edges and other shapes keep the plain test.
+    /// rectangle at 100% zoom, so other zooms, feathered edges, other shapes and lines one pixel wide or high
+    /// (#33023) keep the plain test.
     shifted: bool,
     piece: Option<Piece>,
     /// The active layer is a type layer: Cmd inside the selection shows the Move tool cursor, not the scissors (#18121).
@@ -579,9 +580,9 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
         && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
         && let Some(selection) = &probe.selection
     {
-        if selection.known_solid_selection().is_some() {
+        if let Some(bounds) = selection.known_solid_selection() {
             state.cancel_rectangle_scan();
-            probe.shifted = true;
+            probe.shifted = crate::canvas::rectangle_classifier::takes_shift(bounds);
         } else {
             probe.shifted = state.rectangle.poll(probe.document, selection, scope.ctx());
         }
@@ -643,8 +644,8 @@ impl SelectionPass<'_> {
 
 /// The measured click concerns an already selected complete row/column, not a line merely
 /// crossing another selection. Check only that line once at the press, stopping at its first gap.
-/// The mask is read without the 100% zoom hit-test shift (#18123): a lone selected line is a hard
-/// rectangle, and the shifted test would read the line before it.
+/// The mask is read without the 100% zoom hit-test shift (#18123), which would read the line before
+/// this one: the first row/column of a hard rectangle counts as selected here.
 fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
     let size = probe.size();
     let Some(sel) = probe.selection.as_ref() else { return false };
@@ -925,15 +926,14 @@ fn inside_canvas(rect: Rect, width: u32, height: u32) -> Rect {
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
-    // With no selection to intersect, a single-line marquee starts a new selection (#18176).
-    let op = if matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
-        && op == SelectionOperation::Intersect
-        && app.session.active().is_some_and(|state| state.doc.selection.is_none())
-    {
-        SelectionOperation::New
-    } else {
-        op
+    // With nothing selected, a marquee in Subtract mode starts a new selection (#33059), and so does a
+    // single-line marquee in Intersect mode (#18176); a box in Intersect mode (not measured) selects nothing.
+    let starts_new = match op {
+        SelectionOperation::Subtract => matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee),
+        SelectionOperation::Intersect => matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee),
+        _ => false,
     };
+    let op = if starts_new && app.session.active().is_some_and(|state| state.doc.selection.is_none()) { SelectionOperation::New } else { op };
     let mode = crate::tool_feedback::mode_name(op);
     let (anti_alias, feather) = (app.ui.tool_options.selection_anti_alias(tool), app.ui.tool_options.feather(tool));
     let r = |v: f64| v.round() as i64;
@@ -1061,8 +1061,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
             state.line_press = None;
             continue;
         }
-        // At 100% zoom a lone selected line is a hard rectangle whose hit test is shifted one pixel
-        // (#18123), so the marquee misses it and reports the click as a plain line Commit with no
+        // At 100% zoom a hard rectangle's hit test is shifted one pixel (#18123), so the marquee misses
+        // its first row/column and reports a click there as a plain line Commit with no
         // dismissed drag before it. A click still deselects; a drag commits its line as before.
         if state.line_click_deselect && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }) {
             if state.line_press.is_some() {

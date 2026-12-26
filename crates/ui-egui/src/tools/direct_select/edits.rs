@@ -392,18 +392,20 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         // A hit right at a segment's end is an anchor (anchors win the hit test), so `t` is inside.
         PathEdit::InsertAnchor { segment, t, by, .. } => add_and_move(app, r, "add-anchor", *segment, *t, [by.x, by.y], false),
         // Add Anchor Point's drag: the new smooth anchor with its handles pulled out, as the Pen does (#12707).
-        PathEdit::PullAnchor { segment, t, out, in_ctrl, .. } => add_and_pull(app, r, *segment, *t, *out, *in_ctrl),
+        PathEdit::PullAnchor { segment, t, by, out, in_ctrl, .. } => add_and_pull(app, r, *segment, *t, [by.x, by.y], *out, *in_ctrl),
         _ => {}
     }
 }
 
-/// `path.addAnchor` on the segment leaving `segment`, then the out handle of the new anchor (`knot + 1`) at `out`
-/// with the in handle opposite it (a smooth knot), or at `in_ctrl` once ⌥ broke the pair; one history step.
+/// `path.addAnchor` on the segment leaving `segment`, the new anchor (`knot + 1`) moved by `by` (Space held during the
+/// drag), then its out handle at `out` with the in handle opposite it (a smooth knot), or at `in_ctrl` once ⌥ broke the
+/// pair; one history step.
 fn add_and_pull(
     app: &mut PhotocraftApp,
     r: PathRef,
     segment: KnotRef,
     t: f64,
+    by: [f64; 2],
     out: craft::behavior::kurbo::Point,
     in_ctrl: Option<craft::behavior::kurbo::Point>,
 ) {
@@ -411,6 +413,13 @@ fn add_and_pull(
     let add = json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "coalesce": key});
     if command(app, r, "path.addAnchor", add).is_none() {
         return;
+    }
+    // Before the handles: the in handle mirrors `out` through the moved anchor.
+    if moved(by[0], by[1]) {
+        let mv = json!({"anchors": [[segment.subpath, segment.knot + 1]], "move": by, "coalesce": key});
+        if command(app, r, "path.moveAnchors", mv).is_none() {
+            return;
+        }
     }
     let at = json!({"subpath": segment.subpath, "knot": segment.knot + 1});
     let mut convert = at.clone();

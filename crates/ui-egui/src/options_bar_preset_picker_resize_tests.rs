@@ -13,6 +13,9 @@ use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::state::Tool;
 
+#[path = "options_bar_preset_picker_grip_mark_tests.rs"]
+mod options_bar_preset_picker_grip_mark_tests;
+
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const PICKER: &str = "Tool Preset Picker";
@@ -54,13 +57,15 @@ fn assert_fills_its_layer_in_the_window(h: &H) {
 /// The picker's Current Tool Only check box.
 fn check_box(h: &H) -> Rect {
     let popover = picker(h).expect("the picker is open");
-    h.query_all_by_role_and_label(Role::CheckBox, "Current Tool Only").map(|n| n.rect()).find(|r| popover.contains_rect(*r)).expect("the picker's check box")
+    let label = crate::i18n::tr(crate::i18n::current(), "Current Tool Only");
+    h.query_all_by_role_and_label(Role::CheckBox, label).map(|n| n.rect()).find(|r| popover.contains_rect(*r)).expect("the picker's check box")
 }
 
 /// The picker's list of presets.
 fn list(h: &H) -> Rect {
     let popover = picker(h).expect("the picker is open");
-    h.query_all_by_label("Tool Presets")
+    let label = crate::i18n::tr(crate::i18n::current(), "Tool Presets");
+    h.query_all_by_label(label)
         .map(|n| n.rect())
         .filter(|r| popover.contains_rect(*r))
         .max_by(|a, b| a.height().total_cmp(&b.height()))
@@ -278,6 +283,13 @@ fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_th
     assert_fills_its_layer_in_the_window(&h);
     let area = layer(&h);
     assert!((area.right() - icon.right()).abs() <= 1.0, "its layer ends at the icon's right edge: {icon:?} -> {area:?}");
+    // The resizing corner is the bottom left one, and the mark is there.
+    options_bar_preset_picker_grip_mark_tests::assert_a_mark_in(
+        &h,
+        before,
+        options_bar_preset_picker_grip_mark_tests::bottom_left(before),
+        before.left_bottom() + vec2(2.0, -2.0),
+    );
     drag(&mut h, before.left_bottom() + vec2(2.0, -2.0), vec2(-100.0, 80.0));
     let after = picker(&h).expect("the picker stays open after the drag");
     assert!(after.width() > before.width() + 50.0 && after.height() > before.height() + 40.0, "the left grip grows it: {before:?} -> {after:?}");
