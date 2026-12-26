@@ -449,6 +449,16 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
 }
 
+/// Whether the Type › OpenType item `id` shows the dash in place of its check (#32341): it is on in only some of the
+/// type layers a click would format, each read at its first character. An inline edit formats one layer, so it never
+/// dashes. The Japanese entries, Numerals and Stylistic Sets keep the active layer's mark: they are not measured.
+pub fn opentype_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    let key = id.strip_prefix("type.openType.").filter(|k| !matches!(*k, "kana" | "romanItalics") && !k.starts_with("stylisticSets."));
+    let Some(tag) = key.and_then(opentype_tag) else { return false };
+    let mut on = crate::type_tool::formatting_targets(app).into_iter().map(|(t, _)| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, tag));
+    on.next().is_some_and(|first| on.any(|other| other != first))
+}
+
 /// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
 fn opentype_tag(key: &str) -> Option<&'static str> {
     Some(match key {

@@ -238,6 +238,9 @@ mod smart_objects_separator_tests;
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]
+mod type_opentype_mixed_mark_tests;
+
+#[cfg(test)]
 mod arrange_menu_order_tests;
 
 #[cfg(test)]
