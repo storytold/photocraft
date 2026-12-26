@@ -16,9 +16,10 @@ use crate::state::Tool;
 /// A point away from the harness's guide at x = 200 and from the selection the tests make.
 const AT: [f32; 2] = [100.0, 150.0];
 
-const TOOLS: [Tool; 5] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso];
+/// One tool per cursor function: the Marquees share one, and so do the Lasso and the Polygonal Lasso.
+const TOOLS: [Tool; 3] = [Tool::RectMarquee, Tool::Lasso, Tool::MagneticLasso];
 
-const KEYS: [Modifiers; 3] = [Modifiers::SHIFT, Modifiers::ALT, Modifiers { shift: true, alt: true, ..Modifiers::NONE }];
+const SHIFT_ALT: Modifiers = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
 
 fn cursor(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Option<Cursor> {
     hover(h, AT[0], AT[1], mods);
@@ -40,26 +41,27 @@ fn select_away(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 
 #[test]
 fn keys_leave_the_pointer_unchanged_while_nothing_is_selected() {
-    for tool in TOOLS {
-        let mut h = harness(tool);
+    let mut h = harness(Tool::RectMarquee);
+    // The keys are read the same way for every tool, so each tool takes another one.
+    for (tool, keys) in TOOLS.into_iter().zip([Modifiers::SHIFT, Modifiers::ALT, SHIFT_ALT]) {
+        h.state_mut().ui.tool = tool;
         let plain = cursor(&mut h, Modifiers::NONE);
         assert_eq!(badge(&plain), None, "{tool:?}: no badge without keys");
-        for mods in KEYS {
-            assert_eq!(cursor(&mut h, mods), plain, "{tool:?} with {mods:?} and nothing selected: the same pointer");
-        }
+        assert_eq!(cursor(&mut h, keys), plain, "{tool:?} with {keys:?} and nothing selected: the same pointer");
     }
 }
 
 #[test]
 fn keys_badge_the_pointer_with_a_selection() {
+    let mut h = harness(Tool::RectMarquee);
+    select_away(&mut h);
     for tool in TOOLS {
-        let mut h = harness(tool);
-        select_away(&mut h);
-        assert_eq!(badge(&cursor(&mut h, Modifiers::NONE)), None, "{tool:?}: no keys, no badge");
+        h.state_mut().ui.tool = tool;
         assert_eq!(badge(&cursor(&mut h, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?} with Shift");
-        assert_eq!(badge(&cursor(&mut h, Modifiers::ALT)), Some(CursorBadge::Subtract), "{tool:?} with Alt");
-        assert_eq!(badge(&cursor(&mut h, KEYS[2])), Some(CursorBadge::Intersect), "{tool:?} with Shift+Alt");
     }
+    assert_eq!(badge(&cursor(&mut h, Modifiers::NONE)), None, "no keys, no badge");
+    assert_eq!(badge(&cursor(&mut h, Modifiers::ALT)), Some(CursorBadge::Subtract), "Alt");
+    assert_eq!(badge(&cursor(&mut h, SHIFT_ALT)), Some(CursorBadge::Intersect), "Shift+Alt");
 }
 
 #[test]

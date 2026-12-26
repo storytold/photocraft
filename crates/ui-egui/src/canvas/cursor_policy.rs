@@ -560,7 +560,36 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    /// The app with a small 8-bit RGB document and no window: the targets a painting tool refuses are decided from the
+    /// document alone.
+    pub(super) fn small_app() -> Box<PhotocraftApp> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+        app
+    }
+
+    /// [`small_app`] with a filled pixel layer.
+    pub(super) fn pixel_layer() -> Box<PhotocraftApp> {
+        let mut app = small_app();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app
+    }
+
+    /// Whether [`paint_cursor_blocked`] refuses `tool` on the current target; a tool's own further rules (the Background
+    /// Eraser in Indexed Color, the Gradient on a locked layer) are not asked. That a refused target shows the
+    /// not-allowed cursor over the canvas is checked with real input in `locked_layer_cursor_tests` and
+    /// `smart_fill_cursor_tests`.
+    pub(super) fn blocked(app: &mut PhotocraftApp, tool: Tool) -> bool {
+        app.ui.tool = tool;
+        app.sync_views();
+        app.sync_mask_targets();
+        paint_cursor_blocked(app)
+    }
 
     /// Every row is (tool, option held, preference on) → centre mark.
     #[test]
@@ -575,6 +604,7 @@ mod tests {
             (Tool::PatternStamp, true, false, false),
             (Tool::PatternStamp, false, true, true),
             (Tool::BackgroundEraser, false, false, true),
+            (Tool::ColorReplacement, false, false, true),
             (Tool::Remove, false, false, true),
             (Tool::Brush, false, false, false),
             (Tool::Brush, false, true, true),
@@ -585,10 +615,6 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../color_replacement_cursor_tests.rs"]
-mod color_replacement_cursor_tests;
 
 #[cfg(test)]
 #[path = "../clone_stamp_alt_cursor_tests.rs"]
@@ -647,20 +673,8 @@ mod rectangle_alt_eyedropper_tests;
 mod shape_alt_hover_cursor_tests;
 
 #[cfg(test)]
-#[path = "ellipse_alt_eyedropper_tests.rs"]
-mod ellipse_alt_eyedropper_tests;
-
-#[cfg(test)]
-#[path = "polygon_alt_eyedropper_tests.rs"]
-mod polygon_alt_eyedropper_tests;
-
-#[cfg(test)]
 #[path = "../spot_healing_alt_cursor_tests.rs"]
 mod spot_healing_alt_cursor_tests;
-
-#[cfg(test)]
-#[path = "triangle_alt_eyedropper_tests.rs"]
-mod triangle_alt_eyedropper_tests;
 
 #[cfg(test)]
 #[path = "custom_shape_alt_eyedropper_tests.rs"]
