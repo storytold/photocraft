@@ -62,6 +62,12 @@ fn hidden_colours_and_nearly_opaque_donors() {
     let out = blurred(&shape, 3.0, 102.0);
     let visible = pixels(&out).filter(|(_, px)| px[3] > 0.0).inspect(|((x, y), px)| assert_eq!(px[..3], [1.0, 0.0, 0.0], "at ({x}, {y})")).count();
     assert!(visible > 20 * 20, "empty pixels become visible: {visible}");
+    // A feathered selection gives such a pixel no weight from its own hidden colour, which must not come back as NaN.
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(CANVAS, &[0.5]);
+    let feathered = apply_in(&shape, &FilterParams::SurfaceBlur { radius: 3.0, threshold: 102.0 }, CANVAS, CANVAS, Some(&selection), CANVAS);
+    assert!(pixels(&feathered).filter(|(_, px)| px[3] > 0.0).all(|(_, px)| px[..3].iter().all(|v| v.is_finite())));
+    assert!(pixels(&feathered).any(|(_, px)| px[3] > 0.0), "pixels stay visible");
 }
 
 /// 8 bits take a histogram and the other depths ranked sums at a large radius, and all of them the direct sum at a small one.

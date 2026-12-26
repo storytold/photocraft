@@ -99,6 +99,20 @@ fn surface_blur_admission_counts_its_alpha_buffers() {
     assert_eq!(working_bytes(&surface, area, area, 4), working_bytes(&box_blur, area, area, 4) + extra);
 }
 
+/// The public tiled check for a source window counts the alpha plane and weighted copy Surface Blur
+/// holds with alpha (#32136): a window of 9200 px square RGBA is 339 M samples for the read alone,
+/// under the 512 Mi-sample limit, and over it with the 5 more samples per pixel. It is refused
+/// before anything is read.
+#[test]
+fn surface_blur_source_window_check_counts_its_alpha_buffers() {
+    let side = 9000;
+    let area = Rect::new(0, 0, side, side);
+    let none = photocraft_raster::Interrupt::NONE;
+    let surface = FilterParams::SurfaceBlur { radius: 100.0, threshold: 30.0 };
+    let rgba = Surface::new(PixelFormat::RGBA8);
+    assert!(apply_tiled_with(&rgba, &surface, area, area, None, side, None, &none).is_none());
+}
+
 /// Issue #11493: Shape Blur radius 500 on 6000 x 4000 peaked at 5.37 GB on a 32-thread machine
 /// (24 workers, one per tile). Each worker holds its f32 source window, its f32 output tile and
 /// its f64 prefix sums (plus one f64 row): the admission counts exactly that, so the estimate

@@ -1437,11 +1437,14 @@ fn coverage_operation(params: &FilterParams) -> Option<coverage::Operation<'_>> 
     }
 }
 
-/// Working-copy samples per pixel a Filter Gallery stack holds beside the source read: none for an
-/// empty stack, which returns the cropped source.
-fn gallery_working_samples(params: &FilterParams) -> usize {
+/// Working-copy samples per pixel a filter holds beside the source read. A Filter Gallery stack
+/// holds 12, none for an empty stack, which returns the cropped source. Surface Blur on a layer with
+/// alpha may hold the alpha plane (one sample) and a weighted copy of the window (`channels`
+/// samples), as [`surface_blur_bytes`] charges.
+fn working_samples(params: &FilterParams, channels: usize, alpha: bool) -> usize {
     match params {
         FilterParams::FilterGallery { effects } if !effects.is_empty() => 12,
+        FilterParams::SurfaceBlur { .. } if alpha => channels.saturating_add(1),
         _ => 0,
     }
 }
@@ -1532,7 +1535,8 @@ fn apply_tiled_with_impl(
         // samples per pixel) one effect holds the three-channel window plus its worst temporaries: two more
         // three-channel copies and a plane or gradient set, 12 samples per pixel however many effects there
         // are. An empty stack makes no working window (it returns the cropped source), so it is not charged.
-        let per_pixel = fmt.channels().checked_add(gallery_working_samples(params))?;
+        // Surface Blur with alpha also holds the alpha plane and a weighted copy of the window.
+        let per_pixel = fmt.channels().checked_add(working_samples(params, fmt.channels(), fmt.alpha))?;
         let read_samples = w.checked_add(2 * reach as usize)?.checked_mul(h.checked_add(2 * reach as usize)?)?.checked_mul(per_pixel)?;
         let tile_count = u64::from(area.width()).div_ceil(tile as u64).checked_mul(u64::from(area.height()).div_ceil(tile as u64))?;
         // Reject hostile source-window sizes before Image::read allocates them.
@@ -1851,7 +1855,9 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
                 for (c, v) in px[..a].iter_mut().enumerate() {
                     let original = orig.get(x, y, c);
                     let filtered = *v;
-                    *v = if mixed_alpha > 0.0 { (original * original_weight + filtered * filtered_weight) / mixed_alpha } else { 0.0 };
+                    // A colour without weight (an empty pixel's hidden colour, possibly not finite) adds nothing.
+                    let weighted = |colour: f32, weight: f32| if weight == 0.0 { 0.0 } else { colour * weight };
+                    *v = if mixed_alpha > 0.0 { (weighted(original, original_weight) + weighted(filtered, filtered_weight)) / mixed_alpha } else { 0.0 };
                     if !v.is_finite() && [original, filtered, original_alpha, filtered_alpha, k].into_iter().all(f32::is_finite) {
                         let ow = f64::from(original_alpha) * (1. - f64::from(k));
                         let fw = f64::from(filtered_alpha) * f64::from(k);
