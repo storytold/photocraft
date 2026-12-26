@@ -74,6 +74,14 @@ fn validate(p: &Value) -> Result<()> {
     threshold(p, "opacityThreshold")
 }
 
+/// The document-mode part of [`enabled`], which a refusal that comes before it can give first.
+pub(crate) fn mode(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
+        m => Err(format!("Color to Alpha needs an RGB or Grayscale document (this one is {m:?})")),
+    }
+}
+
 /// Menu state: a pixel layer (or smart object) in an RGB or Grayscale document whose pixels and
 /// transparency may change. The Background counts: it becomes a normal layer when run.
 fn enabled(s: &Session) -> std::result::Result<(), String> {
@@ -81,11 +89,8 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
         return Err("Color to Alpha works on layer pixels, not on a channel or Quick Mask".into());
     }
     crate::filters::has_filterable_layer(s)?;
+    mode(s)?;
     let d = s.active().ok_or("no document open")?;
-    match d.doc.mode {
-        ColorMode::Rgb | ColorMode::Grayscale => {}
-        m => return Err(format!("Color to Alpha needs an RGB or Grayscale document (this one is {m:?})")),
-    }
     let l = crate::active_layer_of(s)?;
     let locks = d.doc.effective_locks(l.id);
     if locks.pixels || locks.all {

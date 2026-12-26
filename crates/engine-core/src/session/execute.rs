@@ -312,6 +312,9 @@ impl Session {
         if let Some(why) = crate::gallery_cmds::mode_refusal(self, spec.id, params) {
             return Err(why);
         }
+        if let Some(why) = commands::filter_several_layers_refusal(self, spec.id, params) {
+            return Err(why);
+        }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
