@@ -77,12 +77,14 @@ pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
 pub use paths::is_work;
+pub(crate) use paths::make_selection_subpaths_refusal;
 pub use paths::names_layer;
 pub use paths::path_mut;
 use paths::{
     clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
     path_transform, paths_list, resolve_path_for, select_to_work_path,
 };
+pub use shape::MODIFY_COLOR_FILL;
 pub use shape::bake_path;
 pub(crate) use shape::combine_selection_refusal;
 pub use shape::with_shape;
@@ -120,7 +122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths"? (History step name; Path Selection sends it when it drags the whole shape; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Modify Color Fill Layer"? (History step name; Path Selection sends "Drag Paths" when it drags the whole shape, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
@@ -177,7 +179,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.delete",
             "Delete Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer")}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer")}"##,
             has_doc,
             path_delete
         ),
@@ -230,7 +232,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Selection from Path",
             menu: &[],
             shortcut: Some("Cmd+Enter"),
-            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
             enabled: has_doc,
             run: path_to_selection,
             journal: true,
@@ -241,7 +243,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Add Path to Selection",
             menu: &[],
             shortcut: Some("Cmd+Shift+Enter"),
-            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "add" and ignores any supplied mode)"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "add" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "add"),
             journal: true,
@@ -251,7 +253,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Subtract Path from Selection",
             menu: &[],
             shortcut: Some("Cmd+Alt+Enter"),
-            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "subtract" and ignores any supplied mode)"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "subtract" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "subtract"),
             journal: true,
@@ -262,7 +264,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Intersect Path with Selection",
             menu: &[],
             shortcut: Some("Cmd+Alt+Shift+Enter"),
-            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "intersect" and ignores any supplied mode)"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "intersect" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "intersect"),
             journal: true,
@@ -282,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"contents":"foreground|background|color|history|black|gray|white"="color","color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100,"mode":"normal|multiply|…"="normal","preserveTransparency":bool=false,"feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),
@@ -437,6 +439,9 @@ mod line_tool_history_name_tests;
 mod fill_stroke_subpaths_tests;
 
 #[cfg(test)]
+mod make_selection_subpaths_tests;
+
+#[cfg(test)]
 mod triangle_history_names_tests;
 
 #[cfg(test)]
@@ -459,3 +464,6 @@ mod stroke_path_refusal_tests;
 
 #[cfg(test)]
 mod stroke_path_pencil_hard_tests;
+
+#[cfg(test)]
+mod paste_fill_history_name_tests;

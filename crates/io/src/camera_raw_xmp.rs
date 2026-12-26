@@ -8,6 +8,9 @@
 //! raw file's sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`), and the writer keeps it. Saving writes every supported
 //! control, so loading the file in Photoshop reproduces the dialog.
 //!
+//! Blending is the exception (#28951): a file that holds split toning or Color Grading but no
+//! `ColorGradeBlending` sets it too, to 100 for split toning alone and to 50 otherwise.
+//!
 //! White balance: a Camera Raw Filter on a rendered image uses the relative
 //! `IncrementalTemperature` / `IncrementalTint` (−100..=100), which are PhotoCraft's Temperature
 //! and Tint. The absolute `Temperature` (kelvin) / `Tint` of raw-file settings have no
@@ -265,6 +268,16 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
                     }
                 }
             }
+        }
+    }
+    // A file with no Blending of its own: split toning from before Color Grading had both wheels blend fully (100);
+    // one that holds any Color Grading field means the default 50.
+    let holds = |prefix: &str| settings.entries.iter().any(|(name, _)| name.starts_with(prefix));
+    if !holds("ColorGradeBlending") {
+        if holds("ColorGrade") {
+            next.grade_blending = 50.0;
+        } else if holds("SplitToning") {
+            next.grade_blending = 100.0;
         }
     }
     report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
@@ -611,3 +624,7 @@ mod tests {
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
     }
 }
+
+#[cfg(test)]
+#[path = "camera_raw_split_toning_tests.rs"]
+mod split_toning_tests;

@@ -28,7 +28,7 @@ pub enum Source {
 
 /// Whether the main window shows the Home screen or an open-file card instead of a document
 /// canvas, as `tabs::documents` draws it.
-fn main_canvas_hidden(app: &mut PhotocraftApp) -> bool {
+pub(super) fn main_canvas_hidden(app: &mut PhotocraftApp) -> bool {
     let n = app.session.documents().len();
     let opening = !app.jobs.opens.is_empty();
     (!opening && app.ui.chrome.shows_home(n, app.session.documents_generation(), app.session.prefs().general.auto_show_home_screen)) || app.jobs.focus.is_some()
@@ -56,20 +56,33 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
     });
 }
 
-/// Calls `place` once for every shown view except the one `source` shows, with the index of the
-/// document the view shows (`None` when the view's document is not found): the main window's
-/// view or its Arrange panes, unless Home or an open-file card hides them, and the document
-/// windows unless full screen puts them away. Documents in hidden tabs are left out. Two views of one
-/// document (New Window for Document) are two views here. Shared by Scroll All Windows and the Zoom
-/// tool's Zoom All Windows (`zoom_all_windows.rs`).
-pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
-    // The view the gesture moves itself: the one the main window's canvas or pane shows, or the one a window shows.
-    let source = match source {
+/// The view a gesture moves itself: the one the main window's canvas or pane shows, or the one a window shows.
+pub(crate) fn source_key(app: &PhotocraftApp, source: Source) -> Option<ViewKey> {
+    match source {
         Source::Main { idx, view } => app.session.documents().get(idx).map(|st| ViewKey { doc: st.doc.id, view }),
         Source::Window(id) => {
             app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()))
         }
-    };
+    }
+}
+
+/// Calls `place` once for every view [`other_shown_views`] gives for `source`, with the index of the document the
+/// view shows (`None` when the view's document is not found).
+pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
+    for key in other_shown_views(app, source) {
+        let doc = super::tabs::document_index(app, key.doc);
+        if let Some(v) = view_mut(app, key) {
+            place(doc, v);
+        }
+    }
+}
+
+/// Every shown view except the one `source` shows, each once: the main window's view or its Arrange panes, unless Home
+/// or an open-file card hides them, and the document windows unless full screen puts them away. Documents in hidden
+/// tabs are left out. Two views of one document (New Window for Document) are two views here. Shared by Scroll All
+/// Windows and the Zoom tool's Zoom All Windows (`zoom_all_windows.rs`).
+pub(crate) fn other_shown_views(app: &mut PhotocraftApp, source: Source) -> Vec<ViewKey> {
+    let source = source_key(app, source);
     let mut shown: Vec<ViewKey> = Vec::new();
     if !main_canvas_hidden(app) {
         // The main window shows the arranged panes, or else a docked view alone.
@@ -85,17 +98,13 @@ pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place
         shown.extend(app.ui.document_windows.floating.iter().filter_map(|(g, _)| g.shown.or_else(|| g.documents.first().copied())));
     }
     // Each view moves once however many canvases show it, and the source's not at all.
-    let mut moved: Vec<ViewKey> = source.into_iter().collect();
+    let mut others: Vec<ViewKey> = Vec::new();
     for key in shown {
-        if moved.contains(&key) {
-            continue;
-        }
-        moved.push(key);
-        let doc = super::tabs::document_index(app, key.doc);
-        if let Some(v) = view_mut(app, key) {
-            place(doc, v);
+        if source != Some(key) && !others.contains(&key) {
+            others.push(key);
         }
     }
+    others
 }
 
 #[cfg(test)]

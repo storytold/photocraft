@@ -48,12 +48,18 @@ fn lock(app: &mut PhotocraftApp, id: LayerId, position_only: bool) {
 
 /// A Move-tool drag across the canvas: the messages of the alerts it leaves open, which are then closed.
 fn drag_alerts(app: &mut PhotocraftApp) -> Vec<String> {
+    drag_alerts_from(app, [20.0, 20.0])
+}
+
+/// [`drag_alerts`] pressing at `from`, then moving 20 px right.
+fn drag_alerts_from(app: &mut PhotocraftApp, from: [f64; 2]) -> Vec<String> {
     use craft::ui::dialog::StackDialog;
 
     use crate::canvas::{ToolEvent, tool_event};
-    tool_event(app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Move { x: 40.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Up { x: 40.0, y: 20.0 }, Modifiers::NONE);
+    let [x, y] = from;
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Move { x: x + 20.0, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Up { x: x + 20.0, y }, Modifiers::NONE);
     let ctx = app.ctx().clone();
     let dialogs = &mut app.framework.dialogs;
     let ids: Vec<_> = dialogs.stack().ids().collect();
@@ -117,6 +123,25 @@ fn a_locked_layer_selected_together_with_its_group_keeps_the_layer_is_locked_ale
     app.run("layer.select", json!({"layer": group})).unwrap();
     app.run("layer.select", json!({"layer": selected, "mode": "add"})).unwrap();
     assert_eq!(drag_alerts(&mut app), [MESSAGE]);
+}
+
+/// A drag from outside the selection moves whole layers, so the Lock image pixels of the selected layer is no reason
+/// for the alert: the linked partner's lock is. A drag from inside cuts the selected pixels and keeps its alert.
+#[test]
+fn a_whole_layer_drag_outside_a_selection_names_the_locked_linked_partner() {
+    let (mut app, selected, partner) = linked_pair();
+    app.session
+        .edit("lock pixels", |doc, _| {
+            doc.layer_mut(selected).unwrap().locks.pixels = true;
+            Ok(())
+        })
+        .unwrap();
+    lock(&mut app, partner, false);
+    app.run("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+    let before = steps(&app);
+    assert_eq!(drag_alerts_from(&mut app, [20.0, 20.0]), [LINKED_MESSAGE], "outside the selection");
+    assert_eq!(steps(&app), before, "nothing moved");
+    assert_eq!(drag_alerts_from(&mut app, [5.0, 5.0]), [MESSAGE], "inside it the pixels are refused");
 }
 
 /// Not measured, so it keeps the alert it had.
