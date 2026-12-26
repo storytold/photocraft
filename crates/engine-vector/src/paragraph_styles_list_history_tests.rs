@@ -165,6 +165,22 @@ fn in_non_linear_history_one_undo_of_the_delete_leaves_the_style_deleted_and_kee
     assert_eq!(names.iter().filter(|name| *name == "Apply named Paragraph Style").count(), 1, "{names:?}");
 }
 
+/// The added state is named after the state the delete was made from also when the limit dropped that state.
+#[test]
+fn in_non_linear_history_the_added_state_keeps_its_name_when_the_limit_drops_the_state_before_the_delete() {
+    let (mut s, layer, style) = session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
+    for size in [30, 40, 50] {
+        s.execute("type.setStyle", json!({"layer": layer, "size": size})).unwrap();
+    }
+    while s.undo() {}
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    let names = entries(&s);
+    assert_eq!(names.iter().filter(|name| *name == "Apply named Paragraph Style").count(), 1, "{names:?}");
+    assert!(names.len() <= 3, "{names:?}");
+}
+
 /// The history limit counts the state the delete adds in non-linear history, and taking the delete back gives the
 /// states it dropped back.
 #[test]

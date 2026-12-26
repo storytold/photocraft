@@ -214,6 +214,8 @@ struct LastRecord {
     undo_or_redo_before: bool,
     /// [`History::stand_in_for_current`] added a state after it, which a rollback takes off again.
     stand_in: bool,
+    /// The name of the state it replaced, which [`History::stand_in_for_current`] gives the state it adds.
+    before_label: String,
     /// The documents [`History::replace_state_documents`] took off the listed states since, by state id.
     replaced: Vec<(u64, Arc<Document>)>,
 }
@@ -352,6 +354,7 @@ impl History {
             tiles.add(&before);
         }
         let prev_label = std::mem::replace(&mut self.current_label, label.into());
+        let before_label = prev_label.clone();
         let prev_layers = std::mem::replace(&mut self.current_layers, layers);
         let prev_visibility = std::mem::take(&mut self.current_visibility);
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
@@ -402,6 +405,7 @@ impl History {
             kept_source_before,
             undo_or_redo_before,
             stand_in: false,
+            before_label,
             replaced: Vec::new(),
         });
     }
@@ -1096,6 +1100,7 @@ impl History {
             undo_or_redo_before,
             stand_in,
             replaced,
+            before_label: _,
         } = self.last_record.take()?;
         // States whose document was rewritten for the step read as they did before it (tiles stay as counted: the
         // rewrite kept the pixels).
@@ -1360,17 +1365,19 @@ impl History {
     /// After a non-linear [`History::record`] that moved later states after the state it replaced, adds a state for
     /// `current`, the document that record made, just before the current one. Undo of the step then lands on a
     /// document that reads as the current one, and the moved states stay as they were, earlier in the list. The state
-    /// is named like the state the record replaced, as that one is in linear history, so the list never shows the
-    /// current state's name twice in a row. It counts against [`History::max_states`] like any state: the oldest
+    /// is named like the state the record replaced, as that one is in linear history, also when the record dropped
+    /// that state for the state limit, so the list shows the step's name once. It counts against [`History::max_states`] like any state: the oldest
     /// states go for it, and a rollback puts them back. Returns whether it added the state: `false` (changing
     /// nothing) in linear history, when the record moved no state, when something else changed the list since the
     /// record, and when it already did. A [`History::rollback`] of the record takes the added state off again. Its
     /// id is a new one: the current state keeps its own.
     pub fn stand_in_for_current(&mut self, current: Arc<Document>) -> bool {
-        let (moved, mut evicted, mut merged_visibility_before) = match &mut self.last_record {
+        // The name the record kept of the state it replaced: that state may be gone from the list by now (dropped for
+        // the state limit), or a pinned source may stand where it was.
+        let (label, mut evicted, mut merged_visibility_before) = match &mut self.last_record {
             Some(held) if held.moved > 0 && !held.stand_in => {
                 held.stand_in = true;
-                (held.moved, std::mem::take(&mut held.evicted), std::mem::take(&mut held.merged_visibility_before))
+                (held.before_label.clone(), std::mem::take(&mut held.evicted), std::mem::take(&mut held.merged_visibility_before))
             }
             _ => return false,
         };
@@ -1378,8 +1385,6 @@ impl History {
         if let Some(tiles) = &mut self.tiles {
             tiles.add(&current);
         }
-        let label =
-            self.undo.len().checked_sub(moved + 1).and_then(|i| self.undo.get(i)).map_or_else(|| self.current_label.clone(), |state| state.label.clone());
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         // The state keeps what the step left on the current one, which now stands for no step of its own.
