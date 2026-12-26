@@ -610,6 +610,17 @@ fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
         {
             stroke.width *= k;
         }
+        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
+        // the 0..1000 px the Properties panel allows.
+        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+        let content = match &mut l.content {
+            LayerContent::Shape(sh) => Some(&mut sh.feather),
+            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+            _ => None,
+        };
+        for feather in feathers.into_iter().chain([content]).flatten() {
+            *feather = (*feather * k).clamp(0.0, 1000.0);
+        }
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
