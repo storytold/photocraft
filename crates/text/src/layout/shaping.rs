@@ -134,7 +134,7 @@ const RTL_OVERRIDE: &str = "\u{202E}";
 const END_OVERRIDE: &str = "\u{202C}";
 
 /// Whether `c` is one of the controls [`paragraph_text`] puts around directed text.
-pub(super) fn is_override_control(c: char) -> bool {
+fn is_override_control(c: char) -> bool {
     matches!(c, '\u{202C}'..='\u{202E}')
 }
 
@@ -159,7 +159,19 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
     for (i, ch) in content.char_indices() {
         let si = env.style_at(range.start + i);
         let next = env.styles[si].character_direction;
-        // Before a soft hyphen here, so a line still ends right after the hyphen.
+        if hyphens.next_if(|&&h| h <= range.start + i).is_some_and(|&h| h == range.start + i) {
+            // After a synthetic small cap the soft hyphen takes its size: the hyphen it draws at a
+            // line end matches the letters, and no change of size splits the word's shaping.
+            // A combining mark is part of its letter, so it is looked past.
+            let letter_end = ptext.trim_end_matches(|c: char| !c.is_alphabetic()).len();
+            let small = synthetic_small_caps.last().filter(|(r, _)| r.end >= letter_end).map(|&(_, size)| size);
+            ptext.push_str(SOFT_HYPHEN);
+            if let Some(size) = small {
+                synthetic_small_caps.push((ptext.len() - SOFT_HYPHEN.len()..ptext.len(), size));
+            }
+            remap.0.push((i, ptext.len()));
+        }
+        // After a soft hyphen here, so a line still ends right after the hyphen.
         if next != direction {
             if direction != CharacterDirection::Default {
                 ptext.push_str(END_OVERRIDE);
@@ -172,18 +184,6 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             }
             remap.0.push((i, ptext.len()));
             direction = next;
-        }
-        if hyphens.next_if(|&&h| h <= range.start + i).is_some_and(|&h| h == range.start + i) {
-            // After a synthetic small cap the soft hyphen takes its size: the hyphen it draws at a
-            // line end matches the letters, and no change of size splits the word's shaping.
-            // A combining mark is part of its letter, so it is looked past.
-            let letter_end = ptext.trim_end_matches(|c: char| !c.is_alphabetic()).len();
-            let small = synthetic_small_caps.last().filter(|(r, _)| r.end >= letter_end).map(|&(_, size)| size);
-            ptext.push_str(SOFT_HYPHEN);
-            if let Some(size) = small {
-                synthetic_small_caps.push((ptext.len() - SOFT_HYPHEN.len()..ptext.len(), size));
-            }
-            remap.0.push((i, ptext.len()));
         }
         // A forced line break ends the line but not the paragraph. The line breaker knows
         // it as a newline, which has the same length, so text offsets don't move.
@@ -203,9 +203,10 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             continue;
         }
         // A direction control typed in directed text would end or suspend the direction. It draws
-        // nothing: a non-joiner, as long and as invisible, takes its place.
+        // nothing: a control as long that Unicode gives no effect on direction, joining or line
+        // breaks takes its place.
         if direction != CharacterDirection::Default && matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
-            ptext.push('\u{200C}');
+            ptext.push('\u{206F}');
             continue;
         }
         if ends_direction(ch) {
@@ -302,50 +303,9 @@ impl VerticalPiece<'_> {
     }
 }
 
-/// The line breaks set otherwise than Unicode's rules, see [`line_break`].
-static LINE_BREAKS: &parley::LineBreakOverrideFn = &(line_break as fn(parley::LineBreakContext) -> Option<bool>);
-
-/// Unicode's rules treat a direction control as part of the character before it, so the line
-/// breaks after it where it would without the control; only after a space do they take the control
-/// for a letter. There the line may break after the control, unless closing punctuation or
-/// another space follows, as it may after the space. Else see [`ideographic_space_break`], which
-/// looks past the control.
-fn line_break(cx: parley::LineBreakContext) -> Option<bool> {
-    let is_space = |c: char| c == ' ';
-    if is_override_control(cx.after) {
-        return is_space(cx.before).then_some(false);
-    }
-    if !is_override_control(cx.before) {
-        return ideographic_space_break(cx.before, cx.after);
-    }
-    let before = cx.before_before?;
-    if is_space(before) {
-        let closes = matches!(
-            cx.after,
-            '!' | '?'
-                | ')'
-                | ']'
-                | '}'
-                | ','
-                | '.'
-                | ':'
-                | ';'
-                | '/'
-                | '\u{2060}'
-                | '\u{FEFF}'
-                | '\u{3001}'
-                | '\u{3002}'
-                | '\u{300D}'
-                | '\u{300F}'
-                | '\u{FF01}'
-                | '\u{FF09}'
-                | '\u{FF0C}'
-                | '\u{FF1F}'
-        );
-        return Some(!is_space(cx.after) && !closes);
-    }
-    ideographic_space_break(before, cx.after)
-}
+/// Line breaks before an ideographic space (U+3000), see [`ideographic_space_break`].
+static IDEOGRAPHIC_SPACE_BREAKS: &parley::LineBreakOverrideFn =
+    &(|cx: parley::LineBreakContext| ideographic_space_break(cx.before, cx.after)) as &parley::LineBreakOverrideFn;
 
 /// An ideographic space is set as a full-width character, not as a word space: a line may end
 /// before it, so at a wrap it starts the next line or column and the character before it stays
@@ -527,7 +487,8 @@ impl<'a> Para<'a> {
         let hyphens = if ps.hyphenate && env.wraps {
             let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
             let mut points = super::hyphen::points(&env.text[range.start..content_end], range.start, language);
-            points.retain(|&at| env.styles.get(env.style_at(at)).is_none_or(|s| s.character_direction != CharacterDirection::Rtl));
+            let reversed = |at: usize| env.styles.get(env.style_at(at)).is_some_and(|s| s.character_direction == CharacterDirection::Rtl);
+            points.retain(|&at| !reversed(at) && !reversed(at.saturating_sub(1)));
             Hyphens { points, ends: Vec::new() }
         } else {
             Hyphens::default()
@@ -660,6 +621,60 @@ impl<'a> Para<'a> {
         matches!(self.ptext.get(r.clone()), Some(LTR_OVERRIDE | RTL_OVERRIDE | END_OVERRIDE)) && self.map_offset(r.start) == self.map_offset(r.end)
     }
 
+    /// The direction controls inserted in the paragraph text, in order.
+    fn direction_controls(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.ptext.match_indices(is_override_control).map(|(at, control)| at..at + control.len()).filter(|r| self.is_direction_control(r))
+    }
+
+    /// The line breaks of a paragraph with direction controls, `None` for one without. Unicode's
+    /// rules take a control for part of the character before it, or for a letter, so around the
+    /// controls a line breaks where it would without them, always before the first of them.
+    fn directed_line_breaks(&self) -> Option<Box<parley::LineBreakOverrideFn>> {
+        // The paragraph text without the controls, and where in it they stood.
+        let mut plain = String::with_capacity(self.ptext.len());
+        let (mut from, mut at) = (0, Vec::new());
+        for r in self.direction_controls() {
+            plain.push_str(self.text_of(from..r.start));
+            at.push(plain.len());
+            from = r.end;
+        }
+        if at.is_empty() {
+            return None;
+        }
+        plain.push_str(self.text_of(from..self.ptext.len()));
+        let ends: Vec<usize> = unicode_linebreak::linebreaks(&plain).map(|(end, _)| end).collect();
+        let breaks_at = |o: usize| {
+            let (Some(before), Some(after)) = (plain[..o].chars().next_back(), plain[o..].chars().next()) else { return false };
+            // Never after our direction mark, nor inside a Korean word (see `shape`).
+            o > self.prefix.len()
+                && !hangul_runs(&plain[o - before.len_utf8()..o + after.len_utf8()]).iter().any(|r| r.len() > before.len_utf8().max(after.len_utf8()))
+                && (ideographic_space_break(before, after) == Some(true) || ends.binary_search(&o).is_ok())
+        };
+        // The characters a line may or may not start with, by their number in the paragraph text:
+        // each control, and the character after it.
+        let mut starts: Vec<(usize, bool)> = Vec::with_capacity(at.len() * 2);
+        for (i, &o) in at.iter().enumerate() {
+            let n = plain[..o].chars().count() + i;
+            if i == 0 || at[i - 1] != o {
+                starts.push((n, breaks_at(o)));
+            } else {
+                starts.push((n, false));
+            }
+            if at.get(i + 1) != Some(&o) {
+                starts.push((n + 1, false));
+            }
+        }
+        // Parley asks about each pair of neighbours once, in order.
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        Some(Box::new(move |cx: parley::LineBreakContext| {
+            let after = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            match starts.binary_search_by_key(&after, |s| s.0) {
+                Ok(i) => starts.get(i).map(|s| s.1),
+                Err(_) => ideographic_space_break(cx.before, cx.after),
+            }
+        }))
+    }
+
     /// Whether paragraph text range `r` is an inserted soft hyphen that ends no line: it takes no
     /// room and draws nothing.
     pub(super) fn is_hidden_soft_hyphen(&self, r: &Range<usize>) -> bool {
@@ -780,6 +795,7 @@ impl<'a> Para<'a> {
     /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px).
     fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], roman_spacing: &[f32]) -> Layout<RunBrush> {
         let env = self.env;
+        let breaks = self.directed_line_breaks();
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
@@ -792,7 +808,7 @@ impl<'a> Para<'a> {
         if env.is_box {
             b.push_default(StyleProperty::OverflowWrap(parley::style::OverflowWrap::BreakWord));
         }
-        b.set_line_break_override(Some(LINE_BREAKS));
+        b.set_line_break_override(Some(breaks.as_deref().unwrap_or(IDEOGRAPHIC_SPACE_BREAKS)));
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
@@ -823,23 +839,15 @@ impl<'a> Para<'a> {
         for range in hangul_runs(&self.ptext) {
             b.push(StyleProperty::WordBreak(parley::WordBreak::KeepAll), range);
         }
-        for (at, control) in self.ptext.match_indices(is_override_control) {
-            let range = at..at + control.len();
-            if !self.is_direction_control(&range) {
-                continue;
+        for range in self.direction_controls() {
+            // The controls go with the character after them. They have its style or that of the
+            // character before, whichever is smaller, so no line is higher for them.
+            let (before, after) = (env.style_at(self.map_offset(range.start).saturating_sub(1).max(self.start)), env.style_at(self.map_offset(range.end)));
+            let ri = if env.styles[before].size_pt < env.styles[after].size_pt { before } else { after };
+            for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
+                b.push(p, range.clone());
             }
-            if control != END_OVERRIDE {
-                // A control that starts a line has the style of the text it opens, or the run
-                // before would set the line's height.
-                let ri = env.style_at(self.map_offset(range.end));
-                for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
-                    b.push(p, range.clone());
-                }
-                // And no line ends between it and that text, which would leave it alone on one.
-                if at == self.lead() || self.text_of(0..at).ends_with('\n') {
-                    b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), range.clone());
-                }
-            }
+            b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), range.clone());
             // Letter spacing would give it an advance.
             b.push(StyleProperty::LetterSpacing(0.0), range);
         }

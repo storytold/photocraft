@@ -19,7 +19,8 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// kerning modes (EngineData writes Optical and "0" alike as `AutoKerning true`) and the
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
-/// glyph alternates single characters are set to ([`txt2_alternate`]). Only when the layer's
+/// glyph alternates single characters are set to ([`txt2_alternate`]). Also the character
+/// direction (`/69`), which wins over EngineData's. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
@@ -68,9 +69,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
-            if let Some(code) = txt2_style.get(TXT2_DIRECTION).and_then(E::as_i64) {
-                style.character_direction = direction_of(code);
-            }
+            style.character_direction = direction_of(txt2_style.get(TXT2_DIRECTION).and_then(E::as_i64).unwrap_or(0));
         }
     });
     // A character's own alternate goes after its run's flag for that feature (0 when the run has it

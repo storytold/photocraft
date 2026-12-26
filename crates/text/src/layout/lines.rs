@@ -617,13 +617,23 @@ impl Para<'_> {
             // Manual kerning goes between a character and the next one of the text, which letters
             // forced to run right to left have on their left.
             let forced = a.rtl && b.rtl && st.character_direction == CharacterDirection::Rtl && next.character_direction == CharacterDirection::Rtl;
-            let kern = if forced { next.kern } else { st.kern };
-            let mut units = if kern.is_finite() { kern } else { 0.0 };
+            // After their last letter comes the text that follows them, at their right end.
+            let ends = a.rtl && !b.rtl && st.character_direction == CharacterDirection::Rtl;
+            let owner = if forced {
+                b
+            } else if ends {
+                slots.iter().filter(|s| s.start < b.start && !self.is_direction_control(&s.text_range)).max_by_key(|s| s.start).unwrap_or(a)
+            } else {
+                a
+            };
+            let kern = env.styles[env.style_at(self.map_offset(owner.start))].kern;
+            let manual = if kern.is_finite() { kern * owner.size } else { 0.0 };
+            let mut units = 0.0;
             // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
             if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
             }
-            kern_px[j] = units / 1000.0 * a.size;
+            kern_px[j] = (manual + units * a.size) / 1000.0;
         }
         kern_px
     }
