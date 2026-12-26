@@ -1108,7 +1108,10 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         }
         if let craft::ui::canvas::ToolKey::Nudge { direction, mods, .. } = key {
             let (direction, mods, now) = ([f64::from(direction.x), f64::from(direction.y)], *mods, cx.time);
-            return self.scope.with_app(|app| path_selection_nudge(app, direction, mods, now));
+            // Direct Selection lent this pass to ⌘ over a component keeps its own nudge of the selected anchors.
+            return self
+                .scope
+                .with_app(|app| crate::direct_select::edits::lent_nudge(app, direction, mods, now) || path_selection_nudge(app, direction, mods, now));
         }
         if !matches!(key, craft::ui::canvas::ToolKey::Submit) || cx.mods != craft::keymap::Mods::NONE {
             return false;
@@ -1267,13 +1270,27 @@ pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f
     if crate::path_components::on_target(app, at, tol) {
         return;
     }
-    if let Some(id) = path_selection_pick(app, at, tol)
-        && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
-        && crate::path_components::lands_on(PathRef::Layer(id.0), &shape.path, at, tol)
-        && crate::direct_select::writable(app, &PathRef::Layer(id.0))
-    {
+    if let Some(id) = pressed_shape(app, at, tol) {
         app.ui.selected_path = None;
         select_picked_layer(app, id);
+    }
+}
+
+/// The shape Path Selection picks at `at` when a component of it is there and it can be edited.
+fn pressed_shape(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    let id = path_selection_pick(app, at, tol)?;
+    let LayerContent::Shape(shape) = &app.session.active()?.doc.layer(id)?.content else { return None };
+    let target = PathRef::Layer(id.0);
+    (crate::path_components::lands_on(target, &shape.path, at, tol) && crate::direct_select::writable(app, &target)).then_some(id)
+}
+
+/// Whether a lent Path Selection press at `at` has a component to move: of the path already targeted, else of a shape
+/// there ([`target_pressed_shape`]). A Type Path's component is none, as no drag moves it.
+pub(super) fn lent_press_lands(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+    let tol = crate::path_components::press_tolerance(app);
+    match crate::path_components::target(app) {
+        Some((target, path)) if crate::path_components::lands_on(target, &path, at, tol) => target_path_ref(app).is_some_and(|(moved, _)| moved == target),
+        _ => pressed_shape(app, at, tol).is_some(),
     }
 }
 

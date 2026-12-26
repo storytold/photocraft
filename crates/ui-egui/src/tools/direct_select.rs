@@ -140,8 +140,8 @@ pub struct DirectSelection {
     /// until the path's structure changes (#10854).
     #[serde(skip)]
     pub(crate) signature: Option<crate::path_components::SelectionSignature>,
-    /// The components were selected by the Path Selection a shape, pen or anchor tool lends while its keys are held
-    /// ([`lends_path_selection`]): they last for that press only.
+    /// The components were selected by the Path Selection another tool lends while its keys are held
+    /// ([`lends_path_selection`]): they last for that press only, except that Direct Selection keeps their anchors.
     #[serde(skip)]
     pub(crate) lent: bool,
 }
@@ -335,16 +335,24 @@ pub(crate) fn editing(app: &PhotocraftApp) -> bool {
 }
 
 /// Whether a press of `tool` with `mods` held is Path Selection's: a shape tool with ⌘/Ctrl, alone or with ⌥ (#25464),
-/// and a pen or anchor tool with both (#25463; ⌘/Ctrl alone is Direct Selection there). ⇧ or the Mac's Control as well
-/// was not measured, so the press stays the tool's own.
+/// a pen or anchor tool with both (#25463; ⌘/Ctrl alone is Direct Selection there), and Direct Selection with ⌘/Ctrl
+/// alone, on a component only (#13213). ⇧ or the Mac's Control as well was not measured, nor was ⌥ with Direct
+/// Selection, so the press stays the tool's own.
 pub(crate) fn lends_path_selection(tool: Tool, mods: Mods) -> bool {
-    lender(tool) && mods.cmd && (mods.alt || crate::vector_ui::is_shape_tool(tool)) && !mods.shift && !mods.ctrl
+    let alt = match tool {
+        Tool::DirectSelection => !mods.alt,
+        _ => mods.alt || crate::vector_ui::is_shape_tool(tool),
+    };
+    lender(tool) && mods.cmd && alt && !mods.shift && !mods.ctrl
 }
 
-/// Whether `tool` can lend Path Selection ([`lends_path_selection`]): the shape, pen and anchor tools.
+/// Whether `tool` can lend Path Selection ([`lends_path_selection`]): Direct Selection, the shape, pen and anchor tools.
 pub(crate) fn lender(tool: Tool) -> bool {
     crate::vector_ui::is_shape_tool(tool)
-        || matches!(tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
+        || matches!(
+            tool,
+            Tool::DirectSelection | Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint
+        )
 }
 
 /// The overlay's path tool for `tool` with `mods` held. ⌘/Ctrl makes the Freeform Pen Direct
@@ -620,6 +628,9 @@ fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ctrl_path_selection_tests;
 
 #[cfg(test)]
 mod nudge_history_tests;

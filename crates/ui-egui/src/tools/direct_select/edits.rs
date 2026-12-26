@@ -342,7 +342,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 // default "Drag Anchor Points", as in Photoshop (#13205).
                 params["stepName"] = json!("Drag Anchor Point");
             } else if !dragged && tool == Tool::DirectSelection {
-                nudge(app, r, tool, anchors, params);
+                nudge(app, r, tool, &ids(anchors), params);
                 return;
             }
             command_ask(app, r, tool, "path.moveAnchors", params);
@@ -512,14 +512,14 @@ fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str
 /// Direct Selection's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
 /// nudges of the same anchors is that one step, as the Move tool's nudges are (`nudge_bundle`).
 /// A pause, another anchor selection or any other edit in between starts a new step.
-fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], mut params: Value) {
+fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[[usize; 2]], mut params: Value) {
     params["stepName"] = json!("Nudge Path");
     let (Some(pause), Some(st)) = (crate::nudge_bundle::pause(app), app.session.active()) else {
         app.nudge_bundle.reset();
         command_ask(app, r, tool, "path.moveAnchors", params);
         return;
     };
-    let what = format!("anchors:{r:?}:{:?}", ids(anchors));
+    let what = format!("anchors:{r:?}:{anchors:?}");
     let run = app.nudge_bundle.join(&what, Seen::of(st), pause);
     params["coalesce"] = json!(format!("nudge:{run}"));
     let done = command_ask(app, r, tool, "path.moveAnchors", params).is_some();
@@ -527,6 +527,57 @@ fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], m
         Some(st) => app.nudge_bundle.record(run, &what, Seen::of(st)),
         None => app.nudge_bundle.reset(),
     }
+}
+
+/// Whether ⌘/Ctrl held over a component of the path with no button down lent Path Selection to Direct Selection in the
+/// pane under the pointer (`VectorTools::hover_lent`). The overlay then showed no parts, so the anchor that had the
+/// keyboard focus lost it, and the keys it took (⌘A, ⌘ arrows) would fall to the app's own.
+fn hover_lent(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::DirectSelection && app.canvas_tools.vector.hover_lent.is_some()
+}
+
+/// ⌘A under [`hover_lent`], as the overlay's: every anchor of the path the selected anchors are on is selected, and the
+/// canvas's pixels are not. `false` with no anchor selected on an editable path, or when the lend does not hold.
+pub(crate) fn lent_select_all(app: &mut PhotocraftApp) -> bool {
+    if !hover_lent(app) {
+        return false;
+    }
+    let Some((_, path, _)) = crate::path_components::selected(app) else { return false };
+    let anchors: Vec<[usize; 2]> = path.subpaths.iter().enumerate().flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| [s, k])).collect();
+    if app.ui.direct_selection.anchors != anchors {
+        app.nudge_bundle.reset();
+    }
+    let ds = &mut app.ui.direct_selection;
+    if let Some(shown) = &mut ds.shown {
+        for [subpath, _] in &anchors {
+            if !shown.contains(subpath) {
+                shown.push(*subpath);
+            }
+        }
+    }
+    ds.anchors = anchors;
+    ds.segment = None;
+    true
+}
+
+/// A ⌘ arrow reaching Path Selection's pass while Direct Selection is the tool, so with no press running (that pass is
+/// the lent hover, [`hover_lent`]; the tool host holds the tools' state then, so the flag is not readable). As the
+/// overlay's: the selected anchors move 1 px along the arrow, one "Nudge Path" step for a run of them. `direction` is
+/// the arrow's unit screen vector and `now` the egui time of the press. `false` with no anchor selected on an editable
+/// path, with ⇧ or ⌥ held (they were not lent) or during a transform or text edit.
+pub(crate) fn lent_nudge(app: &mut PhotocraftApp, direction: [f64; 2], mods: Mods, now: f64) -> bool {
+    if app.ui.tool != Tool::DirectSelection || app.ui.transform.is_some() || app.ui.text_edit.is_some() || !mods.cmd || mods.shift || mods.alt || mods.ctrl {
+        return false;
+    }
+    let by = direction.map(f64::round);
+    if by.iter().any(|v| !v.is_finite()) || by == [0.0, 0.0] {
+        return false;
+    }
+    let Some((r, _, _)) = crate::path_components::selected(app) else { return false };
+    app.nudge_bundle.now = now;
+    let anchors = app.ui.direct_selection.anchors.clone();
+    nudge(app, r, Tool::DirectSelection, &anchors, json!({"anchors": anchors, "move": by}));
+    true
 }
 
 /// Runs `id` on `r`. The selection stays off the live UI while its own command runs (`sync_views`

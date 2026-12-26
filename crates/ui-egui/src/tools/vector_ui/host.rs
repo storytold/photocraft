@@ -6,13 +6,14 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::geometry::{SnapKind, SnapKinds};
-use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton};
+use craft::behavior::{CancelReason, CanvasView, Cursor, EditEvent, PartRef, PointerButton};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::Draw;
+use photocraft_doc::DocId;
 use serde_json::json;
 
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
@@ -37,6 +38,21 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
+    /// The pane of the active document (its canvas `Ui`) where ⌘, held over a component with no button down, lends
+    /// Path Selection to Direct Selection ([`Self::note_hover_lent`]).
+    pub(crate) hover_lent: Option<egui::Id>,
+    /// The keyboard focus Direct Selection's overlay is owed once it no longer lends Path Selection.
+    pub(crate) lent_focus: Option<LentFocus>,
+}
+
+/// Where the focus of Direct Selection's overlay goes back to after a lend (`overlay::keep_lent_focus`).
+#[derive(Clone, Copy)]
+pub(crate) struct LentFocus {
+    /// The document the lend was on.
+    pub(crate) doc: DocId,
+    /// The overlay and its part that had the focus when a hover lent it; `None` after a lent press, whose component
+    /// stays selected: one of its anchors takes the focus then.
+    pub(crate) part: Option<(egui::Id, PartRef)>,
 }
 
 impl Default for VectorTools {
@@ -47,16 +63,30 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
+            hover_lent: None,
+            lent_focus: None,
         }
     }
 }
 
 impl VectorTools {
-    /// Whether the selected shape, pen or anchor tool lends Path Selection in this pass
+    /// Takes one pane's answer for [`Self::hover_lent`]. The pane under the pointer (`over`) decides; any other only
+    /// takes back its own lend, so the panes may show in any order, and not all of them in every pass.
+    pub(crate) fn note_hover_lent(&mut self, pane: egui::Id, over: bool, lent: bool) {
+        if over || self.hover_lent == Some(pane) {
+            self.hover_lent = (over && lent).then_some(pane);
+        }
+    }
+
+    /// Whether the selected tool lends Path Selection in this pass
     /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
     /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
-    /// drawing was not measured, #25463).
-    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    /// drawing was not measured, #25463). Direct Selection lends it over a component only: ⌘ off every one was not
+    /// measured and stays its marquee (#13213). The overlay under Path Selection declares no parts, so a hover that lends
+    /// it takes the keyboard focus from the overlay's anchor too: [`Self::hover_lent`] then keeps ⌘A and ⌘ arrows
+    /// Direct Selection's (`direct_select::lent_select_all`, `lent_nudge`), and [`Self::lent_focus`] gives the focus back
+    /// when the lend ends. `view` is the canvas's, `None` where it does not show the active document.
+    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context, view: Option<&CanvasView>) -> bool {
         let tool = app.ui.tool;
         if !crate::direct_select::lender(tool) {
             return false;
@@ -76,7 +106,19 @@ impl VectorTools {
                 || self.freeform.draft.is_open()
                 || self.freeform.closed.is_some()
         };
-        crate::direct_select::lends_path_selection(tool, mods) && (super::shapes::is_shape_tool(tool) || !drawing())
+        let lands = || {
+            let pos = frame.press.as_ref().map(|press| press.origin).or(frame.pos);
+            view.zip(pos).filter(|(view, pos)| view.rect.contains(*pos)).is_some_and(|(view, pos)| {
+                let at = view.to_doc(pos);
+                super::path_ops::lent_press_lands(app, [at.x, at.y])
+            })
+        };
+        // A key that comes with ⌘ itself (injected input sends them together) is still the focused overlay's: its hover
+        // lend starts on the next pass. Once the focus is noted (`lent_focus`) the app's routes have the keys.
+        let key_first = || frame.press.is_none() && self.lent_focus.is_none() && craft::ui::runtime::keys::keyed(ctx);
+        crate::direct_select::lends_path_selection(tool, mods)
+            && (super::shapes::is_shape_tool(tool) || !drawing())
+            && (tool != Tool::DirectSelection || (!key_first() && lands()))
     }
 }
 
@@ -166,7 +208,11 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     scope.with_app(|app| state.path_selection.end_for_other_tool(app.ui.tool));
     // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
     let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
-    let which = scope.with_app(|app| if !others_gesture && state.path_selection_lent(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
+    let space = ToolHost::shown_space(scope.ctx(), host.canvas_id());
+    let which = scope.with_app(|app| {
+        let view = space.as_ref().map(|space| &space.view).filter(|_| app.session.active_index() == Some(host.idx));
+        if !others_gesture && state.path_selection_lent(app, scope.ctx(), view) { Which::PathSelection } else { configure(app, state) }
+    });
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
@@ -463,9 +509,17 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     state.path_selection.end_for_other_tool(app.ui.tool);
     // The Path Selection another tool lent ends with its press, released or cancelled: that tool has no component
     // selection of its own (#25464), and a pen's ⌘ (Direct Selection) moves the anchor pressed, not the component it was
-    // in (#25463).
+    // in (#25463). Direct Selection has one: the anchors of the component stay selected (#13213).
     if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
-        crate::path_components::deselect_components(app);
+        if app.ui.tool == Tool::DirectSelection {
+            app.ui.direct_selection.lent = false;
+            // The press took the focus from the overlay: its keys act on the anchors left selected.
+            state.lent_focus = app.session.active().map(|st| LentFocus { doc: st.doc.id, part: None });
+            // The focus goes back in a pass after the release: run one before the next key.
+            app.ctx().request_repaint();
+        } else {
+            crate::path_components::deselect_components(app);
+        }
     }
 }
 
