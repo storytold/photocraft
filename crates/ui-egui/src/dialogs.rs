@@ -542,6 +542,12 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // Ripple shows a percentage in the field but gives plain limits in its alert.
+            if key.as_deref() == Some("filter.distort.ripple") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Ripple"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }

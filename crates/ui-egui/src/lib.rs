@@ -1078,6 +1078,10 @@ mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_percent_sign_tests;
+#[cfg(test)]
+mod ripple_range_alert_tests;
+#[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
