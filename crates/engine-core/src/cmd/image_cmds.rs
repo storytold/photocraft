@@ -1897,10 +1897,19 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     doc.depth = depth;
 }
 
+/// The id of the source a smart object's own placed-layer data (`SoLd`, or a CS2 `PlLd` record) names.
+fn placed_id(raw: &[u8]) -> Option<String> {
+    match photocraft_io::smart_map::parse_sold(raw) {
+        Some(placed) => Some(placed.idnt),
+        None => photocraft_io::blocks::parse_plld(raw).map(|(id, _)| id),
+    }
+}
+
 /// Points the linked smart objects of `doc`, a copy without a file of its own, straight at their files: a link stored
 /// relative to `original`, the path of the document `doc` was copied from, has no folder to start from in the copy
 /// (#32581). A path that is not followed stays as it is, as do the ids of files a PSD holds in its linked-layer
-/// blocks.
+/// blocks and the id a layer's own placed-layer data names, which a PSD with no record of the file (a missing source,
+/// or a cut-short block) still links by.
 fn follow_links_from(doc: &mut Document, original: Option<&str>) {
     let Some(original) = original.map(std::path::Path::new) else { return };
     let items = photocraft_io::linked::item_uuids(&doc.metadata);
@@ -1911,7 +1920,7 @@ fn follow_links_from(doc: &mut Document, original: Option<&str>) {
     for_each_layer(&mut doc.layers, &mut |l| {
         let LayerContent::Smart(sm) = &mut l.content else { return };
         let SmartSource::Linked { path } = &mut sm.source else { return };
-        if items.contains(path) {
+        if items.contains(path) || sm.psd_raw.as_deref().is_some_and(|raw| placed_id(raw).as_deref() == Some(path.as_str())) {
             return;
         }
         let stamp = stamps.get(path).copied();

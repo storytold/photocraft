@@ -177,6 +177,63 @@ fn a_copy_takes_no_version_from_a_path_no_layer_links_any_more() {
     assert!(s.out_of_date_links().is_empty(), "the copy shows the file as it is now");
 }
 
+/// A smart object as a PSD import leaves it when the file has no record in the linked-layer blocks (the source is
+/// missing, or the block is cut short): linked by the id its own `SoLd` data names.
+fn add_placed_without_record(s: &mut Session, id: &str) -> LayerId {
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: id,
+        placed: "placed-instance",
+        transform: photocraft_geom::Affine::IDENTITY,
+        perspective: None,
+        size: (8.0, 8.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let mut sm = photocraft_doc::SmartObject::new(SmartSource::Linked { path: id.into() }, photocraft_geom::Affine::IDENTITY, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let layer = photocraft_doc::Layer::new("Missing source", LayerContent::Smart(sm));
+    let layer_id = layer.id;
+    s.edit("placed", |doc, _| {
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    layer_id
+}
+
+/// The ids the smart objects of a PSD export of the active document are placed from.
+fn exported_ids(s: &Session) -> Vec<String> {
+    let exported = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let psd = craft_psd::PsdFile::from_bytes(&exported.bytes).unwrap();
+    let blocks = psd.layers().iter().filter_map(|rec| rec.block(b"SoLd").map(|b| b.data.clone()));
+    blocks.filter_map(|data| photocraft_io::smart_map::parse_sold(&data)).map(|placed| placed.idnt).collect()
+}
+
+#[test]
+fn a_copy_keeps_the_id_a_smart_object_without_a_linked_record_is_placed_from() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = poster(folder.path());
+    add_placed_without_record(&mut s, "source-not-in-the-psd");
+    assert!(exported_ids(&s).contains(&"source-not-in-the-psd".to_string()), "the original keeps its smart object on a PSD round trip");
+    s.execute("image.duplicate", json!({})).unwrap();
+    assert_eq!(links(&s), [folder.path().join("art.png").to_string_lossy().into_owned(), "source-not-in-the-psd".into()]);
+    assert!(exported_ids(&s).contains(&"source-not-in-the-psd".to_string()), "so does the copy");
+}
+
+#[test]
+fn a_copy_resolves_a_link_that_no_longer_matches_its_placed_id() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = poster(folder.path());
+    let layer = add_placed_without_record(&mut s, "source-not-in-the-psd");
+    // Relinked to a file beside the original: the id is only where it came from.
+    set_link(&mut s, layer, "art.png");
+    s.execute("image.duplicate", json!({})).unwrap();
+    let file = folder.path().join("art.png").to_string_lossy().into_owned();
+    assert_eq!(links(&s), [file.clone(), file]);
+}
+
 #[test]
 fn a_copy_keeps_links_that_name_no_file_beside_the_original() {
     let folder = tempfile::tempdir().unwrap();
