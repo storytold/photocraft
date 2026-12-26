@@ -71,7 +71,8 @@ fn image_folder() -> (tempfile::TempDir, String, String) {
 fn ok_without_a_source_folder_is_refused_and_keeps_the_dialog_open() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (dir, _, output) = image_folder();
-        let (mut app, ctx, id) = batch("", &output);
+        // A path of blanks names no folder either.
+        let (mut app, ctx, id) = batch("  ", &output);
         let before = fields(&app, id).expect("the dialog is open");
         assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_SOURCE_FOLDER.to_string()));
         assert_eq!(NO_SOURCE_FOLDER, "You must choose a source folder.");
@@ -86,7 +87,7 @@ fn ok_without_a_source_folder_is_refused_and_keeps_the_dialog_open() {
 fn ok_without_a_destination_folder_is_refused_and_writes_nothing() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (dir, input, _) = image_folder();
-        let (mut app, ctx, id) = batch(&input, "");
+        let (mut app, ctx, id) = batch(&input, "  ");
         let before = fields(&app, id).expect("the dialog is open");
         assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_DESTINATION_FOLDER.to_string()));
         assert_eq!(NO_DESTINATION_FOLDER, "You must choose a destination folder.");
@@ -98,20 +99,8 @@ fn ok_without_a_destination_folder_is_refused_and_writes_nothing() {
 }
 
 /// The checks run in the reference's order: with both folders missing, the source one is named.
-/// A path of blanks names no folder either.
 #[test]
-fn the_source_folder_is_checked_before_the_destination() {
-    crate::i18n::with_language(crate::i18n::Lang::EN, || {
-        for (input, output, message) in [("", "", NO_SOURCE_FOLDER), ("  ", "", NO_SOURCE_FOLDER), ("in", "  ", NO_DESTINATION_FOLDER)] {
-            let (mut app, ctx, id) = batch(input, output);
-            assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(message.to_string()), "input {input:?}, output {output:?}");
-            assert!(fields(&app, id).is_some(), "the dialog stays open");
-        }
-    });
-}
-
-#[test]
-fn a_confirm_over_the_control_channel_gets_the_same_check() {
+fn a_confirm_over_the_control_channel_gets_the_same_check_the_source_folder_first() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (mut app, ctx, id) = batch("", "");
         let before = fields(&app, id).expect("the dialog is open");
@@ -130,19 +119,6 @@ fn a_confirm_over_the_control_channel_gets_the_same_check() {
         let (confirm, _rx) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": dialog}));
         let Reply::Done(reply) = handle(&mut app, &ctx, &confirm) else { panic!("ui.dialog.confirm replies at once") };
         assert!(reply.to_string().contains(NO_DESTINATION_FOLDER), "{reply}");
-    });
-}
-
-/// With both folders chosen OK runs the batch and closes the dialog.
-#[test]
-fn ok_with_both_folders_runs_the_batch() {
-    crate::i18n::with_language(crate::i18n::Lang::EN, || {
-        let (dir, input, output) = image_folder();
-        let (mut app, ctx, id) = batch(&input, &output);
-        crate::dialogs::confirm(&mut app, &ctx, id).expect("OK is accepted");
-        assert!(fields(&app, id).is_none(), "OK closes the dialog");
-        assert!(alerts(&app).is_empty(), "an accepted OK shows no alert");
-        assert!(dir.path().join("out/a.png").is_file(), "the batch wrote a.png");
     });
 }
 

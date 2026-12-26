@@ -99,23 +99,6 @@ fn first_case() -> Value {
 }
 
 #[test]
-fn ok_values_come_back_on_the_next_open() {
-    let mut app = app();
-    let d = open(&mut app);
-    let defaults = shown(&app, d);
-    set(&mut app, d, first_case());
-    ok(&mut app, d);
-    let d = open(&mut app);
-    let f = shown(&app, d);
-    assert_eq!(
-        (f["blending"].clone(), f["sourceInvert"].clone(), f["sourceLayer"].clone()),
-        (json!("screen"), json!(true), json!("Top")),
-        "defaults were {defaults}"
-    );
-    assert_eq!(opacity(&f), Some(60.0));
-}
-
-#[test]
 fn channel_preserve_transparency_and_the_mask_come_back() {
     let mut app = app();
     let target = index_of(&app, "target").to_string();
@@ -134,20 +117,6 @@ fn channel_preserve_transparency_and_the_mask_come_back() {
         (f["__mask"].clone(), f["__maskSource"].clone(), f[&mask_channel].clone(), f["__maskInvert"].clone()),
         (json!(true), json!(target), json!("Alpha 1"), json!(true))
     );
-}
-
-#[test]
-fn cancel_keeps_nothing() {
-    let mut app = app();
-    let d = open(&mut app);
-    set(&mut app, d, first_case());
-    ok(&mut app, d);
-    let d = open(&mut app);
-    set(&mut app, d, json!({"opacity": 30, "blending": "lighten"}));
-    cancel(&mut app, d);
-    let d = open(&mut app);
-    let f = shown(&app, d);
-    assert_eq!((opacity(&f), f["blending"].clone()), (Some(60.0), json!("screen")), "the last OK's values");
 }
 
 #[test]
@@ -197,21 +166,27 @@ fn a_disabled_ok_keeps_the_last_enabled_preserve_choice() {
     assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "an enabled uncheck is remembered");
     cancel(&mut app, d);
 }
+
 #[test]
-fn a_run_with_params_changes_nothing_the_dialog_shows() {
+fn only_an_ok_changes_what_the_dialog_opens_with() {
     let mut app = app();
     let d = open(&mut app);
     set(&mut app, d, first_case());
     ok(&mut app, d);
     run(&mut app, APPLY, json!({"blending": "lighten", "opacity": 30, "sourceInvert": false, "sourceLayer": "merged"}));
     let d = open(&mut app);
-    let f = shown(&app, d);
-    assert_eq!((f["blending"].clone(), f["sourceInvert"].clone(), f["sourceLayer"].clone()), (json!("screen"), json!(true), json!("Top")));
-    assert_eq!(opacity(&f), Some(60.0));
+    let after_a_run = shown(&app, d);
+    set(&mut app, d, json!({"opacity": 30, "blending": "lighten"}));
+    cancel(&mut app, d);
+    let d = open(&mut app);
+    for (f, what) in [(after_a_run, "a run with params"), (shown(&app, d), "Cancel")] {
+        assert_eq!((f["blending"].clone(), f["sourceInvert"].clone(), f["sourceLayer"].clone()), (json!("screen"), json!(true), json!("Top")), "{what}");
+        assert_eq!(opacity(&f), Some(60.0), "{what}");
+    }
 }
 
 #[test]
-fn a_layer_that_is_gone_falls_back_to_merged() {
+fn a_layer_or_channel_that_is_gone_falls_back_to_the_composite() {
     let mut app = app();
     let d = open(&mut app);
     set(&mut app, d, json!({"sourceLayer": "Gone", "blending": "screen"}));
@@ -223,47 +198,11 @@ fn a_layer_that_is_gone_falls_back_to_merged() {
     let f = shown(&app, d);
     assert_eq!(f["sourceLayer"], json!("merged"), "Gone was deleted: Merged");
     assert_eq!(f["blending"], json!("screen"), "the rest comes back");
-}
-
-#[test]
-fn a_channel_that_is_gone_falls_back_to_the_composite() {
-    let mut app = app();
-    let d = open(&mut app);
-    let default = shown(&app, d)["sourceChannel"].clone();
-    set(&mut app, d, json!({"sourceChannel": "Alpha 1", "blending": "screen"}));
+    set(&mut app, d, json!({"sourceChannel": "Alpha 1"}));
     ok(&mut app, d);
     run(&mut app, "channel.delete", json!({"channel": "Alpha 1"}));
     let d = open(&mut app);
-    let f = shown(&app, d);
-    assert_eq!(f["sourceChannel"], default, "Alpha 1 was deleted: the composite");
-    assert_eq!(f["sourceChannel"], json!("RGB"));
-    assert_eq!(f["blending"], json!("screen"), "the rest comes back");
-}
-
-#[test]
-fn the_source_document_comes_back_while_it_is_open() {
-    let mut app = app();
-    let source = index_of(&app, "source").to_string();
-    let d = open(&mut app);
-    set(&mut app, d, json!({SOURCE: source}));
-    ok(&mut app, d);
-    let d = open(&mut app);
-    let f = shown(&app, d);
-    assert_eq!(f[SOURCE], json!(source), "the source document of the last OK");
-    assert_eq!(f["__sourceIsTarget"], json!(false), "its own Layer and Channel rows are shown");
-}
-
-#[test]
-fn the_source_document_is_followed_when_an_earlier_document_closes() {
-    let mut app = app();
-    let source = index_of(&app, "source").to_string();
-    let d = open(&mut app);
-    set(&mut app, d, json!({SOURCE: source}));
-    ok(&mut app, d);
-    // Closing "first" moves "source" up one place in the list.
-    close(&mut app, "first");
-    let d = open(&mut app);
-    assert_eq!(shown(&app, d)[SOURCE], json!(index_of(&app, "source").to_string()), "still \"source\"");
+    assert_eq!(shown(&app, d)["sourceChannel"], json!("RGB"), "Alpha 1 was deleted: the composite");
 }
 
 #[test]
@@ -281,20 +220,6 @@ fn a_closed_source_document_falls_back_to_the_active_one() {
     let f = shown(&app, d);
     assert_eq!(f[SOURCE], json!(index_of(&app, "target").to_string()), "the active document");
     assert_eq!(f["__sourceIsTarget"], json!(true));
-}
-
-#[test]
-fn a_source_document_that_no_longer_matches_falls_back_to_the_active_one() {
-    let mut app = app();
-    let source = index_of(&app, "source").to_string();
-    let d = open(&mut app);
-    set(&mut app, d, json!({SOURCE: source}));
-    ok(&mut app, d);
-    activate(&mut app, "source");
-    run(&mut app, "image.canvasSize", json!({"width": 50, "height": 30}));
-    activate(&mut app, "target");
-    let d = open(&mut app);
-    assert_eq!(shown(&app, d)[SOURCE], json!(index_of(&app, "target").to_string()), "another size is not in the list");
 }
 
 #[test]

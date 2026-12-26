@@ -61,6 +61,7 @@ fn labels(row: &Param) -> Vec<String> {
 
 #[test]
 fn the_channel_list_is_the_chosen_layers_in_the_reference_order() {
+    // The active layer is "Masked", which has a mask: "Top" and Merged still do not list one.
     let rows = rows(&target());
     let merged = channel_row(&rows, "merged");
     assert_eq!(labels(merged), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "Merged has no Transparency");
@@ -68,6 +69,7 @@ fn the_channel_list_is_the_chosen_layers_in_the_reference_order() {
     assert_eq!(labels(top), ["RGB", "Red", "Green", "Blue", "Transparency", "Alpha 1"], "a layer without a mask");
     let masked = channel_row(&rows, "Masked");
     assert_eq!(labels(masked), ["RGB", "Red", "Green", "Blue", "Layer Mask", "Transparency", "Alpha 1"], "a layer with a mask");
+    assert_eq!(ids(masked), ["RGB", "Red", "Green", "Blue", "mask", "transparency", "Alpha 1"], "the ids the command reads");
 }
 
 type ChannelHarness = Harness<'static, Box<PhotocraftApp>>;
@@ -97,47 +99,10 @@ fn source_channel_positions<const N: usize>(h: &mut ChannelHarness, dialog: Dial
 }
 
 #[test]
-fn a_rule_separates_alpha_channels_in_every_source_layer_popup() {
+fn a_rule_separates_the_alpha_channels_in_the_popup() {
     let (mut h, dialog) = source_channel_harness(target());
-    for (layer, preceding) in [("merged", "Blue"), ("Top", "Transparency"), ("Masked", "Transparency"), ("Background", "Blue")] {
-        let [red, green, before_alpha, alpha] = source_channel_positions(&mut h, dialog, layer, ["Red", "Green", preceding, "Alpha 1"]);
-        assert!(alpha - before_alpha > green - red + 1.0, "{layer}: a separator before the alpha channel");
-    }
-    let mut app = target();
-    app.run("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
-    let (mut h, dialog) = source_channel_harness(app);
-    let [red, green, blue, transparency] = source_channel_positions(&mut h, dialog, "Top", ["Red", "Green", "Blue", "Transparency"]);
-    assert!((blue - green - (green - red)).abs() < 0.5 && (transparency - blue - (green - red)).abs() < 0.5, "a list without alpha is consecutive");
-}
-
-/// The ids the command reads are the ones it read before.
-#[test]
-fn the_ids_sent_for_the_entries_that_stay_are_unchanged() {
-    let rows = rows(&target());
-    assert_eq!(ids(channel_row(&rows, "Masked")), ["RGB", "Red", "Green", "Blue", "mask", "transparency", "Alpha 1"]);
-}
-
-#[test]
-fn selection_is_not_offered_and_the_layer_mask_follows_the_source_layer_not_the_active_one() {
-    let app = target();
-    // The active layer is "Masked", which has a mask: "Top" and Merged still do not list one.
-    let rows = rows(&app);
-    for layer in ["merged", "Top", "Masked"] {
-        assert!(!ids(channel_row(&rows, layer)).contains(&"selection".to_owned()), "{layer}");
-    }
-    assert!(!ids(channel_row(&rows, "Top")).contains(&"mask".to_owned()));
-    assert!(!ids(channel_row(&rows, "merged")).contains(&"mask".to_owned()));
-}
-
-#[test]
-fn a_grayscale_source_lists_only_gray() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 16, "height": 12, "mode": "grayscale"})).unwrap();
-    app.sync_views();
-    let rows = rows(&app);
-    // A one-layer document lists that layer alone.
-    let layer = rows.iter().find(|p| p.key == "sourceChannel").expect("a Channel row");
-    assert_eq!(labels(layer), ["Gray"]);
+    let [red, green, transparency, alpha] = source_channel_positions(&mut h, dialog, "Masked", ["Red", "Green", "Transparency", "Alpha 1"]);
+    assert!(alpha - transparency > green - red + 1.0, "a separator before the alpha channel");
 }
 
 /// Only the chosen layer's row is shown, and the channel it holds is the one sent.

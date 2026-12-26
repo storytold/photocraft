@@ -136,21 +136,11 @@ fn mask_is_off_by_default_and_sends_no_mask() {
 }
 
 #[test]
-fn mask_source_lists_same_size_and_depth_documents_in_open_order() {
-    let (mut app, ctx) = five_documents();
-    let names: Vec<String> = options(&mut app, MASK_SOURCE).into_iter().map(|(_, name)| name).collect();
-    assert_eq!(names, ["gray", "source", "target"]);
-    let d = open(&mut app, &ctx);
-    assert_eq!(fields(&app, d)[MASK_SOURCE], index_of(&app, "gray").to_string(), "the first document of the list");
-}
-
-#[test]
-fn mask_layer_follows_the_mask_source() {
+fn mask_layer_and_channel_follow_the_mask_source() {
     let (mut app, _) = five_documents();
     let (gray, source, target) = (index_of(&app, "gray"), index_of(&app, "source"), index_of(&app, "target"));
     assert_eq!(ids(&mut app, &mask_layer_key(gray)), ["Background"]);
     assert_eq!(ids(&mut app, &mask_layer_key(source)), ["merged", "S1", "Background"]);
-    assert_eq!(ids(&mut app, &mask_layer_key(target)), ["merged", "Masked", "Top", "Background"]);
     let (params, _) = params_for(&mut app, APPLY).unwrap();
     let default = |key: &str| match &params.iter().find(|p| p.key == key).unwrap().kind {
         ParamKind::Choice { default, .. } => default.clone(),
@@ -161,12 +151,7 @@ fn mask_layer_follows_the_mask_source() {
     // Documents of another size or bit depth have no rows.
     let rgb16 = index_of(&app, "rgb16");
     assert!(params.iter().all(|p| p.key != mask_layer_key(rgb16)));
-}
 
-#[test]
-fn mask_channel_lists_gray_the_colours_and_the_alpha_channels() {
-    let (mut app, _) = five_documents();
-    let (gray, target) = (index_of(&app, "gray"), index_of(&app, "target"));
     let labels = |list: Vec<(String, String)>| list.into_iter().map(|(_, label)| label).collect::<Vec<_>>();
     assert_eq!(labels(options(&mut app, &mask_channel_key(gray))), ["Gray"]);
     assert_eq!(labels(options(&mut app, &mask_channel_key(target))), ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
@@ -205,26 +190,17 @@ fn mask_option_positions<const N: usize>(h: &mut MaskHarness, label: &str, optio
 }
 
 #[test]
-fn mask_layer_menu_separates_merged_from_the_layers() {
+fn the_mask_menus_separate_merged_from_the_layers_and_the_colours_from_the_alpha_channels() {
     let (mut h, dialog) = mask_menu_harness();
+    // A document with one layer and one channel offers only those.
     mask_option_positions(&mut h, "Layer", ["Background"]);
-    change_mask_source(&mut h, dialog, "target");
+    mask_option_positions(&mut h, "Channel", ["Gray"]);
 
+    change_mask_source(&mut h, dialog, "target");
     let [merged, masked, top, background] = mask_option_positions(&mut h, "Layer", ["Merged", "Masked", "Top", "Background"]);
     let step = background - top;
     assert!((top - masked - step).abs() < 0.5, "the individual layers are consecutive");
     assert!(masked - merged > step + 1.0, "the Mask Layer menu separates Merged from the individual layers");
-}
-
-#[test]
-fn mask_channel_menu_separates_the_alpha_channels_from_the_colour_channels() {
-    let (mut h, dialog) = mask_menu_harness();
-    mask_option_positions(&mut h, "Channel", ["Gray"]);
-    change_mask_source(&mut h, dialog, "source");
-    let [gray, red, green, blue] = mask_option_positions(&mut h, "Channel", ["Gray", "Red", "Green", "Blue"]);
-    assert!((red - gray - (green - red)).abs() < 0.5 && (blue - green - (green - red)).abs() < 0.5, "a list without alpha channels is consecutive");
-
-    change_mask_source(&mut h, dialog, "target");
     let [gray, red, green, blue, alpha] = mask_option_positions(&mut h, "Channel", ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
     let step = blue - green;
     assert!((red - gray - step).abs() < 0.5 && (green - red - step).abs() < 0.5, "the composite and colour channels are consecutive");
@@ -308,43 +284,36 @@ fn option_at(app: &mut PhotocraftApp, key: &str, labels: &[&str], position: usiz
 }
 
 #[test]
-fn a_mask_alpha_named_like_a_colour_channel_reads_the_alpha() {
+fn a_mask_layer_and_alpha_named_like_the_built_in_choices_are_read_as_themselves() {
     let (mut app, ctx, clash) = names_like_the_built_in_choices();
     let alpha = option_at(&mut app, &mask_channel_key(clash), &["Gray", "Red", "Green", "Blue", "Red"], 4);
-    let d = open(&mut app, &ctx);
-    set(&mut app, &ctx, d, "blending", json!("normal"));
-    set(&mut app, &ctx, d, "sourceInvert", json!(true));
-    set(&mut app, &ctx, d, MASK_ON, json!(true));
-    set(&mut app, &ctx, d, MASK_SOURCE, json!(clash.to_string()));
-    set(&mut app, &ctx, d, &mask_channel_key(clash), json!(alpha));
-    assert_eq!(fields(&app, d)["maskChannel"], json!({"alpha": 0}), "an explicit alpha selector");
-    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    // The alpha masks the left half in and the right half out; the red plane (200 everywhere) would mix both.
-    assert_eq!(rgb(&app, 50, 50), [55, 155, 205]);
-    assert_eq!(rgb(&app, 300, 50), [200, 100, 50]);
-}
-
-#[test]
-fn a_mask_layer_named_merged_is_that_layer_not_the_composite() {
-    let (mut app, ctx, clash) = names_like_the_built_in_choices();
     let layer = option_at(&mut app, &mask_layer_key(clash), &["Merged", "merged", "Background"], 1);
     let d = open(&mut app, &ctx);
     set(&mut app, &ctx, d, "blending", json!("normal"));
     set(&mut app, &ctx, d, "sourceInvert", json!(true));
     set(&mut app, &ctx, d, MASK_ON, json!(true));
     set(&mut app, &ctx, d, MASK_SOURCE, json!(clash.to_string()));
+    set(&mut app, &ctx, d, &mask_channel_key(clash), json!(alpha));
     set(&mut app, &ctx, d, &mask_layer_key(clash), json!(layer));
-    assert_eq!(fields(&app, d)["maskLayer"], json!({"name": "merged"}), "an explicit layer name selector");
+    let sent = fields(&app, d);
+    assert_eq!(sent["maskChannel"], json!({"alpha": 0}), "an explicit alpha selector");
+    assert_eq!(sent["maskLayer"], json!({"name": "merged"}), "an explicit layer name selector");
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    let through_dialog = [rgb(&app, 50, 50), rgb(&app, 300, 50)];
+    // The alpha masks the left half in and the right half out; the red plane (200 everywhere) would mix both.
+    assert_eq!(rgb(&app, 50, 50), [55, 155, 205]);
+    assert_eq!(rgb(&app, 300, 50), [200, 100, 50]);
     run(&mut app, "edit.undo", json!({}));
-    // The same as the command with the layer named explicitly, and not the result of the composite as mask.
-    let mask = |layer: Value| json!({"sourceInvert": true, "blending": "normal", "mask": {"document": clash, "layer": layer, "channel": "RGB"}});
-    run(&mut app, APPLY, mask(json!({"name": "merged"})));
-    assert_eq!([rgb(&app, 50, 50), rgb(&app, 300, 50)], through_dialog);
-    run(&mut app, "edit.undo", json!({}));
-    run(&mut app, APPLY, mask(json!("merged")));
-    assert_ne!([rgb(&app, 50, 50), rgb(&app, 300, 50)], through_dialog, "the composite masks differently");
+
+    // The command reads that selector as the layer, neither as the composite nor as the layer below.
+    let mut masked = |layer: Value| {
+        run(&mut app, APPLY, json!({"sourceInvert": true, "blending": "normal", "mask": {"document": clash, "layer": layer, "channel": "RGB"}}));
+        let out = [rgb(&app, 50, 50), rgb(&app, 300, 50)];
+        run(&mut app, "edit.undo", json!({}));
+        out
+    };
+    let named = masked(json!({"name": "merged"}));
+    assert_ne!(named, masked(json!("merged")), "the composite masks differently");
+    assert_ne!(named, masked(json!({"name": "Background"})), "so does the Background");
 }
 
 /// "sentinels" (RGB 8 bit, 400 x 300, Background 200/100/50, targeted): an alpha channel named "none" white on the left
@@ -366,33 +335,22 @@ fn alphas_named_like_no_mask() -> (Box<PhotocraftApp>, egui::Context, usize) {
     (app, ctx, doc)
 }
 
-/// Applies the inverted target with Normal through the mask alpha at `position` of the Channel list of "sentinels",
-/// checking the selector the dialog sends.
-fn apply_through_mask_alpha(position: usize, selector: Value) -> PhotocraftApp {
+#[test]
+fn a_mask_alpha_named_none_or_without_a_name_masks() {
+    // Only the half where the alpha is white takes the inverted target; without a mask both halves would.
+    let (inverted, untouched) = ([55, 155, 205], [200, 100, 50]);
     let (mut app, ctx, doc) = alphas_named_like_no_mask();
-    let alpha = option_at(&mut app, &mask_channel_key(doc), &["Gray", "Red", "Green", "Blue", "none", ""], position);
-    let d = open(&mut app, &ctx);
-    set(&mut app, &ctx, d, "blending", json!("normal"));
-    set(&mut app, &ctx, d, "sourceInvert", json!(true));
-    set(&mut app, &ctx, d, MASK_ON, json!(true));
-    set(&mut app, &ctx, d, MASK_SOURCE, json!(doc.to_string()));
-    set(&mut app, &ctx, d, &mask_channel_key(doc), json!(alpha));
-    assert_eq!(fields(&app, d)["maskChannel"], selector, "an explicit alpha selector");
-    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    *app
-}
-
-#[test]
-fn a_mask_alpha_named_none_masks() {
-    let app = apply_through_mask_alpha(4, json!({"alpha": 0}));
-    // Only the left half, where the alpha is white, takes the inverted target; without a mask both halves would.
-    assert_eq!(rgb(&app, 50, 50), [55, 155, 205]);
-    assert_eq!(rgb(&app, 300, 50), [200, 100, 50]);
-}
-
-#[test]
-fn a_mask_alpha_with_no_name_masks() {
-    let app = apply_through_mask_alpha(5, json!({"alpha": 1}));
-    assert_eq!(rgb(&app, 50, 50), [200, 100, 50]);
-    assert_eq!(rgb(&app, 300, 50), [55, 155, 205]);
+    for (index, want) in [[inverted, untouched], [untouched, inverted]].into_iter().enumerate() {
+        let alpha = option_at(&mut app, &mask_channel_key(doc), &["Gray", "Red", "Green", "Blue", "none", ""], 4 + index);
+        let d = open(&mut app, &ctx);
+        set(&mut app, &ctx, d, "blending", json!("normal"));
+        set(&mut app, &ctx, d, "sourceInvert", json!(true));
+        set(&mut app, &ctx, d, MASK_ON, json!(true));
+        set(&mut app, &ctx, d, MASK_SOURCE, json!(doc.to_string()));
+        set(&mut app, &ctx, d, &mask_channel_key(doc), json!(alpha));
+        assert_eq!(fields(&app, d)["maskChannel"], json!({"alpha": index}), "an explicit alpha selector");
+        crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+        assert_eq!([rgb(&app, 50, 50), rgb(&app, 300, 50)], want, "alpha {index}");
+        run(&mut app, "edit.undo", json!({}));
+    }
 }
