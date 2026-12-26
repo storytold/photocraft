@@ -292,7 +292,7 @@ fn a_played_range_step_is_judged_by_the_active_layer() {
     app.run("layer.lockLayers", json!({"position": true})).unwrap();
     app.run("layer.select", json!({"layer": free.0})).unwrap();
     app.run("layer.select", json!({"layer": locked.0, "mode": "toggle"})).unwrap();
-    app.session.active_mut().unwrap().active_layer = Some(free);
+    app.session.active_mut().unwrap().set_active_layer(Some(free));
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     let mut step = flag();
     step["range"] = json!([0, 1]);
