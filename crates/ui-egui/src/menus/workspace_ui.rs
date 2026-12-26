@@ -633,8 +633,8 @@ impl Picked {
     }
 }
 
-/// The question Delete Workspace… asks before it deletes a built-in workspace or all saved ones.
-pub(crate) struct DeleteBuiltin {
+/// The question Delete Workspace… asks before it deletes a workspace or all saved ones.
+pub(crate) struct DeleteAsk {
     picked: Picked,
 }
 
@@ -657,20 +657,24 @@ fn open_delete(app: &mut PhotocraftApp, chosen: Option<&Picked>) -> DialogId {
     app.framework.dialogs.open(dialog)
 }
 
-/// Asks before the picked built-in workspace, or all saved ones, are deleted.
-fn ask_delete_builtin(app: &mut PhotocraftApp, picked: Picked) {
+/// Asks before the picked workspace, or all saved ones, are deleted.
+fn ask_delete(app: &mut PhotocraftApp, picked: Picked) {
     let (question, name) = match &picked {
-        Picked::One(id) => (
-            tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back."),
-            app.workspaces.set.find(id).map(|w| w.name.clone()).unwrap_or_default(),
-        ),
+        Picked::One(id) => {
+            let question = if app.workspaces.listed_builtin().any(|w| w.id == *id) {
+                tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.")
+            } else {
+                tl!("Delete the workspace “{name}”? This cannot be undone.")
+            };
+            (question, app.workspaces.set.find(id).map(|w| w.name.clone()).unwrap_or_default())
+        }
         Picked::AllSaved(_) => (tl!("Delete all saved workspaces? They cannot be restored. The current workspace stays."), String::new()),
     };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(question, &[("name", &name)]))
         .title(tl!("Delete Workspace").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
-        .tag(DeleteBuiltin { picked: picked.clone() });
+        .tag(DeleteAsk { picked: picked.clone() });
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         open_delete(app, Some(&picked));
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
@@ -679,8 +683,8 @@ fn ask_delete_builtin(app: &mut PhotocraftApp, picked: Picked) {
 
 /// What the open question `id` asks about; `None` for another dialog.
 fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&Picked> {
-    let ask = crate::dialogs::alerts::prompt_tag::<DeleteBuiltin>(app)?;
-    let open = crate::dialogs::alerts::prompt_tagged::<DeleteBuiltin>(app) == Some(id);
+    let ask = crate::dialogs::alerts::prompt_tag::<DeleteAsk>(app)?;
+    let open = crate::dialogs::alerts::prompt_tagged::<DeleteAsk>(app) == Some(id);
     open.then_some(&ask.picked)
 }
 
@@ -699,6 +703,14 @@ pub(crate) fn delete_question_refusal(app: &PhotocraftApp, id: DialogId) -> Opti
     let dialog = app.framework.dialogs.get::<HostedDeleteWorkspace<String>>().filter(|dialog| dialog.id() == id)?;
     let all = dialog.json_fields().is_some_and(|fields| fields["all"] == true);
     all.then(|| not_deletable(app, &Picked::new(app, ALL_SAVED_WORKSPACES.to_owned()))).flatten()
+}
+
+/// Why the workspace named `name`, chosen in an open Delete Workspace…, cannot be deleted now. The control channel
+/// refuses its OK with it.
+pub(crate) fn delete_choice_refusal(app: &PhotocraftApp, name: &str) -> Option<String> {
+    let set = &app.workspaces.set;
+    let id = set.saved.iter().chain(&set.builtin).find(|w| w.name == name).map(|w| w.id.clone()).unwrap_or_default();
+    not_deletable(app, &Picked::One(id))
 }
 
 /// Why what was picked in a dialog cannot be deleted any more: the workspace became the current one or is deleted, or
@@ -734,8 +746,8 @@ fn delete_picked(app: &mut PhotocraftApp, picked: &Picked) {
 
 /// The `PROMPTS` row of the question: Yes deletes what it asks about, No returns to Delete Workspace… with that still chosen.
 /// `false` for another family's answer.
-pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(DeleteBuiltin { picked }) = answer.take_tag::<DeleteBuiltin>() else { return false };
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteAsk { picked }) = answer.take_tag::<DeleteAsk>() else { return false };
     if answer.choice != PromptChoice::Proceed {
         open_delete(app, Some(&picked));
         return true;
@@ -749,7 +761,7 @@ pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Contex
         && let Err(error) = authorize("window.workspace.deleteWorkspace", &params)
     {
         crate::dialogs::alerts::report_error(app, error.to_string());
-        ask_delete_builtin(app, picked);
+        ask_delete(app, picked);
         return true;
     }
     delete_picked(app, &picked);
@@ -840,14 +852,9 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
             let picked = Picked::new(app, id);
-            let asks = match &picked {
-                Picked::One(id) => app.workspaces.listed_builtin().any(|w| w.id == *id),
-                Picked::AllSaved(_) => true,
-            };
-            if asks && not_deletable(app, &picked).is_none() {
-                ask_delete_builtin(app, picked);
-            } else {
-                delete_picked(app, &picked);
+            match not_deletable(app, &picked) {
+                Some(refusal) => crate::dialogs::alerts::report_error(app, refusal),
+                None => ask_delete(app, picked),
             }
         }
     }
@@ -1464,6 +1471,10 @@ mod delete_workspace_nothing_left_tests;
 #[cfg(test)]
 #[path = "delete_workspace_all_custom_tests.rs"]
 mod delete_workspace_all_custom_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_confirm_tests.rs"]
+mod delete_workspace_confirm_tests;
 
 #[cfg(test)]
 #[path = "restore_default_workspaces_tests.rs"]

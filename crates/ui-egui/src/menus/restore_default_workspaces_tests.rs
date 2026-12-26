@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable as _;
 use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
-use super::{DeleteBuiltin, save, switcher_entries};
+use super::{DeleteAsk, save, switcher_entries};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::alerts;
 use crate::panels::panel_docking;
@@ -73,7 +73,7 @@ fn delete_with_dialog(h: &mut H, name: &str) {
 }
 
 fn asked(h: &H) -> bool {
-    alerts::prompt_tagged::<DeleteBuiltin>(h.state()).is_some()
+    alerts::prompt_tagged::<DeleteAsk>(h.state()).is_some()
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn a_yes_by_synthetic_input_is_judged_as_the_deletion() {
             },
         ));
     let ctx = h.ctx.clone();
-    let question = alerts::prompt_tagged::<DeleteBuiltin>(h.state()).unwrap();
+    let question = alerts::prompt_tagged::<DeleteAsk>(h.state()).unwrap();
     h.state_mut().framework.dialogs.set_json_field(&ctx, question, "choice", json!("proceed")).unwrap();
     h.state_mut().automation_input = true;
     let _ = crate::dialogs::confirm(h.state_mut(), &ctx, question);
