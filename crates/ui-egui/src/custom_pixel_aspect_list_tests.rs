@@ -181,6 +181,15 @@ fn a_name_that_looks_like_a_key_still_names_its_entry() {
     invoke(&mut app, "custom", json!({"delete": "saved.Cinema"}));
     let factory = list(&app).len() - 1;
     assert_eq!(labels(&app)[factory..], ["Cinema (1.25)"]);
+
+    // Two entries of that name: it says neither which of them nor that the key's entry is meant.
+    save(&mut app, "saved.Cinema", 1.3);
+    save(&mut app, "saved.Cinema", 1.4);
+    let (before, ctx) = (list(&app), app.ctx().clone());
+    for key in ["select", "delete"] {
+        assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}custom"), json!({key: "saved.Cinema"})).is_err(), "{key}");
+    }
+    assert_eq!(list(&app), before);
 }
 
 /// Two entries renamed to one name from factors less than `SAME_RATIO` apart have ids of their own, so both stay.
@@ -245,6 +254,43 @@ fn an_entry_behind_another_of_its_name_survives_an_older_build() {
         p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
     });
     assert_eq!(list(&restart(&app)), want);
+}
+
+/// The older build changes the factor of the entry it reads to that of one behind it, which leaves one entry.
+#[test]
+fn an_older_build_that_makes_two_entries_equal_leaves_one() {
+    let mut app = app();
+    save(&mut app, "Wide", 3.0);
+    let want = list(&app).len();
+    save(&mut app, "Wide", 4.0);
+    let section = json!({"deleted": [], "saved": [{"name": "Wide", "ratio": 4.0}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    assert_eq!(list(&app).len(), want);
+    invoke(&mut app, "saved.Wide", json!({}));
+    assert_eq!(checked(&app), ["Wide (4)"]);
+}
+
+/// The merge gives the older build's new entry an id when its name is another's key. A later change of that entry by the
+/// older build leaves it the id.
+#[test]
+fn an_id_given_in_a_merge_stays_with_its_entry() {
+    let mut app = app();
+    save(&mut app, "X", 3.0);
+    save(&mut app, "Y", 3.0);
+    let older_writes = |app: &mut PhotocraftApp, ratio: f64| {
+        let section = json!({"deleted": [], "saved": [{"name": "Y", "ratio": 3.0}, {"name": "X", "ratio": ratio}]});
+        app.session.prefs.edit(|p| {
+            p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+        });
+    };
+    older_writes(&mut app, 4.0);
+    let mut app = restart(&app);
+    let id = list(&app).pop().unwrap().0;
+    older_writes(&mut app, 5.0);
+    assert_eq!(list(&restart(&app)).pop().unwrap(), (id, "X (5)".to_owned()));
 }
 
 /// A rename can give an entry the name of its neighbour in factor, which has no id of its own.

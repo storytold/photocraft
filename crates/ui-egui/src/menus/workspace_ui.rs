@@ -823,8 +823,9 @@ pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
 
 /// Custom Pixel Aspect Ratio: `{name, ratio}` saves ([`save_par`]) and selects, a factor of 1 as Square; `{delete: name}`
 /// removes (a view that uses it keeps its ratio, as Delete Pixel Aspect Ratio does); `{select: name}` selects. Both take
-/// the name or the [`ParEntry::key`] of an entry the user named, a renamed factory one included; a name only one entry
-/// has counts before a key, and `byKey: true` reads the string as a key only, so such a name hides no entry.
+/// the name or the [`ParEntry::key`] of an entry the user named, a renamed factory one included; a name counts before a
+/// key, one that several entries have is refused, and `byKey: true` reads the string as a key only, so no name hides an
+/// entry.
 fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let by_key = p.get("byKey").map_or(Ok(false), |v| v.as_bool().ok_or("`byKey` must be true or false"))?;
     let named = |app: &PhotocraftApp, n: &str| {
@@ -833,17 +834,10 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         if by_key {
             return keyed().cloned().ok_or_else(|| format!("no custom pixel aspect ratio has the key \"{n}\""));
         }
-        // A name that only one entry has wins, as it did before keys were taken: a ratio named `saved.Cinema` is
-        // that one, not the key of `Cinema`. A shared name needs a key, so the keys count before it is refused.
-        let by_name = entries.iter().filter(|e| e.saved.as_deref() == Some(n)).collect::<Vec<_>>();
-        let entry = match by_name.as_slice() {
-            [entry] => Some(*entry),
-            _ => match keyed() {
-                Some(entry) => Some(entry),
-                None => saved_par(&entries, n).map_err(|refused| format!("{refused} with \"byKey\": true"))?,
-            },
-        };
-        entry.cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""))
+        // A name wins, as it did before keys were taken: a ratio named `saved.Cinema` is that one, not the key of
+        // `Cinema`. One that several entries have is refused even when it is a key too: it may have meant either.
+        let by_name = saved_par(&entries, n).map_err(|refused| format!("{refused} with \"byKey\": true"))?;
+        by_name.or_else(keyed).cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""))
     };
     if let Some(n) = p.get("delete").and_then(Value::as_str) {
         let entry = named(app, n)?;
@@ -1071,7 +1065,8 @@ fn store_pars(app: &mut PhotocraftApp) {
 
 /// The list after an older build wrote `older` over the one `copy` still holds. That build reads only the first saved
 /// ratio of a name, and writes no ids and no names of factory entries. What it read follows what it did (a new factor, a
-/// deletion, a new entry); what it could not read comes back from `copy`.
+/// deletion, a new entry); what it could not read comes back from `copy`, unless that build gave another entry its name
+/// and factor: the two would share a view id, so they are one.
 fn merge_older_pars(older: &Value, copy: &Value) -> Value {
     let saved = |section: &Value| section.get("saved").and_then(Value::as_array).cloned().unwrap_or_default();
     let theirs: Vec<CustomPar> = saved(older).iter().filter_map(|c| parse_custom_par(c).ok()).collect();
@@ -1081,7 +1076,9 @@ fn merge_older_pars(older: &Value, copy: &Value) -> Value {
     for mut entry in saved(copy) {
         let Ok(c) = parse_custom_par(&entry) else { continue };
         if read.contains(&c.name) {
-            merged.push(entry);
+            if !theirs.iter().any(|t| t.name == c.name && t.ratio.to_bits() == c.ratio.to_bits()) {
+                merged.push(entry);
+            }
             continue;
         }
         if let (Some(now), Some(fields)) = (theirs.iter().find(|t| t.name == c.name), entry.as_object_mut()) {
@@ -1095,7 +1092,7 @@ fn merge_older_pars(older: &Value, copy: &Value) -> Value {
 }
 
 /// Reads the list back at launch. A hand-edited section can't break it: ids that are not deletable factory entries
-/// and saved ratios out of range are left out.
+/// and saved ratios out of range are left out. A list merged with an older build's is written back.
 fn restore_pars(app: &mut PhotocraftApp) {
     let sections = &app.session.prefs().sections;
     let copy = sections.get(PAR_COPY_SECTION);
@@ -1110,6 +1107,7 @@ fn restore_pars(app: &mut PhotocraftApp) {
     };
     // Only an older build writes no `renamed`.
     let older = section.get("renamed").is_none();
+    let merged = older && copy.is_some();
     let (section, once_per_ratio) = match copy {
         Some(copy) if older => (merge_older_pars(section, copy), false),
         _ => (section.clone(), older),
@@ -1142,6 +1140,10 @@ fn restore_pars(app: &mut PhotocraftApp) {
     app.ui.shell.deleted_pars = deleted_pars;
     app.ui.shell.renamed_pars = renamed_pars;
     app.ui.shell.custom_pars = custom_pars;
+    // So an id the merge gave stays with its entry when the older build changes that entry again.
+    if merged {
+        store_pars(app);
+    }
 }
 
 /// The entry the user named `name`. A name several entries have is refused with their keys: it does not say which one.
