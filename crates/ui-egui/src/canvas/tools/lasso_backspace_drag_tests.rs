@@ -1,6 +1,6 @@
-//! #18127: Backspace or Delete pressed while the Lasso's mouse button is still held is ignored, as measured in the
+//! #18127, #34063: a command key pressed while the Lasso's mouse button is still held is ignored, as measured in the
 //! reference application: the drag goes on, the release makes the same selection as without the key with one "Lasso"
-//! step, and no layer is deleted. With no gesture in progress the keys keep their usual route. Driven through the
+//! step, and no layer is deleted. With no gesture in progress the delete keys keep their usual route. Driven through the
 //! real canvas and the app's key route.
 
 use egui::{Key, Modifiers};
@@ -40,12 +40,12 @@ fn selection(app: &PhotocraftApp) -> Option<(Rect, Vec<u8>)> {
 }
 
 /// Press at 100,100, drag to 300,100, `key` with the button held (none: no key), drag to 200,300 and release.
-fn lasso(app: &mut PhotocraftApp, key: Option<Key>) {
+fn lasso(app: &mut PhotocraftApp, key: Option<(Key, Modifiers)>) {
     testing::press(app, [100.0, 100.0], Modifiers::NONE);
     testing::move_to(app, [200.0, 100.0], Modifiers::NONE);
     testing::move_to(app, [300.0, 100.0], Modifiers::NONE);
-    if let Some(key) = key {
-        testing::key(app, key, Modifiers::NONE);
+    if let Some((key, mods)) = key {
+        testing::key(app, key, mods);
     }
     testing::move_to(app, [250.0, 200.0], Modifiers::NONE);
     testing::move_to(app, [200.0, 300.0], Modifiers::NONE);
@@ -53,22 +53,50 @@ fn lasso(app: &mut PhotocraftApp, key: Option<Key>) {
 }
 
 #[test]
-fn a_delete_key_during_a_held_lasso_drag_changes_nothing() {
+fn a_command_key_during_a_held_lasso_drag_changes_nothing() {
     let mut plain = app();
     let before = steps(&plain);
     lasso(&mut plain, None);
     let expected = selection(&plain).expect("the drag selects");
     assert!(!expected.0.is_empty(), "the outline encloses pixels");
     assert_eq!(steps(&plain)[before.len()..], ["Lasso"], "without a key: one Lasso step");
-    for key in [Key::Backspace, Key::Delete] {
+    // The command keys and the tool letter: #34063.
+    for key in [
+        (Key::Backspace, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Z, Modifiers::COMMAND),
+        (Key::B, Modifiers::NONE),
+        (Key::Backspace, Modifiers::ALT),
+        (Key::A, Modifiers::COMMAND),
+        (Key::J, Modifiers::COMMAND),
+    ] {
         let mut app = app();
         let (before, count) = (steps(&app), layers(&app));
         lasso(&mut app, Some(key));
+        assert_eq!(app.ui.tool, Tool::Lasso, "{key:?}: the tool stays");
         assert_eq!(layers(&app), count, "{key:?}: the layer is still there");
         assert_eq!(steps(&app)[..before.len()], before[..], "{key:?}: the earlier steps stay");
         assert_eq!(steps(&app)[before.len()..], ["Lasso"], "{key:?}: one Lasso step and nothing else");
         assert_eq!(selection(&app).as_ref(), Some(&expected), "{key:?}: the same selection as without the key");
     }
+}
+
+/// Between straight segments, with Alt held and the button up, Undo's key takes nothing back (#34063).
+#[test]
+fn undo_between_straight_segments_changes_nothing() {
+    let mut app = app();
+    let before = steps(&app);
+    testing::press(&mut app, [100.0, 100.0], Modifiers::NONE);
+    testing::move_to(&mut app, [300.0, 100.0], Modifiers::NONE);
+    testing::move_to(&mut app, [300.0, 100.0], Modifiers::ALT);
+    testing::release(&mut app, [300.0, 100.0], Modifiers::ALT);
+    testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
+    assert_eq!(steps(&app), before, "the outline is still open");
+    testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::ALT);
+    assert_eq!(steps(&app), before, "the key changes no step");
+    testing::modifiers(&mut app, Modifiers::NONE);
+    assert_eq!(steps(&app)[..before.len()], before[..], "the earlier steps stay");
+    assert_eq!(steps(&app)[before.len()..], ["Lasso"], "letting go of Alt closes the outline into one step");
 }
 
 #[test]

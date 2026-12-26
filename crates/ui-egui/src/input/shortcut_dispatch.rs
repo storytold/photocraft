@@ -1077,12 +1077,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_stroke(app, f)).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_drawing(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_remove_strokes(app, f) || held_by_drawing(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1322,10 +1322,24 @@ fn held_by_remove_strokes(app: &PhotocraftApp, f: &Fired) -> bool {
 
 /// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
 /// (#31184): run now, Delete, Undo or Merge Down would change the layer under the stroke, which then lands on another
-/// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
-/// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
-fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
-    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
+/// one. A Lasso outline takes them too ([`held_by_lasso`]). A key-up still runs, so a tool letter or the erase key held
+/// since before the stroke is let go. Escape is the canvas's own key, and the brush size and hardness steps have their
+/// own rule in a stroke ([`run_pressed`]).
+fn held_by_drawing(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && ((!brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)) || held_by_lasso(app, f))
+}
+
+/// A Lasso outline drawn with the button held takes every command key, and one that Alt keeps open between straight
+/// segments takes the Undo keys, as in the reference application (#34063). With Alt down, Undo's key is Toggle Last
+/// State's, or Step Backward's with the legacy undo keys.
+fn held_by_lasso(app: &PhotocraftApp, f: &Fired) -> bool {
+    if app.ui.tool != Tool::Lasso || !app.canvas_tools.selection.lasso_open() {
+        return false;
+    }
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    crate::canvas::tools::gesture_held(app) || matches!(id, "edit.undo" | "edit.toggleLastState" | "history.stepBackward")
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the
@@ -1512,7 +1526,7 @@ fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// attributes while type is being edited ([`pastes_text_attributes`]).
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
-        if held_by_stroke(app, f) {
+        if held_by_drawing(app, f) {
             continue;
         }
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
