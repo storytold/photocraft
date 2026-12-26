@@ -2,6 +2,7 @@
 //! the pattern from the library, because Cancel on Layer Style and Undo cannot bring a preset back. Only OK deletes,
 //! and only that pattern.
 use egui_kittest::kittest::Queryable;
+use serde_json::json;
 
 use super::pattern_field::PendingPatternDelete;
 use super::pattern_overlay_gear_tests::{field, gear_row, library, opened, set_field};
@@ -40,6 +41,31 @@ fn cancel_leaves_the_library_and_the_field_unchanged() {
     confirm(&mut h, false);
     assert_eq!(library(&h), before, "the library is unchanged");
     assert_eq!(field(&h), "tile-1", "the field is unchanged");
+}
+
+/// A pattern renamed while the question is open is no longer the one the question named, so OK keeps it.
+#[test]
+fn ok_keeps_a_pattern_changed_while_the_question_is_open() {
+    let mut h = opened();
+    set_field(&mut h, "tile-1");
+    let before = library(&h);
+    gear_row(&mut h, "Delete Pattern…");
+    h.state_mut().run("pattern.presets.edit", json!({"action": "rename", "preset": "tile-1", "name": "Renamed"})).expect("renamed");
+    confirm(&mut h, true);
+    assert_eq!(library(&h), before, "nothing is deleted");
+    assert_eq!(field(&h), "tile-1", "the field is unchanged");
+}
+
+/// A value the field got while the question was open stays after OK deletes the pattern asked about.
+#[test]
+fn ok_keeps_a_field_value_chosen_while_the_question_is_open() {
+    let mut h = opened();
+    set_field(&mut h, "tile-1");
+    gear_row(&mut h, "Delete Pattern…");
+    set_field(&mut h, "tile-2");
+    confirm(&mut h, true);
+    assert!(!library(&h).contains(&"tile-1".to_string()), "the pattern is gone");
+    assert_eq!(field(&h), "tile-2", "the newer value stays");
 }
 
 /// OK removes the field's pattern and no other.
