@@ -42,19 +42,19 @@ fn answer(app: &mut PhotocraftApp, choice: &str, skip: bool) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// Whether the clipboard holds something, and whether every open document has steps to undo.
-fn held(app: &PhotocraftApp) -> (bool, bool) {
-    (app.session.clipboard.is_some(), app.session.documents().iter().all(|st| st.history.can_undo()))
+/// Whether the clipboard holds something, and how many documents have steps to undo.
+fn held(app: &PhotocraftApp) -> (bool, usize) {
+    (app.session.clipboard.is_some(), app.session.documents().iter().filter(|st| st.history.can_undo()).count())
 }
 
 #[test]
 fn each_entry_waits_for_the_answer_and_purges_only_what_was_chosen() {
-    for (id, left) in [("edit.purge.clipboard", (false, true)), ("edit.purge.histories", (true, false)), ("edit.purge.all", (false, false))] {
+    for (id, left) in [("edit.purge.clipboard", (false, 2)), ("edit.purge.histories", (true, 0)), ("edit.purge.all", (false, 0))] {
         let mut app = launch(&Arc::new(MemoryFiles::new()));
         menu(&mut app, id);
-        assert_eq!(held(&app), (true, true), "{id} waits for the answer");
+        assert_eq!(held(&app), (true, 2), "{id} waits for the answer");
         answer(&mut app, "cancel", true);
-        assert_eq!(held(&app), (true, true), "{id} cancelled");
+        assert_eq!(held(&app), (true, 2), "{id} cancelled");
         menu(&mut app, id);
         answer(&mut app, "proceed", false);
         assert_eq!(held(&app), left, "{id} confirmed");
@@ -73,7 +73,7 @@ fn dont_show_again_covers_the_three_entries_after_a_restart_until_the_reset() {
     for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
         let mut app = launch(&files);
         menu(&mut app, id);
-        assert!(!asking(&app) && held(&app) != (true, true), "{id} runs at once");
+        assert!(!asking(&app) && held(&app) != (true, 2), "{id} runs at once");
     }
     let mut app = launch(&files);
     app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
@@ -87,7 +87,10 @@ fn scripted_input_and_video_cache_never_ask() {
     menu(&mut app, "edit.purge.videoCache");
     assert!(!asking(&app));
     app.automation_input = true;
-    menu(&mut app, "edit.purge.all");
+    menu(&mut app, "edit.purge.clipboard");
+    app.automation_input = false;
+    app.programmatic_playback = true;
+    menu(&mut app, "edit.purge.histories");
     assert!(!asking(&app));
-    assert_eq!(held(&app), (false, false));
+    assert_eq!(held(&app), (false, 0));
 }

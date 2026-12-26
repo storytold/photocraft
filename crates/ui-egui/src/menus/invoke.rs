@@ -118,7 +118,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id).is_none() {
+    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -1580,7 +1580,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // Edit › Purge asks before it deletes the clipboard or the histories (#29699).
         "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {
-            let command = crate::dialogs::purge_prompt::asks(app, id)?;
+            let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
             Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
         }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).

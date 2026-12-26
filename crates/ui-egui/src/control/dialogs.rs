@@ -385,6 +385,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // OK on Purge's question is judged as the purge it holds back.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
