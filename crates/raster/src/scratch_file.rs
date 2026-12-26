@@ -160,8 +160,19 @@ impl ScratchFile {
     }
 
     /// Read an extent into `buf` (resized to it) and check its CRC.
+    #[cfg(any(test, not(all(feature = "testgen", not(target_arch = "wasm32")))))]
     pub fn read_into(&self, extent: Extent, buf: &mut Vec<u8>) -> std::io::Result<()> {
+        self.read_into_after_allocation(extent, buf, |_| {})
+    }
+
+    #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+    pub fn read_into_measured(&self, extent: Extent, buf: &mut Vec<u8>, measurement: &mut Option<crate::spill::PackedReloadBytes>) -> std::io::Result<()> {
+        self.read_into_after_allocation(extent, buf, |len| *measurement = crate::spill::PackedReloadBytes::enter(len))
+    }
+
+    fn read_into_after_allocation(&self, extent: Extent, buf: &mut Vec<u8>, on_allocation: impl FnOnce(usize)) -> std::io::Result<()> {
         zeroed(buf, extent.len as usize)?;
+        on_allocation(buf.len());
         read_exact_at(self.reader(), buf, extent.offset)?;
         if crc32fast::hash(buf) != extent.crc32 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("scratch CRC mismatch at offset {}", extent.offset)));

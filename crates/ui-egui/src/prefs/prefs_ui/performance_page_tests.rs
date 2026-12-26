@@ -237,6 +237,7 @@ fn search_finds_every_setting_under_its_label() {
         ("Available RAM", Role::SpinButton, "Let PhotoCraft Use:"),
         ("Graphics Processor", Role::CheckBox, USE_GRAPHICS),
         ("GPU Backend", Role::Button, "Advanced Settings…"),
+        ("Advanced Settings", Role::Button, "Advanced Settings…"),
         ("History States", Role::SpinButton, "History States:"),
         ("Cache Levels", Role::SpinButton, "Cache Levels:"),
         ("Cache Tile Size", Role::ComboBox, "Cache Tile Size:"),
