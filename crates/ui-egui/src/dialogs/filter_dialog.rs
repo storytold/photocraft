@@ -676,6 +676,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     _ => p,
                 };
             }
+            p = match (command, p.key.as_str()) {
+                ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
+                ("filter.distort.ripple", "size") => p.access_key('S'),
+                _ => p,
+            };
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();

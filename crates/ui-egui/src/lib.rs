@@ -1707,6 +1707,8 @@ mod polygon_lasso_shift_axis_snap_tests;
 mod polygon_lasso_tests;
 #[cfg(test)]
 mod polygon_sides_typed_text_tests;
+#[cfg(test)]
+mod twirl_mnemonic_tests;
 
 #[cfg(test)]
 mod window_frame_tests;
@@ -1802,6 +1804,8 @@ mod mixer_reset_transfer_flow_tests;
 mod quick_selection_reset_tests;
 #[cfg(test)]
 mod reset_tip_tests;
+#[cfg(test)]
+mod ripple_mnemonic_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
