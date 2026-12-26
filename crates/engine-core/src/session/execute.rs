@@ -167,6 +167,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::type_extra_cmds::orientation_lock_refusal(self, id, &run_params)?;
+        }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
