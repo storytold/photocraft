@@ -145,20 +145,12 @@ fn a_pixel_thumbnail_lists_the_full_menu_and_greys_the_mask_rows_without_a_selec
     for (op, text) in [("add", "Add Transparency Mask"), ("subtract", "Subtract Transparency Mask"), ("intersect", "Intersect Transparency Mask")] {
         assert_eq!(label(&format!("{LOAD_PIXELS}{op}")), text, "{op}");
     }
-}
-
-/// With a selection, only Edit Adjustment… stays greyed; the three Transparency Mask rows come live.
-#[test]
-fn a_selection_only_greys_edit_adjustment_on_a_pixel_thumbnail() {
-    let (mut app, k) = kinds();
-    activate(&mut app, k.pixel);
     app.run("select.rect", json!({"x": 20, "y": 20, "width": 10, "height": 10})).unwrap();
-    let menu = thumb_menu(&app, k.pixel);
-    assert_eq!(pins(&menu), want(&[EDIT_ADJ]));
+    assert_eq!(pins(&thumb_menu(&app, k.pixel)), want(&[EDIT_ADJ]), "a selection brings the three mask rows live");
 }
 
 /// Shape, smart object, type, adjustment, group and Background thumbnails open the same list,
-/// in the same order, as the pixel layer's thumbnail.
+/// in the same order, as the pixel layer's thumbnail, whether the clicked row is the active one or not.
 #[test]
 fn every_measured_kind_gets_the_same_thumbnail_menu_list() {
     let (mut app, k) = kinds();
@@ -166,27 +158,20 @@ fn every_measured_kind_gets_the_same_thumbnail_menu_list() {
     for (case, id) in
         [("shape", k.shape), ("smart object", k.smart), ("type", k.typed), ("adjustment", k.adjust), ("group", k.group), ("Background", k.background)]
     {
-        activate(&mut app, id);
-        let got: Vec<String> = thumb_menu(&app, id).into_iter().filter_map(|e| e.value().cloned()).collect();
-        assert_eq!(got, values, "{case}");
+        for active in [id, k.pixel] {
+            activate(&mut app, active);
+            let got: Vec<String> = thumb_menu(&app, id).into_iter().filter_map(|e| e.value().cloned()).collect();
+            assert_eq!(got, values, "{case}, active: {}", active == id);
+        }
     }
 }
 
-/// The greyed states follow the measured table for every kind and both selection states.
+/// The greyed states follow the measured table for the kinds that differ from a pixel layer.
 #[test]
 fn the_greyed_states_follow_the_measured_table() {
     let (mut app, k) = kinds();
     let ops: Vec<String> = ["add", "subtract", "intersect"].iter().map(|op| format!("{LOAD_PIXELS}{op}")).collect();
     let size = |s: ThumbSize| format!("{THUMB_SIZE}{}", crate::layers_panel_ui::size_key(s));
-
-    // Pixel, no selection: Edit Adjustment… and the three mask rows greyed, the rest live.
-    activate(&mut app, k.pixel);
-    let m = thumb_menu(&app, k.pixel);
-    assert!(enabled_of(&m, BLEND) && enabled_of(&m, SELECT_PIXELS));
-    assert!(!enabled_of(&m, EDIT_ADJ));
-    for op in &ops {
-        assert!(!enabled_of(&m, op), "pixel without a selection greys {op}");
-    }
 
     // Adjustment layer, no selection: Edit Adjustment… is the only live new row among these.
     activate(&mut app, k.adjust);
@@ -265,18 +250,6 @@ fn frames_artboards_and_the_name_area_keep_the_full_layer_menu() {
         assert!(values.iter().any(|v| v == "layer.duplicate"), "{case}: the full layer menu");
         assert!(!values.iter().any(|v| v.starts_with(LOAD_PIXELS)), "{case}: no thumbnail mask rows");
     }
-}
-
-/// The menu is built from the clicked row: a thumbnail press on a layer the panel has not made
-/// active yet still lists that layer's thumbnail menu (its kind decides the list, not the active
-/// layer's; the engine enablement behind two greyed flags is read from the session as in today's
-/// row menus).
-#[test]
-fn the_menu_of_a_row_that_is_not_active_still_lists_the_clicked_layer() {
-    let (mut app, k) = kinds();
-    activate(&mut app, k.pixel);
-    let got: Vec<String> = thumb_menu(&app, k.adjust).into_iter().filter_map(|e| e.value().cloned()).collect();
-    assert_eq!(got, plan().into_iter().flatten().collect::<Vec<String>>(), "the adjustment's own list, not the active pixel layer's");
 }
 
 /// The size and clip rows still follow the panel's current settings: only the current size is

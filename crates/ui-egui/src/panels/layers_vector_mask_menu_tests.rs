@@ -64,32 +64,20 @@ fn pick(app: &mut PhotocraftApp, id: LayerId, command: &str) {
 }
 
 #[test]
-fn an_enabled_vector_mask_offers_disable_delete_and_rasterize() {
-    let (app, masked) = setup();
-    assert_eq!(
-        menu(&app, masked),
-        [
-            row("layer.vectorMask.enabled", "Disable Vector Mask", true),
-            None,
-            row("layer.vectorMask.delete", "Delete Vector Mask", true),
-            row("layer.rasterize.vectorMask", "Rasterize Vector Mask", true),
-        ]
-    );
-}
-
-#[test]
-fn a_disabled_vector_mask_reads_enable_and_greys_rasterize() {
+fn a_vector_mask_offers_its_toggle_delete_and_while_enabled_rasterize() {
     let (mut app, masked) = setup();
-    app.run("layer.vectorMask.enabled", json!({"layer": masked.0, "enabled": false})).unwrap();
-    assert_eq!(
-        menu(&app, masked),
-        [
-            row("layer.vectorMask.enabled", "Enable Vector Mask", true),
-            None,
-            row("layer.vectorMask.delete", "Delete Vector Mask", true),
-            row("layer.rasterize.vectorMask", "Rasterize Vector Mask", false),
-        ]
-    );
+    for (enabled, toggle) in [(true, "Disable Vector Mask"), (false, "Enable Vector Mask")] {
+        app.run("layer.vectorMask.enabled", json!({"layer": masked.0, "enabled": enabled})).unwrap();
+        assert_eq!(
+            menu(&app, masked),
+            [
+                row("layer.vectorMask.enabled", toggle, true),
+                None,
+                row("layer.vectorMask.delete", "Delete Vector Mask", true),
+                row("layer.rasterize.vectorMask", "Rasterize Vector Mask", enabled),
+            ]
+        );
+    }
 }
 
 #[test]

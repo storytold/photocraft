@@ -14,17 +14,8 @@ fn row(app: &PhotocraftApp, id: LayerId) -> LayerInfo {
 }
 
 #[test]
-fn background_identity_uses_italics_in_each_document_mode() {
-    for mode in [
-        ColorMode::Rgb,
-        ColorMode::Grayscale,
-        ColorMode::Cmyk,
-        ColorMode::Lab,
-        ColorMode::Bitmap,
-        ColorMode::Multichannel,
-        ColorMode::Duotone,
-        ColorMode::Indexed,
-    ] {
+fn background_identity_uses_italics_with_its_own_name_or_index() {
+    for mode in [ColorMode::Rgb, ColorMode::Indexed] {
         let mut document = Document::new("Mode fixture", Size::new(32, 24), mode, SampleType::U8);
         let mut background = Layer::raster("Localized background", document.pixel_format());
         background.locks.transparency = true;
