@@ -149,6 +149,7 @@ mod smart_svg_ui;
 mod smart_svg_ui;
 mod text;
 mod tools;
+mod view_pixel_aspect_correction_note;
 
 pub(crate) use app::adjustment_layer_active;
 #[cfg(test)]
@@ -1888,6 +1889,9 @@ mod view_pixel_aspect_order_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_correction_state_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_correction_note_tests;
 
 #[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
