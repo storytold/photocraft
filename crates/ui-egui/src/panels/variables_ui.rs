@@ -26,11 +26,15 @@ use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::PhotocraftApp;
 
 #[cfg(test)]
 mod default_name_tests;
+#[cfg(test)]
+#[path = "variables_ui/new_set_values_tests.rs"]
+mod new_set_values_tests;
 #[cfg(test)]
 #[path = "variables_description_tests.rs"]
 mod variables_description_tests;
@@ -206,22 +210,50 @@ impl VariablesState {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
     }
 
-    /// Gives every data set one value per variable.
-    fn fill_values(&mut self) {
+    /// Gives every data set one value per variable. A missing value starts from the bound layer's current state in
+    /// `now` (see [`layer_states`]): its visibility, or its text for a Text Replacement on a text layer. Anything
+    /// else, a layer `now` doesn't list, and a variable named in `saved` (one the document already had when the
+    /// dialog opened, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
+    /// text, no file.
+    fn fill_values(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
         for set in &mut self.data_sets {
             for def in &self.defs {
                 if set.values.iter().any(|v| v.variable == def.name) {
                     continue;
                 }
+                let layer = if saved.contains(&def.name) { None } else { now.get(&def.layer) };
                 let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(true)),
+                    "visibility" => ("visibility", Cell::Flag(layer.is_none_or(|l| l.visible))),
                     "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(String::new())),
+                    _ => ("text", Cell::Text(layer.and_then(|l| l.text.clone()).unwrap_or_default())),
                 };
                 set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
             }
         }
     }
+}
+
+/// A layer's state a new data set value starts from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerNow {
+    /// Whether the layer shows.
+    pub visible: bool,
+    /// The layer's text, line breaks kept; `None` for a layer that isn't a text layer.
+    pub text: Option<String>,
+}
+
+/// Every layer's current state by layer id: what a new data set's values start from. The dialog and its tests share it.
+pub fn layer_states(doc: &photocraft_doc::Document) -> HashMap<u64, LayerNow> {
+    doc.walk()
+        .iter()
+        .map(|(_, _, l)| {
+            let text = match &l.content {
+                photocraft_doc::LayerContent::Text(t) => Some(t.text.clone()),
+                _ => None,
+            };
+            (l.id.0, LayerNow { visible: l.visible, text })
+        })
+        .collect()
 }
 
 /// What the dialog answers with at OK.
@@ -240,11 +272,16 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// The document's layers as they were when the dialog opened, for a new data set's starting values.
+    now: HashMap<u64, LayerNow>,
+    /// The names of the variables the document held when the dialog opened.
+    saved: HashSet<String>,
 }
 
 impl VariablesDialog {
-    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
+    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>, now: HashMap<u64, LayerNow>) -> Self {
+        let saved = state.defs.iter().map(|d| d.name.clone()).collect();
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, now, saved }
     }
 }
 
@@ -410,12 +447,12 @@ fn default_data_set_name(sets: &[DataSetRow]) -> String {
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize> {
+fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
     }
-    state.fill_values();
+    state.fill_values(now, saved);
     state.clamp();
     let total = state.data_sets.len();
     Row::new().show(ui, |ui, _| {
@@ -432,9 +469,15 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
-            state.data_sets.push(DataSetRow { name, values: Vec::new() });
+            // The first set starts from the document; a later one copies the current set.
+            let values = state
+                .data_sets
+                .get(state.cur)
+                .map(|set| set.values.iter().filter(|v| state.defs.iter().any(|d| d.name == v.variable)).cloned().collect())
+                .unwrap_or_default();
+            state.data_sets.push(DataSetRow { name, values });
             state.cur = state.data_sets.len() - 1;
-            state.fill_values();
+            state.fill_values(now, &HashSet::new());
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -478,7 +521,7 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening } = self;
+        let VariablesDialog { state, layers, apply, opening, now, saved } = self;
         let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
@@ -503,7 +546,7 @@ impl StackDialog for VariablesDialog {
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
             } else {
-                asked = data_sets_page(ui, state);
+                asked = data_sets_page(ui, state, now, saved);
             }
             true
         });
@@ -558,7 +601,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         _ => return None,
     };
     let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
-    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
+    let opened =
+        app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app), app.session.active().map(|st| layer_states(&st.doc)).unwrap_or_default()));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
