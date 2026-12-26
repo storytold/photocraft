@@ -196,7 +196,7 @@ pub fn specs() -> Vec<CommandSpec> {
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
-        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
+        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", structure::can_reverse, |s, _| reverse(s)),
         spec!(
             "layer.lockLayers",
             "Lock Layers…",
@@ -274,3 +274,6 @@ mod align_one_layer_enabled_tests;
 
 #[cfg(test)]
 mod distribute_background_enabled_tests;
+
+#[cfg(test)]
+mod reverse_parents_tests;
