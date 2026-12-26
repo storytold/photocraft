@@ -77,6 +77,7 @@ fn clear_haze(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         stored,
         false,
+        false,
         move |surf, canvas| lens_cmds::camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &DevelopInputs::default()),
         move |id, ms| json!({ "layer": id.0, "ms": ms }),
     )

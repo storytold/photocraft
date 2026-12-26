@@ -1,8 +1,8 @@
 //! #29335: Stroke Path is refused on a hidden layer, with every tool, and with several layers
 //! selected, as the reference application refuses it, instead of painting pixels nobody sees or
 //! stroking only one of the layers. One visible layer is stroked as before, and the cases that were
-//! not measured (a layer hidden by its group, a targeted mask, a call that names its layer) keep
-//! today's behaviour.
+//! not measured (a layer hidden by its group, a targeted channel, a call that names its layer) keep
+//! today's behaviour. The mask of a hidden layer is in `stroke_path_mask.rs`, with the paint commands.
 
 use photocraft_doc::LayerId;
 use serde_json::{Value, json};
@@ -99,15 +99,7 @@ fn the_cases_that_were_not_measured_keep_todays_behaviour() {
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
 
-    // A hidden layer with its mask targeted is not refused for being hidden. Today the stroke
-    // paints the layer's pixels, whatever is targeted.
-    let (mut s, _, b) = session();
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    s.execute("channel.target.layerMask", json!({})).unwrap();
-    s.execute("layer.setProps", json!({"layer": b.0, "visible": false})).unwrap();
-    strokes(&mut s, stroke("brush"), |s| layer_pixel(s, b));
-
-    // A hidden layer with an alpha channel targeted.
+    // A hidden layer with an alpha channel targeted. Today the stroke paints the layer's pixels.
     let (mut s, _, b) = session();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 80})).unwrap();
     s.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
