@@ -50,6 +50,8 @@ mod properties_stroke_picker_tests;
 #[cfg(test)]
 mod properties_stroke_range_tests;
 #[cfg(test)]
+mod properties_units_tests;
+#[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
 mod star_radius_bar_tests;

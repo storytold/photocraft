@@ -3,13 +3,14 @@
 
 use super::{Target, report, select, stroke, target};
 use crate::PhotocraftApp;
+use craft::behavior::NumberCodec;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::text::NumberField;
 use egui::Ui;
@@ -23,11 +24,19 @@ const SIZE: RangeInclusive<f64> = 1.0..=300_000.0;
 const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 
 /// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change.
-fn field(ui: &mut Ui, glyph: &'static str, name: &'static str, value: f64, range: &RangeInclusive<f64>, key: &str) -> Option<(f64, stroke::Change)> {
+fn field(
+    ui: &mut Ui,
+    glyph: &'static str,
+    name: &'static str,
+    value: f64,
+    range: &RangeInclusive<f64>,
+    codec: NumberCodec,
+    key: &str,
+) -> Option<(f64, stroke::Change)> {
     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph))).scrub(true);
     let events = Field::new(name)
         .side(side)
-        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).show(ui).edit.events)
+        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).codec(codec.clone()).show(ui).edit.events)
         .inner
         .unwrap_or_default();
     let (v, change) = stroke::land(key, &events)?;
@@ -53,6 +62,15 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         vec![Entry::new(Target::Frame, tl!("Frame"))]
     };
 
+    let Some(state) = app.session.active() else { return };
+    let size = state.doc.size;
+    let ppi = f64::from(state.doc.resolution_dpi);
+    let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    let units = Env::of(ui).units();
+    let codec = |index: usize| {
+        let extent = if index == 0 || index == 2 { size.width } else { size.height };
+        NumberCodec::new(units.document_reader(UnitKind::Pixels, f64::from(extent), ppi, units.points_per_inch()), 3).at_least(0)
+    };
     let mut geometry: Option<([f64; 4], stroke::Change)> = None;
     let mut stroke_change = None;
     let mut pick_stroke = false;
@@ -66,7 +84,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             let mut edited = None;
             Row::new().fill_width().show(ui, |ui, _| {
                 for (i, glyph, name, range, key) in [(0, "W", tl!("Width"), &SIZE, "w"), (1, "H", tl!("Height"), &SIZE, "h")] {
-                    if let Some((v, ch)) = field(ui, glyph, name, values[i], range, &format!("frame:{}:{key}", id.0)) {
+                    if let Some((v, ch)) = field(ui, glyph, name, values[i], range, codec(i), &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
@@ -74,7 +92,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             });
             Row::new().fill_width().show(ui, |ui, _| {
                 for (i, glyph, key) in [(2, "X", "x"), (3, "Y", "y")] {
-                    if let Some((v, ch)) = field(ui, glyph, glyph, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
+                    if let Some((v, ch)) = field(ui, glyph, glyph, values[i], &OFFSET, codec(i), &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
