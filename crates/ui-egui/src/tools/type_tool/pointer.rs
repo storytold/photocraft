@@ -85,6 +85,8 @@ pub(crate) struct TypeState {
     /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
     /// took this run, and the notice for languages without a dictionary.
     pub(super) spell: super::spell_underline::SpellState,
+    /// The selection highlight and the line under the text that View › Extras hid in the open edit (`edit_marks`).
+    pub(super) hidden_marks: Option<super::edit_marks::HiddenMarks>,
 }
 
 /// A press that began an edit, while its button is held.
@@ -616,7 +618,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    if o.type_aa != "sharp" {
+    // `type.create` makes Smooth text; the tool's method, Sharp unless changed, is the new layer's (#9938). A Type Mask
+    // still starts Smooth when the tool is at Sharp: its method is not measured (#28616).
+    let made_with = if mask { "sharp" } else { photocraft_engine::type_extra_cmds::aa_name(photocraft_doc::text::AntiAlias::default()) };
+    if o.type_aa != made_with {
         let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
     }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
