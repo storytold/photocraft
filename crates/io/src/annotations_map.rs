@@ -362,36 +362,48 @@ fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
 /// Merge the scale into TIFF metadata without replacing channel or other image resources.
 /// An unchanged default scale adds no resource or resource tag.
 pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), crate::IoError> {
-    let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data));
-    merge_tiff_resource(bytes, MEASUREMENT_SCALE, scale.or_else(|| kept_resource(doc, MEASUREMENT_SCALE)))
+    let scale = match fresh_scale_resource(doc) {
+        Some(data) => vec![ImageResource::new(MEASUREMENT_SCALE, data)],
+        None => kept_resources(doc, MEASUREMENT_SCALE).into_iter().take(1).collect(),
+    };
+    merge_tiff_resource(bytes, MEASUREMENT_SCALE, scale)
 }
 
 /// Merge the Count groups into TIFF metadata the same way. A document without groups adds
 /// nothing, except a resource that could not be read when it was opened.
 pub(crate) fn write_tiff_counts(doc: &Document, bytes: &mut Option<Vec<u8>>, warnings: &mut Vec<String>) -> Result<(), crate::IoError> {
-    let counts = fresh_count_resource(doc, warnings);
-    merge_tiff_resource(bytes, COUNT_INFO, counts.or_else(|| kept_resource(doc, COUNT_INFO)))
+    let counts = match fresh_count_resource(doc, warnings) {
+        Some(resource) => vec![resource],
+        None => kept_resources(doc, COUNT_INFO),
+    };
+    merge_tiff_resource(bytes, COUNT_INFO, counts)
 }
 
-/// The preserved resource with this id, when it may still be written as is.
-fn kept_resource(doc: &Document, id: u16) -> Option<ImageResource> {
-    let (_, name, data) = doc.metadata.psd_resources.iter().find(|(i, _, _)| *i == id).filter(|_| keep_resource(doc, id))?;
-    let mut resource = ImageResource::new(id, data.to_vec());
-    resource.name = encode_resource_name(name);
-    Some(resource)
+/// Every preserved resource with this id, when they may still be written as they are.
+fn kept_resources(doc: &Document, id: u16) -> Vec<ImageResource> {
+    if !keep_resource(doc, id) {
+        return Vec::new();
+    }
+    let kept = doc.metadata.psd_resources.iter().filter(|(i, _, _)| *i == id);
+    kept.map(|(_, name, data)| {
+        let mut resource = ImageResource::new(id, data.to_vec());
+        resource.name = encode_resource_name(name);
+        resource
+    })
+    .collect()
 }
 
-/// Replace the resource with this id in a TIFF's resource block, leaving every other one alone.
-fn merge_tiff_resource(bytes: &mut Option<Vec<u8>>, id: u16, resource: Option<ImageResource>) -> Result<(), crate::IoError> {
+/// Replace the resources with this id in a TIFF's resource block, leaving every other one alone.
+fn merge_tiff_resource(bytes: &mut Option<Vec<u8>>, id: u16, replacement: Vec<ImageResource>) -> Result<(), crate::IoError> {
     let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
         Some(data) => craft_psd::tiff::resources_from_bytes(data)?.0,
         None => Vec::new(),
     };
-    if resource.is_none() && !resources.iter().any(|r| r.id == id) {
+    if replacement.is_empty() && !resources.iter().any(|r| r.id == id) {
         return Ok(());
     }
     resources.retain(|r| r.id != id);
-    resources.extend(resource);
+    resources.extend(replacement);
     *bytes = if resources.is_empty() { None } else { Some(craft_psd::tiff::resources_to_bytes(&resources)?) };
     Ok(())
 }

@@ -132,6 +132,12 @@ fn count_groups_round_trip_through_a_flat_tiff() {
         assert!(back.measurement.count_groups.is_empty());
         let written = resources(&export(&back).bytes);
         assert_eq!(written.iter().find(|r| r.id == COUNT_INFO).map(|r| &r.data), Some(&raw));
+        // Every unreadable copy is kept, not only the first.
+        let mut two = back;
+        let other = vec![0, 0, 0, 16, 1];
+        two.metadata.psd_resources.push((COUNT_INFO, String::new(), std::sync::Arc::new(other.clone())));
+        let kept: Vec<_> = resources(&export(&two).bytes).into_iter().filter(|r| r.id == COUNT_INFO).map(|r| r.data).collect();
+        assert_eq!(kept, [raw, other]);
     }
 }
 
