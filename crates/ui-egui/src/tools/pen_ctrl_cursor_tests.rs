@@ -1,5 +1,6 @@
-//! #27211: with the Pen and the Curvature Pen, Ctrl (Command on the Mac) is the temporary Direct Selection tool, and
-//! off every path the pointer shows it: the hollow arrow, back to the pen when the key is let go.
+//! #27211: with the pen tools, Ctrl (Command on the Mac) is the temporary Direct Selection tool, and off the paths the
+//! pointer shows it: the hollow arrow, back to the pen when the key is let go. A path being drawn keeps the default
+//! arrow, and Caps Lock and Precise cursors the crosshair. The Freeform Pen without a path: `freeform_pen_ctrl_tests`.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::runtime::windows::WindowHost;
@@ -29,6 +30,10 @@ fn cursor(h: &mut H, at: [f32; 2], mods: Modifiers) -> Option<Cursor> {
     craft::ui::runtime::cursor::current(&h.ctx)
 }
 
+fn is_pen(cursor: &Option<Cursor>) -> bool {
+    matches!(cursor, Some(Cursor::Painted(PaintedCursor::Tool { .. })))
+}
+
 fn button(h: &mut H, at: [f32; 2], pressed: bool, modifiers: Modifiers) {
     let pos = screen(h, at[0], at[1]);
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
@@ -40,7 +45,7 @@ fn ctrl_without_a_path_shows_the_hollow_arrow_until_it_is_released() {
     for tool in [Tool::Pen, Tool::CurvaturePen] {
         let mut h = pen(tool);
         let nib = cursor(&mut h, EMPTY, Modifiers::NONE);
-        assert_ne!(nib, HOLLOW, "{tool:?}");
+        assert!(is_pen(&nib), "{tool:?}: {nib:?}");
         assert_eq!(cursor(&mut h, EMPTY, Modifiers::COMMAND), HOLLOW, "{tool:?}: hovering");
 
         let steps = h.state().session.active().unwrap().history.entries().len();
@@ -49,7 +54,7 @@ fn ctrl_without_a_path_shows_the_hollow_arrow_until_it_is_released() {
         assert_eq!(cursor(&mut h, to, Modifiers::COMMAND), HOLLOW, "{tool:?}: dragging");
         button(&mut h, to, false, Modifiers::COMMAND);
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "{tool:?}: no history step");
-        assert_eq!(cursor(&mut h, EMPTY, Modifiers::NONE), nib, "{tool:?}: released");
+        assert_eq!(cursor(&mut h, to, Modifiers::NONE), nib, "{tool:?}: released");
     }
 }
 
@@ -74,7 +79,7 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
         h.state_mut().ui.selected_path = Some("Cursor path".into());
         h.run_steps(3);
         let nib = cursor(&mut h, EMPTY, Modifiers::NONE);
-        assert_ne!(nib, HOLLOW, "{tool:?}: without Ctrl");
+        assert!(is_pen(&nib), "{tool:?}: without Ctrl, {nib:?}");
         for part in [[160.0, 60.0], [60.0, 60.0], [110.0, 60.0]] {
             assert_eq!(cursor(&mut h, part, Modifiers::COMMAND), None, "{tool:?}, {part:?}: the default arrow");
         }
@@ -83,7 +88,7 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
         let to = [160.0, 180.0];
         assert_eq!(cursor(&mut h, to, Modifiers::COMMAND), HOLLOW, "{tool:?}: dragging");
         button(&mut h, to, false, Modifiers::COMMAND);
-        assert_eq!(cursor(&mut h, EMPTY, Modifiers::NONE), nib, "{tool:?}: released");
+        assert_eq!(cursor(&mut h, to, Modifiers::NONE), nib, "{tool:?}: released");
     }
 }
 
