@@ -139,6 +139,13 @@ impl Desktop {
                         .surface_mut()
                         .unwrap()
                         .fill_rect(photocraft_geom::Rect::new(100, 0, 200, 300), &[20.0 / 255.0, 180.0 / 255.0, 200.0 / 255.0, 1.0]);
+                    // A patch of another colour under the sampled point, so that a Point sample of this layer differs
+                    // from an averaged box in colour, not only in alpha.
+                    doc.layer_mut(active.unwrap())
+                        .unwrap()
+                        .surface_mut()
+                        .unwrap()
+                        .fill_rect(photocraft_geom::Rect::new(100, 140, 110, 160), &[200.0 / 255.0, 20.0 / 255.0, 160.0 / 255.0, 1.0]);
                     Ok(())
                 })
                 .unwrap();
@@ -252,16 +259,22 @@ fn inactive_floating_click_uses_its_own_document_layer_and_zoom() {
     // Alt picks the destination swatch for the same document sample.
     for (source, size, alt) in [(SampleSource::Current, SampleSize::Point, true), (SampleSource::All, SampleSize::Avg11, false)] {
         let state = &desktop.h.state().session.documents()[1];
-        let expected = photocraft_engine::sample_cmds::sample_color_at(
-            &state.doc,
-            state.active_layer,
-            105.0,
-            150.0,
-            size.pixels(),
-            Some(0.5),
-            photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
-        );
+        let sample = |pixels| {
+            photocraft_engine::sample_cmds::sample_color_at(
+                &state.doc,
+                state.active_layer,
+                105.0,
+                150.0,
+                pixels,
+                Some(0.5),
+                photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
+            )
+        };
+        let expected = sample(size.pixels());
         assert!(expected[3] > 0.0);
+        // The other size of this source reads another colour here, so a click with a wrong size fails below.
+        let other = sample(if size.pixels() == 1 { SampleSize::Avg11.pixels() } else { 1 });
+        assert!(expected.into_iter().take(3).zip(other).any(|(a, o)| (a - o).abs() > 2.0 / 255.0), "{source:?}: {expected:?} vs {other:?}");
         let app = desktop.h.state_mut();
         app.ui.tool_options.eyedropper.source = source;
         app.ui.tool_options.eyedropper.size = size;
