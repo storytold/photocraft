@@ -393,11 +393,13 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options
 /// (#31966). Guides and Pattern Preview Tile Bounds, which Show Extras Options does not list, keep
 /// their check: the reference keeps Tile Bounds' check with Extras off, and Guides is not measured.
+/// Selection Edges keeps its check while a selection made with Extras off shows.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
     let Some(key) = id.strip_prefix("view.show.") else { return false };
     let mut in_extras = app.ui.view.in_extras;
     let left_out = show_slot(&mut in_extras, key).is_some_and(|included| !*included);
-    !matches!(id, "view.show.guides" | TILE_BOUNDS) && !left_out && !app.ui.view.extras && checked(app, id) == Some(true)
+    let shown_anyway = left_out || (id == "view.show.selectionEdges" && app.active_show().selection_over_extras);
+    !matches!(id, "view.show.guides" | TILE_BOUNDS) && !shown_anyway && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
@@ -839,6 +841,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = on;
             if was && !on {
                 app.ui.document_show.extras_turned_off();
+            } else if !on {
+                // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
+                app.ui.document_show.hide_selections_over_extras();
             }
             Ok(json!(on))
         }
