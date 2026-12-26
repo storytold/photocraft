@@ -54,8 +54,8 @@ pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
-    end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_text_edit_open,
-    paste_from_menu, step_bare_caret_size, typing_mask_rows,
+    end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_mask_layer,
+    note_text_edit_open, paste_from_menu, step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]

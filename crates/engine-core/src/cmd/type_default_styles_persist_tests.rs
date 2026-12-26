@@ -63,6 +63,9 @@ fn a_restarted_session_loads_the_saved_file_as_it_is_now() {
     let mut s = session(Some(&store), TextStyles::default());
     assert_eq!(s.execute(LOAD, json!({})).unwrap()["loaded"], true);
     assert_eq!(*styles(&s), named("Big"));
+    // The question about existing names counts the file's styles too (#28285).
+    let counts = crate::type_extra_cmds::default_style_counts(&s).unwrap();
+    assert_eq!((counts.character.existing, counts.paragraph.existing), (1, 1));
 
     // The file changes while this session runs.
     set_styles(&mut s, TextStyles::default());

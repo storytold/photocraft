@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
-use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
+use photocraft_doc::text_styles::{BASIC_PARAGRAPH, CharacterStyleDef, NO_CHARACTER_STYLE, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
 use photocraft_geom::Point;
@@ -24,6 +24,7 @@ use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
     style_range, typed_name, with_text_targets,
 };
+use crate::type_restyle::{Refused, apply_styles_checked};
 use crate::{EngineError, Result, Session};
 
 /// One paragraph of Paste Lorem Ipsum filler.
@@ -1817,56 +1818,296 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
     Ok(out)
 }
 
-/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. No layer
-/// changes and there is no history state. A style whose name the document already has stays as it is and is
-/// listed under `skipped`; when nothing is added, `reason` says why. The added styles also go into every stored
-/// state (history, an open text edit's steps, the boundary of a playing action), except into a state that has a
-/// style of that name: it keeps its own, which its text may use.
-fn load_defaults(s: &mut Session) -> Result<Value> {
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // The file as it is now, not as this session last saw it (#28284).
-    let saved = match (&s.default_type_styles, s.preset_store()) {
-        (Some(unwritten), _) => unwritten.clone(),
-        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}")))?,
-        (None, None) => TextStyles::default(),
-    };
-    let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
-        let mut out = json!({
-            "loaded": added != (0, 0),
-            "characterStyles": added.0,
-            "paragraphStyles": added.1,
-            "skipped": {"character": skipped.0, "paragraph": skipped.1},
-        });
-        if let Some(reason) = reason {
-            out["reason"] = json!(reason);
-        }
-        out
-    };
-    if saved.character.is_empty() && saved.paragraph.is_empty() {
-        return Ok(reply((0, 0), (&[], &[]), Some("noSavedStyles")));
+const LOAD_DEFAULTS: &str = "type.loadDefaultTypeStyles";
+
+/// What Load Default Type Styles does with a kind of style (character or paragraph) when the document has styles of
+/// the saved names (#28285).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clash {
+    /// The document's styles take the saved attributes; the new ones are added.
+    Replace,
+    /// The document's styles stay; the new ones are added.
+    Skip,
+    /// Nothing of the kind is loaded.
+    Cancel,
+}
+
+fn clash_choice(p: &Value, key: &str) -> Result<Option<Clash>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("replace") => Ok(Some(Clash::Replace)),
+            Some("skip") => Ok(Some(Clash::Skip)),
+            Some("cancel") => Ok(Some(Clash::Cancel)),
+            _ => Err(EngineError::BadParams { cmd: LOAD_DEFAULTS.into(), msg: format!("`{key}` is \"replace\", \"skip\" or \"cancel\"") }),
+        },
     }
-    // As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
-    // works on is no type layer of the document.
-    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer) {
-        return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
+}
+
+/// The saved default type styles: the file as it is now, not as this session last saw it (#28284).
+fn saved_default_styles(s: &Session) -> Result<TextStyles> {
+    match (&s.default_type_styles, s.preset_store()) {
+        (Some(unwritten), _) => Ok(unwritten.clone()),
+        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}"))),
+        (None, None) => Ok(TextStyles::default()),
+    }
+}
+
+/// How many saved styles of one kind the document lacks, and how many it has by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleCounts {
+    pub new: usize,
+    pub existing: usize,
+}
+
+impl StyleCounts {
+    /// `implicit` is the entry every list has (None, Basic Paragraph), also when the document does not store it: its
+    /// name never counts.
+    fn of<'a>(saved: impl Iterator<Item = &'a str>, has: impl Fn(&str) -> bool, implicit: &str) -> Self {
+        saved.filter(|name| *name != implicit).fold(Self::default(), |mut n, name| {
+            *(if has(name) { &mut n.existing } else { &mut n.new }) += 1;
+            n
+        })
+    }
+}
+
+/// What Load Default Type Styles finds in the active document: the counts per kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultStyleCounts {
+    pub paragraph: StyleCounts,
+    pub character: StyleCounts,
+}
+
+/// The counts Load Default Type Styles would ask about; all 0 when it would load nothing whatever the answer.
+pub fn default_style_counts(s: &Session) -> Result<DefaultStyleCounts> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !takes_styles(s, doc) {
+        return Ok(DefaultStyleCounts::default());
+    }
+    Ok(count_styles(&saved_default_styles(s)?, &doc.text_styles))
+}
+
+/// Whether Load Default Type Styles with the parameters `p` replaces styles of the active document, and so records
+/// history. A load that is refused (a missing answer, text it would make too large to draw, a type layer under Lock All
+/// that it would change, no free style id, a job
+/// running on the document), or whose Replace meets no existing name, does not.
+pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
+    // The load's own refusals (`plan_load`) and a job running on the document, which refuses it at admission.
+    s.job_conflict_reason(LOAD_DEFAULTS).is_none() && matches!(plan_load(s, p), Ok(Planned::Load(plan)) if plan.replace_paragraph || plan.replace_character)
+}
+
+/// Why Load Default Type Styles with the parameters `p` is refused for what it would do to the active document: a
+/// missing answer, text the saved styles make too large to draw, a type layer under Lock All whose text a Replace would
+/// change, or no free style id. The session checks it before a
+/// floating selection drops, so a refused load leaves the piece floating.
+pub(crate) fn load_defaults_refusal(s: &Session, p: &Value) -> Result<()> {
+    plan_load(s, p).map(|_| ())
+}
+
+/// Replaces on a copy of `doc`: an error when text would get too large to draw or a locked layer would change.
+fn try_replace(doc: &Document, saved: &TextStyles, paragraph: bool, character: bool) -> Result<()> {
+    let mut tried = Document::clone(doc);
+    if paragraph {
+        replace_paragraph_styles(&mut tried, saved)?;
+    }
+    if character {
+        replace_character_styles(&mut tried, saved)?;
+    }
+    Ok(())
+}
+
+fn count_styles(saved: &TextStyles, own: &TextStyles) -> DefaultStyleCounts {
+    DefaultStyleCounts {
+        paragraph: StyleCounts::of(saved.paragraph.iter().map(|d| d.name.as_str()), |n| own.paragraph.iter().any(|o| o.name == n), BASIC_PARAGRAPH),
+        character: StyleCounts::of(saved.character.iter().map(|d| d.name.as_str()), |n| own.character.iter().any(|o| o.name == n), NO_CHARACTER_STYLE),
+    }
+}
+
+/// As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
+/// works on is no type layer of the document.
+fn takes_styles(s: &Session, doc: &Document) -> bool {
+    doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer)
+}
+
+/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. Adding changes
+/// no layer and is no history state. The added styles also go into every stored state (history, an open text edit's
+/// steps, the boundary of a playing action), except into a state that has a style of that name: it keeps its own,
+/// which its text may use.
+///
+/// For the names the document already has, `paragraph` and `character` say what happens ([`Clash`], #28285). Without
+/// the answer for a kind that needs one, the load is refused with the counts and changes nothing (a step of a playing
+/// action, recorded before the answers or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
+/// Replace makes too large to draw, for a type layer under Lock All (its own or a group's) whose text a Replace would
+/// change, and for a stored state with no free style id (`plan_load`, which the session also
+/// asks before a floating selection drops). Replace is one history state per kind; names left alone are listed under
+/// `skipped`. When nothing is loaded, `reason` says why.
+fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
+    let nothing = |reason: &str| {
+        let none = json!({"character": [], "paragraph": []});
+        json!({"loaded": false, "characterStyles": 0, "paragraphStyles": 0, "replaced": none, "skipped": none, "reason": reason})
+    };
+    let plan = match plan_load(s, p)? {
+        Planned::Nothing(reason) => return Ok(nothing(reason)),
+        Planned::Load(plan) => *plan,
+    };
+    let Plan { saved, paragraph, character, accepted, replace_paragraph, replace_character } = plan;
+    let own = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
+    let chars_had: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_had: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let (char_new, char_kept): (Vec<&str>, Vec<&str>) = chars_had.iter().partition(|n| character == Some(Clash::Replace) && **n != NO_CHARACTER_STYLE);
+    let (para_new, para_kept): (Vec<&str>, Vec<&str>) = paras_had.iter().partition(|n| paragraph == Some(Clash::Replace) && **n != BASIC_PARAGRAPH);
+    let adds = !accepted.character.is_empty() || !accepted.paragraph.is_empty();
+    let loaded = adds || !char_new.is_empty() || !para_new.is_empty();
+    let mut out = json!({
+        "loaded": loaded,
+        "characterStyles": accepted.character.len(),
+        "paragraphStyles": accepted.paragraph.len(),
+        "replaced": {"character": char_new, "paragraph": para_new},
+        "skipped": {"character": char_kept, "paragraph": para_kept},
+    });
+    if !loaded {
+        let cancelled = [paragraph, character].contains(&Some(Clash::Cancel));
+        out["reason"] = json!(if cancelled { "cancelled" } else { "allNamesExist" });
+    }
+    if replace_paragraph || replace_character {
+        // Each kind is a history state of its own, whatever key the caller gave the command.
+        s.coalesce_request = None;
+    }
+    if adds {
+        add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    }
+    if replace_paragraph {
+        s.edit("Modify named Paragraph Style", |doc, _| replace_paragraph_styles(doc, &saved))?;
+    }
+    if replace_character {
+        s.edit("Modify named Character Style", |doc, _| replace_character_styles(doc, &saved))?;
+    }
+    Ok(out)
+}
+
+/// What a load does, worked out from the answers and the active document.
+struct Plan {
+    saved: TextStyles,
+    /// The answers, each only for a kind that has existing names.
+    paragraph: Option<Clash>,
+    character: Option<Clash>,
+    /// The saved styles the load adds: those whose names the document lacks.
+    accepted: TextStyles,
+    replace_paragraph: bool,
+    replace_character: bool,
+}
+
+enum Planned {
+    /// Nothing to load, and why (`reason`).
+    Nothing(&'static str),
+    Load(Box<Plan>),
+}
+
+/// Works out what Load Default Type Styles does with the parameters `p` and refuses what it cannot do, changing
+/// nothing: a wrong or missing answer (an action step without one skips), text the saved styles make too large to draw, a locked type layer
+/// a Replace would change, and no free style id for the
+/// styles to add (in the document or in a stored state). Every refusal of the load is here, so a caller that must know
+/// before the load runs (the session, before a floating selection drops; the editor, before an empty Type Mask ends)
+/// asks the same code.
+fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
+    // A step of a playing action with no answer is one recorded before the answers existed or read from an ATN file,
+    // where the load kept the document's styles and added the new ones: it still does (Skip).
+    let unanswered = if s.recording.playing > 0 { Some(Clash::Skip) } else { None };
+    let paragraph = clash_choice(p, "paragraph")?.or(unanswered);
+    let character = clash_choice(p, "character")?.or(unanswered);
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let saved = saved_default_styles(s)?;
+    if saved.character.is_empty() && saved.paragraph.is_empty() {
+        return Ok(Planned::Nothing("noSavedStyles"));
+    }
+    if !takes_styles(s, doc) {
+        return Ok(Planned::Nothing("noTypeLayer"));
     }
     let own = &doc.text_styles;
-    let chars_kept: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
-    let paras_kept: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
-    let added = (saved.character.len() - chars_kept.len(), saved.paragraph.len() - paras_kept.len());
-    let out = reply(added, (&chars_kept, &paras_kept), (added == (0, 0)).then_some("allNamesExist"));
-    if added == (0, 0) {
-        return Ok(out);
+    let counts = count_styles(&saved, own);
+    let open: Vec<(&str, StyleCounts)> = [("paragraph", paragraph, counts.paragraph), ("character", character, counts.character)]
+        .into_iter()
+        .filter_map(|(kind, choice, n)| (n.existing > 0 && choice.is_none()).then_some((kind, n)))
+        .collect();
+    if !open.is_empty() {
+        let found: Vec<String> =
+            open.iter().map(|(kind, n)| format!("{kind} styles to load: {} whose names the document already has, {} new", n.existing, n.new)).collect();
+        let keys: Vec<String> = open.iter().map(|(kind, _)| format!("`{kind}`")).collect();
+        let msg = format!("{}; set {} to \"replace\", \"skip\" or \"cancel\"", found.join("; "), keys.join(" and "));
+        return Err(EngineError::BadParams { cmd: LOAD_DEFAULTS.into(), msg });
     }
+    // Replace and Skip answer the question about existing names, so they count only for a kind that has some. Cancel
+    // loads nothing of its kind, so it holds on any document, also where a recorded step meets no clash.
+    let choice = |choice: Option<Clash>, n: StyleCounts| choice.filter(|c| *c == Clash::Cancel || n.existing > 0);
+    let (paragraph, character) = (choice(paragraph, counts.paragraph), choice(character, counts.character));
+
     // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
     // the whole saved set: a style the load skipped must not turn up in a state that lacks it.
     let accepted = TextStyles {
-        character: saved.character.iter().filter(|d| own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
-        paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
+        character: saved.character.iter().filter(|d| character != Some(Clash::Cancel) && own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
+        paragraph: saved.paragraph.iter().filter(|d| paragraph != Some(Clash::Cancel) && own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
         ..Default::default()
     };
-    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
-    Ok(out)
+    let (replace_paragraph, replace_character) = (paragraph == Some(Clash::Replace), character == Some(Clash::Replace));
+    if replace_paragraph || replace_character {
+        // Tried first: text the saved styles make too large to draw, or a layer under Lock All they would change, refuses the
+        // load before anything changes.
+        try_replace(doc, &saved, replace_paragraph, replace_character)?;
+    }
+    if !accepted.character.is_empty() || !accepted.paragraph.is_empty() {
+        // Likewise a style id that is not free in some state the added styles go into.
+        check_ids_free(s, &accepted)?;
+    }
+    Ok(Planned::Load(Box::new(Plan { saved, paragraph, character, accepted, replace_paragraph, replace_character })))
+}
+
+/// Whether the styles of `accepted` can be added to the active document and to every stored state
+/// [`add_styles_outside_history`] changes: an error when one of them has no free style id.
+fn check_ids_free(s: &Session, accepted: &TextStyles) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let stored = st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, st.doc.id));
+    for styles in std::iter::once(&st.doc.text_styles).chain(stored.map(|doc| &doc.text_styles)) {
+        add_new_styles(&mut styles.clone(), accepted)?;
+    }
+    Ok(())
+}
+
+/// Gives the paragraph styles of `doc` the attributes `saved` has under their names, and the text that uses them.
+fn replace_paragraph_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.paragraph.iter_mut().filter(|d| d.name != BASIC_PARAGRAPH) {
+        if let Some(from) = saved.paragraph.iter().find(|d| d.name == def.name) {
+            def.para_attrs.clone_from(&from.para_attrs);
+            def.char_attrs.clone_from(&from.char_attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+/// [`replace_paragraph_styles`] for the character styles.
+fn replace_character_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.character.iter_mut().filter(|d| d.name != NO_CHARACTER_STYLE) {
+        if let Some(from) = saved.character.iter().find(|d| d.name == def.name) {
+            def.attrs.clone_from(&from.attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+fn apply_replaced(doc: &mut Document, new: &TextStyles) -> Result<()> {
+    apply_styles_checked(doc, new).map(|_| ()).map_err(|(id, why)| {
+        let name = doc.layer(id).map_or("", |l| l.name.as_str());
+        match why {
+            Refused::TooLarge(ink) => {
+                let (w, h) = (ink.width(), ink.height());
+                EngineError::Other(format!("the saved styles make the text of layer \"{name}\" too large to draw ({w} x {h} px); no type styles were loaded"))
+            }
+            Refused::Locked => {
+                EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked; no type styles were loaded"))
+            }
+        }
+    })
 }
 
 /// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
@@ -2162,9 +2403,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            "{} (adds the saved styles to the document's style lists; no layer and no history state changes; styles whose name the document has are listed in `skipped`)",
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, refuses the whole load"##,
             has_doc,
-            |s, _| load_defaults(s)
+            load_defaults
         ),
         spec!(
             "type.resetCharacter",
@@ -2254,6 +2495,10 @@ mod type_opentype_kana_italics_tests;
 #[cfg(test)]
 #[path = "type_opentype_japanese_forms_tests.rs"]
 mod type_opentype_japanese_forms_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_duplicates_tests.rs"]
+mod default_styles_duplicates_tests;
 
 #[cfg(test)]
 #[path = "type_default_styles_enabled_tests.rs"]

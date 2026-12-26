@@ -1024,9 +1024,13 @@ pub fn refresh_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
 
 /// Refreshes a transform's fallback text without replacing its cache on a rendering error.
 pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result::Result<(), Rect> {
-    let dpi = doc.resolution_dpi;
+    refresh_checked_at(doc.resolution_dpi, doc.pixel_format(), t)
+}
+
+/// [`refresh_at`] without replacing the cache on a rendering error, which is the refused ink rectangle.
+pub(crate) fn refresh_checked_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) -> std::result::Result<(), Rect> {
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let (layout, rendered) = eng.render_checked(t, dpi, doc.pixel_format())?;
+    let (layout, rendered) = eng.render_checked(t, dpi, format)?;
     store_render(t, dpi, layout, rendered);
     Ok(())
 }
