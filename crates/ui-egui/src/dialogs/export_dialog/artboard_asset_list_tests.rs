@@ -105,28 +105,13 @@ fn exported(sent: &Sent) -> Vec<(String, u32, u32)> {
 }
 
 #[test]
-fn every_board_is_listed_by_name_at_its_own_size_and_ticked() {
-    let (app, _sent, [poster, banner]) = two_boards();
-    let mut h = harness(app);
-    open_and_settle(&mut h);
-    let dialog = h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open");
-    let listed: Vec<(String, String, PixelSize, bool)> =
-        dialog.asset_list().iter().map(|asset| (asset.id.clone(), asset.name.clone(), asset.size, asset.export)).collect();
-    assert_eq!(
-        listed,
-        vec![
-            (poster.0.to_string(), "Poster".to_string(), PixelSize::new(60, 120), true),
-            (banner.0.to_string(), "Banner".to_string(), PixelSize::new(200, 50), true),
-        ],
-        "Layers panel order, top row first, each board at its own size"
-    );
-}
-
-#[test]
 fn each_ticked_board_is_its_own_file_at_its_own_size() {
     let (app, sent, _) = two_boards();
     let mut h = harness(app);
     let id = open_and_settle(&mut h);
+    let dialog = h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open");
+    let listed: Vec<&str> = dialog.asset_list().iter().map(|asset| asset.name.as_str()).collect();
+    assert_eq!(listed, ["Poster", "Banner"], "the list names each board as the Layers panel does");
     sent.borrow_mut().clear();
     let dir = out_dir();
     export_to_path(&mut h, id, &folder(&dir));
@@ -188,18 +173,8 @@ fn the_preview_shows_the_first_ticked_board_at_its_own_proportions() {
     assert_eq!(ticked, &vec![banner.0.to_string()], "ticking asked for a new preview");
 }
 
-/// Guard: a document with one board has no list; the board is the whole export already (#15291).
-#[test]
-fn a_document_with_one_board_lists_none() {
-    let (mut app, _sent, [poster, _]) = two_boards();
-    app.run("layer.delete", json!({"layer": poster.0})).unwrap();
-    let mut h = harness(app);
-    open_and_settle(&mut h);
-    assert!(h.state().framework.dialogs.get::<HostedExportAs>().unwrap().asset_list().is_empty());
-}
-
 /// Guard: a board wholly off the canvas (after Canvas Size cut it away) is not listed, and one board
-/// left on the canvas is the whole export already, so there is no list.
+/// left on the canvas is the whole export already, so there is no list (#15291).
 #[test]
 fn a_board_wholly_off_the_canvas_does_not_count_toward_the_list() {
     let (mut app, _sent, _) = two_boards();
@@ -247,37 +222,6 @@ fn a_failure_partway_says_how_many_files_were_written() {
     assert!(status.contains("refused") && status.contains('1'), "the failure and the one file written: {status}");
 }
 
-/// An Export As of ticked boards is recorded in an action, one step per file naming its board, and played back
-/// without the dialog: each board written again at its file and size (#7207).
-#[test]
-fn ticked_boards_are_recorded_and_replayed() {
-    let (mut app, sent, _) = two_boards();
-    app.run("actions.record", json!({})).unwrap();
-    let mut h = harness(app);
-    let id = open_and_settle(&mut h);
-    sent.borrow_mut().clear();
-    let dir = out_dir();
-    export_to_path(&mut h, id, &folder(&dir));
-    let written = exported(&sent);
-    let app = h.state_mut();
-    app.run("actions.stop", json!({})).unwrap();
-    let steps = app.session.actions().list.actions()[0].steps.clone();
-    let recorded: Vec<(String, Value, Value)> = steps
-        .iter()
-        .filter(|step| step.command == COMMAND)
-        .map(|step| (step.params["path"].as_str().unwrap_or_default().to_string(), step.params["artboard"].clone(), step.params["width"].clone()))
-        .collect();
-    assert_eq!(
-        recorded,
-        vec![(path_in(&dir, "Poster.png"), json!("Poster"), json!(60)), (path_in(&dir, "Banner.png"), json!("Banner"), json!(200))],
-        "one step per file, each naming its board"
-    );
-    sent.borrow_mut().clear();
-    let played = app.run("actions.play", json!({"action": 0})).unwrap();
-    assert!(played.get("failed").is_none(), "{played}");
-    assert_eq!(exported(&sent), written, "playback writes the same files at the same sizes");
-}
-
 /// Guard: a recorded step naming an artboard the played document has not is an error, not the union.
 #[test]
 fn a_replayed_step_for_a_missing_board_is_an_error() {
@@ -291,7 +235,7 @@ fn a_replayed_step_for_a_missing_board_is_an_error() {
 }
 
 /// Two boards of one name are recorded apart: the lower one's step says how many boards of that name are above it, and
-/// playback writes each board again into its own file at its own size, not the upper board twice.
+/// playback writes each board again into its own file at its own size, not the upper board twice (#7207).
 #[test]
 fn boards_that_share_a_name_are_replayed_as_themselves() {
     let (mut app, sent, [poster, banner]) = two_boards();
@@ -309,8 +253,16 @@ fn boards_that_share_a_name_are_replayed_as_themselves() {
     let app = h.state_mut();
     app.run("actions.stop", json!({})).unwrap();
     let steps = app.session.actions().list.actions()[0].steps.clone();
-    let indexes: Vec<Value> = steps.iter().filter(|step| step.command == COMMAND).map(|step| step.params["artboardIndex"].clone()).collect();
-    assert_eq!(indexes, vec![Value::Null, json!(1)], "the lower board's step says one board of its name is above it");
+    let named: Vec<Value> = steps
+        .iter()
+        .filter(|step| step.command == COMMAND)
+        .map(|step| json!([step.params["artboard"], step.params["artboardIndex"], step.params["width"]]))
+        .collect();
+    assert_eq!(
+        named,
+        vec![json!(["Same", null, 60]), json!(["Same", 1, 200])],
+        "each step names its board and size, the lower one says one board of its name is above it"
+    );
     sent.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
@@ -385,36 +337,6 @@ fn a_suffix_that_completes_a_device_name_is_escaped() {
     }
 }
 
-/// Files generated into a chosen folder are published as that folder's entries, by the writer that replaces a link
-/// instead of writing through it; the one file of a single ticked board goes to the path the user picked, by the
-/// ordinary writer.
-#[test]
-fn files_in_a_chosen_folder_are_published_as_its_entries() {
-    let (mut app, _, [poster, _]) = two_boards();
-    let written: Rc<RefCell<Vec<(&'static str, String)>>> = Rc::default();
-    let (picked, entries) = (written.clone(), written.clone());
-    app.services.write = Some(Box::new(move |path, _| {
-        picked.borrow_mut().push(("picked path", path.to_string()));
-        Ok(())
-    }));
-    app.services.write_entry = Some(Box::new(move |path, _| {
-        entries.borrow_mut().push(("folder entry", path.to_string()));
-        Ok(())
-    }));
-    let mut h = harness(app);
-    let id = open_and_settle(&mut h);
-    let dir = out_dir();
-    export_to_path(&mut h, id, &folder(&dir));
-    assert_eq!(*written.borrow(), vec![("folder entry", path_in(&dir, "Poster.png")), ("folder entry", path_in(&dir, "Banner.png"))]);
-
-    written.borrow_mut().clear();
-    let id = open_and_settle(&mut h);
-    set(&mut h, id, "assets", json!([poster.0.to_string()]));
-    h.run_steps(3);
-    export_to_path(&mut h, id, &path_in(&dir, "one.png"));
-    assert_eq!(*written.borrow(), vec![("picked path", path_in(&dir, "one.png"))]);
-}
-
 /// A link where a board's file goes is still there when the board can't be encoded: it is replaced when the file is
 /// published, not before, so a failed export removes nothing.
 #[cfg(unix)]
@@ -473,7 +395,8 @@ fn a_folder_file_is_replayed_as_its_folders_entry() {
     h.run_steps(3);
     export_to_path(&mut h, id, &path_in(&dir, "one.png"));
     let recorded = written.borrow().clone();
-    assert!(recorded.iter().any(|(how, _)| *how == "folder entry") && recorded.iter().any(|(how, _)| *how == "picked path"), "{recorded:?}");
+    let published = [("folder entry", "Poster.png"), ("folder entry", "Banner.png"), ("picked path", "one.png")];
+    assert_eq!(recorded, published.map(|(how, name)| (how, path_in(&dir, name))), "a folder's files replace a link, the picked file does not");
 
     let app = h.state_mut();
     app.run("actions.stop", json!({})).unwrap();

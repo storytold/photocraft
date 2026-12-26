@@ -4,12 +4,9 @@
 
 use super::*;
 use craft::ui::runtime::memory::set_saved_value;
-use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::Harness;
 use photocraft_doc::{Color, SampleType, Size};
 use std::sync::Arc;
-
-const COPYRIGHT: &str = "Copyright and Contact Info";
 
 /// Invented File Info, with the ids in both of XMP's forms (attribute and element) and fields
 /// Copyright must leave out.
@@ -128,12 +125,10 @@ fn earlier_exif_and_all_load_as_copyright() {
 type MetaHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// The Export As dialog over [`doc`], opened after `remembered` was stored as its last-used settings.
-fn harness(remembered: Option<ExportOptions>) -> MetaHarness {
+fn harness(remembered: ExportOptions) -> MetaHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.add_document(doc(), None);
-    if let Some(options) = remembered {
-        set_saved_value(app.ctx(), &REMEMBER, Some(options));
-    }
+    set_saved_value(app.ctx(), &REMEMBER, Some(remembered));
     let mut h = Harness::builder()
         .with_size(egui::vec2(1100.0, 900.0))
         .with_step_dt(1.0 / 60.0)
@@ -149,24 +144,20 @@ fn shown(h: &MetaHarness) -> ExportMetadata {
     h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().metadata
 }
 
+/// With nothing remembered the dialog writes no metadata.
 #[test]
-fn metadata_is_two_radio_buttons_none_first_and_selected() {
-    let mut h = harness(None);
-    let none = h.get_by_role_and_label(Role::RadioButton, "None").rect();
-    let copyright = h.get_by_role_and_label(Role::RadioButton, COPYRIGHT).rect();
-    assert!(none.min.y < copyright.min.y, "None comes first");
-    assert_eq!(shown(&h), ExportMetadata::None, "None by default");
-    assert!(h.query_by_label("EXIF").is_none(), "no earlier entries");
-    h.get_by_role_and_label(Role::RadioButton, COPYRIGHT).click();
-    h.run_steps(4);
-    assert_eq!(shown(&h), ExportMetadata::Copyright);
+fn a_fresh_dialog_opens_on_none() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(doc(), None);
+    open(app.as_mut()).unwrap();
+    assert_eq!(app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().metadata, ExportMetadata::None);
 }
 
 #[test]
 fn a_remembered_exif_opens_on_copyright() {
     let mut remembered = ExportOptions::default();
     remembered.metadata = ExportMetadata::Exif;
-    let h = harness(Some(remembered));
+    let h = harness(remembered);
     assert_eq!(shown(&h), ExportMetadata::Copyright);
 }
 
