@@ -77,6 +77,19 @@ fn a_click_on_an_end_selects_its_stop_and_delete_then_deletes_the_layer() {
     }
 }
 
+/// #30489: Lock All keeps the layer, and the key says nothing.
+#[test]
+fn delete_with_an_end_stop_selected_is_quiet_on_a_lock_all_layer() {
+    let (mut app, layer) = reference_document();
+    app.run("layer.setProps", json!({"layer": layer.0, "locked": true})).unwrap();
+    click(&mut app, [100.0, 300.0]);
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(0)));
+    let before = states(&app);
+    key(&mut app, Key::Delete, Modifiers::NONE);
+    assert!(layers(&app).contains(&layer));
+    assert_eq!((states(&app), app.ui.status_error), (before, false));
+}
+
 #[test]
 fn delete_with_a_middle_stop_selected_removes_only_that_stop() {
     let (mut app, layer) = reference_document();
