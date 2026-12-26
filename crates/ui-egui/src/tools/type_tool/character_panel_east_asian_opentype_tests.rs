@@ -1,7 +1,7 @@
 //! The Character panel's East Asian OpenType buttons (#21404): Proportional Metrics, Kana and Roman Italics follow the
 //! eight OpenType buttons in the Type › OpenType menu's order and are enabled and pressed as their menu rows are: Kana
 //! and Roman Italics need Japanese text in a font that has the feature (`hkna` / `ital`), Proportional Metrics is
-//! greyed and pressed. A click writes the feature through the row's command.
+//! greyed and pressed. A pixel layer selected beside the type layer greys only the menu's rows (#32344). A click writes the feature through the row's command.
 
 use egui::accesskit::Toggled;
 use egui::{Rect, vec2};
@@ -114,6 +114,18 @@ fn kana_and_roman_italics_are_enabled_as_their_menu_rows_are() {
             assert_eq!(!greyed(&h, label), enabled, "{label} on {case}");
         }
     }
+}
+
+/// A pixel layer selected beside the type layer greys the menu's rows, not the panel's buttons (#32344).
+#[test]
+fn a_pixel_layer_in_the_selection_leaves_the_buttons_enabled() {
+    let (mut app, id) = one_layer(kana_font(), "ja");
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": pixel, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
+    let h = harness(app);
+    assert!(!crate::menus::is_enabled(h.state(), "type.openType.kana"), "the menu row is greyed");
+    assert!(!greyed(&h, KANA) && !greyed(&h, ITALICS), "the panel's buttons stay");
 }
 
 #[test]

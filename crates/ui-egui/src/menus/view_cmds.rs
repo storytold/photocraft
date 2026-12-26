@@ -30,8 +30,8 @@ pub(crate) use dialogs::{
 };
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub(crate) use dispatch::opentype_deferral;
 pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, nothing_to_correct, show_dashed};
+pub(crate) use dispatch::{opentype_deferral, opentype_greyed_by_pixel_layer};
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
