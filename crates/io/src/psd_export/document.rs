@@ -547,15 +547,22 @@ fn index_layer_ids_and_text(doc: &Document, ex: &mut Ex<'_>) {
         let mut used_txt = std::collections::HashSet::new();
         ex.text_index = Default::default();
         let mut fresh = Vec::new();
-        for (_, _, l) in &walk {
-            let LayerContent::Text(t) = &l.content else {
-                continue;
-            };
-            match t.psd_raw.as_deref().and_then(|d| photocraft_text::psd::text_index(d)) {
-                Some(i) if used_txt.insert(i) => {
-                    ex.text_index.insert(l.id, i);
+        // Imported layers (`psd_id.is_some()`) claim their preserved `TextIndex` first so a
+        // duplicate (`psd_id.is_none()`) moved below its source can never steal its `Txt2` slot.
+        for imported in [true, false] {
+            for (_, _, l) in &walk {
+                let LayerContent::Text(t) = &l.content else {
+                    continue;
+                };
+                if l.psd_id.is_some() != imported {
+                    continue;
                 }
-                _ => fresh.push(l.id),
+                match t.psd_raw.as_deref().and_then(|d| photocraft_text::psd::text_index(d)) {
+                    Some(i) if used_txt.insert(i) => {
+                        ex.text_index.insert(l.id, i);
+                    }
+                    _ => fresh.push(l.id),
+                }
             }
         }
         let objects =

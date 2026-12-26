@@ -100,15 +100,62 @@ pub(super) fn names_one_frame(object: &E) -> bool {
     object.path(&["1", "0"]).and_then(E::as_array).is_some_and(|f| f.len() == 1 && f.first().and_then(|x| x.get("0")).is_some())
 }
 
+/// Failure modes when refitting paragraph run arrays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RefitError {
+    /// The source run array is empty, contains a non-dictionary run, or lacks expected edit structure.
+    Malformed,
+    /// Copying source runs exceeded the node/byte budget or length conversion failed.
+    BudgetExceeded,
+}
+
+/// Failure modes when refitting an existing `Txt2` text object ([`edited_object_with_paras`] or
+/// [`td_edited_object`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditObjectError {
+    /// The object or one of its run arrays isn't shaped as Photoshop writes it.
+    Malformed,
+    /// Refitting run arrays exceeded the copy budget or length conversion failed.
+    BudgetExceeded,
+}
+
+impl From<RefitError> for EditObjectError {
+    fn from(err: RefitError) -> Self {
+        match err {
+            RefitError::Malformed => Self::Malformed,
+            RefitError::BudgetExceeded => Self::BudgetExceeded,
+        }
+    }
+}
+
+/// One target span in a paragraph-run refit plan: the pre-edit source run index (or `None` for
+/// an appended paragraph selecting the last run) and its output UTF-16 length.
+pub(super) type ParaRefitSpan = (Option<usize>, usize);
+
+/// How [`edited_object_with_paras`] handles a `Txt2` model's `/5` paragraph runs.
+#[derive(Clone, Copy)]
+pub(super) enum ParaPlan<'a> {
+    /// Drop `/5` without refitting or charging it to the copy budget (used for template eligibility
+    /// and [`new_object`], whose callers immediately replace `/5`).
+    Skip,
+    /// Refit `/5` using explicit `(source_run_index, utf16_len)` spans so merged runs stay merged
+    /// and each edited paragraph pulls from its pre-edit source run.
+    Selected(&'a [ParaRefitSpan]),
+    /// Fallback: refit `/5` one run per paragraph of the new text.
+    PerParagraph,
+}
+
 /// A text object for the slot `at`, which the file's block has none for: the file's object
-/// `template` refitted to `text` by [`edited_object`], its view now naming frame `at` and its view
-/// runs (`/1 /1 /0`, one per paragraph) remade for the new paragraphs. `None` when the template
-/// can't be refitted.
+/// `template` refitted to `text` by [`edited_object_with_paras`], its view now naming frame `at`
+/// and its view runs (`/1 /1 /0`, one per paragraph) remade for the new paragraphs. `None` when
+/// the template can't be refitted.
 pub(super) fn new_object(template: &E, at: usize, text: &str) -> Option<E> {
     let paragraphs: Vec<usize> = text.split_inclusive('\r').map(|p| p.encode_utf16().count()).collect();
     let frame = template.path(&["1", "0"]).and_then(E::as_array).and_then(|f| f.first()).and_then(|f| f.get("0")).cloned();
     let at = i64::try_from(at).ok()?;
-    let mut object = edited_object(template, text)?;
+    // The caller replaces `/5` on every fresh or repaired object immediately after `new_object`, so
+    // skip the template's `/5` instead of charging discarded paragraph runs to the copy budget.
+    let mut object = edited_object_with_paras(template, text, ParaPlan::Skip).ok()?;
     let view = object.get_mut("1")?;
     view.set("0", E::Array(vec![E::Dict(vec![("0".into(), E::Int(at))])]));
     // The rendered strikes' frame strike (`/F`) names the template's frame too.
@@ -122,17 +169,18 @@ pub(super) fn new_object(template: &E, at: usize, text: &str) -> Option<E> {
     }
     if let Some(runs) = view.path(&["1", "0"]).and_then(E::as_array) {
         let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
-        let fitted = runs_per(runs, &paragraphs, "1", &mut nodes, &mut bytes)?;
+        let fitted = runs_per(runs, &paragraphs, "1", |_| true, &mut nodes, &mut bytes).ok()?;
         view.get_mut("1")?.set("0", E::Array(fitted));
     }
     Some(object)
 }
 
-/// Whether `object` is the bare `<< /0 << /0 text /6 runs >> >>` object [`build_txt2`] writes
-/// when it has nothing to take a shape from: no view, no paragraph runs.
+/// Whether `object` is a bare `<< /0 << /0 text /6 runs >> >>` (or `<< /0 << /0 text /5 para
+/// /6 runs >> >>`) placeholder [`build_txt2`] writes when it has nothing to take a shape from:
+/// no view (`/1`), only model text/paragraph/style runs.
 pub(super) fn is_stub(object: &E) -> bool {
     let only = |v: &E, keys: &[&str]| matches!(v, E::Dict(items) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
-    only(object, &["0"]) && object.get("0").is_some_and(|m| only(m, &["0", "6"]))
+    only(object, &["0"]) && object.get("0").is_some_and(|m| only(m, &["0", "5", "6"]))
 }
 
 /// Gives the block `outer` a frame (`/0 /8 /0`) for each of its `count` text objects: Photoshop
@@ -151,19 +199,22 @@ pub(super) fn pad_frames(outer: &mut E, count: usize) {
 
 /// The file's `Txt2` text object `object` (`<< /0 model /1 view … >>`) for the changed engine
 /// text `text` (`\r` breaks, trailing `\r`): the model's text replaced, its paragraph runs (`/5`)
-/// one per paragraph of the new text (each keeping the style of the file's paragraph at that
-/// position, else its last), and every other run array of the model (style runs `/6`, …) cut or
-/// extended at its end to the new length. The view and the other keys are kept, except the glyph
-/// pen positions (`/21`), which belong to the old text. `None` when the object or one of its run
-/// arrays isn't shaped as Photoshop writes it: the caller writes a fresh object instead.
-pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
+/// refitted according to `para_plan`, and every other run array of the model (style runs `/6`, …)
+/// cut or extended at its end to the new length. The view and the other keys are kept, except the
+/// glyph pen positions (`/21`), which belong to the old text. Distinguishes a copy-budget failure
+/// on any run array ([`EditObjectError::BudgetExceeded`]) from a malformed object
+/// ([`EditObjectError::Malformed`]).
+pub(super) fn edited_object_with_paras(object: &E, text: &str, para_plan: ParaPlan<'_>) -> Result<E, EditObjectError> {
     let mut object = object.clone();
-    let E::Dict(items) = &mut object else { return None };
+    let E::Dict(items) = &mut object else { return Err(EditObjectError::Malformed) };
     items.retain(|(k, _)| k != "21");
-    let model = object.get_mut("0").filter(|m| matches!(m, E::Dict(_)))?;
+    let model = object.get_mut("0").filter(|m| matches!(m, E::Dict(_))).ok_or(EditObjectError::Malformed)?;
     let total = utf16_len(text) as usize;
     let paragraphs: Vec<usize> = text.split_inclusive('\r').map(|p| p.encode_utf16().count()).collect();
-    let E::Dict(entries) = model else { return None };
+    let E::Dict(entries) = model else { return Err(EditObjectError::Malformed) };
+    if matches!(para_plan, ParaPlan::Skip) {
+        entries.retain(|(k, _)| k != "5");
+    }
     let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
     for (key, value) in entries.iter_mut() {
         if key.as_str() == "0" {
@@ -174,33 +225,39 @@ pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
             continue;
         };
         let fitted = if key.as_str() == "5" {
-            runs_per(runs, &paragraphs, "1", &mut nodes, &mut bytes)?
+            match para_plan {
+                ParaPlan::Skip => continue,
+                ParaPlan::Selected(plan) => refit_selected_para_runs_with(runs, plan, "1", |_| true, &mut nodes, &mut bytes),
+                ParaPlan::PerParagraph => runs_per(runs, &paragraphs, "1", |_| true, &mut nodes, &mut bytes),
+            }
         } else {
-            runs_to_length(runs, total, "1", &mut nodes, &mut bytes)?
-        };
+            runs_to_length(runs, total, "1", &mut nodes, &mut bytes)
+        }?;
         value.set("0", E::Array(fitted));
     }
-    Some(object)
+    Ok(object)
 }
 
 /// The older Photoshop's `Txt2` text object `object` (`<< /Model << /Text … /ParagraphRun … >>
 /// /View … >>`) for the changed engine text `text` (`\r` breaks, trailing `\r`): the model's text
-/// replaced and every run array of the model refitted the way [`edited_object`] refits the
-/// numbered objects' — the paragraph runs (`/ParagraphRun`) one per paragraph of the new text, the
-/// others (`/StyleRun`, `/KernRun`, …) cut or extended to the new total. The model's other keys,
-/// the view and the rest are kept: these blocks (the objects at `/DocumentObjects /TextObjects`
-/// that older Photoshop versions write and re-render from, #6971) name their keys and number
-/// their runs with `/Length` in UTF-16 units instead of `/1`. `None` when the object or one of
-/// its run arrays isn't shaped as Photoshop writes it: the caller then leaves the entry as the
-/// file has it, rather than write text its runs don't cover (#6968).
-pub(super) fn td_edited_object(object: &E, text: &str) -> Option<E> {
+/// replaced and every run array of the model refitted the way [`edited_object_with_paras`] refits
+/// the numbered objects' — the paragraph runs (`/ParagraphRun`) using `para_plan` when grouped (or
+/// one per paragraph of the new text), the others (`/StyleRun`, `/KernRun`, …) cut or extended to
+/// the new total. The model's other keys, the view and the rest are kept: these blocks (the
+/// objects at `/DocumentObjects /TextObjects` that older Photoshop versions write and re-render
+/// from, #6971) name their keys and number their runs with `/Length` in UTF-16 units instead of
+/// `/1`. Returns [`EditObjectError::Malformed`] when the object or one of its run arrays isn't
+/// shaped as Photoshop writes it (so the caller leaves the entry as the file has it rather than
+/// write text its runs don't cover, #6968), and [`EditObjectError::BudgetExceeded`] when refitting
+/// any run array exhausts the copy budget.
+pub(super) fn td_edited_object(object: &E, text: &str, para_plan: Option<&[ParaRefitSpan]>) -> Result<E, EditObjectError> {
     let mut object = object.clone();
-    let model = object.get_mut("Model").filter(|m| matches!(m, E::Dict(_)))?;
-    let E::Dict(entries) = model else { return None };
+    let model = object.get_mut("Model").filter(|m| matches!(m, E::Dict(_))).ok_or(EditObjectError::Malformed)?;
+    let E::Dict(entries) = model else { return Err(EditObjectError::Malformed) };
     // The text must be there to replace: refitted runs over a text the model doesn't hold would
     // be a half-edited object.
     if !entries.iter().any(|(k, v)| k == "Text" && matches!(v, E::String(_) | E::RawString(_))) {
-        return None;
+        return Err(EditObjectError::Malformed);
     }
     let total = utf16_len(text) as usize;
     let paragraphs: Vec<usize> = text.split_inclusive('\r').map(|p| p.encode_utf16().count()).collect();
@@ -220,50 +277,97 @@ pub(super) fn td_edited_object(object: &E, text: &str) -> Option<E> {
         let fitted = match runs {
             E::Array(runs) if runs.iter().all(|x| matches!(x, E::Dict(_)) && x.get("Length").is_some()) => {
                 if key.as_str() == "ParagraphRun" {
-                    runs_per(runs, &paragraphs, "Length", &mut nodes, &mut bytes)?
+                    match para_plan {
+                        Some(plan) => refit_selected_para_runs_with(runs, plan, "Length", |_| true, &mut nodes, &mut bytes),
+                        None => runs_per(runs, &paragraphs, "Length", |_| true, &mut nodes, &mut bytes),
+                    }
                 } else {
-                    runs_to_length(runs, total, "Length", &mut nodes, &mut bytes)?
-                }
+                    runs_to_length(runs, total, "Length", &mut nodes, &mut bytes)
+                }?
             }
-            _ => return None,
+            _ => return Err(EditObjectError::Malformed),
         };
         value.set("RunArray", E::Array(fitted));
     }
-    Some(object)
+    Ok(object)
 }
 
 /// `runs` (`<< … /1 length >>`, the length key named `len_key`) remade with the lengths `lens`:
-/// run i keeps the content of the file's run i, else of its last one. `None` for an empty `runs`
-/// or when the cumulative `nodes` / `bytes` budget is exceeded.
-fn runs_per(runs: &[E], lens: &[usize], len_key: &str, nodes: &mut usize, bytes: &mut usize) -> Option<Vec<E>> {
-    let last = runs.last()?;
-    lens.iter()
-        .enumerate()
-        .map(|(i, &len)| {
-            let src = runs.get(i).unwrap_or(last);
-            if !fits_budget(src, nodes, bytes) {
-                return None;
-            }
-            let mut r = src.clone();
-            r.set(len_key, E::Int(i64::try_from(len).ok()?));
-            Some(r)
-        })
-        .collect()
+/// run i keeps the content of the file's run i, else of its last one. Distinguishes an empty or
+/// non-editable `runs` ([`RefitError::Malformed`]) from exhausting the cumulative `nodes` /
+/// `bytes` budget ([`RefitError::BudgetExceeded`]).
+fn runs_per(runs: &[E], lens: &[usize], len_key: &str, editable: impl Fn(&E) -> bool, nodes: &mut usize, bytes: &mut usize) -> Result<Vec<E>, RefitError> {
+    let last = runs.last().ok_or(RefitError::Malformed)?;
+    let mut out = Vec::with_capacity(lens.len());
+    for (i, &len) in lens.iter().enumerate() {
+        let src = runs.get(i).unwrap_or(last);
+        if !matches!(src, E::Dict(_)) || !editable(src) {
+            return Err(RefitError::Malformed);
+        }
+        if !fits_budget(src, nodes, bytes) {
+            return Err(RefitError::BudgetExceeded);
+        }
+        let len_i64 = i64::try_from(len).map_err(|_| RefitError::BudgetExceeded)?;
+        let mut r = src.clone();
+        r.set(len_key, E::Int(len_i64));
+        out.push(r);
+    }
+    Ok(out)
+}
+
+/// Refits `runs` (each `<< … /<len_key> length >>`) to one run per `(source_index, utf16_len)`
+/// entry in `plan`, copying `runs[source_index]` (or the last run when `source_index` is `None`
+/// or out of bounds), bounded by [`MAX_REFIT_RUN_NODES`] and [`MAX_REFIT_RUN_BYTES`].
+/// Distinguishes an unsupported run shape ([`RefitError::Malformed`], including `editable`
+/// returning `false`) from a copy-budget exhaustion ([`RefitError::BudgetExceeded`]).
+pub(super) fn refit_selected_para_runs(runs: &[E], plan: &[ParaRefitSpan], len_key: &str, editable: impl Fn(&E) -> bool) -> Result<Vec<E>, RefitError> {
+    let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
+    refit_selected_para_runs_with(runs, plan, len_key, editable, &mut nodes, &mut bytes)
+}
+
+fn refit_selected_para_runs_with(
+    runs: &[E],
+    plan: &[ParaRefitSpan],
+    len_key: &str,
+    editable: impl Fn(&E) -> bool,
+    nodes: &mut usize,
+    bytes: &mut usize,
+) -> Result<Vec<E>, RefitError> {
+    let last = runs.last().ok_or(RefitError::Malformed)?;
+    let mut out = Vec::with_capacity(plan.len());
+    for &(src_idx, len) in plan {
+        let src = src_idx.and_then(|i| runs.get(i)).unwrap_or(last);
+        if !matches!(src, E::Dict(_)) || !editable(src) {
+            return Err(RefitError::Malformed);
+        }
+        if !fits_budget(src, nodes, bytes) {
+            return Err(RefitError::BudgetExceeded);
+        }
+        let len_i64 = i64::try_from(len).map_err(|_| RefitError::BudgetExceeded)?;
+        let mut r = src.clone();
+        r.set(len_key, E::Int(len_i64));
+        out.push(r);
+    }
+    Ok(out)
 }
 
 /// `runs` (`<< … /1 length >>`, the length key named `len_key`) covering `total` UTF-16 units:
 /// the leading runs as they were, cut where `total` ends, the last kept run extended when `total`
-/// is longer. Empty runs are dropped. `None` when `runs` is empty, a length isn't a count, or the
-/// cumulative `nodes` / `bytes` budget is exceeded.
-fn runs_to_length(runs: &[E], total: usize, len_key: &str, nodes: &mut usize, bytes: &mut usize) -> Option<Vec<E>> {
+/// is longer. Empty runs are dropped. Returns [`RefitError::Malformed`] when `runs` is empty or a
+/// length isn't a non-negative count, and [`RefitError::BudgetExceeded`] when the cumulative
+/// `nodes` / `bytes` budget or length arithmetic overflows.
+fn runs_to_length(runs: &[E], total: usize, len_key: &str, nodes: &mut usize, bytes: &mut usize) -> Result<Vec<E>, RefitError> {
+    if runs.is_empty() {
+        return Err(RefitError::Malformed);
+    }
     let mut out: Vec<(E, usize)> = Vec::new();
     let mut left = total;
     for r in runs {
-        let len = r.get(len_key).and_then(E::as_i64).and_then(|l| usize::try_from(l).ok())?;
+        let len = r.get(len_key).and_then(E::as_i64).and_then(|l| usize::try_from(l).ok()).ok_or(RefitError::Malformed)?;
         let take = len.min(left);
         if take > 0 {
             if !fits_budget(r, nodes, bytes) {
-                return None;
+                return Err(RefitError::BudgetExceeded);
             }
             out.push((r.clone(), take));
             left -= take;
@@ -271,11 +375,11 @@ fn runs_to_length(runs: &[E], total: usize, len_key: &str, nodes: &mut usize, by
     }
     if left > 0 {
         match out.last_mut() {
-            Some(last) => last.1 = last.1.checked_add(left)?,
+            Some(last) => last.1 = last.1.checked_add(left).ok_or(RefitError::BudgetExceeded)?,
             None => {
-                let last = runs.last()?;
+                let last = runs.last().ok_or(RefitError::Malformed)?;
                 if !fits_budget(last, nodes, bytes) {
-                    return None;
+                    return Err(RefitError::BudgetExceeded);
                 }
                 out.push((last.clone(), left));
             }
@@ -283,8 +387,9 @@ fn runs_to_length(runs: &[E], total: usize, len_key: &str, nodes: &mut usize, by
     }
     out.into_iter()
         .map(|(mut r, len)| {
-            r.set(len_key, E::Int(i64::try_from(len).ok()?));
-            Some(r)
+            let len_i64 = i64::try_from(len).map_err(|_| RefitError::BudgetExceeded)?;
+            r.set(len_key, E::Int(len_i64));
+            Ok(r)
         })
         .collect()
 }
