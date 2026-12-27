@@ -1958,6 +1958,9 @@ fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
 const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
+mod wave_sine_shape_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
