@@ -8,7 +8,8 @@
 //!   profile's black curve; the ink amount still does. Working CMY Plate prints cyan, magenta
 //!   and yellow with the black plate left out.
 //! * Legacy Macintosh RGB: the document's RGB numbers shown on an old Macintosh display (numbers
-//!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]).
+//!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]; 16 and 32-bit documents and
+//!   monitors other than sRGB keep sRGB's primaries).
 //! * Color Blindness (protanopia / deuteranopia): Viénot, Brettel & Mollon (1999), "Digital
 //!   video colourmaps for checking the legibility of displays by dichromats", Color Research &
 //!   Application 24(4): linear RGB → LMS, the missing cone response replaced by its projection
@@ -170,7 +171,8 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
         return Ok(None);
     }
     let err = |e: craft_cms::CmsError| EngineError::Other(format!("colour management: {e}"));
-    let src = c.canvas_display_for(doc, display)?.source.clone();
+    let shown = c.canvas_display_for(doc, display)?;
+    let (src, monitor_is_srgb) = (shown.source.clone(), shown.monitor_is_srgb);
     let mon = c.monitor_for(display);
     let srgb = Builtin::Srgb.profile();
     let setup = &pv.setup;
@@ -206,9 +208,15 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
             })
         }
         ProofKind::LegacyMacintoshRgb => {
-            // Numbers preserved: the document's own profile has no say.
-            let t = Transform::new(&legacy_mac_display().map_err(err)?, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
-            Box::new(move |v| eval3(&t, &v))
+            // Numbers preserved: the document's own profile has no say. The primaries were measured for 8-bit documents on
+            // an sRGB monitor (#32405). Elsewhere the numbers keep sRGB's, with a 1.8 gamma instead of its curve.
+            if doc.depth == SampleType::U8 && monitor_is_srgb {
+                let t = Transform::new(&legacy_mac_display().map_err(err)?, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+                Box::new(move |v| eval3(&t, &v))
+            } else {
+                let t = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+                Box::new(move |v| eval3(&t, &v.map(|x| srgb_encode(x.max(0.0).powf(1.8)))))
+            }
         }
         ProofKind::Protanopia | ProofKind::Deuteranopia => {
             let to_srgb = Transform::new(&src, srgb, Intent::RelativeColorimetric, true).map_err(err)?;
@@ -499,6 +507,21 @@ mod tests {
                 let [r, g, b] = shows([i, i, i]);
                 assert!(r.abs_diff(g) < 2 && g.abs_diff(b) < 2, "{profile}: greys stay neutral, {:?}", [r, g, b]);
             }
+        }
+    }
+
+    /// #32405: 16 and 32-bit documents and other monitors weren't measured. They keep the gamma alone, so pure red stays pure.
+    #[test]
+    fn legacy_mac_keeps_the_gamma_alone_where_it_was_not_measured() {
+        for (depth, monitor) in [(8, "display-p3"), (16, "srgb"), (32, "srgb")] {
+            let mut s = session("rgb", depth);
+            s.execute("edit.colorSettings", json!({"monitorProfile": monitor})).unwrap();
+            s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+            let d = s.active().unwrap().doc.clone();
+            let mon = s.color().monitor_for(None);
+            let red = sample(&s.color().display_lut(&d, 5).unwrap(), [4, 0, 0]);
+            let want = eval3(&Transform::new(Builtin::Srgb.profile(), &mon, Intent::RelativeColorimetric, true).unwrap(), &[1.0, 0.0, 0.0]);
+            assert!(red.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{depth} bit, {monitor}: {red:?}, {want:?}");
         }
     }
 
