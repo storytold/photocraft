@@ -55,7 +55,7 @@ fn fill_path_remembers_its_settings_until_the_panel_button_resets_them() {
     open(&mut app);
     change(&mut app);
     confirm_hosted(&mut app, &ctx);
-    // The swatch was left at the foreground, so it follows the foreground.
+    // Contents was left at Foreground Color, so the colour follows the foreground.
     set_foreground(&mut app, GREEN);
     assert_eq!(settings_on_open(&mut app), (Some(GREEN), Some(50.0), Some(12.3), Some(false)));
     // Another path gets the same settings under its own name.
@@ -65,11 +65,13 @@ fn fill_path_remembers_its_settings_until_the_panel_button_resets_them() {
     cancel(&mut app);
 
     open(&mut app);
+    hosted(&mut app).set_field("contents", FieldValue::from("color"));
     hosted(&mut app).set_field("color", FieldValue::Color(BLUE));
     confirm_hosted(&mut app, &ctx);
     assert_eq!(settings_on_open(&mut app), (Some(BLUE), Some(50.0), Some(12.3), Some(false)), "a picked colour is kept");
 
     open(&mut app);
+    assert_eq!(hosted(&mut app).fields().text("contents"), Some("color"), "and so is the choice");
     hosted(&mut app).set_field("opacity", FieldValue::Number(10.0));
     cancel(&mut app);
     assert_eq!(settings_on_open(&mut app), (Some(BLUE), Some(50.0), Some(12.3), Some(false)), "Cancel keeps nothing");

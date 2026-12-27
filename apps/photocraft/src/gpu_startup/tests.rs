@@ -442,6 +442,41 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, false), None);
 }
 
+/// DX12 is left out only where the full list would have picked the same Vulkan adapter.
+#[test]
+fn dx12_is_left_out_only_when_an_nvidia_vulkan_adapter_wins_without_it() {
+    use wgpu::{Backend as B, DeviceType as T};
+    type Gpus = &'static [(u32, T)];
+    let info = |vendor, ty| wgpu::AdapterInfo { vendor, ..wgpu::AdapterInfo::new(ty, B::Vulkan) };
+    let cases: [(Gpus, Gpus, bool); 8] = [
+        // (DX12 adapters, Vulkan adapters, DX12 left out)
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], true),
+        (&[(NVIDIA, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], true),
+        // A discrete AMD card wins on DX12.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], false),
+        // No Vulkan driver for the NVIDIA card, for the other card, or at all.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], false),
+        // Vulkan lists only the integrated one of two AMD adapters.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], false),
+        (&[(NVIDIA, T::DiscreteGpu)], &[], false),
+        (&[(AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
+    ];
+    for (dx12, vulkan, left_out) in cases {
+        let vendors: Vec<u32> = dx12.iter().map(|a| a.0).chain([WARP]).collect();
+        let infos: Vec<_> = vulkan.iter().map(|&(v, ty)| info(v, ty)).collect();
+        assert_eq!(nvidia_vulkan_wins(&vendors, &infos), left_out, "{dx12:x?} {vulkan:x?}");
+        let all: Vec<_> = vulkan
+            .iter()
+            .map(|&(v, ty)| cand(v, ty, B::Vulkan))
+            .chain(dx12.iter().map(|&(v, ty)| cand(v, ty, B::Dx12)))
+            .chain([cand(WARP, T::Cpu, B::Dx12)])
+            .collect();
+        let picked = all[pick(&all, Auto, Os::Windows).unwrap()];
+        assert_eq!((picked.vendor, picked.backend) == (NVIDIA, B::Vulkan), left_out, "{dx12:x?} {vulkan:x?}: {picked:?}");
+    }
+}
+
 /// `windows_auto_backends`' answer for a capability-filtered DX12 vendor list.
 fn backends_for(filtered: &[u32]) -> Option<wgpu::Backends> {
     if filtered.is_empty() {
@@ -952,6 +987,61 @@ fn a_start_ended_without_a_crash_releases_its_marker() {
         let (prev, s) = begin_when_unlocked(&dir);
         assert_eq!(prev.crashed(), previous.as_ref(), "not this start's gl marker");
         s.expect("sentinel").finish();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// #14027: a start ended while the app itself waits (here for a file on a dead share) is no driver
+/// crash; one that dies in the driver before or after such a wait still is.
+#[test]
+fn a_start_ended_while_the_app_waits_is_no_driver_crash() {
+    let earlier = crashed("vulkan", "vulkan");
+    for previous in [None, Some(&earlier)] {
+        let dir = temp_dir("app-work");
+        let (_, s) = Sentinel::begin(&dir);
+        let mut s = s.expect("sentinel");
+        s.write(crashed("dx12", "dx12")).unwrap();
+        let sentinel: SharedSentinel = Arc::new(Mutex::new(Some(s)));
+        // What the next start would find if this one ended now (Windows doesn't let another handle
+        // read a locked file, so it is read through this start's own).
+        let left = || {
+            let mut held = sentinel.lock().unwrap();
+            let mut file = held.as_mut().unwrap().file.as_ref().unwrap();
+            let mut text = String::new();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.read_to_string(&mut text).unwrap();
+            (!text.is_empty()).then(|| Marker::parse(&text))
+        };
+        let own = Some(crashed("dx12", "dx12"));
+        let wait_until_taken_back = || {
+            for _ in 0..500 {
+                if left() != own {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        // Work within the limit: a crash on another thread is still recorded.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::from_secs(3600));
+        assert_eq!(left(), own);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // Past the limit only an earlier start's crash is left, and the paint that follows is watched again.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // The start succeeds during such a wait: nothing is written back.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        sentinel.lock().unwrap().take().unwrap().finish();
+        drop(work);
+        assert!(!dir.join(MARKER_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

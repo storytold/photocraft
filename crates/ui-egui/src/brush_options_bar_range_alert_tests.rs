@@ -1,6 +1,6 @@
 //! The Brush's Opacity, Flow and Smoothing typed out of range (#16809): the closest value is kept and,
 //! as on the Eraser, one "Closest value inserted" alert with OK says so. Text that is no number keeps
-//! the old value without an alert.
+//! the old value without an alert, as emptied Opacity does (emptied Flow and Smoothing alert, #28397).
 
 use egui::accesskit::Role;
 use egui::vec2;

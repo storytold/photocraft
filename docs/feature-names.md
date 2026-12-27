@@ -50,6 +50,12 @@ Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
 
+## Light (layer.newAdjustmentLayer.light)
+
+Layer › New Adjustment Layer › Light… (#6543) and its Properties rows (Exposure, Contrast, Highlights, Shadows, Whites, Blacks) use plain descriptive words for how bright a picture and its parts are. RAW Develop already names the same six controls so, under the same heading.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Grain (layer.newAdjustmentLayer.grain)
 
 Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
@@ -81,3 +87,10 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Performance Report (help.performanceReport)
+
+Help › Performance Report… times PhotoCraft on the user's computer and writes the result to a file. The name is a plain
+description of what it makes.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
