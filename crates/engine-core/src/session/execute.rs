@@ -272,6 +272,12 @@ impl Session {
         ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
     }
 
+    /// Whether Find Edges or Solarize (or Last Filter repeating one) on `params`' target is refused for an RGB 32-bit
+    /// document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn stylize_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        stylize_32_bit_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -432,6 +438,9 @@ impl Session {
             return Err(why.into());
         }
         if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
+        }
+        if stylize_32_bit_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -946,6 +955,12 @@ fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'stati
     let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
     let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
     (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
+}
+
+/// Find Edges and Solarize (or Last Filter repeating one) on the RGB pixels of a 32-bit document (#30263); Facet,
+/// Fragment and the other filters, Grayscale and a targeted gray channel are not refused.
+fn stylize_32_bit_refused(s: &Session, id: &str, params: &Value) -> bool {
+    ["filter.stylize.findEdges", "filter.stylize.solarize"].iter().any(|filter| rgb_32_bit_refused(s, id, params, filter))
 }
 
 #[cfg(test)]

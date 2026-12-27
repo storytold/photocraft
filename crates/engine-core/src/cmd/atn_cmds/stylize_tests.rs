@@ -380,6 +380,13 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             if mode == "lab" {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
+            // Find Edges and Solarize are refused in RGB 32-bit documents (#30263): that playback leaves both steps out.
+            let find_edges = solarize - 1;
+            let rgb_32 = depth == 32 && mode == "rgb";
+            if rgb_32 {
+                imported.actions_mut().list.set_step(0, find_edges, false).unwrap();
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
             // Extrude is refused in these documents (#29824).
@@ -396,9 +403,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - usize::from(refused.is_some()));
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - 2 * usize::from(rgb_32) - usize::from(refused.is_some()));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 && !(mode == "lab" && index == solarize) && Some(index) != refused {
+                if index != 10 && !(mode == "lab" && index == solarize) && !(rgb_32 && (index == find_edges || index == solarize)) && Some(index) != refused {
                     direct.execute(&id, params).unwrap();
                 }
             }
