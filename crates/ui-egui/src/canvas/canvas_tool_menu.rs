@@ -1192,9 +1192,9 @@ fn drawn_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usiz
     {
         return None;
     }
-    let st = app.session.active()?;
+    let st = app.session.active_tracked()?;
     let path = st.doc.work_path.as_ref()?;
-    let (drawn, first) = app.ui.drawn_work_paths.get(&st.doc.id)?;
+    let (drawn, first) = app.ui.drawn_work_paths.get(&st.source())?;
     (*first > 0 && drawn == path).then(|| (*first..path.subpaths.len()).collect())
 }
 

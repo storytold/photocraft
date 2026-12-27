@@ -318,8 +318,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         match app.run("path.set", json!({"name": "work", "path": path, "historyName": history})) {
             Ok(_) => {
                 app.ui.selected_path = Some("work".into());
-                if let Some((doc, path)) = app.session.active().and_then(|st| Some((st.doc.id, st.doc.work_path.clone()?))) {
-                    app.ui.drawn_work_paths.insert(doc, (path, first_new));
+                if let Some((source, path)) = app.session.active_tracked().and_then(|st| Some((st.source(), st.doc.work_path.clone()?))) {
+                    app.ui.drawn_work_paths.insert(source, (path, first_new));
                 }
             }
             Err(e) => report(app, e),
