@@ -227,10 +227,13 @@ pub fn open_new_channel(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     Ok(open_with(app, NEW_CHANNEL, f, Value::Null))
 }
 
-/// Opens New Spot Channel, or `None` without a document.
-pub fn open_new_spot(app: &mut PhotocraftApp) -> Option<DialogId> {
-    let f = new_spot_fields(app)?;
-    Some(open_with(app, NEW_SPOT, f, Value::Null))
+/// Opens New Spot Channel when the engine can create a spot channel in the active document.
+pub fn open_new_spot(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(NEW_SPOT) {
+        return Err(why);
+    }
+    let f = new_spot_fields(app).ok_or("no document open")?;
+    Ok(open_with(app, NEW_SPOT, f, Value::Null))
 }
 
 /// The `channel.options` / `channel.new` params for the dialog's values: spot channels take
