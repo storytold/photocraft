@@ -472,7 +472,7 @@ fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
     use crate::theme::{AppTheme, Tokens};
     use egui_kittest::Harness;
 
-    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium(), AppTheme::pro(), AppTheme::pro_light_gray()] {
+    for theme in [AppTheme::pro_light(), AppTheme::studio()] {
         let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());

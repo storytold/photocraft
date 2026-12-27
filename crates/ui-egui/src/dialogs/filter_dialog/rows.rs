@@ -1,7 +1,7 @@
 //! The filter dialogs' rows that need the app: what the schema parser cannot build from a spec string.
 //!
 //! [`custom_rows`] turns the parsed rows of one command into the rows the dialog shows: Indexed Color's matte and
-//! colour count, Lens Blur's depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
+//! colour count, Lens Blur's shape menu and depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
 //! source document and layer, Replace Color's droppers and Result, Radial Blur's centre and the Blur Gallery's
 //! blur row.
 //!
@@ -10,7 +10,6 @@
 //! `source`; the family's `command_params` (dialogs-w24) maps them back and leaves the private ones out.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::ColorSpace;
@@ -42,6 +41,7 @@ const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -70,7 +70,9 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
+        "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -86,6 +88,20 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     }
 }
 
+fn tiles(params: &mut [Param]) {
+    for p in params {
+        match p.key.as_str() {
+            "count" => p.label = Label::from(tl!("Number Of Tiles")),
+            "maxOffset" => {
+                p.label = Label::from(tl!("Maximum Offset"));
+                p.unit = Some(super::UnitKind::Percent);
+            }
+            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            _ => {}
+        }
+    }
+}
+
 /// The row `key` of `params`, mutably.
 fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
     params.iter_mut().find(|p| p.key == key)
@@ -95,6 +111,24 @@ fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
 fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> ParamKind) {
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
+    }
+}
+
+// --- Extrude ---------------------------------------------------------------------------------------------------
+
+fn extrude(params: &mut [Param]) {
+    // Radio buttons, those for the heights in Depth's row, where only assistive technology names the group (#29813).
+    let radio = |options: [(&str, &str); 2]| {
+        let default = Some(options[0].0.to_owned());
+        ParamKind::radio(options.map(|(id, label)| (id.to_owned(), Label::from(label.to_owned()))).to_vec(), default)
+    };
+    retype(params, "type", |_| radio([("blocks", tl!("Blocks")), ("pyramids", tl!("Pyramids"))]));
+    retype(params, "depthMode", |_| radio([("random", tl!("Random")), ("levelBased", tl!("Level-based"))]));
+    if let Some(p) = row(params, "type") {
+        *p = p.clone().options_after_caption();
+    }
+    if let Some(p) = row(params, "depthMode") {
+        *p = p.clone().options_in_row().beside_previous();
     }
 }
 
@@ -228,6 +262,13 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
 /// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
 fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+    // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
+    relist(params, "shape", lens_blur_shapes(), &[]);
+    if let Some(shape) = row(params, "shape")
+        && let ParamKind::Choice { default, .. } = &mut shape.kind
+    {
+        *default = Some("hexagon".into());
+    }
     let names = channel_names(app);
     if let Some(depth_map) = row(params, "depthMap") {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
@@ -238,6 +279,18 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+}
+
+/// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
+fn lens_blur_shapes() -> Vec<(String, Label)> {
+    menu([
+        ("triangle", Label::from(tl!("Triangle (3)"))),
+        ("square", Label::from(tl!("Square (4)"))),
+        ("pentagon", Label::from(tl!("Pentagon (5)"))),
+        ("hexagon", Label::from(tl!("Hexagon (6)"))),
+        ("heptagon", Label::from(tl!("Heptagon (7)"))),
+        ("octagon", Label::from(tl!("Octagon (8)"))),
+    ])
 }
 
 /// Opens Lens Blur's values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
@@ -514,7 +567,7 @@ fn de_interlace(params: &mut [Param]) {
 // --- Match Color -----------------------------------------------------------------------------------------------
 
 /// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
-/// the document `source` names, so it follows the menu.
+/// the document `source` names, so it follows the menu, and its choices follow the open documents ([`source_layers`]).
 fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
     if !params.iter().any(|p| p.key == "source") {
@@ -534,23 +587,16 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *param = match_color_selection_checkbox(key, Label::from(label));
         }
     }
-    let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
-        documents
-            .iter()
-            .map(|st| st.doc.walk().into_iter().rev().map(|(_, _, layer)| (i64::try_from(layer.id.0).unwrap_or(-1), layer.name.clone())).collect())
-            .collect(),
-    );
     let label = Label::from(tl!("Source Layer"));
     let name = label.clone();
     params.retain(|p| p.key != "sourceLayer");
     let count = documents.len();
     params.push(
         Param::custom("sourceLayer", label, move |ui, fields, _| {
-            let source = fields.text("source").map(str::to_owned);
-            let listed = source.as_deref().and_then(|s| s.parse::<usize>().ok()).and_then(|i| layers.get(i));
-            let shown = layer_ref(fields).filter(|id| listed.is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
+            let listed = source_layers(fields);
+            let shown = layer_ref(fields).filter(|id| listed.as_ref().is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
             let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged")))];
-            entries.extend(listed.into_iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+            entries.extend(listed.iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
             let out = Select::new(name.clone(), Bind::given(shown), &entries).enabled(listed.is_some()).show(ui);
             match out.value().copied() {
                 Some(-1) => drop(fields.remove("sourceLayer")),
@@ -579,6 +625,23 @@ fn ignore_selection_row(app: &PhotocraftApp, params: &mut Vec<Param>) {
         row = row.not_remembered();
     }
     params.insert(0, row);
+}
+
+/// The ids and names of the layers of the document `source` names now, from the lists `refresh_match_color_sources`
+/// keeps in the fields. `None` without a source and for one that closed.
+pub(super) fn source_layers(fields: &DialogFields) -> Option<Vec<(i64, String)>> {
+    let Some(FieldValue::Json(documents)) = fields.get("__sourceLayers") else { return None };
+    let layers = documents.get(fields.text("source")?.parse::<usize>().ok()?)?.as_array()?;
+    Some(layers.iter().filter_map(|layer| Some((layer.get("id")?.as_i64()?, layer.get("name")?.as_str()?.to_owned()))).collect())
+}
+
+/// Enables Match Color's Source Layer row for the documents open now, not those open when the dialog opened.
+pub(super) fn refresh_source_layer(params: &mut [Param], fields: &DialogFields) {
+    if let (Some(FieldValue::Json(Value::Array(documents))), Some(layer)) = (fields.get("__sourceLayers"), row(params, "sourceLayer")) {
+        // A closed source has no list.
+        let open = documents.iter().enumerate().filter(|(_, layers)| layers.is_array()).map(|(i, _)| FieldValue::Text(i.to_string())).collect();
+        layer.enabled_when = vec![("source".to_owned(), open)];
+    }
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
@@ -632,6 +695,10 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
     let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
     params.insert(first, droppers_row());
+    // The Selection / Image thumbnail (#6281) between the selection settings and the replacement.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, crate::dialogs::replace_color_preview::row().full_width());
+    }
     // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
     if let Some(hue) = params.iter().position(|p| p.key == "hue") {
         params.insert(hue, Param::section_end(SHIFT_SECTION));
