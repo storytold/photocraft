@@ -357,6 +357,10 @@ mod insert_font_tests;
 mod font_choice_tests;
 
 #[cfg(test)]
+#[path = "glyphs_scale_tests.rs"]
+mod scale_tests;
+
+#[cfg(test)]
 #[path = "glyphs_unencoded_tests.rs"]
 mod unencoded_tests;
 

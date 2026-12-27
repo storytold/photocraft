@@ -45,8 +45,8 @@ pub struct TypePanelsUi {
     /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
     #[serde(skip)]
     pub(crate) glyph_edit_face: Option<(String, (String, String))>,
-    /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
-    /// has no craft-host `Host` to hold a setting.
+    /// The Glyphs panel's category, zoom, glyph scale and recent glyphs. Saved with the UI state because PhotoCraft's
+    /// runtime has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,
     /// The order of the Glyphs panel's grid, whatever font it shows.
     pub glyph_sort: glyphs::GlyphSort,
