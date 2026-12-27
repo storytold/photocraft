@@ -1722,6 +1722,19 @@ fn a_line_resize_moves_its_linked_masks_and_respects_the_position_lock() {
         let (_, top, _, bottom) = l.vector_mask.as_ref().unwrap().path.control_bounds().unwrap();
         let want = if linked { 80.0 } else { 60.0 };
         assert!((top - 40.0).abs() < 1e-6 && (bottom - want).abs() < 1e-6, "{top} {bottom}, linked: {linked}");
+        // About its middle nothing turns over: the hidden half stays the lower one, also when the line does not change.
+        // Over its upper side it does, and the hidden half comes to lie on top.
+        for (factor, keep, visible, hidden) in [(-1.0, "middle", 55, 75), (-0.5, "middle", 55, 65), (-1.0, "left", 45, 35)] {
+            s.execute("shape.edit", json!({"scaleThickness": {"factor": factor, "keep": keep}})).unwrap();
+            let st = s.active().unwrap();
+            let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+            let shown = |y| mask.surface.sample_channel(70, y, 0) > 0.5;
+            if linked {
+                assert_eq!((shown(visible), shown(hidden)), (true, false), "{factor} {keep}");
+            } else {
+                assert_eq!((shown(45), shown(55), shown(65)), (true, false, true), "{factor} {keep}, unlinked");
+            }
+        }
 
         // Along a slanted line too, and over to its other side: the mask still outlines the line.
         s.execute("shape.edit", json!({"from": [30, 40], "to": [110, 80]})).unwrap();
@@ -1818,6 +1831,7 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         json!({"scaleThickness": {"factor": 0.0, "keep": "left"}}),
         json!({"scaleThickness": {"factor": 2.0, "keep": "from"}}),
         json!({"scaleThickness": {"factor": 1e308, "keep": "left"}}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "transform": [1, 0, 0, 1, 5, 0]}),
         json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "scaleLength": {"factor": 2.0, "keep": "from"}}),
     ] {
         let before = live(&s, other);

@@ -196,10 +196,16 @@ fn a_side_drag_only_changes_the_thickness() {
         let ends = [(a, from), (b, to)];
         assert!(ends.iter().all(|(g, o)| near(g[0], o[0] + n[0] * moved) && near(g[1], o[1] + n[1] * moved)), "{got:?}, moved {moved}");
     }
-    // Exactly onto the axis with Alt, neither side went past it.
+    // Exactly onto the axis with Alt, or onto the opposite side without, neither side went past it.
     let level = LiveShape::Line { from: [0.0, 0.0], to: [100.0, 0.0], weight: 20.0 };
-    for right in [true, false] {
-        assert!(line_side_dragged(&level, right, [50.0, 0.0], true).unwrap().1["factor"].as_f64().unwrap() > 0.0, "right: {right}");
+    for (line, centre, n) in [(&level, [50.0, 0.0], [0.0, 1.0]), (&plain, [500.0, 350.0], n)] {
+        for (right, side) in [(true, 1.0), (false, -1.0)] {
+            for (alt, across) in [(true, 0.0), (false, -10.0 * side)] {
+                let at = [centre[0] + n[0] * across, centre[1] + n[1] * across];
+                let factor = line_side_dragged(line, right, at, alt).unwrap().1["factor"].as_f64().unwrap();
+                assert!(factor > 0.0, "{line:?}, right: {right}, alt: {alt}: {factor}");
+            }
+        }
     }
     assert_eq!(line_side_dragged(&plain, true, off(10.0), false), None, "no movement is no edit");
     assert_eq!(line_side_dragged(&plain, true, [f64::NAN, 0.0], false), None);

@@ -485,9 +485,14 @@ pub fn line_side_dragged(live: &LiveShape, right: bool, at: [f64; 2], centred: b
     // The dragged side's distance from the line, towards its own side.
     let reach = if right { across } else { -across };
     let factor = if centred { 2.0 * reach / old } else { reach / old + 0.5 };
+    if !factor.is_finite() {
+        return None;
+    }
+    // On a slanted line, rounding can put a point exactly on what stays a hair past it.
+    let factor = if factor.abs() < 1e-9 { 0.0 } else { factor };
     // Held here too, so the recorded factor is the one that was shown.
     let factor = held_thickness_factor(old, factor);
-    if !factor.is_finite() || (factor - 1.0).abs() < 1e-9 {
+    if (factor - 1.0).abs() < 1e-9 {
         return None;
     }
     let keep = match (centred, right) {
@@ -1074,7 +1079,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
                 || ["path", "move", "transform"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
                 || (!across && scale("scaleThickness").is_some())
             {
-                return Err(bad(CMD, "give one of `scaleLength`, `scaleThickness`, `move`, `transform` and the shape's geometry"));
+                return Err(bad(CMD, "`scaleLength` and `scaleThickness` go neither together nor with `path`, `move`, `transform` or the shape's geometry"));
             }
             let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && (*f > 0.0 || (across && *f < 0.0)));
             let sides = if across { ["left", "right", "middle"] } else { ["from", "to", "middle"] };
@@ -1092,7 +1097,8 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             let scaled = if across { line_thickness_scaled } else { line_length_scaled };
             let resized = sh.live.as_ref().and_then(|live| {
                 let line = scaled(live, factor, keep)?;
-                let map = line_resize_map(live, &line, factor < 0.0)?;
+                // About its own middle the line looks the same either way over, so its masks stay the way they are too.
+                let map = line_resize_map(live, &line, factor < 0.0 && keep != "middle")?;
                 Some((line, map))
             });
             let (line, map) = resized.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?;
