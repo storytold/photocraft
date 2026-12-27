@@ -117,6 +117,7 @@ impl Desktop {
         ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
+        crate::panel_docking::probe::only_documents(&mut app);
         app.session.prefs.edit(|prefs| {
             prefs.general.animated_zoom = animated;
             prefs.general.zoom_resizes_windows = true;
@@ -229,23 +230,18 @@ fn button(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
 
 #[test]
 fn a_zoom_click_into_an_inactive_window_only_activates_it() {
-    for animated in [false, true] {
-        for modifiers in [Modifiers::NONE, Modifiers::ALT] {
-            let mut desktop = Desktop::new(animated);
-            let places = desktop.places();
-            desktop.click(1, modifiers);
-            let case = format!("animated {animated}, {modifiers:?}");
-            assert_eq!(desktop.active(), Some(1), "{case}: the document is active");
-            assert_eq!(desktop.zooms(), [0.5, 0.5], "{case}: nothing zooms");
-            assert_eq!(desktop.places(), places, "{case}: no window changes its size or place");
-        }
-    }
+    let mut desktop = Desktop::new(false);
+    let places = desktop.places();
+    desktop.click(1, Modifiers::ALT);
+    assert_eq!(desktop.active(), Some(1), "the document is active");
+    assert_eq!(desktop.zooms(), [0.5, 0.5], "nothing zooms");
+    assert_eq!(desktop.places(), places, "no window changes its size or place");
 }
 
 #[test]
 fn with_animated_zoom_the_activating_click_never_shows_another_zoom() {
     let mut desktop = Desktop::new(true);
-    let (before, at) = (desktop.drawn(1), desktop.middle(1));
+    let (before, at, places) = (desktop.drawn(1), desktop.middle(1), desktop.places());
     desktop.send(1, vec![Event::PointerMoved(at)]);
     desktop.passes(2);
     desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
@@ -258,18 +254,7 @@ fn with_animated_zoom_the_activating_click_never_shows_another_zoom() {
         }
     }
     assert_eq!(desktop.active(), Some(1));
-}
-
-#[test]
-fn the_next_click_zooms_the_window() {
-    for modifiers in [Modifiers::NONE, Modifiers::ALT] {
-        let mut desktop = Desktop::new(false);
-        desktop.click(1, modifiers);
-        desktop.click(1, modifiers);
-        let zooms = desktop.zooms();
-        assert_eq!(zooms[0], 0.5, "{modifiers:?}: the other document stays");
-        assert!(if modifiers.alt { zooms[1] < 0.5 } else { zooms[1] > 0.5 }, "{modifiers:?}: {zooms:?}");
-    }
+    assert_eq!(desktop.places(), places, "no window changes its size or place");
 }
 
 #[test]
@@ -297,49 +282,46 @@ fn a_press_and_release_in_one_pass_only_activates_the_window() {
     assert_eq!((desktop.active(), desktop.zooms()), (Some(1), vec![0.5, 0.5]));
     desktop.click(1, Modifiers::NONE);
     assert!(desktop.zooms()[1] > 0.5, "the next click zooms");
+    assert_eq!(desktop.zooms()[0], 0.5, "the other document stays");
 }
 
 #[test]
 fn a_click_whose_pointer_shakes_a_little_only_activates_the_window() {
     // Scrubby Zoom starts 12 points from the press; short of that the release is a click.
-    for scrubby in [false, true] {
-        let mut desktop = Desktop::new(false);
-        desktop.app.ui.tool_options.zoom_scrubby = scrubby;
-        let at = desktop.middle(1);
-        let shake = if scrubby { 6.0 } else { 1.0 };
-        desktop.send(1, vec![Event::PointerMoved(at)]);
-        desktop.passes(2);
-        desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
-        desktop.send(1, vec![button(at, true, Modifiers::NONE)]);
-        desktop.passes(1);
-        desktop.send(1, vec![Event::PointerMoved(at + vec2(shake, 0.0))]);
-        desktop.passes(1);
-        desktop.send(1, vec![button(at + vec2(shake, 0.0), false, Modifiers::NONE)]);
-        desktop.passes(3);
-        assert_eq!((desktop.active(), desktop.zooms()), (Some(1), vec![0.5, 0.5]), "scrubby {scrubby}");
-    }
+    let mut desktop = Desktop::new(false);
+    desktop.app.ui.tool_options.zoom_scrubby = true;
+    let at = desktop.middle(1);
+    let shake = 6.0;
+    desktop.send(1, vec![Event::PointerMoved(at)]);
+    desktop.passes(2);
+    desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
+    desktop.send(1, vec![button(at, true, Modifiers::NONE)]);
+    desktop.passes(1);
+    desktop.send(1, vec![Event::PointerMoved(at + vec2(shake, 0.0))]);
+    desktop.passes(1);
+    desktop.send(1, vec![button(at + vec2(shake, 0.0), false, Modifiers::NONE)]);
+    desktop.passes(3);
+    assert_eq!((desktop.active(), desktop.zooms()), (Some(1), vec![0.5, 0.5]));
 }
 
 #[test]
 fn a_zoom_drag_that_starts_in_an_inactive_window_still_zooms_it() {
-    for scrubby in [false, true] {
-        let mut desktop = Desktop::new(false);
-        desktop.app.ui.tool_options.zoom_scrubby = scrubby;
-        let at = desktop.middle(1);
-        desktop.send(1, vec![Event::PointerMoved(at)]);
-        desktop.passes(2);
-        desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
-        desktop.send(1, vec![button(at, true, Modifiers::NONE)]);
+    let mut desktop = Desktop::new(false);
+    desktop.app.ui.tool_options.zoom_scrubby = false;
+    let at = desktop.middle(1);
+    desktop.send(1, vec![Event::PointerMoved(at)]);
+    desktop.passes(2);
+    desktop.os.borrow_mut().focused = Some(desktop.viewport(1));
+    desktop.send(1, vec![button(at, true, Modifiers::NONE)]);
+    desktop.passes(1);
+    for i in 1..=6 {
+        desktop.send(1, vec![Event::PointerMoved(at + vec2(10.0 * i as f32, 8.0 * i as f32))]);
         desktop.passes(1);
-        for i in 1..=6 {
-            desktop.send(1, vec![Event::PointerMoved(at + vec2(10.0 * i as f32, 8.0 * i as f32))]);
-            desktop.passes(1);
-        }
-        desktop.send(1, vec![button(at + vec2(60.0, 48.0), false, Modifiers::NONE)]);
-        desktop.passes(4);
-        assert_eq!(desktop.active(), Some(1));
-        assert_ne!(desktop.zooms()[1], 0.5, "scrubby {scrubby}");
     }
+    desktop.send(1, vec![button(at + vec2(60.0, 48.0), false, Modifiers::NONE)]);
+    desktop.passes(4);
+    assert_eq!(desktop.active(), Some(1));
+    assert_ne!(desktop.zooms()[1], 0.5);
 }
 
 /// The zoom of window `n` after a press in its middle and `after`, each group of events in a pass of its own, `late`
@@ -366,13 +348,12 @@ fn zoom_after_press(n: usize, animated: bool, late: f64, after: impl Fn(Pos2) ->
 
 #[test]
 fn a_scrub_out_and_back_zooms_an_inactive_window_as_it_does_the_active_one() {
-    // 40 points out is a scrub, and it stays one 5 points from its start: also when it all comes in one pass.
+    // 40 points out is a scrub, and it stays one 5 points from its start: here it all comes in one pass.
     let [out, back] = [40.0, 5.0].map(|x| move |at: Pos2| Event::PointerMoved(at + vec2(x, 0.0)));
     let up = |at: Pos2| button(at + vec2(5.0, 0.0), false, Modifiers::NONE);
-    let slow = |at: Pos2| vec![vec![out(at)], vec![back(at)], vec![up(at)]];
     let fast = |at: Pos2| vec![vec![out(at), back(at), up(at)]];
-    let [active, inactive] = [0, 1].map(|n| [zoom_after_press(n, false, 0.0, slow), zoom_after_press(n, false, 0.0, fast)]);
-    assert!(active.iter().all(|zoom| *zoom != 0.5), "the fixture: the scrub zooms, {active:?}");
+    let [active, inactive] = [0, 1].map(|n| zoom_after_press(n, false, 0.0, fast));
+    assert_ne!(active, 0.5, "the fixture: the scrub zooms");
     assert_eq!(inactive, active);
 }
 

@@ -33,6 +33,8 @@ pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
+#[cfg(test)]
+mod document_tab_menu_position_tests;
 pub(crate) mod document_windows;
 pub(crate) mod drag_picture;
 mod eyedropper_tool;
@@ -72,6 +74,8 @@ mod rulers_corner_menu_tests;
 mod rulers_guide_outside_canvas_tests;
 #[cfg(test)]
 mod rulers_label_step_tests;
+#[cfg(test)]
+mod rulers_left_labels_tests;
 pub mod sampling;
 #[cfg(test)]
 mod sampling_multichannel_alpha_tests;
@@ -91,7 +95,7 @@ pub(crate) mod tools;
 mod transform_controls;
 pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
-mod window_drop;
+pub(crate) mod window_drop;
 pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;

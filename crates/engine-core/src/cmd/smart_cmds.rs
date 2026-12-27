@@ -38,7 +38,7 @@ use crate::commands::{CommandSpec, layer_param, parse_blend};
 use crate::jobs::JobCtx;
 use crate::{EngineError, Result, Session};
 
-pub use crate::state::SmartLink;
+pub use crate::state::{SmartLink, SmartOrigin};
 
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];
@@ -145,6 +145,11 @@ fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> 
 /// The run side of [`none_locked`] (#18460).
 pub(crate) fn lock_all(s: &Session, ids: &[LayerId]) -> Result<()> {
     none_locked(s, ids).map_err(other)
+}
+/// Edit Smart Filter's [`lock_all`] refusal, for the layer the call names or the active one: asked
+/// before a floating selection drops, so a refused edit leaves it floating (#31333).
+pub(crate) fn filter_edit_refusal(s: &Session, p: &Value) -> Result<()> {
+    lock_all(s, &[layer_param(s, p)?])
 }
 /// The enabled side of [`none_locked`], for the layers `targets` resolves without params; a
 /// target that does not resolve leaves the refusal to the selection check before it.
@@ -755,7 +760,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
-                    sm.filter_mask = None;
+                    sm.drop_filter_mask();
                     Ok(())
                 })
             }
@@ -786,7 +791,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
-                sm.filter_mask = None;
+                sm.drop_filter_mask();
                 Ok(())
             })
         }),
@@ -831,7 +836,11 @@ mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
+mod edit_history_name_tests;
+#[cfg(test)]
 mod export_contents_enabled_tests;
+#[cfg(test)]
+mod filter_edit_lock_all_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]

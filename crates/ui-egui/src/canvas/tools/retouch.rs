@@ -269,12 +269,8 @@ impl CanvasTool for RetouchTool<'_> {
             Tool::ObjectSelection => retouch_ui::finish_object_selection(app, start, end, press.modifiers),
             // A click with no drag moves nothing.
             _ if end == start => {}
-            Tool::Patch => {
-                // PLAN: assumed `patch_end(&PatchPress, end, shift) -> [f64; 2]` (tools-w54).
-                let end = retouch_ui::patch_end(&press, end, mods.shift);
-                retouch_ui::finish_patch(app, start, end);
-            }
-            Tool::ContentAwareMove => retouch_ui::finish_content_aware_move(app, start, end),
+            Tool::Patch => retouch_ui::finish_patch(app, start, retouch_ui::patch_end(&press, end, mods.shift)),
+            Tool::ContentAwareMove => retouch_ui::finish_content_aware_move(app, start, retouch_ui::patch_end(&press, end, mods.shift)),
             _ => {}
         });
     }

@@ -76,9 +76,14 @@ fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFo
 /// Bake one layer (type, shape, fill and Smart Object content is rasterized first, in the same
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
-    let (pre_area, pre_bake_area, fmt) = {
+    let (pre_area, pre_bake_area, fmt, unlock) = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let Some(l) = d.doc.layer(id).filter(|l| can_bake(l)) else { return Ok(false) };
+        // Check the source before rasterization replaces the type layer. A locked group
+        // and a partial lock keep their existing behavior (#30589).
+        let unlock = l.locks.all
+            && matches!(l.content, LayerContent::Text(_))
+            && d.doc.layers.index().parent(id).is_none_or(|parent| !d.doc.effective_locks(parent).any());
         // Fill content is rendered over the whole canvas by the preliminary step; a smart object
         // without a cache falls back to the same render. A shape or type layer renders only its own
         // pixels, clipped to the canvas, and its area (path bounds included) is measured by the
@@ -92,7 +97,7 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         // A fill layer's bake also covers its effects; refusing that area here saves rendering and
         // converting the whole canvas first. The check after rasterization still covers every kind.
         let bake = if matches!(l.content, LayerContent::Fill(_)) { render_area(&d.doc, l) } else { photocraft_geom::Rect::EMPTY };
-        (area, bake, d.doc.pixel_format())
+        (area, bake, d.doc.pixel_format(), unlock)
     };
     // Preliminary rasterization renders the canvas on its own, before the bake below.
     check_render_area(pre_area, fmt)?;
@@ -149,6 +154,9 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         px.prune();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(px);
+        if unlock {
+            l.locks = Default::default();
+        }
         l.fill_cache = None;
         // All of these are in the pixels now, or gone with the backdrop they needed.
         l.blend = BlendMode::Normal;
