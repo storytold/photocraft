@@ -3,7 +3,7 @@ use photocraft_doc::Document;
 use super::params::{layer_id, parse_path, path_json};
 use super::paths::{is_work, resolve_path_for};
 use super::shape::{refresh_shape, with_shape};
-use super::{EngineError, LayerContent, LayerId, Path, Result, Session, Value, VectorMask, bad, json, vector};
+use super::{EngineError, LayerContent, LayerId, Path, Rect, Result, Session, Value, VectorMask, bad, json, vector};
 
 #[cfg(test)]
 #[path = "vector_mask_move_tests.rs"]
@@ -266,6 +266,64 @@ pub(super) fn vector_mask_rasterize(s: &mut Session, p: &Value) -> Result<Value>
     Ok(json!({ "layer": id.0 }))
 }
 
+/// Apply Vector Mask: multiplies the pixels' alpha by the vector mask as the compositor shows it,
+/// density and feather included, then removes the vector mask in one step. A layer mask stays as
+/// it was. Measured in the reference on pixel layers; every other kind of layer, a frame, a
+/// disabled vector mask and the layer's own Lock All are refused with a reason (#31380).
+pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_id(s, p)?;
+    s.edit("Apply Vector Mask", |doc, _| {
+        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let vm = layer.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
+        if !matches!(layer.content, LayerContent::Raster(_)) {
+            let kind = layer.content.kind_name();
+            return Err(EngineError::Other(format!("the vector mask of {} {kind} layer cannot be applied", layer.content.article())));
+        }
+        if layer.frame.is_some() {
+            return Err(EngineError::Other("the vector mask of a frame cannot be applied".into()));
+        }
+        if !vm.enabled {
+            return Err(EngineError::Other("the vector mask is disabled".into()));
+        }
+        // Only the layer's own Lock All, as Delete does: a lock its group holds was not measured
+        // (#30653); `paint_surface` below refuses it with its own message.
+        if layer.locks.all {
+            return Err(EngineError::Other(format!("layer \"{}\" is locked", layer.name)));
+        }
+        let r = layer.surface().map_or(Rect::EMPTY, photocraft_raster::Surface::content_bounds);
+        let n = layer.surface().map_or(4, |surf| surf.channels() as u64);
+        // Native samples and the mask's coverage over the pixels' content bounds.
+        crate::allocation::check_dense(r, n.saturating_mul(4).saturating_add(8), "applying the vector mask")?;
+        // The vector mask alone (a layer mask stays on the layer), over the canvas and any
+        // off-canvas pixels: outside its area the result is only the mask's outside value.
+        let mut vector_only = layer.clone();
+        vector_only.mask = None;
+        let coverage = photocraft_compose::masks::combined_mask(&vector_only, doc.bounds().union(&r))
+            .ok_or_else(|| EngineError::Other("the vector mask is disabled".into()))?;
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let format = surf.format();
+        if !format.alpha {
+            return Err(EngineError::Other("the layer has no transparency to apply the vector mask to".into()));
+        }
+        let (n, alpha) = (format.channels(), format.mode.color_channels());
+        if !r.is_empty() {
+            let mut px = surf.read_region(r);
+            let mut m = Vec::new();
+            coverage.read_region_into(r, &mut m);
+            for (q, k) in px.chunks_exact_mut(n).zip(&m) {
+                if let Some(a) = q.get_mut(alpha) {
+                    *a *= k;
+                }
+            }
+            surf.write_region(r, &px);
+            surf.prune();
+        }
+        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.vector_mask = None;
+        Ok(())
+    })?;
+    Ok(json!({ "layer": id.0 }))
+}
+
 /// `p` with `key` set (for alias commands).
 pub(super) fn with(p: &Value, key: &str, v: Value) -> Value {
     let mut o = if p.is_object() { p.clone() } else { json!({}) };
@@ -297,3 +355,7 @@ mod vector_mask_toggle_history_tests;
 #[cfg(test)]
 #[path = "../../vector_mask_density_history_tests.rs"]
 mod vector_mask_density_history_tests;
+
+#[cfg(test)]
+#[path = "../../vector_mask_apply_tests.rs"]
+mod vector_mask_apply_tests;

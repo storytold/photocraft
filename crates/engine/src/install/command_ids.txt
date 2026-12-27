@@ -300,6 +300,7 @@ layer.vectorMask.fromPath
 layer.vectorMask.edit
 layer.vectorMask.moveTo
 layer.vectorMask.delete
+layer.vectorMask.apply
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
 layer.vectorMask.hideAll
