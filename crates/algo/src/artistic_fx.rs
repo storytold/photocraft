@@ -1725,6 +1725,41 @@ mod tests {
         assert!(worst < 1e-3, "differs across tilings by {worst}");
     }
 
+    /// A Cutout below another one draws as it does alone, on an area that doesn't start at 0,0.
+    #[test]
+    fn two_cutouts_in_a_stack_match_one_after_the_other() {
+        use crate::GalleryFilter as G;
+        let b = Rect::new(8, 5, 56, 40);
+        let cutout = |levels: f32, simplicity: f32| {
+            let mut e = GalleryEffect::new(G::Cutout);
+            e.set("numberOfLevels", levels);
+            e.set("edgeSimplicity", simplicity);
+            e
+        };
+        let run = |s: &Surface, effects: &[GalleryEffect], tile| {
+            apply_tiled(s, &FilterParams::FilterGallery { effects: effects.to_vec() }, b, b, None, tile, Some(b))
+        };
+        let worst = |x: &Surface, y: &Surface| x.read_region(b).iter().zip(&y.read_region(b)).map(|(x, y)| (x - y).abs()).max_by(f32::total_cmp).unwrap_or(0.0);
+        let (first, second) = (cutout(2.0, 0.0), cutout(8.0, 5.0));
+        // Four wide grey bands, which only the first Cutout joins in pairs, and a small dark square,
+        // which only the second one merges away.
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        for (x, v) in [(8, 0.1), (20, 0.35), (32, 0.6), (44, 0.85)] {
+            s.fill_rect(Rect::new(x, 5, x + 12, 40), &[v, v, v, 1.0]);
+        }
+        s.fill_rect(Rect::new(40, 18, 48, 26), &[0.0, 0.0, 0.0, 1.0]);
+        let apart = run(&run(&s, std::slice::from_ref(&first), 256), std::slice::from_ref(&second), 256);
+        let stack = [first.clone(), second.clone()];
+        for tile in [256, 16] {
+            let d = worst(&run(&s, &stack, tile), &apart);
+            assert!(d < 1e-3, "tile {tile}: the stack differs by {d}");
+        }
+        for (name, one) in [("first", second), ("second", first)] {
+            let d = worst(&run(&s, &[one], 256), &apart);
+            assert!(d > 0.01, "leaving out the {name} Cutout changes the drawing by only {d}");
+        }
+    }
+
     /// Flat greys keep their tone through every pattern and Contrast, black and white stay
     /// solid, and Contrast makes the screen crisper.
     #[test]
