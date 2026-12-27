@@ -1091,7 +1091,7 @@ pub(crate) fn path_selection_moving_layer(app: &PhotocraftApp) -> Option<photocr
     if !d.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
         return None;
     }
-    match target_path_ref(app)? {
+    match acting_path_ref(app)? {
         (PathRef::Layer(id), _) => Some(photocraft_doc::LayerId(id)),
         _ => None,
     }
@@ -1525,7 +1525,7 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 /// the lock holds still keeps its zero offset, so a horizontal move stays horizontal. A 45° diagonal lock (both axes
 /// moving) keeps `offset` as is, so the move stays on the diagonal.
 fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2], locked: bool) -> [f64; 2] {
-    aligned_offset_on(app, target_path_ref(app), offset, locked)
+    aligned_offset_on(app, acting_path_ref(app), offset, locked)
 }
 
 /// [`aligned_offset`] for the move of `target`, which the release targets.
