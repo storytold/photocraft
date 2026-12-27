@@ -8,6 +8,9 @@ use super::{
 use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
+/// The most characters of a name typed in Save Selection that the channel keeps.
+const MAX_CHANNEL_NAME: usize = 255;
+
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
     let op = p.get("operation").and_then(Value::as_str).unwrap_or("new").to_string();
@@ -18,11 +21,13 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.active().ok_or(EngineError::NoDocument)?;
     let area = src.doc.bounds();
     let selection = sel::mask_from_surface(src.doc.selection.as_ref(), area);
+    let deep = src.doc.selection.as_ref().is_some_and(|mask| mask.format().sample != photocraft_color::SampleType::U8);
     if s.documents()[di].doc.size != src.doc.size {
         return Err(bad(cmd, "the destination document must have the same size"));
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    // As typed, spaces included, but no longer than the reference application keeps it (#31820).
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.chars().take(MAX_CHANNEL_NAME).collect::<String>());
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value(cmd, p, "color")?;
     let opacity = opacity_param(p);
@@ -67,13 +72,19 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
                 let ch = &doc.channels[i];
                 let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
-                let vals: Vec<f32> = match op {
-                    "add" => old.iter().zip(&selection).map(|(a, b)| a.max(*b)).collect(),
-                    "subtract" => old.iter().zip(&selection).map(|(a, b)| (a - b).max(0.0)).collect(),
-                    "intersect" => old.iter().zip(&selection).map(|(a, b)| a.min(*b)).collect(),
-                    _ => selection.clone(),
+                // The channel arithmetic of Load Selection (#31815). Not measured, so as before: a spot channel, and a
+                // selection of more than 8 bits in an 8-bit channel.
+                let measured = ch.spot.is_none() && !(deep && fmt.sample == photocraft_color::SampleType::U8);
+                let combine: fn(f32, f32) -> f32 = match (op, measured) {
+                    ("add", true) => |a, b| a + b - a * b,
+                    ("subtract", true) => |a, b| a * (1.0 - b),
+                    ("intersect", true) => |a, b| a * b,
+                    ("add", false) => f32::max,
+                    ("subtract", false) => |a, b| (a - b).max(0.0),
+                    ("intersect", false) => f32::min,
+                    _ => |_, b| b,
                 };
-                let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
+                let vals: Vec<f32> = old.iter().zip(&selection).map(|(a, b)| ch.selection_strength(combine(*a, *b))).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
                     doc.channels[i].name = n.clone();
@@ -265,6 +276,11 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
                 ctx.check()?;
                 ctx.progress(0.5, "Making selection");
                 return Ok(with_weak(sel::combine_band_scaled(old.as_ref(), &plane, band, mode)));
+            }
+            // Combining an empty mask with a selection that is there is not measured: it keeps its values.
+            if (old.is_none() || mode == SelectionMode::Replace) && src.is_empty_vector_mask() {
+                let whole = vec![1.0; area.width() as usize * area.height() as usize];
+                return Ok(with_weak(sel::combine_scaled(old.as_ref(), &whole, area, mode)));
             }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
