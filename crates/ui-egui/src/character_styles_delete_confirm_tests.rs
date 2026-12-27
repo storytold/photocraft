@@ -15,17 +15,17 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// Delete on the Character Styles panel and on the Paragraph Styles panel.
 const TRASH: [&str; 2] = ["Delete the character style", "Delete style"];
-const SKIP: &str = "Don't show again";
+pub(crate) const SKIP: &str = "Don't show again";
 const DELETE_LOUD: &str = "Delete the character style \"Loud\"?";
 const DELETE_SELECTED: &str = "Delete selected character styles?";
 
 /// One launch of the app with its preferences in `files`: the selected type layer "Hello World",
 /// the styles "Loud", "Quiet" and "Plain" of `panel`, and `panel` in a window of its own.
-fn launch(files: &Arc<MemoryFiles>, panel: &str) -> (AppHarness, u64) {
+pub(crate) fn launch(files: &Arc<MemoryFiles>, panel: &str) -> (AppHarness, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(files));
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     let layer = app.run("type.create", json!({"text": "Hello World", "x": 20, "y": 120, "size": 12})).unwrap()["layer"].as_u64().unwrap();
@@ -34,6 +34,9 @@ fn launch(files: &Arc<MemoryFiles>, panel: &str) -> (AppHarness, u64) {
         app.run(&format!("type.{kind}.new"), json!({"name": name, "attrs": {"size": size}, "fromSelection": false})).unwrap();
     }
     let ctx = app.ctx().clone();
+    // An earlier launch over `files` may have left the other styles panel open, with a trash button of the same name.
+    let other = if panel == "characterStyles" { "paragraphStyles" } else { "characterStyles" };
+    crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{other}"), json!({"show": false})).unwrap();
     crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "window.panel.float", json!({"panel": panel})).unwrap();
     // It lies under the panel and comes to the front when a dialog closes, so it would take the next click on Delete.
@@ -68,22 +71,22 @@ fn pick(h: &mut AppHarness, names: &[&str]) {
     h.run_steps(4);
 }
 
-fn trash(h: &mut AppHarness) {
+pub(crate) fn trash(h: &mut AppHarness) {
     h.query_by_role_and_label(Role::Button, TRASH[0]).unwrap_or_else(|| h.get_by_role_and_label(Role::Button, TRASH[1])).click();
     h.run_steps(6);
 }
 
-fn press(h: &mut AppHarness, key: Key) {
+pub(crate) fn press(h: &mut AppHarness, key: Key) {
     h.key_press(key);
     h.run_steps(6);
 }
 
-fn click(h: &mut AppHarness, role: Role, label: &str) {
+pub(crate) fn click(h: &mut AppHarness, role: Role, label: &str) {
     h.get_by_role_and_label(role, label).click();
     h.run_steps(6);
 }
 
-fn asks(h: &AppHarness, question: &str) -> bool {
+pub(crate) fn asks(h: &AppHarness, question: &str) -> bool {
     h.state().dialog_open() && h.query_all_by_label(question).next().is_some()
 }
 
@@ -278,7 +281,7 @@ fn a_picked_style_the_document_lacks_is_refused_without_a_question() {
     let plain = u64::from(h.state().session.active().unwrap().doc.text_styles.character.iter().find(|d| d.name == "Plain").unwrap().id);
     h.state_mut().run("file.new", json!({"width": 8, "height": 8})).unwrap();
     h.run_steps(4);
-    crate::dialogs::delete_character_styles_prompt::request(h.state_mut(), &[plain]);
+    crate::dialogs::delete_text_styles_prompt::request(h.state_mut(), false, &[plain]);
     h.run_steps(6);
     assert!(!h.state().dialog_open());
     assert!(h.state().ui.status_error, "the status bar says why");
@@ -336,16 +339,4 @@ fn the_command_itself_does_not_ask() {
     h.state_mut().run("type.characterStyle.delete", json!({"id": id})).unwrap();
     assert!(!h.state().dialog_open());
     assert_eq!(names(&h), ["Quiet", "Plain"]);
-}
-
-#[test]
-fn the_paragraph_styles_panel_still_deletes_at_once() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = launch(&Arc::new(MemoryFiles::new()), "paragraphStyles");
-    let id = h.state().session.active().unwrap().doc.text_styles.paragraph[0].id;
-    h.state_mut().ui.type_panels.style_selection[1] = Selection::single(u64::from(id));
-    h.run_steps(4);
-    trash(&mut h);
-    assert!(!h.state().dialog_open());
-    assert_eq!(h.state().session.active().unwrap().doc.text_styles.paragraph.len(), 2);
 }
