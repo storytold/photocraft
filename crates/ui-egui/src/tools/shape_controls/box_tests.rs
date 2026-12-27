@@ -262,3 +262,49 @@ fn the_pick_still_finds_shapes_just_past_their_path_bounds() {
     assert_eq!(pick([625.0, 450.0], 1.0), None);
     assert_eq!(pick([550.0, 378.5], 1.0), None);
 }
+
+/// #33235: a drag of a live line's end handle only makes the line longer, along its own direction; the line stays live
+/// with its weight, and only the arrowhead's length follows, so its handles take a second drag, here the start with Alt, which keeps the midpoint. Each drag is
+/// one "Transform Path" step.
+#[test]
+fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
+    use photocraft_doc::vector::LiveShape;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20, "arrowEnd": true, "arrowWidth": 60, "arrowLength": 40}))
+        .unwrap();
+    app.ui.tool = Tool::Line;
+    app.run("view.fitOnScreen", json!({})).unwrap();
+    testing::frame(&mut app);
+    let line = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+        let Some(LiveShape::ArrowLine { from, to, weight, width, length, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+        let grown = (to[0] - from[0]) / 200.0;
+        assert!((weight - 20.0).abs() < 1e-6 && (width - 60.0).abs() < 1e-6 && (length - 40.0 * grown).abs() < 1e-6, "{weight} {width} {length}");
+        assert!([from, to].iter().all(|p| ((p[0] - 400.0) - 2.0 * (p[1] - 300.0)).abs() < 1e-6), "the ends stay on the line: {from:?} {to:?}");
+        [from[0], to[0]]
+    };
+    let steps = past(&app);
+    drag(&mut app, [600.0, 400.0], [690.0, 460.0]);
+    let first = line(&app);
+    assert!((first[0] - 400.0).abs() < 1e-6 && (first[1] - 696.0).abs() < 3.0, "the end is square to the pointer: {first:?}");
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+    testing::press(&mut app, [400.0, 300.0], Modifiers::ALT);
+    testing::move_to(&mut app, [430.0, 315.0], Modifiers::ALT);
+    testing::move_to(&mut app, [460.0, 330.0], Modifiers::ALT);
+    testing::release(&mut app, [460.0, 330.0], Modifiers::ALT);
+    let second = line(&app);
+    assert!((second[0] - 460.0).abs() < 3.0 && (second[0] + second[1] - first[0] - first[1]).abs() < 1e-6, "{second:?} after {first:?}");
+    assert_eq!(past(&app), steps + 2);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(line(&app), first);
+    // The first drag's step as an Action keeps it, played on another line, lengthens that one from its own start.
+    let (command, params) = app.session.journal.iter().find(|(id, _)| id == "shape.edit").cloned().expect("the drag is journaled");
+    app.run("shape.create", json!({"kind": "line", "from": [100, 100], "to": [100, 200], "weight": 4})).unwrap();
+    app.run(&command, params).unwrap();
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    let Some(LiveShape::Line { from, to, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+    assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
+}

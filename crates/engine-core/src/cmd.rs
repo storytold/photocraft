@@ -72,6 +72,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -85,6 +87,8 @@ mod gradient_fill_convert_empty_tests;
 #[cfg(test)]
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod grow_group_active_tests;
 #[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
@@ -160,6 +164,8 @@ mod perspective_crop_refuse_tests;
 #[cfg(test)]
 mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
+#[cfg(test)]
+mod picture_frame_history_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -179,6 +185,8 @@ mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
+#[cfg(test)]
+mod tree_history_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 
@@ -212,6 +220,8 @@ mod transform_preset_history_name_tests;
 mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
+#[cfg(test)]
+mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;

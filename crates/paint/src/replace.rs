@@ -1,13 +1,14 @@
 //! Color Replacement: recolour pixels similar to a sampled colour using a non-separable blend
 //! (Hue, Saturation, Color or Luminosity) with the foreground colour.
 
-use photocraft_color::BlendMode;
 use photocraft_color::blend::{blend_inks, blend_rgb};
+use photocraft_color::{BlendMode, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
+use crate::bg_erase::strongest_paths;
 use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_color_replacement_dab_stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +38,8 @@ pub enum Sampling {
 pub enum Limits {
     /// Matching pixels anywhere under the brush.
     Discontiguous,
-    /// Matching pixels connected to the brush centre.
+    /// Matching pixels connected to the brush centre, each replaced at most as strongly as the
+    /// weakest pixel on the best way to it. The pixel under the brush centre limits nothing.
     #[default]
     Contiguous,
     /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
@@ -120,6 +122,35 @@ fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
     rise + drop
 }
 
+/// One Lab colour (L 0..100; a, b -128..127) recoloured by another, as the reference application
+/// does it in a Lab document (#33307). A colour's strength is the larger of |a| and |b|:
+/// - Hue: the foreground's a, b direction at the pixel's strength;
+/// - Saturation: the pixel's a, b direction at the foreground's strength;
+/// - Color: the foreground's a and b;
+/// - Luminosity: the foreground's L.
+///
+/// A neutral colour (both below half a stored step, as white converts to an a a little off 0) has
+/// no direction to scale. A neutral pixel stays neutral in Saturation. A neutral foreground makes the
+/// pixel neutral in Hue at 8 bits; at 16 bits the reference sets a and b both to the pixel's strength.
+fn blend_lab(mode: ReplaceMode, sample: SampleType, px: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
+    let eight_bits = sample == SampleType::U8;
+    let half_step = if eight_bits { 0.5 } else { 0.5 * 255.0 / 65535.0 };
+    let strength = |c: [f32; 3]| c[1].abs().max(c[2].abs());
+    let at_strength = |c: [f32; 3], to: f32| {
+        let from = strength(c);
+        (from >= half_step).then(|| [px[0], c[1] * to / from, c[2] * to / from])
+    };
+    match mode {
+        ReplaceMode::Hue => {
+            let to = strength(px);
+            at_strength(fg, to).unwrap_or(if eight_bits { [px[0], 0.0, 0.0] } else { [px[0], to, to] })
+        }
+        ReplaceMode::Saturation => at_strength(px, strength(fg)).unwrap_or(px),
+        ReplaceMode::Color => [px[0], fg[1], fg[2]],
+        ReplaceMode::Luminosity => [fg[0], px[1], px[2]],
+    }
+}
+
 /// Replace colours along a stroke. Returns the damaged rectangle, or an error for a stroke too large to run.
 pub fn apply_color_replacement(
     target: &mut Surface,
@@ -128,7 +159,7 @@ pub fn apply_color_replacement(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) -> Result<Rect, StrokeTooLarge> {
-    let effect = color_replacement_effect(target.clone(), rs.clone());
+    let effect = color_replacement_effect(target.clone(), rs.clone(), selection.cloned());
     // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
     // route pays the second rasterising pass that builds it.
     apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
@@ -136,8 +167,9 @@ pub fn apply_color_replacement(
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
 /// the stroke). Shared by [`apply_color_replacement`] and live previews that run the dabs as they
-/// come, so both recolour the same pixels.
-pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut(&mut Region, &Footprint) {
+/// come, so both recolour the same pixels. `selection` only decides whether a dab of a connected
+/// Limits runs at all (#33306); the caller still mixes the result back through it.
+pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings, selection: Option<Surface>) -> impl FnMut(&mut Region, &Footprint) {
     let fmt = pre.format();
     let n = fmt.channels();
     // The CMYK profile of the document being recoloured, in scope where this effect is built (the
@@ -156,20 +188,16 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         ReplaceMode::Luminosity => BlendMode::Luminosity,
     };
     let fg = [rs.color[0], rs.color[1], rs.color[2]];
-    // In a Lab/8 document Color mode keeps the pixel's L and takes the foreground's a and b, as in
-    // the reference application (#11922): the stored a, b channels move straight to its. Lab/16
-    // wasn't measured and keeps the RGB blend.
-    let lab_color = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample == photocraft_color::SampleType::U8 && rs.mode == ReplaceMode::Color;
+    // In a Lab document every mode works on the stored L, a and b, no RGB round trip (#11922,
+    // #33307). Measured at 8 and 16 bits; Lab/32 wasn't and keeps the RGB blend.
+    let in_lab = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample != photocraft_color::SampleType::F32;
     // In a CMYK document every mode works on the document's own ink channels, the rule ISO 32000-1
     // 11.3.5.3 gives for a non-separable blend in a CMYK space (#11918, #16876): C, M and Y
     // complemented, blended like RGB and complemented back; K from the backdrop, and from the
     // foreground in Luminosity. No RGB round trip goes through the pixel. Measured at 8 and 16
     // bits; CMYK/32 wasn't and keeps the RGB blend.
     let on_inks = fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample != photocraft_color::SampleType::F32;
-    let fg_ab = {
-        let l = photocraft_color::convert::srgb_to_lab(fg);
-        [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
-    };
+    let fg_lab = photocraft_color::convert::srgb_to_lab(fg);
     // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
     // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
     let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
@@ -186,7 +214,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
     };
     let match_w = move |d: f32, tol: f32| -> f32 {
-        if d > tol {
+        // A pixel without a colour (NaN in a 32-bit document) matches nothing.
+        if d.is_nan() || d > tol {
             0.0
         } else if by_edges {
             find_edges::strength(d, tol)
@@ -217,6 +246,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
             }),
             Sampling::BackgroundSwatch => [rs.background[0], rs.background[1], rs.background[2]],
         };
+        // Contiguous and Find Edges grow from the pixel under the pointer, so with that pixel outside
+        // the selection the dab replaces nothing, as the reference measures (#33306). The selection
+        // doesn't cut the connected area: from a selected pixel it reaches other selected parts
+        // through unselected ones. A partly selected centre (not measured) counts as selected.
+        if rs.limits != Limits::Discontiguous && selection.as_ref().is_some_and(|s| s.sample_channel(cx, cy, 0) <= 0.0) {
+            return;
+        }
         let r = fp.rect.intersect(&work.rect);
         if r.is_empty() {
             return;
@@ -243,9 +279,17 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         }
         let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
         let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
-        if by_edges {
+        if rs.limits == Limits::Contiguous {
+            // Each pixel is replaced at most as strongly as the weakest pixel on the best way to it
+            // from the tip centre (#33309), the rule the Background Eraser follows (#18063). The
+            // centre pixel keeps its own weight and limits nothing behind it.
+            let (sx, sy) = ((start.0 - r.x0) as usize, (start.1 - r.y0) as usize);
+            let centre = weight[si];
+            strongest_paths(&mut weight, w, h, sx, sy);
+            weight[si] = centre;
+        } else if by_edges {
             find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
-        } else if rs.limits != Limits::Discontiguous {
+        } else if rs.limits == Limits::FindEdges {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
             if weight[si] > 0.0 {
@@ -282,9 +326,12 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         // A pixel recoloured by `k` (0..1), into `out`.
         let recolor = |px: &[f32], k: f32, out: &mut [f32; 8]| {
             out[..n].copy_from_slice(px);
-            if lab_color {
-                out[1] += (fg_ab[0] - px[1]) * k;
-                out[2] += (fg_ab[1] - px[2]) * k;
+            if in_lab {
+                let b = blend_lab(rs.mode, fmt.sample, [px[0] * 100.0, px[1] * 255.0 - 128.0, px[2] * 255.0 - 128.0], fg_lab);
+                let b = [b[0] / 100.0, (b[1] + 128.0) / 255.0, (b[2] + 128.0) / 255.0];
+                for i in 0..3 {
+                    out[i] = px[i] + (b[i] - px[i]) * k;
+                }
                 return;
             }
             if on_inks {
@@ -435,6 +482,35 @@ mod tests {
             let changed = (t.rgba(34, 20)[0] - 0.2).abs() > 0.05;
             assert_eq!(changed, island_changed, "{limits:?}");
             assert!(t.rgba(20, 20)[0] > 0.3);
+        }
+    }
+
+    /// #33309: Contiguous replaces the red behind a partly matching line only as strongly as the
+    /// line. One click left of the line; blue values measured in the reference application.
+    #[test]
+    fn contiguous_replaces_behind_a_partly_matching_line_only_as_strongly_as_the_line() {
+        let fmt = PixelFormat::RGBA8;
+        let rgb = |r: f32| photocraft_raster::from_rgba(&fmt, [r / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0]);
+        // (red of the line, y where it ends, limits, blue on the line, blue behind it). The line
+        // that ends under the tip leaves a way around it, so it limits nothing.
+        for (line, end, limits, on_line, behind) in [
+            (160.0, 40, Limits::Contiguous, 82.0, 82.0),
+            (190.0, 40, Limits::Contiguous, 175.0, 175.0),
+            (200.0, 40, Limits::Contiguous, 206.0, 206.0),
+            (210.0, 40, Limits::Contiguous, 236.0, 236.0),
+            (190.0, 25, Limits::Contiguous, 175.0, 255.0),
+            (190.0, 40, Limits::Discontiguous, 175.0, 255.0),
+        ] {
+            let mut s = Surface::new(fmt);
+            s.fill_rect(Rect::new(0, 0, 60, 40), &rgb(220.0));
+            s.fill_rect(Rect::new(28, 0, 32, end), &rgb(line));
+            let st = Stroke { points: vec![StrokePoint::new(20.0, 20.0, 1.0)], ..stroke() };
+            let rs = ReplaceSettings { limits, color: [0.0, 0.0, 1.0, 1.0], ..Default::default() };
+            apply_color_replacement(&mut s, &st, &rs, None, false).unwrap();
+            for (x, want) in [(12, 255.0), (20, 255.0), (30, on_line), (33, behind)] {
+                let blue = s.rgba(x, 20)[2] * 255.0;
+                assert!((blue - want).abs() <= 6.0, "line {line} to y {end}, {limits:?}, x {x}: blue {blue}, measured {want}");
+            }
         }
     }
 
