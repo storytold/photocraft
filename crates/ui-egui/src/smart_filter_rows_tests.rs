@@ -131,7 +131,9 @@ fn the_delete_key_and_a_selected_filter() {
             assert_eq!(filters(&h, a).len(), left, "{case}: filters left");
         }
         // The next case starts from both filters, with no row's click in reach of a double click.
-        h.state_mut().layers_rename = None;
+        if h.ctx.text_edit_focused() {
+            h.key_press(egui::Key::Escape);
+        }
         if h.state().session.active().unwrap().doc.quick_mask.is_some() {
             h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
         }

@@ -79,12 +79,10 @@ fn show(h: &mut H, region: &str, tool: Tool) {
 #[test]
 fn a_type_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
     for (region, mark) in REGIONS {
-        let mut h = bar(region, Tool::Type, |_| {});
-        // (typed, stored, alerts); the alert last, it stays open.
-        for (typed, stored, alert) in [("12.345", 12.35, 0), ("0.006", 0.01, 0), ("0", 0.01, 1)] {
+        let mut h = bar(region, Tool::Type, |app| app.ui.tool_options.type_size = 50.0);
+        // (typed, stored, alerts), each stored size other than the one before; the alert last, it stays open.
+        for (typed, stored, alert) in [("0.006", 0.01, 0), ("12.345", 12.35, 0), ("0", 0.01, 1)] {
             let typed = typed.replace('.', &mark.to_string());
-            h.state_mut().ui.tool_options.type_size = 50.0;
-            h.run_steps(2);
             enter(&mut h, "Set font size", &typed);
             assert_eq!(h.state().ui.tool_options.type_size, stored, "{typed}: the size stored");
             assert_eq!(alerts(&h), alert, "{typed}: alerts");
