@@ -254,6 +254,7 @@ fn channels(list: &[String]) -> Vec<(String, Label)> {
             "transparency" => tl!("Transparency"),
             "mask" => tl!("Mask"),
             "selection" => tl!("Selection"),
+            "quickMask" => tl!("Quick Mask"),
             _ => return None,
         }))
     };
@@ -1685,8 +1686,15 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
             // doesn't offer it; Apply Image and Calculations keep it as a source.
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
-            let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+            let mut load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
+            // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738).
+            let first = if d.quick_mask.is_some() {
+                load.push("quickMask".into());
+                "quickMask".to_owned()
+            } else {
+                first
+            };
             vec![
                 // Nothing is remembered: every opening starts on the first channel with Invert off and New
                 // Selection, as in the reference application (#30739).
@@ -1976,6 +1984,9 @@ mod calculations_source_document_tests;
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
 mod apply_image_channel_list_tests;
+#[cfg(test)]
+#[path = "../../load_selection_quick_mask_tests.rs"]
+mod load_selection_quick_mask_tests;
 
 #[cfg(test)]
 #[path = "apply_image_remember_tests.rs"]
