@@ -894,18 +894,22 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
 /// for it.
 #[test]
 fn open_and_done_leave_a_raw_without_a_tile_queued() {
-    for finish in ["commit", "done"] {
+    for open in [true, false] {
         let (mut app, dng) = raw_app();
         let ctx = app.ctx().clone();
         app.open_bytes("one.dng", &dng).unwrap();
-        take(&mut app, &ctx);
         app.open_bytes("two.dng", &dng).unwrap();
-        let (first, late) = (app.raw_shelf[0].raw.document, app.raw_shelf[1].raw.document);
-        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {finish: true}})).unwrap().unwrap();
+        let (first, late) = (app.raw_shelf[0].raw.clone(), app.raw_shelf[1].raw.document);
+        let settings = CameraRaw::default();
+        if open {
+            filmstrip::open_all(&mut app, &settings, &first, &settings, (&[0], 1)).unwrap();
+        } else {
+            filmstrip::done(&mut app, &settings, &first, &settings, 1);
+        }
         let documents: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
-        assert_eq!((documents.contains(&first), documents.contains(&late)), (finish == "commit", true), "{finish}");
+        assert_eq!((documents.contains(&first.document), documents.contains(&late)), (open, true), "open: {open}");
         take(&mut app, &ctx);
-        assert_eq!(app.raw.as_ref().map(|session| session.document), Some(late), "{finish}: the dialog shows the late raw");
+        assert_eq!(app.raw.as_ref().map(|session| session.document), Some(late), "open: {open}, the dialog shows the late raw");
     }
 }
 
