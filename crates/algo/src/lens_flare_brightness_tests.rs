@@ -66,8 +66,8 @@ fn no_dark_line_follows_the_150_percent_ray_at_230_percent() {
         for k in 0..3 {
             // The ray is drawn without antialiasing; its pixel may be either side of the point on its line.
             let on = at(-1.0)[k].min(at(0.0)[k]).min(at(1.0)[k]);
-            // Where a channel is white the line cannot show.
-            if on < 255.0 && a[k] < 255.0 && b[k] < 255.0 {
+            // A white pixel on the line cannot show it; white neighbours still show a darker one.
+            if on < 255.0 {
                 worst = worst.max((a[k] + b[k]) / 2.0 - on);
             }
         }

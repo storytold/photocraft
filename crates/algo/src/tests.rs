@@ -52,6 +52,11 @@ fn lens_flare_admission_counts_its_four_light_buffers() {
     let plain = FilterParams::Fibers { variance: 16.0, strength: 4.0, seed: 1, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
     assert!(matches!((plain.halo_for(area), flare.halo_for(area)), (Halo::Radius(0), Halo::Radius(0))));
     assert_eq!(working_bytes(&flare, area, area, 1), working_bytes(&plain, area, area, 1) + 256 * 256 * 48);
+    // Four tiles on two workers: each worker holds its own four buffers.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("thread pool");
+    let wide = Rect::new(0, 0, 512, 512);
+    let (with, without) = pool.install(|| (working_bytes(&flare, wide, wide, 1), working_bytes(&plain, wide, wide, 1)));
+    assert_eq!(with, without + 2 * 256 * 256 * 48);
 }
 
 /// Only as many workers as there are tiles hold a tile's windows at once: a 24 MP Shape Blur
