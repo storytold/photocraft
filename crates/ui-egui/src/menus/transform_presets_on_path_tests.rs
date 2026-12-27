@@ -101,6 +101,21 @@ fn without_a_selected_path_or_with_a_selection_the_layer_turns() {
 }
 
 #[test]
+fn a_hidden_layer_still_greys_rotate_and_flip_unless_the_selected_work_path_has_points() {
+    let mut app = app(Tool::Move, true);
+    app.run("layer.hideLayers", json!({})).unwrap();
+    for command in ["rotate90Cw", "flipHorizontal"] {
+        assert!(crate::menus::is_enabled(&app, &format!("edit.transform.{command}")), "{command}: a path with points is turned, whatever the layer");
+    }
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": []}})).unwrap();
+    app.sync_views();
+    assert!(app.session.active().unwrap().doc.work_path.as_ref().is_some_and(|p| p.control_bounds().is_none()), "the work path is empty");
+    for command in ["rotate90Cw", "flipHorizontal"] {
+        assert!(!crate::menus::is_enabled(&app, &format!("edit.transform.{command}")), "{command}: an empty path keeps the hidden layer's rule");
+    }
+}
+
+#[test]
 fn a_targeted_vector_mask_keeps_its_own_rotation() {
     let mut app = app(Tool::Move, true);
     let shape = json!({"subpaths": [{"closed": true, "knots": [[300, 200], [500, 200], [500, 300], [300, 300]]}]});
