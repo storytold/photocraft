@@ -152,9 +152,7 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     }
     // Only beside the photograph these settings were made for.
     if super::filmstrip::another_file_there(raw) {
-        let error = tl!("the file has changed since it was opened");
-        crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", error)]));
-        return Stored::Skipped;
+        return refuse_replaced(app, raw);
     }
     // That took a while where the photo was read: the writer replaces what is there, so look once more. A sidecar put
     // there after this is still replaced.
@@ -169,6 +167,14 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         return Stored::Failed;
     }
     Stored::Written(name)
+}
+
+/// Says that nothing is saved beside `raw`'s path, as another photograph is there now.
+pub(super) fn refuse_replaced(app: &mut PhotocraftApp, raw: &RawOpen) -> Stored {
+    let name = crate::file_open::display_name(&sidecar_path(raw.path.as_deref().unwrap_or(&raw.name)));
+    let error = tl!("the file has changed since it was opened");
+    crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", error)]));
+    Stored::Skipped
 }
 
 /// `Ok(None)` when there is no sidecar at `sidecar`, else the bytes of a PhotoCraft packet, or

@@ -192,6 +192,7 @@ fn a_failed_trash_beside_a_foreign_sidecar_keeps_edits_and_marks_open() {
         let result = done(&mut app, &ctx);
         assert!(result.is_err() && app.ui.status_error, "{tag}: {result:?}: {}", app.ui.status);
         assert!(app.raw.is_some(), "{tag}");
+        assert!(app.ui.status.contains("Kept IMG_0100.cr2") && app.ui.status.contains("synthetic refusal"), "{tag}: {}", app.ui.status);
         assert_eq!(describe(&app)["photos"][0], before, "{tag}");
         assert_eq!(app.session.documents().len(), docs, "{tag}");
         assert!(written.lock().unwrap().is_empty());
@@ -253,7 +254,7 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
 
         let result = done(&mut app, &ctx);
         let moved = "Moved IMG_0100.cr2 to the trash";
-        assert!(matches!(&result, Err(e) if e.contains(moved)), "{ignore}: {result:?}");
+        assert!(matches!(&result, Err(e) if e.contains(moved) && e.contains("Kept IMG_0101.cr2")), "{ignore}: {result:?}");
         for _ in 0..3 {
             frame(&mut app);
         }
@@ -698,6 +699,34 @@ fn no_sidecar_is_written_beside_a_file_that_replaced_an_unmarked_one() {
     assert!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")));
     assert!(written.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sidecar that already holds what Done would write is no reason to close a changed photo whose file is another one
+/// now: the changes are not that photograph's. One nobody changed is not looked at.
+#[test]
+fn a_matching_sidecar_beside_a_replaced_file_does_not_close_a_changed_photo() {
+    for changed in [true, false] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("replaced-matching-{changed}"), None);
+        let ctx = app.ctx().clone();
+        let sidecar = sidecar::sidecar_path(&raw_path);
+        if !changed {
+            std::fs::write(&sidecar, own_sidecar(20.0, 3, None)).unwrap();
+        }
+        open_read(&mut app, &raw_path, &dng);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if changed {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "contrast": 20}}})).unwrap().unwrap();
+            std::fs::write(&sidecar, own_sidecar(20.0, 3, None)).unwrap();
+        }
+        let put = dir.join("other.tmp");
+        std::fs::write(&put, b"another photograph").unwrap();
+        std::fs::rename(&put, &raw_path).unwrap();
+        let result = done(&mut app, &ctx);
+        assert_eq!((result.is_err(), app.raw.is_some()), (changed, changed), "{result:?}");
+        assert_eq!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")), changed);
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Writes other bytes of the same length into the file at `path` and puts its modification time back.

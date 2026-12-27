@@ -547,7 +547,7 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
 /// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash. A raw
 /// whose edits, rating or label can't be saved stays in RAW Develop.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
-    use super::sidecar::{Stored, store_sidecar};
+    use super::sidecar::{Stored, refuse_replaced, store_sidecar};
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
@@ -582,8 +582,13 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         raws.iter()
             .filter(|(raw, _, _)| !raw.trash)
             .map(|(raw, p, edited)| {
-                let result = store_sidecar(app, raw, p);
-                skipped_edits |= (*edited || marks_changed(raw)) && result == Stored::Skipped;
+                let changed = *edited || marks_changed(raw);
+                let mut result = store_sidecar(app, raw, p);
+                // The sidecar holds these already, but beside another photograph.
+                if changed && result == Stored::Unchanged && another_file_there(raw) {
+                    result = refuse_replaced(app, raw);
+                }
+                skipped_edits |= changed && result == Stored::Skipped;
                 result
             })
             .collect()
@@ -601,6 +606,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let moved = (!trashed.is_empty()).then(|| crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]));
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
     let mut unsaved = false;
+    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         // What is at its path is another photograph now: this one's settings are not written beside it.
         let another = another_file_there(raw);
@@ -617,15 +623,13 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     if unsaved {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
         app.ui.status_error = true;
-        if let Some(moved) = moved {
-            app.ui.status = format!("{}; {moved}", app.ui.status);
-        }
+        app.ui.status = std::iter::once(std::mem::take(&mut app.ui.status)).chain(moved).chain(refused).collect::<Vec<_>>().join("; ");
         // A raw already in the trash must not be offered to it again.
         let gone: Vec<photocraft_doc::DocId> = marked.iter().filter(|m| !kept.iter().any(|k| k.document == m.document)).map(|m| m.document).collect();
         if !gone.is_empty() {
             reopen_without(app, raw, settings, original, &gone);
         }
-        return json!({"done": false, "saved": saved, "trashed": trashed});
+        return json!({"done": false, "saved": saved, "trashed": trashed, "notTrashed": not_trashed});
     }
     app.ui.status = if !saved.is_empty() {
         crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved.join(", "))])
@@ -652,7 +656,6 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         app.ui.status = std::iter::once(std::mem::take(&mut app.ui.status)).chain(refused).collect::<Vec<_>>().join("; ");
         app.ui.status_error = true;
     }
-    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
 }
 

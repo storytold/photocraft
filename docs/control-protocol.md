@@ -788,7 +788,7 @@ sidecar another application wrote (a notice says it was kept), or for a control 
 Done does not rewrite a sidecar that already holds what it would write. It keeps the dialog open when an edit,
 rating or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are
 saved in its sidecar, the raw closes and the reply names it in `notTrashed`; only changes that can't be saved keep the
-dialog open. A file that is not the one the dialog opened when it is checked, just before the move, stays where it is,
+dialog open, and the message then names the raws that were not moved. A file that is not the one the dialog opened when it is checked, just before the move, stays where it is,
 and nothing is written beside it, whether the raw is marked or not. The same holds for a file rewritten in place, one that
 is gone and one that could not be identified when it was opened: its changes stay in the dialog. Where the system does not
 tell a rewrite with the old modification time (Windows), the file is read again to compare it. The check and the move, or
