@@ -586,6 +586,23 @@ fn stylistic_sets_toggle_independently_and_keep_other_features() {
 }
 
 #[test]
+fn toggling_a_feature_keeps_a_characters_picked_alternate() {
+    let mut s = session(8);
+    let id = text_layer(&mut s, "ab");
+    for (cmd, tag) in [("type.openType.stylisticAlternates", "salt"), ("type.openType.swash", "swsh")] {
+        // The alternate picker sets the feature on just the chosen character.
+        s.execute("type.setStyle", json!({"range": [0, 1], "features": {(tag): 3}})).unwrap();
+        for on in [true, false] {
+            s.execute(cmd, json!({})).unwrap();
+            assert_eq!(on_at(&s, id, 0, tag), on);
+            assert_eq!(on_at(&s, id, 1, tag), on);
+            let picked = style_at(text(&s, id), 0).unwrap();
+            assert_eq!(picked.features.iter().rev().find(|f| f.tag == tag).map(|f| f.value), Some(3), "{tag} alternate");
+        }
+    }
+}
+
+#[test]
 fn toggling_a_feature_keeps_a_characters_imported_alternate() {
     let mut s = session(8);
     let id = text_layer(&mut s, "ab");
