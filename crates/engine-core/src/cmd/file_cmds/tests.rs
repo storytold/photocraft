@@ -1980,7 +1980,8 @@ fn revert_reloads_as_one_undoable_step() {
 /// document as it was when Revert ran, not as it was before that edit.
 #[test]
 fn revert_with_the_key_of_the_edit_before_it_is_still_a_step_of_its_own() {
-    let dir = tmp("revert-coalesce");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
     let path = png(&dir, "a.png", 16, 12, "#ff0000");
     let mut s = crate::session();
     let bytes = std::fs::read(&path).unwrap();
