@@ -483,6 +483,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
 #[cfg(test)]
+mod gallery_step_names_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
@@ -498,6 +500,8 @@ mod image_assets_empty_layer_tests;
 mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
@@ -575,8 +579,12 @@ mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
+mod solarize_lab_tests;
+#[cfg(test)]
 mod vanishing_point_modes_tests;
 
+#[cfg(test)]
+mod place_bitmap_refused_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
 #[cfg(test)]
