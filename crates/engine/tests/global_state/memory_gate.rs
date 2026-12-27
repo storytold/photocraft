@@ -81,6 +81,25 @@ fn place_that_does_not_fit_fails_and_leaves_the_document_alone() {
 }
 
 #[test]
+fn bitmap_checks_resize_headroom_only_when_pixel_dimensions_change() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    let before = state(&s);
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 300})).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to resize the image to 100 x 50 px"), "{err}");
+    assert_eq!(state(&s), before);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.mode, doc.resolution_dpi), (ColorMode::Grayscale, 72.0));
+
+    // A different Output that rounds to the same dimensions needs no resize.
+    s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 73})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height, doc.mode, doc.resolution_dpi), (24, 12, ColorMode::Bitmap, 73.0));
+}
+
+#[test]
 fn image_size_that_does_not_fit_fails_and_leaves_the_document_alone() {
     let room = Room::new(None);
     let mut s = new_doc();

@@ -1012,14 +1012,16 @@ fn settings_at_the_value_the_event_plays_still_export() {
 fn bitmap_output_resolution_survives_save_load_and_play() {
     use photocraft_geom::Rect;
 
-    let fresh = || {
+    let fresh = |method: &str| {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "depth": 8, "resolution": 72, "background": "white"})).unwrap();
-        // A grey edge makes smoothing before the conversion visible in the dithered pixels.
-        s.edit("Grey stripe", |doc, _| {
+        // Diffusion draws fresh grain on replay but leaves black and white alone. Keep a grey
+        // edge for the other methods to expose smoothing before conversion.
+        let tone = if method == "diffusion" { 0.0 } else { 0.25 };
+        s.edit("Stripe", |doc, _| {
             let surface = doc.layers[0].surface_mut().unwrap();
-            let grey = photocraft_raster::from_rgba(&surface.format(), [0.25, 0.25, 0.25, 1.0]);
-            surface.fill_rect(Rect::new(5, 0, 9, 12), &grey);
+            let stripe = photocraft_raster::from_rgba(&surface.format(), [tone, tone, tone, 1.0]);
+            surface.fill_rect(Rect::new(5, 0, 9, 12), &stripe);
             Ok(())
         })
         .unwrap();
@@ -1034,7 +1036,7 @@ fn bitmap_output_resolution_survives_save_load_and_play() {
         doc.layers[0].surface().unwrap().read_region(doc.bounds())
     };
     for (method, code) in [("threshold", "Thrh"), ("pattern", "PtnD"), ("diffusion", "DfnD")] {
-        let mut direct = fresh();
+        let mut direct = fresh(method);
         direct.execute("actions.record", json!({"name": "Bitmap"})).unwrap();
         direct.execute("image.mode.bitmap", json!({"method": method, "resolution": 300})).unwrap();
         direct.execute("actions.stop", json!({})).unwrap();
@@ -1053,7 +1055,7 @@ fn bitmap_output_resolution_survives_save_load_and_play() {
         assert_eq!(get_enum(options, "Mthd").as_deref(), Some(code));
         assert_eq!(options.get("Rslt"), Some(&D::UnitFloat { unit: *b"#Rsl", value: 300.0 }));
 
-        let mut replay = fresh();
+        let mut replay = fresh(method);
         assert_eq!(result(&replay), (24, 12, 72.0, photocraft_color::ColorMode::Grayscale));
         let loaded = replay.execute("actions.load", json!({"data": data})).unwrap();
         assert_eq!(loaded["unsupported"], json!([]), "{loaded}");

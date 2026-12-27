@@ -1005,6 +1005,9 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
         }
     };
     if (nw, nh) != (ow, oh) {
+        // Check browser headroom before changing the sampler map or resizing, as in Image Size.
+        let need = crate::memory_gate::image_size_need(&d.doc, nw, nh);
+        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels, as in Image Size.
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
