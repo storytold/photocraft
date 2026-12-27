@@ -1341,6 +1341,29 @@ fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_quest
 }
 
 #[test]
+fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let services = crate::Services {
+        automation_command: Some(Box::new(|id, _| {
+            if id == "type.paragraphStyle.delete" { Err(photocraft_engine::EngineError::Other("style deletion denied".into())) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let styles = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(styles[0].id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "style deletion denied");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, styles, "nothing is deleted");
+    assert!(app.dialog_open(), "the question stays open");
+}
+
+#[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
         automation_command: Some(Box::new(|id, _| {

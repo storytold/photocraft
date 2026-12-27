@@ -75,6 +75,23 @@ pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
     (!asked.hold(&app.session)).then(changed_refusal)
 }
 
+/// Whether automation may delete the styles the open question `id` asked about: each is judged as its delete command is
+/// when sent directly, before Yes closes the question, so a refusal is the control reply's error and the question stays
+/// open. `Ok` for another dialog or when no policy is installed.
+pub(crate) fn authorize(app: &PhotocraftApp, id: DialogId) -> Result<(), photocraft_engine::EngineError> {
+    let Some(asked) = alerts::prompt_tag::<DeleteStyles>(app).filter(|_| alerts::prompt_tagged::<DeleteStyles>(app) == Some(id)) else { return Ok(()) };
+    let Some(authorize) = app.services.automation_command.as_ref() else { return Ok(()) };
+    for (style, _) in &asked.styles {
+        authorize(command(asked.paragraph), &json!({"id": style}))?;
+    }
+    Ok(())
+}
+
+/// The command that deletes one paragraph or character style.
+fn command(paragraph: bool) -> &'static str {
+    if paragraph { "type.paragraphStyle.delete" } else { "type.characterStyle.delete" }
+}
+
 /// Delete the paragraph or character styles `ids` once the user agrees, or at once after "Don't show again".
 pub(crate) fn request(app: &mut PhotocraftApp, paragraph: bool, ids: &[u64]) {
     let Some(state) = app.session.active_tracked() else { return };
@@ -132,9 +149,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 /// Deletes the styles `ids`, and reports the first one refused. Returns whether all are gone.
 fn delete(app: &mut PhotocraftApp, paragraph: bool, ids: &[u64]) -> bool {
     app.ui.type_panels.options = None;
-    let command = if paragraph { "type.paragraphStyle.delete" } else { "type.characterStyle.delete" };
     for id in ids {
-        if let Err(error) = app.run(command, json!({"id": id})) {
+        if let Err(error) = app.run(command(paragraph), json!({"id": id})) {
             alerts::report_error(app, error);
             return false;
         }

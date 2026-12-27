@@ -628,6 +628,12 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
+    // ... and the delete command it runs is judged as when sent directly, so a denied deletion is the reply's error too.
+    if !answers_cancel(app, id)
+        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id)
+    {
+        return super::control_error(error);
+    }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
     // it cannot close, so it writes nothing either.
