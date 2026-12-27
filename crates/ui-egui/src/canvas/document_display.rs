@@ -540,7 +540,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         eased
     });
 
-    let border = match app.session.prefs().interface.canvas_border {
+    let border = match app.session.prefs().interface.border(crate::prefs_ui::pasteboard_slot(app, Some(&**doc))) {
         photocraft_engine::prefs::CanvasBorder::DropShadow => PageBorder::DropShadow,
         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
         _ => PageBorder::None,
@@ -626,7 +626,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     } else if jumped {
         canvas = canvas.jumped();
     }
-    if let Some((x, y)) = super::rulers::texts(app, idx) {
+    if let Some((x, y)) = super::rulers::texts_in(app, idx, Some(&drawn)) {
         canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
@@ -652,6 +652,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     [at.x, at.y]
                 });
             let next = info_point(app, ui, id, primary, hovered);
+            // Only the document's own view settles the pointer's place (`info_point`): another view of it measuring first
+            // leaves the Info panel's place to the own view's pass.
+            if primary {
+                crate::panels::info::note_hover_frame(ctx);
+            }
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
@@ -1208,6 +1213,13 @@ fn canvas_controls(
 }
 
 fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
+    // The box of a dropped patch is not tied to the primary view and has a bar of its own; no other bar takes its place
+    // (#33101).
+    // Cancel and Done close the box inside show, and the selection's bar waits a pass, as after Free Transform.
+    if app.ui.transform.is_none() && crate::cam_transform::active(app) {
+        crate::transform_task_bar::show(app, ui, bar_area);
+        return;
+    }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
     if primary {
         let transform = crate::transform_task_bar::show(app, ui, bar_area);

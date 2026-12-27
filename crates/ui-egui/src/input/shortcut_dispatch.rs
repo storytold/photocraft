@@ -398,8 +398,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.has_alt_variant = true;
         }
     }
-    // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
-    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
+    // Window › Arrange's layout entries show their layout (#16889) and Layer › Distribute's what they do (#30490); the
+    // menu rows draw their command's icon.
+    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS.iter().chain(crate::menu_catalog::DISTRIBUTE_ICONS) {
         if let Some(&at) = index.get(id) {
             rows[at].icon = Some(icon.into());
         }
@@ -1365,6 +1366,7 @@ fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let before = app.ui.tool;
+    let leaving = crate::tool_memory::given_up(app);
     let hidden = crate::tool_shortcuts::keys_off(app);
     let from_hidden = group.contains(&before) && hidden.contains(&before);
     let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));
@@ -1388,13 +1390,17 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::spring_tools::pressed(app, letter, before, plain, at);
+    // A letter already held decided whether the Pencil's reset is due; a ⇧ or ⌥ press makes its tool permanent.
+    let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
+    crate::spring_tools::pressed(app, letter, before, leaving, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
         app.stylus.tool_before_eraser = None;
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
         }
+        // A held letter may still spring back to the Pencil: `spring_tools::tick` commits once a tap stands.
+        crate::brush_mode_menu::commit_pencil_switch(app, leaving, picked, recorded);
         crate::dialogs::canvas_input::tool_chosen(app);
     }
     crate::tool_memory::ended_by_tool(app);
@@ -1452,21 +1458,50 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
-        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection or an
-        // anchor tool targets:
+        // The anchor a Curvature Pen click just added is selected without having the keyboard (#33124).
+        match crate::vector_ui::delete_key_curvature_anchors(app) {
+            Some(crate::vector_ui::CurvatureDelete::Anchors(path, anchors)) => {
+                crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
+                return;
+            }
+            Some(crate::vector_ui::CurvatureDelete::Command(command, params)) => {
+                if let Err(e) = app.run(command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return;
+            }
+            Some(crate::vector_ui::CurvatureDelete::Refused(why)) => {
+                app.ui.status = why.into();
+                app.ui.status_error = true;
+                return;
+            }
+            // The whole Work Path goes, or the active shape layer by its own ID: the generic Delete below would pick
+            // a pixel selection's Clear (refused on a shape layer), a targeted mask, or every selected layer.
+            Some(crate::vector_ui::CurvatureDelete::Whole(whole)) => {
+                let (command, params) = match whole {
+                    crate::direct_select::PathRef::Layer(id) => ("layer.delete", json!({"layer": id})),
+                    _ => ("path.delete", json!({"name": "work"})),
+                };
+                if let Err(e) = app.run(command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return;
+            }
+            None => {}
+        }
+        // A finished work path shown by a Pen or Path Selection, the path a shape tool drew in Path mode (#33236), or
+        // the path or segment Direct Selection or an anchor tool targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
-            if command == "path.deleteSegment"
-                && let Some(target) = app.ui.direct_selection.target
-                && crate::direct_select::edits::refused(app, target)
-            {
-                return;
-            }
-            if let Err(e) = app.run(command, params) {
+            if command == "path.deleteSegment" {
+                crate::direct_select::edits::delete_segment(app, params);
+            } else if let Err(e) = app.run(command, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }

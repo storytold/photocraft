@@ -137,6 +137,10 @@ pub struct DirectSelection {
     /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_tool: Option<Tool>,
+    /// The document and its revision when the Freeform Pen's first Escape hid the Work Path's anchors (#33955): see
+    /// [`work_anchors_hidden`].
+    #[serde(skip)]
+    pub(crate) escape_work: Option<(photocraft_doc::DocId, u64)>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
@@ -287,6 +291,14 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+/// Whether the Freeform Pen's first Escape hid the anchors of the selected Work Path (#33955): the next one deselects it.
+/// Another tool, document or path, any change to the document and picking an anchor end it.
+pub(crate) fn work_anchors_hidden(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::FreeformPen
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.session.active().is_some_and(|st| app.ui.direct_selection.escape_work == Some((st.doc.id, st.revision)))
+}
+
 /// The saved path whose handles the current tool's first Escape hid, while it stays targeted.
 pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     let index = app.ui.direct_selection.escape_hidden?;
@@ -354,6 +366,9 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
     if app.ui.direct_selection.escape_hidden.is_none() {
         app.ui.direct_selection.escape_tool = None;
+    }
+    if !work_anchors_hidden(app) {
+        app.ui.direct_selection.escape_work = None;
     }
 }
 
@@ -599,8 +614,8 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     out
 }
 
-/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, every
-/// visible shape layer, then the work path.
+/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths (with the work path
+/// only while it is shown, #33499), then every other visible shape layer.
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
@@ -614,9 +629,6 @@ pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
             {
                 out.push((PathRef::Layer(l.id.0), sh.path.clone()));
             }
-        }
-        if !out.iter().any(|(r, _)| *r == PathRef::Work) {
-            out.extend(st.doc.work_path.clone().map(|p| (PathRef::Work, p)));
         }
     }
     out
@@ -699,6 +711,9 @@ mod convert_point_history_tests;
 mod convert_point_shift_tests;
 
 #[cfg(test)]
+mod convert_point_alt_drag_tests;
+
+#[cfg(test)]
 mod handle_shift_lock_tests;
 
 #[cfg(test)]
@@ -754,8 +769,9 @@ mod freeform_command_tests {
 
     #[test]
     fn command_with_freeform_and_curvature_edits_the_selected_saved_path_after_modifier_release() {
+        let mut app = app(Tool::FreeformPen);
         for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-            let mut app = app(tool);
+            app.ui.tool = tool;
             let original = app.session.active().unwrap().doc.clone();
             let n = app.session.active().unwrap().history.past_len();
             let command = Modifiers { command: true, ctrl: true, ..Default::default() };

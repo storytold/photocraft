@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape, TextWarp};
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
@@ -22,7 +22,7 @@ use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
-    style_range, typed_name, with_text_targets,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -178,13 +178,27 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
-/// while it is one of several selected ones (#27881).
+/// while it is one of several selected ones (#27881). Warp Text on the layers or the range a call names isn't greyed by
+/// a lock on another selected layer (#32433): the run checks the locks of the layers it changes.
 pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id == "type.warpText" {
+        let named = ["layer", "layers", "range"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+        return named.then(|| has_format_target(s));
+    }
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
         _ => convert_enabled(s, id, p),
     }
+}
+
+/// The precondition of Warp Text, which the menu reads: type layers are selected and none of them has Lock All of its own
+/// (#32433). A lock that comes from a group is left to the run, which refuses it.
+fn has_warp_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let locked = ids.into_iter().find(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+    locked.map_or(Ok(()), |id| check_text_unlocked(doc, id).map_err(|e| e.to_string()))
 }
 
 // ---------- helpers ----------
@@ -303,8 +317,8 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Crisp => "Anti Alias Crisp",
         AntiAlias::Strong => "Anti Alias Strong",
         AntiAlias::Smooth => "Anti Alias Smooth",
-        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
-        AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsLcd => "Anti Alias System",
+        AntiAlias::Windows => "Anti Alias System Gray",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
@@ -1973,6 +1987,29 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
 }
 
+// ---------- Reset Paragraph ----------
+
+/// Reset Paragraph (#31471): every paragraph setting of the targeted type layers back to its
+/// default, or of the paragraphs `range` touches. Character settings stay. The applied paragraph
+/// style and the auto leading percentage stay too: the reference application was not measured there.
+fn reset_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = with_text_targets(s, p, "Clear Paragraph Overrides", |t, (a, b)| {
+        style_paragraphs(t, a, b, &|st| {
+            *st = ParagraphStyle { auto_leading: st.auto_leading, style_sheet: st.style_sheet, ..Default::default() };
+        });
+        Ok(())
+    })?;
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// The precondition of Reset Paragraph for a call that lists its `"layers"`: judged on those layers, which are the
+/// ones the command writes, not on the selection. A call naming one `"layer"` is judged with that layer active
+/// (`explicit_layer_enabled`). `None` for other commands and calls.
+pub(crate) fn reset_paragraph_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "type.resetParagraph" && p.get("layers").is_some_and(|l| !l.is_null()) && p.get("layer").is_none())
+        .then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()))
+}
+
 // ---------- registry ----------
 
 /// Registers extra type commands including path attachment, detachment, rasterization, and path placement.
@@ -2114,7 +2151,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Warp Text…",
             &["Type"],
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
-            has_format_target,
+            has_warp_target,
             warp_text
         ),
         spec!(
@@ -2182,6 +2219,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_format_target,
             reset_character
         ),
+        spec!(
+            "type.resetParagraph",
+            "Reset Paragraph",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; the paragraphs it touches, an empty range the caret's; default all)} (alignment, indents, spaces, direction, hyphenation and list back to their defaults; the paragraph style, the auto leading percentage and every character setting stay)"##,
+            has_format_target,
+            reset_paragraph
+        ),
     ];
     all.extend(sets);
     all
@@ -2212,6 +2257,10 @@ mod type_convert_point_wrap_tests;
 mod type_convert_point_overflow_tests;
 
 #[cfg(test)]
+#[path = "warp_text_locked_tests.rs"]
+mod warp_text_locked_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
@@ -2226,6 +2275,10 @@ mod type_convert_decoration_tests;
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
 mod type_reset_character_tests;
+
+#[cfg(test)]
+#[path = "type_reset_paragraph_tests.rs"]
+mod type_reset_paragraph_tests;
 
 #[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
