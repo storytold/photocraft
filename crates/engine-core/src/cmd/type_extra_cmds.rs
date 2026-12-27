@@ -1227,11 +1227,12 @@ pub fn japanese_form_available(
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
 /// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
+/// The shaper applies `calt` without an entry and at any value but 0, so Contextual Alternates reads as on then (#32338).
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
+        _ => st.features.iter().find(|f| f.tag == tag).map_or(tag == "calt", |f| f.value == 1 || (tag == "calt" && f.value > 0)),
     }
 }
 
@@ -1278,8 +1279,9 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
                 return;
             }
             st.features.retain(|f| f.tag != tag);
-            if on {
-                st.features.push(FontFeature { tag: tag.into(), value: 1 });
+            // Contextual Alternates is on without an entry, so its "off" is stored.
+            if on || tag == "calt" {
+                st.features.push(FontFeature { tag: tag.into(), value: u16::from(on) });
             }
         }
     }
@@ -2383,6 +2385,10 @@ mod type_reset_paragraph_tests;
 #[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
 mod type_opentype_justification_alternates_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_contextual_tests.rs"]
+mod type_opentype_contextual_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
