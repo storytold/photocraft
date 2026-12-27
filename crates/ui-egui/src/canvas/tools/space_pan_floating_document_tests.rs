@@ -85,7 +85,11 @@ impl Desktop {
                 app.run("file.new", json!({"name": name, "width": 3000, "height": 2000, "background": "white"})).unwrap();
             }
             app.run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
-            app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
+            app.session.edit_prefs(|p| {
+                p.general.automatically_check_updates = false;
+                // A panned document would glide on under the next case.
+                p.tools.enable_flick_panning = false;
+            });
             app.sync_views();
             for view in &mut app.ui.views {
                 view.center = [1500.0, 1000.0];
@@ -169,38 +173,12 @@ impl Desktop {
 }
 
 #[test]
-fn space_and_a_drag_pan_the_document_they_are_over_with_another_one_floating() {
-    for floating in [false, true] {
-        let mut desktop = Desktop::new();
-        if floating {
-            desktop.focus_floating();
-        }
-        let (before, other) = (desktop.view(floating), desktop.view(!floating));
-        let history = desktop.history();
-        desktop.send(floating, Event::PointerMoved(before.rect.center()));
-        desktop.key(floating, true, Modifiers::NONE);
-        desktop.steps(5);
-        assert_eq!(desktop.held(), Some(MomentaryCommands::Hand), "floating {floating}: Space holds the Hand");
-        desktop.drag(floating, Modifiers::NONE);
-        assert_ne!(desktop.view(floating).center, before.center, "floating {floating}: the drag pans");
-        assert_eq!(desktop.view(!floating).center, other.center, "floating {floating}: the other document stays");
-        assert_eq!(desktop.history(), history, "floating {floating}: no stroke and no history step");
-
-        desktop.key(floating, false, Modifiers::NONE);
-        assert_eq!(desktop.held(), None, "floating {floating}: Space up ends the Hand");
-        desktop.drag(floating, Modifiers::NONE);
-        assert_ne!(desktop.history(), history, "floating {floating}: the Brush paints again");
-    }
-}
-
-#[test]
-fn a_held_zoom_draws_nothing_with_another_document_floating() {
+fn space_holds_the_hand_and_the_zoom_with_another_document_floating() {
+    let mut desktop = Desktop::new();
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Modifiers::NONE };
     for (modifiers, zoom) in [(command, MomentaryCommands::ZoomIn), (Modifiers::ALT, MomentaryCommands::ZoomOut)] {
-        let mut desktop = Desktop::new();
         let (history, other, docked) = (desktop.history(), desktop.view(true), desktop.view(false));
-        let center = docked.rect.center();
-        desktop.send(false, Event::PointerMoved(center));
+        desktop.send(false, Event::PointerMoved(docked.rect.center()));
         desktop.key(false, true, modifiers);
         desktop.steps(5);
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space holds the Zoom");
@@ -211,17 +189,34 @@ fn a_held_zoom_draws_nothing_with_another_document_floating() {
         let after = desktop.view(true);
         assert_eq!((after.center, after.zoom), (other.center, other.zoom), "{modifiers:?}+Space: the floating document stays");
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space: the Zoom lasts past the drag");
+        desktop.key(false, false, Modifiers::NONE);
+        assert_eq!(desktop.held(), None, "{modifiers:?}+Space: Space up ends the Zoom");
     }
-}
 
-#[test]
-fn losing_the_focus_ends_the_hand_with_another_document_floating() {
-    let mut desktop = Desktop::new();
-    let center = desktop.view(false).rect.center();
-    desktop.send(false, Event::PointerMoved(center));
-    desktop.key(false, true, Modifiers::NONE);
-    desktop.steps(5);
-    assert_eq!(desktop.held(), Some(MomentaryCommands::Hand));
-    desktop.focus_floating();
-    assert_eq!(desktop.held(), None, "the keyboard went to the other window");
+    for floating in [false, true] {
+        if floating {
+            // Space held over the docked window ends when the focus moves to the other one.
+            desktop.key(false, true, Modifiers::NONE);
+            desktop.steps(5);
+            assert_eq!(desktop.held(), Some(MomentaryCommands::Hand));
+            desktop.focus_floating();
+            assert_eq!(desktop.held(), None, "the keyboard went to the other window");
+        }
+        let (before, other) = (desktop.view(floating), desktop.view(!floating));
+        let history = desktop.history();
+        desktop.send(floating, Event::PointerMoved(before.rect.center()));
+        desktop.key(floating, true, Modifiers::NONE);
+        desktop.steps(5);
+        assert_eq!(desktop.held(), Some(MomentaryCommands::Hand), "floating {floating}: Space holds the Hand");
+        desktop.drag(floating, Modifiers::NONE);
+        assert_ne!(desktop.view(floating).center, before.center, "floating {floating}: the drag pans");
+        let stays = desktop.view(!floating);
+        assert_eq!((stays.center, stays.zoom), (other.center, other.zoom), "floating {floating}: the other document stays");
+        assert_eq!(desktop.history(), history, "floating {floating}: no stroke and no history step");
+
+        desktop.key(floating, false, Modifiers::NONE);
+        assert_eq!(desktop.held(), None, "floating {floating}: Space up ends the Hand");
+        desktop.drag(floating, Modifiers::NONE);
+        assert_ne!(desktop.history(), history, "floating {floating}: the Brush paints again");
+    }
 }
