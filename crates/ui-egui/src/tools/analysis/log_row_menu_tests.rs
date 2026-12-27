@@ -154,3 +154,36 @@ fn export_writes_that_rows_csv_alone() {
     assert!(lines[1].contains("Ruler 2"), "{text:?}");
     assert!(!text.contains("Ruler 1") && !text.contains("Ruler 3"), "{text:?}");
 }
+
+/// An app with a save picker already waiting for an answer, so the next Export fails before a picker opens.
+fn app_with_a_file_dialog_open() -> Box<PhotocraftApp> {
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let mut app = app_over(Services { files: Some(files), ..Default::default() });
+    crate::tools::analysis::export_log(&mut app, None).unwrap();
+    assert!(app.file_dialog_open());
+    app
+}
+
+/// Export… that fails before the picker opens shows its reason as an error, as other failed actions do.
+#[test]
+fn a_failed_export_from_the_row_menu_shows_an_error() {
+    let mut h = panel(app_with_a_file_dialog_open());
+    let at = row_at(&h, "Ruler 2");
+    right_click(&mut h, at);
+    h.get_by_role_and_label(Role::MenuItem, "Export…").click();
+    h.run_steps(4);
+    let ui = &h.state().ui;
+    assert_eq!(ui.status, "a file dialog is already open");
+    assert!(ui.status_error, "shown as an error");
+}
+
+/// The panel's Export button reports the same failure as an error too.
+#[test]
+fn a_failed_export_from_the_panel_button_shows_an_error() {
+    let mut h = panel(app_with_a_file_dialog_open());
+    h.get_by_label("Export selected measurements (CSV)").click();
+    h.run_steps(4);
+    let ui = &h.state().ui;
+    assert_eq!(ui.status, "a file dialog is already open");
+    assert!(ui.status_error, "shown as an error");
+}

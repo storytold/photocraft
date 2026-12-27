@@ -86,6 +86,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && e != "cancelled"
             {
                 app.ui.status = e;
+                app.ui.status_error = true;
             }
         }
     });
@@ -128,6 +129,7 @@ fn row_menu<E>(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: &craft::ui::cont
                 && e != "cancelled"
             {
                 app.ui.status = e;
+                app.ui.status_error = true;
             }
         }
         Some(MENU_DELETE) => delete_row(app, row),
