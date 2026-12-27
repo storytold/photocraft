@@ -117,6 +117,21 @@ fn the_eight_buttons_show_and_switch_their_features() {
         h.run();
         assert_eq!(crate::view_cmds::checked(h.state(), command), Some(true), "{label}: the row follows the first run");
         assert_eq!(pressed(&h, label), Some(Toggled::True), "{label} shows what its row shows");
+        // At a caret the button reads the caret's style: here the second run's, after character 5.
+        h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
+            layer: id.0,
+            document: None,
+            caret: 6,
+            anchor: 6,
+            session: "opentype-caret".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        h.run_steps(4);
+        assert_eq!(pressed(&h, label), Some(Toggled::False), "{label} at a caret");
+        h.state_mut().ui.text_edit = None;
+        h.run();
         h.get_by_label(label).click();
         h.run();
         assert!(!feature_on(h.state(), id, 0, tag) && !feature_on(h.state(), id, 4, tag), "{label} switches both runs off");

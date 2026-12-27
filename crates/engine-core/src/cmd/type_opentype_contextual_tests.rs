@@ -37,7 +37,7 @@ fn contextual_alternates_switch_the_drawn_forms_and_read_as_drawn() {
     assert!(off.1 != new.1, "off draws the plain glyphs");
     s.execute(CMD, json!({})).unwrap();
     assert!(shown(&s) == new, "on brings the forms back");
-    s.execute("type.setStyle", json!({"features": {"calt": 2}, "range": [0, 1]})).unwrap();
+    s.execute("type.setStyle", json!({"features": {"calt": 2}})).unwrap();
     assert!(shown(&s) == new, "any value but 0 is on");
     assert!(reopened(&s), "on stays on in a PSD");
     s.execute("type.setStyle", json!({"features": {"calt": 0}})).unwrap();
