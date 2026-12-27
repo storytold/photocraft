@@ -250,12 +250,15 @@ fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     source_box(doc, sm).or_else(|| placed_frame(sm))
 }
 
-/// The frame `sm` shows its contents in. A linked file may have changed or gone since it was read, so the size it had
-/// then counts.
+/// The frame `sm` shows its contents in. A linked file may have changed or gone since the layer read it, so the size it
+/// had then counts (the one recorded when it was placed or updated), unless the file is as the document's layers last
+/// read it: a redraw after the file changed already shows it as it is now, so it is measured.
 fn shown_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    match (&sm.source, sm.source_size) {
-        (SmartSource::Linked { .. }, Some(size)) => Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)]),
-        _ => contents_frame(doc, sm),
+    let SmartSource::Linked { path } = &sm.source else { return contents_frame(doc, sm) };
+    let recorded = sm.source_size.map(|size| [0.0, 0.0, f64::from(size.width), f64::from(size.height)]);
+    match recorded {
+        Some(_) if !crate::link_watch::is_as_last_read(doc, path) => recorded,
+        _ => contents_frame(doc, sm).or(recorded),
     }
 }
 

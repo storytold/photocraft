@@ -61,6 +61,14 @@ fn stamp(_: Option<&std::path::Path>) -> Option<Stamp> {
     None
 }
 
+/// Whether the file at linked `path` is as the layers of `doc` last read it: its stamp is the one the document recorded.
+/// A file that can't be stamped (missing, not followed, the web app), one never read, and one whose layers read
+/// different versions ([`MIXED_VERSIONS`]) are not.
+pub(crate) fn is_as_last_read(doc: &Document, path: &str) -> bool {
+    let now = stamp(crate::doc_path::resolve(path).ok().as_deref());
+    now.is_some() && doc.metadata.linked_stamps.get(path) == now.as_ref()
+}
+
 /// Records in `doc` the stamp of the file smart object `id` has just read, so a save keeps it
 /// ([`photocraft_doc::Metadata::linked_stamps`]). Nothing for an embedded smart object or a file that
 /// can't be stamped (missing, not followed, the web app).

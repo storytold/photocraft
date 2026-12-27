@@ -852,18 +852,7 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
     {
         updated.source_size = Some(Size::new((x1 - x0) as u32, (y1 - y0) as u32));
     }
-    // A plain linked file is drawn as it is now: the size it is drawn at is recorded with the pixels, so a later Relink to
-    // File keeps the centre of what is shown, not of what the layer was placed with. Contents stored in the PSD itself
-    // can't have changed since.
-    let mut prepared = None;
-    if matches!(updated.source, SmartSource::Linked { .. }) && updated.psd_raw.is_none() && !super::source::is_embedded(&doc.metadata, &updated.source) {
-        let (image, frame) = prepare_source(doc, &updated, &name, &bytes, is_svg)?;
-        prepared = image;
-        if let Some(r) = frame.filter(|r| !r.is_empty()) {
-            updated.source_size = Some(Size::new(r.width(), r.height()));
-        }
-    }
-    let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, prepared.as_ref());
+    let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
     if updated.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
     }
@@ -915,14 +904,6 @@ pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter:
     require_refresh(doc, id, refreshed)
 }
 
-/// The decoded source of `sm` read as `bytes` (none for a plain vector drawing, which is rendered at the placement's scale)
-/// and the frame it fills, from one decode: the frame is that of the pixels a render from `prepared` draws.
-fn prepare_source(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8], is_svg: bool) -> Result<(Option<SourceImage>, Option<Rect>)> {
-    let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(name, bytes, doc, sm, is_svg)).transpose()?;
-    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok());
-    Ok((prepared, frame))
-}
-
 /// Refresh from one authorized snapshot so the new size describes the pixels actually shown. With `centre`, the frame
 /// the replaced contents filled, the placement moves so that the centre of the frame of the pixels drawn here lies where
 /// its centre was: measured and drawn from the same bytes ([`super::contents::centre_on`]).
@@ -933,7 +914,8 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, centre: Option<
     let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
     let bytes = display_source(&sm, &original);
     let is_svg = is_vector_svg(&sm, &name, &bytes);
-    let (prepared, frame) = prepare_source(doc, &sm, &name, &bytes, is_svg)?;
+    let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
     // Contents stored in the PSD itself can't have been edited since: their size is the one the
     // record's stored size stands for, as on any other redraw.
