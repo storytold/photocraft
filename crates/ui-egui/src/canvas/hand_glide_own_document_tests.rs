@@ -82,7 +82,15 @@ fn a_flick_glide_ends_while_an_opening_file_card_hides_its_canvas() {
     let mut window = window(false);
     flick(&mut window, 1);
     let job = photocraft_engine::jobs::JobId(42);
-    let tab = crate::jobs_ui::OpenTab { job, name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+    let tab = crate::jobs_ui::OpenTab {
+        job,
+        name: "opening.psd".into(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: None,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+    };
     window.state_mut().jobs.opens.push(tab);
     window.state_mut().jobs.focus = Some(job);
     window.run_steps(4);

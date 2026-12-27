@@ -912,11 +912,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
-    // still opening in the background: raws opened together share one filmstrip (#23540).
+    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for opens
+    // that may be raws to finish: raws opened together share one filmstrip (#23540), whatever their filenames.
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
+        && !files_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
@@ -979,13 +979,13 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     reply
 }
 
-/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
-/// `jobs_ui::start_open` kept.
-fn raw_still_opening(app: &PhotocraftApp) -> bool {
-    let raw_path = |path: &str| {
-        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
-    };
-    app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
+/// Whether an open that can still contribute another raw to the filmstrip is pending: a background open, or one
+/// queued behind the job limit, whose contents could be a raw's (`jobs_ui::RawGuess`; the filename says nothing, and
+/// a file not yet read counts), or a raw held for an open prompt. Opens of other files don't hold the dialog back.
+fn files_still_opening(app: &PhotocraftApp) -> bool {
+    app.jobs.opens.iter().any(|o| o.may_be_raw.may_be_raw())
+        || app.jobs.pending_opens.iter().any(|p| p.may_be_raw.may_be_raw())
+        || crate::open_prompt::raw_waiting(app)
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.
