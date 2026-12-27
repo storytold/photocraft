@@ -132,12 +132,17 @@ const IGNORES_TARGET: &[&str] = &[
     "edit.stroke",
 ];
 
+/// Does command `id` edit the layer whatever is targeted ([`IGNORES_TARGET`])?
+pub(crate) fn ignores_target(id: &str) -> bool {
+    IGNORES_TARGET.contains(&id)
+}
+
 /// Does command `id` act on the channel target in its params? Only then does such a target mean
 /// no layer is touched, and only then may it lift the refusal. A routed command outside
 /// [`IGNORES_TARGET`] (Liquify and the raw filter among them) follows the target; Cut is routed
 /// but always clears the layer, which [`acts_on_channel`] handles.
 fn uses_channel_target(id: &str) -> bool {
-    crate::channel_cmds::routed(id) && !IGNORES_TARGET.contains(&id)
+    crate::channel_cmds::routed(id) && !ignores_target(id)
 }
 
 /// Does command `id` act on a channel rather than the layer? Cut copies the channel it is given

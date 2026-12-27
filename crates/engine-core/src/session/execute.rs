@@ -141,6 +141,9 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
         // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
