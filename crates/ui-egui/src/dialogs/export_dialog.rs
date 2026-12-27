@@ -1963,21 +1963,32 @@ fn export_name_keys(name: &str) -> [String; 2] {
 /// as a case-insensitive destination (a default Windows or macOS volume) treats `Logo` and `logo`
 /// as one file, which a second write would silently replace.
 fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
+    layer_file_names_with(docs, ext, generated_export_name)
+}
+
+fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(&str, &str, Option<u64>) -> String) -> Vec<String> {
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
-    let taken = |used: &std::collections::HashSet<String>, name: &str| export_name_keys(name).iter().any(|key| used.contains(key));
     let mut used = std::collections::HashSet::new();
+    let mut next_suffix = std::collections::HashMap::new();
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
         let stem = layer_file_stem(&doc.name);
-        let mut name = generated_export_name(&stem, ext, None);
-        let mut n = 1u64;
-        while taken(&used, &name) {
-            name = generated_export_name(&stem, ext, Some(n));
+        let mut name = generate(&stem, ext, None);
+        let mut keys = export_name_keys(&name);
+        // Only identical stems can skip earlier probes: spelling affects the byte cut before
+        // folding. Every suffix already tried for that stem is still taken, even across gaps.
+        let mut n = next_suffix.get(&stem).copied().unwrap_or(1u64);
+        while keys.iter().any(|key| used.contains(key)) {
+            name = generate(&stem, ext, Some(n));
+            keys = export_name_keys(&name);
             n = n.saturating_add(1);
         }
-        used.extend(export_name_keys(&name));
+        if n > 1 {
+            next_suffix.insert(stem, n);
+        }
+        used.extend(keys);
         names[i] = name;
     }
     names

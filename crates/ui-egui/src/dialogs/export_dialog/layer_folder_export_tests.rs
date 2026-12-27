@@ -36,6 +36,53 @@ fn names_keep_spaces_replace_illegal_characters_and_number_duplicates_downwards(
 }
 
 #[test]
+fn repeated_layers_probe_each_numbered_candidate_only_once() {
+    let docs = vec![named("Dup"); 1024];
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1, "one plain probe per layer and one per numbered file");
+    for (i, name) in names.iter().rev().enumerate() {
+        assert_eq!(*name, if i == 0 { "Dup.png".to_owned() } else { format!("Dup-{i}.png") });
+    }
+}
+
+#[test]
+fn remembered_suffixes_keep_the_first_available_name_across_literal_gaps_and_aliases() {
+    // Top first. The slash and colon produce the same stem; literals take 1 and 3, then 5 after 2 was chosen.
+    let layers = ["a/b", "A_B-1", "a_b-3", "a:b", "a_b-5", "a/b", "a:b", "CON", "CON_", "CON", "...", "layer", " . ", "ς", "σ", "ς", "K", "K", "K"];
+    let mut docs: Vec<_> = layers.into_iter().map(named).collect();
+    // At two digits a 193-byte cut keeps the composed é but separates the combining mark from e.
+    let prefix = "x".repeat(191);
+    let composed = named(&format!("{prefix}é"));
+    docs.extend(vec![composed; 12]);
+    docs.push(named(&format!("{prefix}e\u{301}")));
+    docs.reverse();
+
+    // The original first-free search, restarting at 1 for each layer.
+    let mut used = std::collections::HashSet::new();
+    let mut expected = Vec::new();
+    for doc in docs.iter().rev() {
+        let stem = layer_file_stem(&doc.name);
+        let mut name = generated_export_name(&stem, "png", None);
+        let mut n = 1;
+        while export_name_keys(&name).iter().any(|key| used.contains(key)) {
+            name = generated_export_name(&stem, "png", Some(n));
+            n += 1;
+        }
+        used.extend(export_name_keys(&name));
+        expected.push(name);
+    }
+    expected.reverse();
+    let names = layer_file_names(&docs, "png");
+    assert_eq!(names, expected);
+    assert_eq!(&names[names.len() - 7..], ["a_b-6.png", "a_b-4.png", "a_b-5.png", "a_b-2.png", "a_b-3.png", "A_B-1.png", "a_b.png"]);
+    assert_eq!(names[0], format!("{prefix}e-10.png"));
+}
+
+#[test]
 fn equivalent_unicode_layer_names_are_numbered_without_changing_their_spelling() {
     let docs = [named("Café"), named("Cafe\u{301}"), named("CAFE\u{301}-1"), named("Cafè")];
     assert_eq!(layer_file_names(&docs, "png"), ["Café-2.png", "Cafe\u{301}.png", "CAFE\u{301}-1.png", "Cafè.png"]);
