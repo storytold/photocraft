@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use photocraft_doc::Timeline;
+use photocraft_doc::{ColorMode, Timeline};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -18,6 +18,15 @@ const MAX_FPS: f32 = 1000.0;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
+}
+
+/// A timeline gives every layer a track, and documents in these modes hold no layers (#32230).
+fn can_create(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document")?.doc.mode {
+        ColorMode::Indexed => Err("Create Video Timeline is unavailable in Indexed Color mode".into()),
+        ColorMode::Bitmap => Err("Create Video Timeline is unavailable in Bitmap mode".into()),
+        _ => Ok(()),
+    }
 }
 
 fn has_timeline(s: &Session) -> std::result::Result<(), String> {
@@ -67,12 +76,19 @@ pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
     let Some(v) = p.get("fps").filter(|v| !v.is_null()) else { return Ok(None) };
     v.as_f64()
         .filter(|f| f.is_finite() && *f > 0.0 && *f <= f64::from(MAX_FPS))
-        .map(|f| Some(f as f32))
+        .map(|f| f as f32)
+        // A rate too small for `f32` becomes 0, which is no rate.
+        .filter(|f| *f > 0.0)
+        .map(Some)
         .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {MAX_FPS}, got {v}")))
 }
 
+/// The length in frames of a timeline created without a `duration`: 5 seconds at the default 30 fps (#32228).
+pub(crate) const DEFAULT_DURATION: usize = 150;
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let duration = duration_param("timeline.create", p)?.unwrap_or(30);
+    // A new timeline lasts 5 seconds at 30 fps, as in the reference application (#32228).
+    let duration = duration_param("timeline.create", p)?.unwrap_or(DEFAULT_DURATION);
     let fps = fps_param("timeline.create", p)?.unwrap_or(30.0);
     with_timeline(s, |t| *t = Some(Timeline::new(duration, fps)))
 }
@@ -102,27 +118,74 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = fps_param("timeline.setProps", p)?;
     let duration = duration_param("timeline.setProps", p)?;
-    with_timeline(s, |t| {
-        if let Some(t) = t {
-            if let Some(fps) = fps {
-                t.fps = fps;
-            }
-            if let Some(d) = duration {
-                // A work area that reached the old end follows the new one, as in
-                // `video_cmds::grow_duration` (#4170); a shrink is left to `Timeline::clamp`.
-                if t.work_end >= t.duration {
+    // A video layer holds one frame per timeline frame and is not retimed: fewer timeline frames
+    // would put its last ones out of reach, so the frame count stays.
+    // Read from the layer stack, not the track list, which leaves out a locked bottom layer.
+    let has_video = s.active().is_some_and(|d| any_video(&d.doc.layers));
+    // The rate the timeline already has, alone in the call, changes nothing: no revision, no clamp.
+    let current_fps = s.active().and_then(|d| d.doc.timeline.as_ref()).map(|t| t.fps);
+    let same_rate_only = fps.is_some()
+        && fps == current_fps
+        && duration.is_none()
+        && p.get("workStart").and_then(Value::as_u64).is_none()
+        && p.get("workEnd").and_then(Value::as_u64).is_none();
+    if same_rate_only {
+        return info(s);
+    }
+    let apply = |t: &mut Timeline| {
+        if let Some(fps) = fps {
+            // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
+            // `duration` in the same call is that count, and an unusable stored rate has no length.
+            if duration.is_none() && !has_video && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
+                let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
+                let d = (frames as usize).clamp(1, MAX_DURATION);
+                // Only a work area over the whole timeline follows; a narrowed one keeps its frames.
+                if t.work_start == 0 && t.work_end >= t.duration {
                     t.work_end = d;
                 }
                 t.duration = d;
             }
-            if let Some(ws) = p.get("workStart").and_then(Value::as_u64) {
-                t.work_start = ws as usize;
-            }
-            if let Some(we) = p.get("workEnd").and_then(Value::as_u64) {
-                t.work_end = we as usize;
-            }
+            t.fps = fps;
         }
-    })
+        if let Some(d) = duration {
+            // A work area that reached the old end follows the new one, as in
+            // `video_cmds::grow_duration` (#4170); a shrink is left to `Timeline::clamp`.
+            if t.work_end >= t.duration {
+                t.work_end = d;
+            }
+            t.duration = d;
+        }
+        if let Some(ws) = p.get("workStart").and_then(Value::as_u64) {
+            t.work_start = ws as usize;
+        }
+        if let Some(we) = p.get("workEnd").and_then(Value::as_u64) {
+            t.work_end = we as usize;
+        }
+    };
+    // Reframing the timeline is a history step; a length or work area change is not, as before.
+    let reframes = fps.is_some_and(|f| s.active().and_then(|d| d.doc.timeline.as_ref()).is_some_and(|t| t.fps != f));
+    if !reframes {
+        return with_timeline(s, |t| {
+            if let Some(t) = t {
+                apply(t);
+            }
+        });
+    }
+    s.edit("Set Timeline Frame Rate", |doc, _| {
+        crate::video_cmds::store(doc);
+        if let Some(t) = &mut doc.timeline {
+            apply(t);
+            t.clamp();
+        }
+        crate::video_cmds::sync(doc);
+        Ok(())
+    })?;
+    info(s)
+}
+
+/// Whether any layer, in a group or not, is a video layer.
+fn any_video(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().any(|l| l.video.is_some() || l.children().is_some_and(any_video))
 }
 
 fn info(s: &mut Session) -> Result<Value> {
@@ -155,7 +218,7 @@ macro_rules! spec {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        spec!("timeline.create", "Create Video Timeline", r#"{duration?:30, fps?:30} → {timeline}"#, has_doc, |s, p| create(s, p)),
+        spec!("timeline.create", "Create Video Timeline", r#"{duration?:150, fps?:30} → {timeline}"#, can_create, |s, p| create(s, p)),
         spec!("timeline.delete", "Delete Timeline", "{} → {timeline:null}", has_timeline, |s, _| delete(s)),
         spec!("timeline.setFrame", "Go to Frame", r#"{frame} → {timeline}"#, has_timeline, |s, p| set_frame(s, p)),
         spec!("timeline.nextFrame", "Next Frame", "{} → {timeline}", has_timeline, |s, _| step(s, 1)),
@@ -166,8 +229,19 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "timeline_default_length_tests.rs"]
+mod default_length_tests;
+
+#[cfg(test)]
 #[path = "timeline_layer_tracks_tests.rs"]
 mod layer_tracks_tests;
+#[cfg(test)]
+#[path = "timeline_modes_tests.rs"]
+mod modes_tests;
+
+#[cfg(test)]
+#[path = "timeline_frame_rate_tests.rs"]
+mod frame_rate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -251,7 +325,7 @@ mod tests {
         assert_eq!(current(&mut s), MAX_DURATION - 1);
         // Control: `null` means "use the default", as before.
         let r = s.execute("timeline.create", json!({"duration": null, "fps": null})).unwrap();
-        assert_eq!((r["timeline"]["duration"].as_u64(), r["timeline"]["fps"].as_f64()), (Some(30), Some(30.0)));
+        assert_eq!((r["timeline"]["duration"].as_u64(), r["timeline"]["fps"].as_f64()), (Some(150), Some(30.0)));
     }
 
     /// #1009: `timeline.setProps` could store the same out-of-range `duration` and `fps`.
@@ -261,7 +335,14 @@ mod tests {
         s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
         s.execute("timeline.create", json!({"duration": 24, "fps": 24.0})).unwrap();
         let before = snapshot(&s);
-        for p in [json!({"duration": 0}), json!({"duration": u64::MAX}), json!({"fps": 0.0}), json!({"fps": -1.0}), json!({"fps": 30.0, "duration": 0})] {
+        for p in [
+            json!({"duration": 0}),
+            json!({"duration": u64::MAX}),
+            json!({"fps": 0.0}),
+            json!({"fps": -1.0}),
+            json!({"fps": 1e-50}),
+            json!({"fps": 30.0, "duration": 0}),
+        ] {
             let e = s.execute("timeline.setProps", p.clone()).expect_err(&format!("{p} must be rejected"));
             assert!(matches!(e, EngineError::BadParams { .. }), "{p}: {e}");
             assert_eq!(snapshot(&s), before, "{p}: nothing changes");

@@ -1,7 +1,7 @@
 use super::content_aware::channel_mask;
 use super::{
-    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, f32_or, json, pixel_layer, pixel_layer_id, to_rgba,
-    writable_surface,
+    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, f32_or, json, pixel_layer_id, to_rgba,
+    visible_pixel_layer, writable_surface,
 };
 
 // ------------------------------------------------------------------ Content-Aware Scale
@@ -30,7 +30,7 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         pixel_layer_id(s, crate::commands::layer_param(s, p)?).map_err(EngineError::Other)?
     } else {
         crate::distort_cmds::one_layer_distort(s).map_err(EngineError::Other)?;
-        pixel_layer(s).map_err(EngineError::Other)?
+        visible_pixel_layer(s).map_err(EngineError::Other)?
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();

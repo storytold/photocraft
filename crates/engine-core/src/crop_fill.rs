@@ -17,6 +17,8 @@
 //! left out: that is a plain crop. A piece whose nearest pixels are too far away to sample within
 //! [`MAX_WIDENED_SAMPLE_BYTES`] is left out too without a Background; with a Layer 0, that layer is
 //! then synthesised as well.
+//! A layer whose own pixels are all fully opaque or fully transparent is extended with fully opaque
+//! ones (#28489).
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -60,6 +62,9 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
+    /// How far (px) turning a layer can spread a pixel.
+    const RESAMPLED: f64 = 3.0;
+
     /// An unrotated crop to `r` (original document px).
     pub fn crop(r: Rect, width: u32, height: u32) -> Self {
         Coverage { map: [1.0, 0.0, 0.0, 1.0, f64::from(r.x0), f64::from(r.y0)], width: f64::from(width), height: f64::from(height), rotated: false, held: None }
@@ -108,6 +113,40 @@ impl Coverage {
         };
         const ROUND: [(f64, f64); 5] = [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
         ROUND.iter().all(|&(dx, dy)| at(x + dx, y + dy))
+    }
+
+    /// The bounds of the cropped `canvas` in the original document (px), widened by
+    /// [`Coverage::RESAMPLED`].
+    fn frame_bounds(&self, canvas: Rect) -> Rect {
+        let [a, b, c, d, e, f] = self.map;
+        let corners = [(canvas.x0, canvas.y0), (canvas.x1, canvas.y0), (canvas.x0, canvas.y1), (canvas.x1, canvas.y1)].map(|(u, v)| {
+            let (u, v) = (f64::from(u), f64::from(v));
+            (a * u + b * v + e, c * u + d * v + f)
+        });
+        let low = |pick: fn(&(f64, f64)) -> f64| (corners.iter().map(pick).fold(f64::INFINITY, f64::min) - Self::RESAMPLED).floor() as i32;
+        let high = |pick: fn(&(f64, f64)) -> f64| (corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max) + Self::RESAMPLED).ceil() as i32;
+        Rect::new(low(|p| p.0), low(|p| p.1), high(|p| p.0), high(|p| p.1))
+    }
+
+    /// The original document's pixels of row `y` that reach the cropped `canvas`, from the first x up
+    /// to (not including) the second: their centres map inside, or no more than
+    /// [`Coverage::RESAMPLED`] outside. The map only turns and moves.
+    fn frame_row(&self, y: i32, canvas: Rect) -> (i32, i32) {
+        let [a, b, c, d, e, f] = self.map;
+        let dy = f64::from(y) + 0.5 - f;
+        let m = Self::RESAMPLED;
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        // Along the row each canvas coordinate is `slope * (x + 0.5 - e) + at`.
+        for (slope, at, from, to) in [(a, c * dy, canvas.x0, canvas.x1), (b, d * dy, canvas.y0, canvas.y1)] {
+            let (from, to) = (f64::from(from) - m - at, f64::from(to) + m - at);
+            if slope.abs() > 1e-9 {
+                let (p, q) = (from / slope, to / slope);
+                (low, high) = (low.max(p.min(q)), high.min(p.max(q)));
+            } else if from > 0.0 || to < 0.0 {
+                return (0, 0);
+            }
+        }
+        ((low + e - 0.5).ceil() as i32, ((high + e - 0.5).floor() + 1.0) as i32)
     }
 
     fn margin(&self) -> f64 {
@@ -245,6 +284,31 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Opti
         }
         (y as usize).checked_mul(w).and_then(|i| i.checked_add(x as usize)).and_then(|i| labels.get(i)).copied().unwrap_or(0)
     };
+    // Only fully opaque and fully transparent pixels of its own inside the frame: the extension is
+    // opaque (#28489). A turned crop antialiases the layer's edges, so its pixels before the turn
+    // decide. A layer that covers the old canvas is left out: its fill is opaque anyway.
+    let opaque = own_pixels
+        && has_alpha
+        && any_alpha(surf, canvas, |x, y, a| a < 1.0 && label(x, y) == 0)
+        && match held {
+            Some(original) => {
+                let frame = cov.frame_bounds(canvas);
+                let area = if original.default_is_clear() { original.content_bounds().intersect(&frame) } else { frame };
+                let alpha = original.channels().saturating_sub(1);
+                // Row by row inside the frame: its bounds can be far larger than a narrow turned frame.
+                !(area.y0..area.y1).into_par_iter().any(|y| {
+                    let (x0, x1) = cov.frame_row(y, canvas);
+                    (x0.max(area.x0)..x1.min(area.x1)).any(|x| is_soft(original.sample_channel(x, y, alpha)))
+                })
+            }
+            None => !any_alpha(surf, canvas, |x, y, a| is_soft(a) && label(x, y) == 0),
+        };
+    let mut options = crate::content_sampling::content_aware_options(true, SEED);
+    if opaque {
+        // Colour adaptation leaves the alpha alone, and the fallback for a layer too small to copy
+        // patches from doesn't mix in its transparent surroundings.
+        options.alpha_channel = Some(n - 1);
+    }
     let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<Option<(Rect, Vec<f32>, bool)>> {
         let k = k as u32 + 1;
         // A partial active layer can have no donor near a distant turned corner. Only the
@@ -265,12 +329,11 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Opti
         } else {
             *bounds
         };
-        let (window, px) = crate::content_sampling::content_aware_native(
+        let (window, px) = crate::content_sampling::content_aware_native_with_options(
             surf,
             sampling_bounds,
             canvas,
-            true,
-            SEED,
+            &options,
             |x, y| label(x, y) == k,
             // A partial active layer (EdgeHalf in #10868) must extend its own image, not
             // sample its empty canvas rows into the new strip. Keep legacy sampling intact.
@@ -289,6 +352,10 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Opti
                 let dst = ((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize) * n;
                 if let (Some(s), Some(d)) = (px.get(src..src + n), out.get_mut(dst..dst + n)) {
                     d.copy_from_slice(s);
+                    // Copies of a turned layer's antialiased edge are opaque too.
+                    if opaque && let Some(a) = d.last_mut() {
+                        *a = 1.0;
+                    }
                     visible |= !has_alpha || s.last().is_some_and(|a| *a > 0.0);
                 }
             }
@@ -311,6 +378,18 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Opti
         surf.write_region(r, &px);
     }
     Ok(outcome)
+}
+
+/// Whether an alpha value is partly transparent.
+fn is_soft(a: f32) -> bool {
+    a > 0.0 && a < 1.0
+}
+
+/// Whether a pixel of `surf` in `area` passes `test`, given its place and alpha. The surface has
+/// alpha.
+fn any_alpha(surf: &Surface, area: Rect, test: impl Fn(i32, i32, f32) -> bool + Sync) -> bool {
+    let a = surf.channels().saturating_sub(1);
+    (area.y0..area.y1).into_par_iter().any(|y| (area.x0..area.x1).any(|x| test(x, y, surf.sample_channel(x, y, a))))
 }
 
 /// Checks the candidate rectangle for a covered pixel that passes the target's donor policy.
@@ -497,6 +576,10 @@ mod background_colour_tests;
 #[cfg(test)]
 #[path = "crop_fill_no_background_tests.rs"]
 mod no_background_tests;
+
+#[cfg(test)]
+#[path = "crop_fill_opaque_tests.rs"]
+mod opaque_tests;
 
 #[cfg(test)]
 #[path = "crop_fill_delete_off_tests.rs"]
