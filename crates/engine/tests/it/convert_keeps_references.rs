@@ -98,8 +98,12 @@ fn every_layer_that_becomes_a_smart_object_loses_its_variables() {
     let empty = s.execute("layer.new.frame", frame).unwrap()["layer"].clone();
     s.execute("layer.frame.setContent", json!({"layer": empty, "content": id.0, "copy": true})).unwrap();
     assert_eq!(names(&s), ["v", "kept"], "a copy leaves the layer as it is");
+    let content = s.execute("layer.frame.info", json!({"layer": empty})).unwrap()["content"].clone();
+    let mut defs = s.execute("variables.list", json!({})).unwrap()["defs"].clone();
+    defs.as_array_mut().unwrap().push(json!({"name": "old", "layer": content, "type": "visibility"}));
+    s.execute("image.variables.define", json!({"defs": defs})).unwrap();
     s.execute("layer.frame.setContent", json!({"layer": empty, "content": id.0, "replace": true})).unwrap();
-    assert_eq!(names(&s), ["kept"], "a layer moved into a frame");
+    assert_eq!(names(&s), ["kept"], "a layer moved into a frame, and the content it replaces");
 }
 
 #[test]
