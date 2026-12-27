@@ -8,7 +8,8 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, FontFeature, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::feature_on;
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -36,7 +37,8 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
-/// An attribute this build does not know has no key (the enum is `non_exhaustive`).
+/// `OpenType` has no key of its own: its boxes are several attributes ([`feature_attrs`]). Nor has an attribute this
+/// build does not know (the enum is `non_exhaustive`).
 pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
     match attribute {
         StyleAttribute::Font => "font_family",
@@ -56,7 +58,23 @@ pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
         StyleAttribute::SpaceBefore => "space_before_pt",
         StyleAttribute::SpaceAfter => "space_after_pt",
         StyleAttribute::Hyphenate => "hyphenate",
+        StyleAttribute::Kerning => "kerning",
+        StyleAttribute::Case => "caps",
+        StyleAttribute::Position => "baseline",
+        StyleAttribute::UprightRoman => "rotate_roman",
+        StyleAttribute::VerticalScale => "vertical_scale",
+        StyleAttribute::HorizontalScale => "horizontal_scale",
+        StyleAttribute::Language => "language",
         _ => "",
+    }
+}
+
+/// The keys an attribute can store beside [`attribute_key`]: unsetting it clears them too.
+fn further_keys(attribute: StyleAttribute) -> &'static [&'static str] {
+    match attribute {
+        StyleAttribute::Font => &["font_style", "postscript_name", "weight", "italic"],
+        StyleAttribute::Kerning => &["kern"],
+        _ => &[],
     }
 }
 
@@ -142,6 +160,7 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     });
     values.underline = Some(style.underline);
     values.strikethrough = Some(style.strikethrough);
+    values.upright_roman = Some(!style.rotate_roman);
     values.opentype = opentype;
     values.language = style.language.clone();
     values.digits = Some(digit_name(style.digits).to_string());
@@ -205,6 +224,24 @@ pub(crate) fn paragraph_values(style: &ParagraphStyle) -> ParagraphValues {
     values
 }
 
+/// The engine's name of a case; a later one it has no name for is Normal, the default.
+fn caps_name(caps: Caps) -> &'static str {
+    match caps {
+        Caps::AllCaps => "AllCaps",
+        Caps::SmallCaps => "SmallCaps",
+        _ => "Normal",
+    }
+}
+
+/// The engine's name of a position; a later one it has no name for is Normal, the default.
+fn position_name(position: BaselinePosition) -> &'static str {
+    match position {
+        BaselinePosition::Superscript => "Superscript",
+        BaselinePosition::Subscript => "Subscript",
+        _ => "Normal",
+    }
+}
+
 /// The attributes one field change sets, in the engine's keys; `None` for a change the rows do not offer.
 fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
     Some(match change {
@@ -216,10 +253,17 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             CharacterChange::Leading(Leading::Fixed(v)) => json!({ "leading_pt": v }),
             CharacterChange::Tracking(v) => json!({ "tracking": v }),
             CharacterChange::BaselineShift(v) => json!({ "baseline_shift_pt": v }),
+            // The model's own fields, a share of 1: the panel's key `verticalScale` ignores 0 %.
+            CharacterChange::VerticalScale(v) => json!({ "vertical_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::HorizontalScale(v) => json!({ "horizontal_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::Language(tag) => json!({ "language": tag }),
             CharacterChange::FauxBold(v) => json!({ "faux_bold": v }),
             CharacterChange::FauxItalic(v) => json!({ "faux_italic": v }),
             CharacterChange::Underline(v) => json!({ "underline": v }),
             CharacterChange::Strikethrough(v) => json!({ "strikethrough": v }),
+            CharacterChange::Caps(caps) => json!({ "caps": caps_name(*caps) }),
+            CharacterChange::Position(position) => json!({ "baseline": position_name(*position) }),
+            CharacterChange::UprightRoman(upright) => json!({ "rotate_roman": !upright }),
             _ => return None,
         },
         StyleOptionsChange::Paragraph(p) => match p {
@@ -234,6 +278,47 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
         },
         _ => return None,
     })
+}
+
+/// The tags of the OpenType page's boxes.
+const OPENTYPE_BOXES: [&str; 10] = ["liga", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
+
+/// The entries of a style's own `features` list that this build can read.
+fn stored_features(attrs: &Value) -> Vec<FontFeature> {
+    let entries = attrs.get("features").and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect()
+}
+
+/// The OpenType boxes that are ticked for a style with the attributes `attrs`. A feature the style does not set is
+/// off, Standard Ligatures and Contextual Alternates too, although text has them by default.
+fn ticked_features(attrs: &Value) -> Vec<&'static str> {
+    let on = |key: &str| attrs.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let own = CharStyle {
+        ligatures: on("ligatures"),
+        discretionary_ligatures: on("discretionary_ligatures"),
+        features: stored_features(attrs),
+        ..CharStyle::default()
+    };
+    let set = |tag: &str| matches!(tag, "liga" | "dlig") || own.features.iter().any(|feature| feature.tag == tag);
+    OPENTYPE_BOXES.into_iter().filter(|tag| set(tag) && feature_on(&own, tag)).collect()
+}
+
+/// The attributes that switch the OpenType feature `tag` in a style with the attributes `attrs`. The command replaces
+/// `features` as a whole and refuses a list with an entry this build can't read, so the list keeps every other entry
+/// but such a one. Off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
+fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
+    match tag {
+        "liga" => json!({ "ligatures": on }),
+        "dlig" => json!({ "discretionary_ligatures": on }),
+        _ => {
+            let mut features = stored_features(attrs);
+            match features.iter_mut().find(|feature| feature.tag == tag) {
+                Some(feature) => feature.value = u16::from(on),
+                None => features.push(FontFeature { tag: tag.to_owned(), value: u16::from(on) }),
+            }
+            json!({ "features": features })
+        }
+    }
 }
 
 /// Where the engine keeps the inherited value of `attribute` in a style list entry.
@@ -269,16 +354,33 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
-                json!({ "attrs": { key: value } })
-            } else {
-                let mut clear = vec![key];
-                if *attribute == StyleAttribute::Font {
-                    clear.extend(["font_style", "postscript_name", "weight", "italic"]);
+                let resolved = resolved(style, paragraph, *attribute);
+                let mut attrs = json!({ key: resolved[key] });
+                // A shown number is `kerning: Off` and its `kern`.
+                if *attribute == StyleAttribute::Kerning {
+                    attrs["kern"] = resolved["kern"].clone();
                 }
+                // An unset alignment shows no tick, so ticking it stands the text upright whatever it inherits.
+                if *attribute == StyleAttribute::UprightRoman {
+                    attrs[key] = json!(false);
+                }
+                json!({ "attrs": attrs })
+            } else {
+                let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
             }))
         }
+        StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) => {
+            let own = if paragraph { &style["characterAttrs"] } else { &style["attrs"] };
+            Some(Edit::Set(json!({ "attrs": feature_attrs(own, tag, *on) })))
+        }
+        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
+        // 0: without it the number of a paragraph style below would still space the text.
+        StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
+            Kerning::Manual(value) => json!({ "attrs": { "kerning": value } }),
+            Kerning::Optical => json!({ "attrs": { "kerning": "Optical", "kern": 0.0 } }),
+            _ => json!({ "attrs": { "kerning": "Metrics", "kern": 0.0 } }),
+        })),
         other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
 }
@@ -298,9 +400,17 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
         .copied()
         .filter(|a| {
             let attrs = if is_paragraph_attribute(*a) { para_attrs } else { char_attrs };
-            attrs.get(attribute_key(*a)).is_some()
+            // The further keys of a font do not make its row set; a lone `kern` does, so that it can be unset.
+            attrs.get(attribute_key(*a)).is_some() || (*a == StyleAttribute::Kerning && attrs.get("kern").is_some())
         })
         .collect();
+    // The check is off until the style sets the alignment, although its text stands upright by default.
+    if !values.includes(StyleAttribute::UprightRoman) {
+        values.character.upright_roman = Some(false);
+    }
+    if rows.contains(&StyleAttribute::OpenType) {
+        values.character.opentype = ticked_features(char_attrs);
+    }
     (values, char_style)
 }
 

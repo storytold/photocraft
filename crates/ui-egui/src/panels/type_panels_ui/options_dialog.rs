@@ -7,7 +7,6 @@ use std::borrow::Cow;
 use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
-use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{
@@ -15,7 +14,6 @@ use craft::ui::dialog::{
 };
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
-use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
@@ -61,17 +59,34 @@ impl Page {
                 StyleAttribute::Font,
                 StyleAttribute::Size,
                 StyleAttribute::Leading,
+                StyleAttribute::Kerning,
                 StyleAttribute::Tracking,
+                StyleAttribute::Case,
+                StyleAttribute::Position,
                 StyleAttribute::Color,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
                 StyleAttribute::Underline,
                 StyleAttribute::Strikethrough,
+                StyleAttribute::UprightRoman,
             ],
-            Page::Advanced => &[StyleAttribute::BaselineShift],
-            Page::OpenType => &[],
+            Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
+            Page::OpenType => &[StyleAttribute::OpenType],
         }
     }
+}
+
+/// The choices of `page`'s Language row, none for a page without one: the Character panel's, then the language the
+/// style holds, by its tag, when a command or a file set one that is not among them.
+fn languages(page: Page, held: Option<&str>) -> Vec<(String, String)> {
+    if !page.rows().contains(&StyleAttribute::Language) {
+        return Vec::new();
+    }
+    let mut entries = crate::type_tool::language_entries();
+    if let Some(tag) = held.filter(|tag| !tag.is_empty() && !entries.iter().any(|(listed, _)| listed == tag)) {
+        entries.push((tag.to_owned(), tag.to_owned()));
+    }
+    entries
 }
 
 /// The page list's rows.
@@ -248,12 +263,12 @@ impl StackDialog for CharacterStyleOptions {
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
+                    overlay.size(egui::vec2(760.0, 540.0)).min_size(egui::vec2(640.0, 540.0))
                 })
             })
             .show(ui, |ui, _, pending| {
                 let shown_page = *page;
-                let mut edits = Vec::new();
+                let mut changes = Vec::new();
                 let mut picked = None;
                 // Preview stands at the foot of the body, so it is at the bottom left on every page.
                 let sections = Stack::new().fill().footer(|ui, _| {
@@ -268,8 +283,11 @@ impl StackDialog for CharacterStyleOptions {
                             let (values, char_style) = option_values(&entry, false, shown_page.rows());
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                            let mut editor =
-                                TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            let languages = languages(shown_page, char_style.language.as_deref());
+                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                                .unit(*unit)
+                                .page(shown_page.title())
+                                .languages(&languages);
                             if let Some(fonts) = fonts.as_mut() {
                                 editor = editor.font_picker(fonts.source());
                             }
@@ -277,11 +295,8 @@ impl StackDialog for CharacterStyleOptions {
                             *pick_color |= out.requests.take_color().is_some();
                             for event in &out.edits {
                                 if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                                    edits.extend(edit_of(&entry, false, after));
+                                    changes.push(after.clone());
                                 }
-                            }
-                            if shown_page.rows().is_empty() {
-                                Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
                             }
                         },
                     );
@@ -289,7 +304,9 @@ impl StackDialog for CharacterStyleOptions {
                         picked = shown;
                     }
                 });
-                for change in edits {
+                // Each change is read against the style with the ones before it: the `features` list is stored as a whole.
+                for change in changes {
+                    let Some(change) = edit_of(&entry(styles, pending), false, &change) else { continue };
                     match change {
                         Edit::Rename(name) => pending.name = name,
                         Edit::Set(params) => {
