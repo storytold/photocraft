@@ -294,7 +294,7 @@ fn transform_task_bar_tracks_the_rotated_quad() {
     }
 }
 
-/// Warp and Content-Aware Scale keep their own controls, and the Crop bar still draws.
+/// Warp keeps its own controls, Content-Aware Scale shows the bar (#30936), and the Crop bar still draws.
 #[test]
 fn transform_task_bar_keeps_warp_content_aware_scale_and_crop_separate() {
     let mut warp = open_box();
@@ -307,7 +307,7 @@ fn transform_task_bar_keeps_warp_content_aware_scale_and_crop_separate() {
     control(&mut scale, "ui.menu.invoke", json!({"id": "edit.contentAwareScale"}));
     scale.run_steps(4);
     assert!(scale.state().ui.transform.as_ref().unwrap().content_aware.is_some());
-    assert_eq!(bar(&mut scale)["visible"], false);
+    assert_eq!(bar(&mut scale)["visible"], true, "Content-Aware Scale has the bar with its icons greyed (#30936)");
 
     let mut crop = harness();
     control(&mut crop, "ui.set", json!({"tool": "crop"}));
