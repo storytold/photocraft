@@ -44,13 +44,16 @@ impl Unrasterize {
             return;
         }
         let Some(st) = s.docs.iter_mut().find(|st| Arc::ptr_eq(&st.doc, &self.rasterized)) else { return };
-        // A history step recorded meanwhile can't be told from the document: it would go with the history taken back.
-        if !st.history.was_purged_since(&self.before.history) && st.history.current_id() != self.history_state {
+        // A history step recorded meanwhile can't be told from the document: it would go with the history taken back, or,
+        // when the history was purged (from another document), keep the rasterized layer in its snapshot. A purge leaves
+        // the current state's id as it is, so a moved id is a step recorded since.
+        let purged = st.history.was_purged_since(&self.before.history);
+        if st.history.current_id() != self.history_state {
             return;
         }
         let damage = crate::damage::step_damage(&self.before.doc, &st.doc);
         // States purged while the job ran stay purged.
-        if !st.history.was_purged_since(&self.before.history) {
+        if !purged {
             let mut history = self.before.history.clone();
             // The window saw the state taken back: its id names no other one.
             history.reserve_ids_from(&st.history);

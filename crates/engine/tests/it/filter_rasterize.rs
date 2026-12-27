@@ -325,6 +325,39 @@ fn a_cancelled_last_filter_keeps_a_color_sampler_placed_meanwhile() {
     assert!(!matches!(st.doc.layer(text).unwrap().content, LayerContent::Text(_)), "the layer stays rasterized with the step kept");
 }
 
+/// Opens a second document, purges all histories from it and makes the first one (the session's only one) active again.
+fn purge_from_another_document(s: &mut Session) {
+    s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+    s.execute("edit.purge.histories", json!({})).unwrap();
+    assert!(s.set_active(0));
+}
+
+/// Purge Histories from another document while the job runs, then a Color Sampler: the step's snapshot holds the
+/// rasterized layer, so the cancelled job leaves the layer rasterized (#30213).
+#[test]
+fn a_cancelled_last_filter_keeps_a_color_sampler_placed_after_a_purge() {
+    use photocraft_engine::jobs::Started;
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+    purge_from_another_document(&mut s);
+    s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
+    assert!(s.cancel_job(job));
+    assert!(!matches!(s.active().unwrap().doc.layer(text).unwrap().content, LayerContent::Text(_)), "the layer stays rasterized");
+
+    // A purge alone takes the rasterizing back as before.
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+    purge_from_another_document(&mut s);
+    assert!(s.cancel_job(job));
+    assert!(matches!(s.active().unwrap().doc.layer(text).unwrap().content, LayerContent::Text(_)), "a purge alone brings the type layer back");
+}
+
 /// Fade after Last Filter on a type layer blends towards the layer as the step started, also without a cached rendering.
 #[test]
 fn fade_after_last_filter_on_a_type_layer_without_a_cached_rendering() {
