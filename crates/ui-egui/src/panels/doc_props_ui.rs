@@ -10,11 +10,14 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::text::{LinkedFields, LinkedLayout, NumberField};
 use photocraft_doc::{ColorMode, Document, Layer, LayerId, SampleType};
 use serde_json::{Value, json};
+
+use photocraft_engine::prefs::GuideLineStyle;
 
 use crate::PhotocraftApp;
 
@@ -183,6 +186,35 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     });
 }
 
+/// The guide style dropdown's entries: Preferences' names (`Lines`, `Dashed Lines`) are what the entries are called, a
+/// drawn line is what they show.
+fn guide_styles() -> [Entry<GuideLineStyle>; 2] {
+    [Entry::new(GuideLineStyle::Lines, tl!("Lines")), Entry::new(GuideLineStyle::Dashed, tl!("Dashed Lines"))]
+}
+
+/// One guide style as a short horizontal line, solid or dashed, in the panel ink.
+fn paint_guide_style(style: GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect) {
+    if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let stroke = egui::Stroke::new(1.5, cx.ink());
+    let y = rect.center().y;
+    let (x0, x1) = (rect.left() + 2.0, rect.right() - 2.0);
+    match style {
+        GuideLineStyle::Lines => {
+            cx.painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+        }
+        GuideLineStyle::Dashed => {
+            const DASH: f32 = 4.0;
+            let mut x = x0;
+            while x < x1 {
+                cx.painter.line_segment([egui::pos2(x, y), egui::pos2((x + DASH).min(x1), y)], stroke);
+                x += DASH * 2.0;
+            }
+        }
+    }
+}
+
 /// A group of icon toggles for view commands, each named and enabled by its command. An icon-only button's
 /// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
 fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
@@ -207,6 +239,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
+    let guide_style = app.session.prefs().guides_grid_and_slices.guide_style;
     let mut run: Vec<(String, Value)> = Vec::new();
     Section::new(tl!("Canvas")).show(ui, |ui, _| {
         FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
@@ -226,7 +259,24 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
+            command_toggles(
+                ui,
+                &[
+                    ("view.show.guides", "layout_grid", tl!("Guides")),
+                    ("view.lockGuides", "lock", tl!("Lock Guides")),
+                    ("view.show.smartGuides", "align_edge_hcenter", tl!("Smart Guides")),
+                ],
+            );
+            let styles = guide_styles();
+            let picked = Select::new(tl!("Guide Style"), Bind::given(guide_style), &styles)
+                .tooltip(tl!("Style in which to draw guides").to_owned())
+                .picture(|style: &GuideLineStyle, cx: &ContentPainterCx, rect: egui::Rect| paint_guide_style(*style, cx, rect))
+                .picture_only()
+                .picture_aspect(craft::ui::list::ThumbAspect::new(3, 1))
+                .show(ui);
+            if let Some(style) = picked.events.committed() {
+                run.push(("prefs.set".into(), json!({"path": "guidesGridAndSlices.guideStyle", "value": style.name()})));
+            }
             IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).label(tl!("New Guide…")).tooltip(tl!("New Guide…")).show(ui);
             IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).label(tl!("Clear Guides")).tooltip(tl!("Clear Guides")).show(ui);
         });
@@ -350,3 +400,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_guides_tests.rs"]
+mod document_guides_tests;
