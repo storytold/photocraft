@@ -22,7 +22,9 @@ fn setup(build_up: bool, hardness: f32, opacity: f32) -> Box<PhotocraftApp> {
     place(&mut app, ALPHA_UP, "#0000ff");
     let snapshot = app.run("history.newSnapshot", json!({"name": "Blue"})).unwrap()["snapshot"].clone();
     app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    app.run("select.all", json!({})).unwrap();
     app.run("edit.clear", json!({})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     place(&mut app, COLOUR, "#00c800");
     place(&mut app, ALPHA_DOWN, "#00c800");
     app.ui.tool = Tool::Eraser;

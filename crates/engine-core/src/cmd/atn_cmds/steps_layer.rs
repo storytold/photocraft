@@ -223,7 +223,7 @@ pub(super) fn clear_to(id: &str, p: &Value) -> Option<Descriptor> {
 
 pub(super) fn delete_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        "edit.clear" => desc("null"),
+        "edit.clear" if jbool(p, "wholeLayer") != Some(true) => desc("null"),
         "layer.delete" => desc("null").with("null", layer_ref(p)?),
         "layer.layerMask.delete" => desc("null").with("null", target_ref("Chnl")),
         "layer.smartFilter.deleteFilterMask" => desc("null")
