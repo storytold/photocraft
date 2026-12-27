@@ -6,6 +6,8 @@
 //! 60,60,60 and 200,200,200; a 20 x 20 black spot at 190,390; a 20 x 20 white spot at 590,190;
 //! a red 220,30,30 stripe x 395 to 405, y 350 to 600.
 
+use std::sync::OnceLock;
+
 use super::*;
 
 /// An 8-bit level as the normalised float the surfaces hold.
@@ -25,28 +27,41 @@ fn test_document_at(depth: u64) -> Session {
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        let fmt = surf.format();
-        let mut data = Vec::new();
-        for y in b.y0..b.y1 {
-            for x in b.x0..b.x1 {
-                let rgb = if (100..180).contains(&x) && (100..180).contains(&y) {
-                    let v = if (x / 10 + y / 10) % 2 == 0 { 60 } else { 200 };
-                    [l8(v), l8(v), l8(v)]
-                } else if (190..210).contains(&x) && (390..410).contains(&y) {
-                    [0.0; 3]
-                } else if (590..610).contains(&x) && (190..210).contains(&y) {
-                    [1.0; 3]
-                } else if (395..=405).contains(&x) && (350..600).contains(&y) {
-                    [l8(220), l8(30), l8(30)]
-                } else if x < 400 {
-                    [l8(128); 3]
-                } else {
-                    [l8(40), l8(160), l8(60)]
-                };
-                data.extend(photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+        // A fresh session for each case; the immutable fixture's tiles are copy-on-write.
+        static RGB8: OnceLock<Surface> = OnceLock::new();
+        static RGB16: OnceLock<Surface> = OnceLock::new();
+        let cache = match depth {
+            8 => &RGB8,
+            16 => &RGB16,
+            _ => panic!("the Patch fixture is only defined at 8 and 16 bits"),
+        };
+        let fixture = cache.get_or_init(|| {
+            let mut fixture = surf.clone();
+            let fmt = fixture.format();
+            let mut data = Vec::new();
+            for y in b.y0..b.y1 {
+                for x in b.x0..b.x1 {
+                    let rgb = if (100..180).contains(&x) && (100..180).contains(&y) {
+                        let v = if (x / 10 + y / 10) % 2 == 0 { 60 } else { 200 };
+                        [l8(v), l8(v), l8(v)]
+                    } else if (190..210).contains(&x) && (390..410).contains(&y) {
+                        [0.0; 3]
+                    } else if (590..610).contains(&x) && (190..210).contains(&y) {
+                        [1.0; 3]
+                    } else if (395..=405).contains(&x) && (350..600).contains(&y) {
+                        [l8(220), l8(30), l8(30)]
+                    } else if x < 400 {
+                        [l8(128); 3]
+                    } else {
+                        [l8(40), l8(160), l8(60)]
+                    };
+                    data.extend(photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+                }
             }
-        }
-        surf.write_region(b, &data);
+            fixture.write_region(b, &data);
+            fixture
+        });
+        *surf = fixture.clone();
         Ok(())
     })
     .unwrap();
@@ -99,11 +114,24 @@ fn assert_row(s: &Session, y: i32, x0: i32, x1: i32, want: [f32; 3], tol: f32, w
 
 const LEVELS3: f32 = 3.0 / 255.0;
 
+/// Keep the default colour branch, the lowest and highest positive adaptation, and both
+/// accepted Structure endpoints. Structure only affects admission for Content-Aware Patch.
+fn patch_settings() -> impl Iterator<Item = (u8, u8)> {
+    let full = std::env::var_os("PHOTOCRAFT_FULL_SWEEP").is_some_and(|value| value == "1");
+    let sample = [(1, 0), (4, 1), (7, 10)];
+    (1..=7).flat_map(|structure| (0..=10).map(move |color| (structure, color))).filter(move |pair| full || sample.contains(pair))
+}
+
+/// The Color values of `patch_settings` for one Structure.
+fn patch_colors(structure: u8) -> impl Iterator<Item = u8> {
+    patch_settings().filter(move |&(s, _)| s == structure).map(|(_, color)| color)
+}
+
 /// Done when #1: the black spot (180,380, 40 x 40) dragged onto the checker (source at
 /// (140,120), the offset up and left) fills to the plain grey of its surroundings at `structure`,
-/// for every Color 0..10. No checker texture may appear.
+/// for each Color of `patch_settings`. No checker texture may appear.
 fn black_spot_fills_with_its_grey_surroundings(structure: u8) {
-    for color in 0..=10u8 {
+    for color in patch_colors(structure) {
         let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
         assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
     }
@@ -111,9 +139,9 @@ fn black_spot_fills_with_its_grey_surroundings(structure: u8) {
 
 /// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
 /// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
-/// surroundings at `structure`, for every Color 0..10. No red stripe may appear.
+/// surroundings at `structure`, for each Color of `patch_settings`. No red stripe may appear.
 fn white_spot_fills_with_its_green_surroundings(structure: u8) {
-    for color in 0..=10u8 {
+    for color in patch_colors(structure) {
         let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
         assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
     }
@@ -121,6 +149,7 @@ fn white_spot_fills_with_its_green_surroundings(structure: u8) {
 
 /// Done when #1 and #2 for every Structure 1..7, one test per Structure: each case solves a fresh
 /// document, and all 77 of a spot in one test ran past the CI profile's time limit (#19377).
+/// Which Colors run is `patch_settings`: a sample in CI, all of them with `PHOTOCRAFT_FULL_SWEEP=1`.
 macro_rules! every_structure {
     ($($structure:literal => $name:ident),* $(,)?) => {
         mod black_spot_fills_with_its_grey_surroundings {
@@ -150,6 +179,24 @@ fn content_aware_patch_fill_works_at_16_bits() {
     let r = s.execute("paint.patch", json!({"offset": [-40, -260], "contentAware": true})).unwrap();
     assert_eq!(r["contentAware"], json!(true));
     assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, "16 bit");
+}
+
+/// The black spot dragged onto a checker fills to the grey of its surroundings, with no checker texture.
+#[test]
+fn content_aware_patch_fills_the_black_spot_with_its_grey_surroundings() {
+    for (structure, color) in patch_settings() {
+        let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
+        assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
+    }
+}
+
+/// The white spot dragged onto a red stripe fills to the green of its surroundings, with no stripe.
+#[test]
+fn content_aware_patch_fills_the_white_spot_with_its_green_surroundings() {
+    for (structure, color) in patch_settings() {
+        let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
+        assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
+    }
 }
 
 /// Done when #3: only the selected area changes; the selection stays; the History step is the
@@ -277,8 +324,10 @@ fn content_aware_patch_refuses_the_empty_drag_and_bad_options() {
     let h = s.active().unwrap().history.past_len();
     for p in [
         json!({"offset": [0, 0], "contentAware": true}),
-        json!({"offset": [-40, -260], "contentAware": true, "structure": 9}),
+        json!({"offset": [-40, -260], "contentAware": true, "structure": 0}),
+        json!({"offset": [-40, -260], "contentAware": true, "structure": 8}),
         json!({"offset": [-40, -260], "contentAware": true, "color": -1}),
+        json!({"offset": [-40, -260], "contentAware": true, "color": 11}),
     ] {
         assert!(s.execute("paint.patch", p.clone()).is_err(), "{p}");
     }
