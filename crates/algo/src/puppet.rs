@@ -1566,7 +1566,7 @@ mod tests {
 
     #[test]
     fn narrow_strokes_have_interior_vertices_along_their_length_at_every_density() {
-        for angle in [0.0f64, std::f64::consts::FRAC_PI_8, std::f64::consts::FRAC_PI_4] {
+        for angle in [0.0f64, std::f64::consts::FRAC_PI_8, std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_2] {
             let a = [30.0, 30.0];
             let direction = [angle.cos(), angle.sin()];
             let b = [a[0] + 512.0 * direction[0], a[1] + 512.0 * direction[1]];
