@@ -127,15 +127,11 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
     type Way = (&'static str, fn(&mut Window, u32));
-    let ways: [Way; 3] = [
+    // The panel's menus open it too: `both_menus_still_open_style_options_and_duplicate_a_style`.
+    let ways: [Way; 2] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
-        }),
-        ("the footer button", |h, _| {
-            let at = row(h, "Strong");
-            pointer(h, at, Modifiers::NONE, 1);
-            click(h, "Style Options…");
         }),
         ("the `options` parameter", |h, style| {
             let ctx = h.ctx.clone();
@@ -153,11 +149,94 @@ fn every_way_to_the_options_opens_the_dialog() {
 }
 
 #[test]
+fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
+    for paragraph in [false, true] {
+        let (mut h, _, style) = window(paragraph);
+        let panel = if paragraph { "paragraphStyles" } else { "characterStyles" };
+        let ctx = h.ctx.clone();
+        for id in [format!("window.panel.{panel}"), format!("type.panels.{panel}")] {
+            for key in ["show", "on"] {
+                crate::panel_docking::show_panel(h.state_mut(), panel, Some(true)).unwrap();
+                crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": style, key: false})).unwrap();
+                assert!(!crate::panel_docking::is_front(h.state(), panel), "{id} {key}: the panel is hidden");
+                let refused = crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": style, key: "no"}));
+                assert!(refused.is_err(), "{id} {key}: not a boolean: {refused:?}");
+                assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "{id} {key}: no options open");
+            }
+            crate::panel_docking::show_panel(h.state_mut(), panel, Some(true)).unwrap();
+            for options in [json!("1"), json!(-1), json!(1.5)] {
+                assert!(crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": options})).is_err(), "{id}: {options} is no style's id");
+                assert!(crate::panel_docking::is_front(h.state(), panel), "{id}: a refused {options} leaves the panel");
+            }
+        }
+    }
+}
+
+/// A newer file's style can hold an attribute this build cannot read: `attrs` sent back as it was read keeps it.
+#[test]
+fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
+    let (mut h, _, style) = window(false);
+    let add = |doc: &mut photocraft_doc::Document| doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
+    h.state_mut()
+        .session
+        .edit("Newer file", |doc, _| {
+            add(doc);
+            Ok(())
+        })
+        .unwrap();
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(SETTLE);
+    let mut attrs = fields(&h)["attrs"].clone();
+    attrs["size_pt"] = json!(44.0);
+    set(&mut h, "attrs", attrs.clone()).unwrap();
+    assert_eq!(fields(&h)["attrs"], attrs);
+    attrs["fromTheFuture"] = json!(8);
+    assert!(set(&mut h, "attrs", attrs.clone()).is_err(), "a new value of it is refused");
+    // The command's own key beside the stored one read before: the new value counts.
+    attrs["fromTheFuture"] = json!(7);
+    attrs["size"] = json!(50);
+    set(&mut h, "attrs", attrs).unwrap();
+    click(&mut h, "OK");
+    h.run_steps(SETTLE);
+    let styles = h.state().session.active().unwrap().doc.text_styles.clone();
+    let attrs = &styles.char_style(style).unwrap().attrs;
+    assert_eq!((&attrs["size_pt"], &attrs["fromTheFuture"]), (&json!(50.0), &json!(7)), "OK applies the one and keeps the other");
+}
+
+/// A set by the command's own key beside the stored one as it was read gives the new value.
+#[test]
+fn a_new_size_counts_beside_the_size_read_before() {
+    let (mut h, _, _) = opened();
+    let mut attrs = fields(&h)["attrs"].clone();
+    attrs["size"] = json!(44);
+    set(&mut h, "attrs", attrs).unwrap();
+    assert_eq!(fields(&h)["attrs"]["size_pt"], json!(44.0));
+}
+
+/// A style panel's reveal that follows the dialog's opening can be refused: the dialog opened for that call then closes
+/// again with its preview and applies nothing.
+#[test]
+fn abandoning_closes_the_dialog_and_its_preview() {
+    let (mut h, layer, style) = window(false);
+    let before = state(&h, layer);
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(SETTLE);
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    let active = h.state().session.active_index().unwrap();
+    assert!(color_picker::display_doc(h.state_mut(), active).is_some(), "the canvas shows the pending size");
+    options_dialog::abandon(h.state_mut());
+    assert!(h.state().text_style_preview.is_none(), "its preview ends");
+    h.run_steps(SETTLE);
+    assert!(!is_open(&h) && !h.state().dialog_open(), "the dialog is closed");
+    assert_eq!(state(&h, layer), before, "nothing was applied");
+}
+
+#[test]
 fn new_and_none_open_no_options() {
     let (mut h, ..) = window(false);
     let styles = |h: &Window| h.state().session.active().unwrap().doc.text_styles.character.len();
     let before = styles(&h);
-    click(&mut h, "Create new style (from the selected type)");
+    click(&mut h, "Create a character style");
     assert_eq!(styles(&h), before + 1, "New adds a style");
     assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "and opens no options");
     assert!(options_dialog::open(h.state_mut(), 0).is_err(), "None has no options");
@@ -355,9 +434,11 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     assert!(listed.to_string().contains("Strong"), "the dialog and its values are listed: {listed}");
     let bad = [("name", json!("  ")), ("page", json!("none")), ("attrs", json!({"size_pt": -1.0})), ("attrs", json!({"nothing": 1})), ("other", json!(1))];
+    let opening = fields(&h);
     for (field, value) in bad {
         let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
         assert!(reply.get("error").is_some(), "{field} {value}: {reply}");
+        assert_eq!(fields(&h), opening, "{field} {value}: a refused value changes nothing");
     }
     let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
     assert!(reply.get("error").is_none(), "{reply}");
@@ -366,6 +447,21 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     assert!(!is_open(&h));
     let after = state(&h, layer);
     assert_eq!((&after.0["character"][0]["name"], after.2), (&json!("Loud"), before.2 + 1));
+}
+
+#[test]
+fn a_refused_options_request_opens_neither_the_panel_nor_the_dialog() {
+    let (mut h, _, style) = window(false);
+    let app = h.state_mut();
+    crate::panel_docking::show_panel(app, "characterStyles", Some(false)).unwrap();
+    let mut ask = |id: u32| {
+        let ctx = app.ctx().clone();
+        let reply = crate::menus::invoke(app, &ctx, "window.panel.characterStyles", json!({"options": id}));
+        (reply.is_ok(), crate::panel_docking::is_shown(app, "characterStyles"), options_dialog::current(app).is_some())
+    };
+    assert_eq!(ask(99), (false, false, false), "an unknown style");
+    assert_eq!(ask(style), (true, true, true));
+    assert_eq!(ask(99), (false, true, true), "the open dialog stays");
 }
 
 #[test]
@@ -397,3 +493,5 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     }
     assert_eq!(state(&h, layer).2, before + 2);
 }
+
+mod name_alert;

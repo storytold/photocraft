@@ -303,18 +303,17 @@ fn ticked_features(attrs: &Value) -> Vec<&'static str> {
 }
 
 /// The attributes that switch the OpenType feature `tag` in a style with the attributes `attrs`. The command replaces
-/// `features` as a whole, so the list keeps its other entries as they are, also one this build can't read; off is
-/// stored as 0. The first entry of a tag is the switch ([`feature_on`]).
+/// `features` as a whole and refuses a list with an entry this build can't read, so the list keeps every other entry
+/// but such a one. Off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
 fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
     match tag {
         "liga" => json!({ "ligatures": on }),
         "dlig" => json!({ "discretionary_ligatures": on }),
         _ => {
-            let mut features = attrs.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
-            let switch = json!(FontFeature { tag: tag.to_owned(), value: u16::from(on) });
-            match features.iter_mut().find(|feature| feature["tag"] == tag) {
-                Some(feature) => *feature = switch,
-                None => features.push(switch),
+            let mut features = stored_features(attrs);
+            match features.iter_mut().find(|feature| feature.tag == tag) {
+                Some(feature) => feature.value = u16::from(on),
+                None => features.push(FontFeature { tag: tag.to_owned(), value: u16::from(on) }),
             }
             json!({ "features": features })
         }
@@ -344,8 +343,9 @@ pub(super) enum Edit {
 pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChange) -> Option<Edit> {
     match change {
         StyleOptionsChange::Rename(name) => {
+            // An empty name reaches the character styles' dialog, whose OK refuses it with a message.
             let name = name.trim();
-            (!name.is_empty() && name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
+            (!(paragraph && name.is_empty()) && name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
         }
         StyleOptionsChange::Include { attribute, on, .. } => {
             let key = attribute_key(*attribute);

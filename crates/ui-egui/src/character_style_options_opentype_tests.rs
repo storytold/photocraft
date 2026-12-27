@@ -4,7 +4,8 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::{Value, json};
 
-use crate::character_style_options_basic_tests::{Window, click, control, opened, stored, text_style};
+use crate::character_style_options_basic_tests::{Window, click, control, opened, stored, text_style, window};
+use crate::panels::type_panels_ui::options_dialog;
 
 /// The boxes, column by column, and their tags.
 const BOXES: [(&str, &str); 10] = [
@@ -47,6 +48,7 @@ fn ten_boxes_are_off_in_an_empty_style_and_ticking_all_reaches_every_layer() {
     }
     assert_eq!(ticked(&h), BOXES.map(|(_, tag)| tag));
     click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h)["ligatures"], json!(true), "stored, not only the default of text");
     for layer in layers {
         let style = text_style(&h, layer);
         assert!(BOXES.iter().all(|(_, tag)| photocraft_engine::type_extra_cmds::feature_on(&style, tag)), "{style:?}");
@@ -75,6 +77,27 @@ fn a_style_shows_the_features_it_holds_and_keeps_the_tags_the_page_lacks() {
     click(&mut h, Role::Button, "OK");
     let features = json!([{"tag": "ss01", "value": 1}, {"tag": "onum", "value": 0}, {"tag": "cv01", "value": 3}, {"tag": "swsh", "value": 1}]);
     assert_eq!(stored(&h), json!({"discretionary_ligatures": true, "features": features}));
+}
+
+/// A newer file's style can hold an entry this build cannot read, which the command refuses.
+#[test]
+fn a_box_switches_in_a_style_with_an_unreadable_entry() {
+    let (mut h, _, style) = window(false, json!({}));
+    let held = json!([{"tag": "onum", "value": "future"}, {"tag": "ss01", "value": 1}]);
+    h.state_mut()
+        .session
+        .edit("Newer file", |doc, _| {
+            doc.text_styles.char_style_mut(style).unwrap().attrs.insert("features".into(), held);
+            Ok(())
+        })
+        .unwrap();
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(4);
+    click(&mut h, Role::ListItem, "OpenType Features");
+    click(&mut h, Role::CheckBox, "Oldstyle");
+    assert_eq!(ticked(&h), ["onum"]);
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({"features": [{"tag": "ss01", "value": 1}, {"tag": "onum", "value": 1}]}));
 }
 
 #[test]

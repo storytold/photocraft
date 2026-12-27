@@ -141,6 +141,9 @@ pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
 }
 
 const NOISE_SALT: u64 = 0x006E_6F69_7365;
+/// How far below a pixel edge a pointer may be and still count as on it, in pixels: a thousandth, well over the `f32`
+/// error of a window's pointer position (see [`pointer_on_grid`]).
+const POINTER_EDGE_SLACK: f64 = 1e-3;
 
 #[inline]
 /// Where an aliased (Pencil) dab of `diameter` pixels centred near (`x`, `y`) lands on the pixel
@@ -153,9 +156,24 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     (snap(x) as f32, snap(y) as f32)
 }
 
+/// The pointer at (`x`, `y`) as the point an aliased (Pencil) stroke of `diameter` pixels goes through, for
+/// [`grid_center`] and [`grid_square`]. An even size sits on a pixel corner, for the pointer always the top-left one of
+/// the pixel under it, as in the reference application: half a pixel less makes that the nearest corner everywhere
+/// inside the pixel. A whole stroke moves by the same amount, so a drag keeps the line it was drawn on.
+///
+/// A pointer within [`POINTER_EDGE_SLACK`] below a pixel edge counts as on that edge, so as in the pixel after it: at
+/// 100 % zoom a window's pointer lies on pixel edges, and its position (physical pixels over the display scale, in
+/// `f32`) can come out a little short of the edge at 125 %, 150 % or 175 %.
+pub fn pointer_on_grid(x: f64, y: f64, diameter: f32) -> (f64, f64) {
+    // Just under half, so a pointer on a pixel edge is no tie (a mirrored one would round to the other side) and one
+    // that fell short of the edge by the position's rounding error is on it.
+    let shift = if grid_center(0.0, 0.0, diameter).0 == 0.0 { 0.5 - POINTER_EDGE_SLACK } else { 0.0 };
+    (x - shift, y - shift)
+}
+
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
-/// Brush Projection retains its existing center: these extents do not include its compression.
+/// A tip foreshortened by Brush Projection retains its existing center: these extents do not include it.
 /// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
 fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let height_factor = d.height_factor();
@@ -574,6 +592,8 @@ impl BrushContext {
 
     /// Bounding rectangle of a dab (rotated sampled tips need the corner reach).
     pub fn dab_rect(&self, d: &Dab, dual: bool) -> Rect {
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let sampled = if dual { self.dual_tip.is_some() } else { self.tip.is_some() };
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
         // A computed soft tip paints past its nominal radius (see `tip_shape`).
@@ -676,6 +696,8 @@ impl BrushContext {
             }
             return;
         }
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
@@ -1679,6 +1701,28 @@ impl StrokeRenderer {
         dabs
     }
 
+    /// Every pixel the next live composite can read or write, for a caller that prepares the surface as the stroke gets
+    /// there: the coverage tiles changed since the last one (all of them with `all`, as for a whole stroke or a pass that
+    /// joins a symmetric preview) and the dabs of the smoothing tail, inside the [clip](Self::with_clip). What earlier
+    /// composites touched is not repeated.
+    pub fn next_reach(&self, all: bool) -> Vec<Rect> {
+        let mut keys = self.cov.dirty.clone();
+        keys.extend(self.dual.iter().flat_map(|d| d.dirty.iter().copied()));
+        if all {
+            self.keys_into(&mut keys);
+        }
+        let mut generator = self.generator.clone();
+        let (mut dabs, mut duals) = (Vec::new(), Vec::new());
+        generator.finish(&mut dabs, &mut duals);
+        let tail = dabs.iter().map(|d| self.ctx.dab_rect(d, false)).chain(duals.iter().map(|d| self.ctx.dab_rect(d, true)));
+        keys.into_iter()
+            .map(|(tx, ty)| Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE))
+            .chain(tail)
+            .map(|r| self.clip.map_or(r, |c| r.intersect(&c)))
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
     /// What finishing the stroke now would add (the smoothing catch-up tail to the last point, or
     /// a lone first dab), for live previews: a renderer holding copies of the coverage tiles the
     /// tail touches with the tail rendered in, so its `composite` draws exactly those tiles as
@@ -2048,9 +2092,11 @@ impl StrokeRenderer {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
                             // Below full strength the special eight scale the brush colour before
-                            // the blend, as a layer's Fill (#31888). A 32-bit target fades the
-                            // finished blend in these modes too, as measured.
-                            let o = match (fmt.sample == SampleType::F32, lock_transparency) {
+                            // the blend, as a layer's Fill (#31888). A 32-bit target, and
+                            // Difference on a 16-bit target (#34331), fade the finished blend
+                            // instead, as measured.
+                            let fade_blend = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && b.mode == BlendMode::Difference);
+                            let o = match (fade_blend, lock_transparency) {
                                 (false, false) => blend::composite_fill(b.mode, d, sr, k),
                                 (false, true) => blend::composite_fill_atop(b.mode, d, sr, k),
                                 (true, false) => blend::composite(b.mode, d, sr, k),
@@ -2426,9 +2472,12 @@ impl GeneralTip<'_> {
     fn gaussian_row(self, y: i32, dy: f32, row: &mut [f32], depth_row: Option<&mut [f32]>) {
         let Self { ctx, d, x0, cx, ro, rm, profile, reach2, .. } = self;
         let b = &ctx.brush;
+        // The axis weights of `row`: a compressed tip (`ro` below 1) weighs its width by `ro`, a tall one weighs
+        // its height by `1 / ro`, so the extra length is kept.
+        let (ax, ay) = (ro.min(1.0), (1.0 / ro).min(1.0));
         let distance2 = |xx: usize| {
             let (u, v) = self.to_tip((x0 + xx as i32) as f32 + 0.5 - cx, dy);
-            (u * ro).powi(2) + v * v
+            (u * ax).powi(2) + (v * ay).powi(2)
         };
         for (xx, val) in row.iter_mut().enumerate() {
             let d2 = distance2(xx);
