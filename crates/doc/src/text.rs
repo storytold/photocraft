@@ -101,6 +101,8 @@ pub struct CharStyle {
     pub color: Color,
     /// Letter spacing in 1/1000 em.
     pub tracking: f32,
+    /// Tsume: the share (0 to 1) of the blank on both sides of a character that is taken away (#32330).
+    pub tsume: f32,
     /// Baseline-to-baseline distance in points; `None` = auto (paragraph `auto_leading` × size).
     pub leading_pt: Option<f32>,
     /// Positive raises the text.
@@ -153,6 +155,7 @@ impl Default for CharStyle {
             size_pt: 12.0,
             color: Color::BLACK,
             tracking: 0.0,
+            tsume: 0.0,
             leading_pt: None,
             baseline_shift_pt: 0.0,
             horizontal_scale: 1.0,

@@ -117,3 +117,42 @@ fn a_hyphen_after_a_turned_halfwidth_letter_turns_with_it() {
     }
     assert!(checked > 0, "no column ends in a hyphen after the halfwidth letters");
 }
+
+/// Tsume (#32330) shortens a letter's place in the column, not the letter: the hyphen stays centred under it.
+#[test]
+fn a_hyphen_stays_centred_under_a_letter_tightened_by_tsume() {
+    const WORD: &str = "internationalcommunication";
+    // Built without craft-i18n's hyphenation data (CRAFT_I18N_DIR) there are no points to test.
+    if craft::proof::hyphen::hyphen_points_in(WORD, &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let mut e = TextEngine::new();
+    // How far across the column the hyphen is from the letter above it, by that letter's glyph.
+    let mut offsets = |tsume: f32| {
+        let mut found = std::collections::HashMap::new();
+        for height in (60..=200).step_by(10) {
+            let style = CharStyle { font_family: "Inter".into(), size_pt: 16.0, rotate_roman: false, tsume, ..Default::default() };
+            let layer = TextLayer {
+                text: WORD.into(),
+                runs: vec![TextRun { len: WORD.len(), style }],
+                paragraphs: vec![ParagraphRun { len: WORD.len(), style: ParagraphStyle { hyphenate: true, ..Default::default() } }],
+                shape: TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: height as f32 },
+                orientation: Orientation::Vertical,
+                ..Default::default()
+            };
+            let l = e.layout(&layer, 72.0);
+            for line in &l.lines {
+                let glyphs: Vec<_> = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| r.end == line.range.end).map(|(g, _)| g).collect();
+                if let [letter, hyphen] = glyphs[..] {
+                    found.insert(letter.id, hyphen.x - letter.x);
+                }
+            }
+        }
+        found
+    };
+    let (none, full) = (offsets(0.0), offsets(1.0));
+    let both: Vec<_> = none.iter().filter_map(|(id, a)| full.get(id).map(|b| (*a, *b))).collect();
+    assert!(!both.is_empty(), "no letter ends a column in both: {none:?} {full:?}");
+    assert!(both.iter().all(|(a, b)| (a - b).abs() < 0.05), "the hyphen moved: {both:?}");
+}

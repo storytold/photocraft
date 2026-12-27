@@ -124,6 +124,8 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
         d::Kerning::Off => Kerning::Manual(style.kern),
     });
     values.tracking = Some(style.tracking);
+    // Without the noise of the share's rounding, as the list has whole percent.
+    values.tsume = Some((style.tsume * 10_000.0).round() / 100.0);
     values.vertical_scale = Some(style.vertical_scale * 100.0);
     values.horizontal_scale = Some(style.horizontal_scale * 100.0);
     values.baseline_shift = Some(style.baseline_shift_pt);
