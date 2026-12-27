@@ -433,9 +433,10 @@ fn dodge_brightens_midtones_more_than_shadows_and_burn_darkens() {
         assert!(mid > 2.0 * shadow.max(0.0), "depth {depth}: midtone +{mid} shadow +{shadow}");
         s.execute("paint.burn", json!({"points": [[5, 15], [35, 15]], "size": 6, "hardness": 100, "exposure": 80})).unwrap();
         assert!(rgba(&s, 20, 15)[0] < 0.45);
-        // Shadows range dodges the dark side more than the grey.
+        // Shadows range lifts the dark side by a larger share than the grey (#12680).
         s.execute("paint.dodge", json!({"points": [[5, 3], [75, 3]], "size": 4, "hardness": 100, "range": "shadows"})).unwrap();
-        assert!(rgba(&s, 60, 3)[0] - 0.08 > rgba(&s, 20, 3)[0] - 0.5);
+        let (dark, grey) = (rgba(&s, 60, 3)[0], rgba(&s, 20, 3)[0]);
+        assert!(if depth == 32 { dark - 0.08 > grey - 0.5 } else { dark / 0.08 > 1.05 * grey / 0.5 }, "depth {depth}: {dark} {grey}");
     }
     // Grayscale document too.
     let mut s = session(20, 20, 8, "gray");
@@ -656,6 +657,7 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: 0,
+                path: 0.0,
                 timed: false,
             };
             photocraft_paint::dynamics::DabBuilder::new(&b).build(&step, &mut dabs);
@@ -719,6 +721,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         wet: 1.0,
         mix: 1.0,
         pressure: 1.0,
+        path: 0.0,
         timed: false,
         fine: None,
     };
@@ -2680,9 +2683,11 @@ fn remove_on_an_empty_layer_is_a_no_op_without_a_history_step() {
     let mut s = square_session(8, "rgb");
     s.execute("layer.new.layer", json!({})).unwrap();
     let past = s.active().unwrap().history.past_len();
-    let v = s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16})).unwrap();
-    assert_eq!(v, json!({"changed": false}));
-    assert_eq!(s.active().unwrap().history.past_len(), past);
+    for new_layer in [false, true] {
+        let v = s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "newLayer": new_layer})).unwrap();
+        assert_eq!(v, json!({"changed": false}), "new layer {new_layer}");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "new layer {new_layer}");
+    }
     // With Sample All Layers on, the image below is there to remove from.
     s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true})).unwrap();
     assert_eq!(s.active().unwrap().history.past_len(), past + 1);

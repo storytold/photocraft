@@ -316,7 +316,10 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         }
         let path = photocraft_engine::vector_cmds::path_json(&path);
         match app.run("path.set", json!({"name": "work", "path": path, "historyName": history})) {
-            Ok(_) => app.ui.selected_path = Some("work".into()),
+            Ok(_) => {
+                app.ui.selected_path = Some("work".into());
+                app.ui.drawn_work_path = app.session.active().and_then(|st| Some((st.doc.id.0, st.doc.work_path.clone()?, first_new)));
+            }
             Err(e) => report(app, e),
         }
         return;
@@ -482,6 +485,14 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
     }
 }
 
+/// Whether an Ellipse or Line press with Shift alone finds the active layer hidden or under Lock All.
+/// It then joins nothing and the options bar decides: New Layer makes a new layer (#33970). Not
+/// measured, so unchanged: Alt, Shift+Alt, a partial lock, and a lock or hiding by the layer's group.
+fn shift_press_skips_active_layer(app: &PhotocraftApp, press: Mods) -> bool {
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    press.shift && !press.alt && layer.is_some_and(|layer| layer.locks.all || !layer.visible)
+}
+
 /// Ellipse press modifiers choose only the component operation (#13227). The framework still
 /// computes live geometry from the modifiers held during the drag. Unmeasured modes, mixed
 /// selections and Ctrl/Cmd chords retain the options bar's rule.
@@ -490,7 +501,7 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
         return None;
     }
     let st = app.session.active()?;
-    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() || shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
@@ -522,6 +533,10 @@ fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'
     // The engine applies inversion to the whole path, including an appended component.
     // For Line's press shortcut, retain the options-bar behavior on inverted targets.
     if kind == ShapeKind::Line && matches!(&st.doc.layer(id)?.content, photocraft_doc::LayerContent::Shape(shape) if shape.path.inverted) {
+        return None;
+    }
+    // Rectangle and Polygon are not measured on a locked or hidden layer.
+    if kind == ShapeKind::Line && shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
@@ -600,7 +615,7 @@ pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: 
 /// after the first join it, holes wound against it so that `rule` cuts them, so its holes cut
 /// the shape only and not the work path under it. `None` for a single subpath, and when joined
 /// it would cover a different area (an intersect or exclude subpath, or a cut reaching past
-/// the shape, like the Crescent Moon's).
+/// the shape).
 fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc::vector::FillRule) -> Option<photocraft_doc::vector::Path> {
     use photocraft_doc::vector::{Path, PathOp, Subpath};
     // Clockwise on screen (y down) or not, from the flattened outline's signed area.

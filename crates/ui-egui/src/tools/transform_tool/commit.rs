@@ -855,9 +855,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
         let authorize = pv.source_authorize.or(authorize);
-        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
-            Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered)
-        });
+        let now =
+            photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered));
         let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
         if blended {
             sv.stack = Some(Vec::new());
@@ -881,7 +880,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         && (super::in_place::blends_through(group, st.doc.mode) || crate::transform_fx::in_styled_masked_group(&st.doc, group.id))
     {
         let authorize = pv.source_authorize.or(authorize);
-        photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
+        photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || {
             super::preview::render_unfiltered(&st.doc, group, &mut pv.unfiltered);
         });
     }
@@ -933,7 +932,7 @@ fn reread_texels(
         // The source without the stored warp, over the warp's bounds. One that can't be rendered again keeps
         // the texels it has.
         let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
-        bounds.zip(super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)).and_then(|(r, plain)| {
+        bounds.zip(super::begin::without_smart_warp(&doc, id, st.link_path(), authorize)).and_then(|(r, plain)| {
             let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
             (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now))
         })
@@ -1205,7 +1204,7 @@ pub(crate) const TASK_BAR_CLICK: &str = "_taskBar";
 /// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
 /// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
 /// with any edge off that shape (#20787), flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+pub(crate) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
     let q = &b.quad;
     // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
     let tilt = |from: usize, to: usize| {

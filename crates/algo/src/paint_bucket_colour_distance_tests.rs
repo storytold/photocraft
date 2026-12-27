@@ -1,7 +1,7 @@
 //! #17739: the Paint Bucket matches two opaque colours by every channel and by each channel
 //! pair's half-difference, as the reference application does, with Lock Transparency off and on.
-//! Semi-transparent and transparent seeds and pixels, the other modes and depths, the Magic Wand
-//! and the Magic Eraser keep their rule.
+//! Semi-transparent and transparent seeds and pixels, the other modes and depths, the plain
+//! per-channel `wand_region` and the Magic Eraser keep their rule.
 
 use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
@@ -115,7 +115,7 @@ fn the_cube_fills_as_many_colours_as_the_reference_did() {
 }
 
 #[test]
-fn the_magic_wand_keeps_its_own_rule_on_the_same_cube() {
+fn the_per_channel_wand_region_keeps_its_own_rule_on_the_same_cube() {
     // Every channel within Tolerance, as before: 27, 9 261 and 274 625 colours, each more than
     // the Paint Bucket fills.
     let img = cube();
@@ -123,7 +123,7 @@ fn the_magic_wand_keeps_its_own_rule_on_the_same_cube() {
     for (tolerance, wand_count, bucket_count) in [(1, 27, 3), (10, 9_261, 4_941), (32, 274_625, 140_417)] {
         let region = wand_region(&img, area, (cube_x([100, 100, 100]), 0), tolerance as f32, false, false).expect("the seed is in the image");
         assert_eq!(region.mask.iter().filter(|&&m| m == 255).count(), wand_count, "Tolerance {tolerance}");
-        assert!(bucket_count < wand_count, "Tolerance {tolerance}: the bucket fills less than the wand");
+        assert!(bucket_count < wand_count, "Tolerance {tolerance}: the bucket fills less than the per-channel wand_region");
     }
 }
 
@@ -166,10 +166,10 @@ fn the_unmeasured_cases_keep_the_largest_channel_difference() {
     assert_eq!(fills_next_to(SEED, opposite, band), [true; 2], "the other modes and depths");
     assert_eq!(fills_next_to([100, 100, 100, 60], [132, 68, 100, 200], measured), [true; 2], "a semi-transparent seed");
     assert_eq!(fills_next_to(SEED, [132, 68, 100, 128], measured), [true; 2], "a semi-transparent pixel");
-    // The Magic Wand and the Magic Eraser keep their rules: the wand fills it; the eraser's spread
+    // `wand_region` and the Magic Eraser keep their rules: `wand_region` fills it; the eraser's spread
     // of {0, 32, −32, 0} is 64, past the Tolerance, while {0, 20, 20, 20} is within it.
     let wand = |img: &[[u8; 4]], seed: (i32, i32), contiguous: bool| wand_region(img, Rect::new(0, 0, 2, 1), seed, 32.0, contiguous, false);
-    assert_eq!(fills_next_to(SEED, opposite, wand), [true; 2], "the Magic Wand");
+    assert_eq!(fills_next_to(SEED, opposite, wand), [true; 2], "the per-channel wand_region");
     let eraser = |img: &[[u8; 4]], seed: (i32, i32), contiguous: bool| {
         wand_region_by(img, Rect::new(0, 0, 2, 1), seed, 32.0, contiguous, false, None, ColorDistance::Spread)
     };

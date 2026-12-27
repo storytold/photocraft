@@ -112,11 +112,12 @@ pub struct CanvasToolMenu {
     /// `None` off a sampler, where every row is greyed.
     #[serde(default)]
     pub sampler: Option<usize>,
-    /// Where that sampler was when the menu opened: the active document's index and the sampler's
-    /// position. Once a control command deletes, moves or renumbers samplers, or another document
-    /// becomes active, the index may name a different sampler, so the menu closes and Delete greys.
+    /// Which sampler that was when the menu opened: the active document's index, the sampler's
+    /// position and its id (`None` while it has none). Once a control command deletes, moves or renumbers
+    /// samplers, or another document becomes active, the index may name a different sampler, so the menu closes
+    /// and its rows grey. The id tells two samplers apart that meet at the same index and position.
     #[serde(default)]
-    pub sampler_at: Option<(usize, [f64; 2])>,
+    pub sampler_at: Option<(usize, [f64; 2], Option<u32>)>,
     /// The Eyedropper's menu (#11747): the composite colour under the right-click, averaged with
     /// the Sample Size, which its Copy Color rows put on the clipboard. `None` over transparency.
     #[serde(default)]
@@ -125,7 +126,7 @@ pub struct CanvasToolMenu {
     #[serde(default)]
     pub inside_selection: bool,
     /// The active layer is a pixel layer other than the Background (the case measured for the Quick
-    /// Selection menu without a selection, #12935).
+    /// Selection, marquee, lasso and Patch menus without a selection, #12935, #10835).
     #[serde(default)]
     pub pixel_layer: bool,
     /// The Slice or Slice Select menu's slice: the display number under the pointer when the menu
@@ -148,7 +149,7 @@ pub struct CanvasToolMenu {
     /// row (#19575). `None` for other menus.
     #[serde(default)]
     pub edit_shape: Option<TypeShape>,
-    /// What a type layer or crop menu was opened on (#13057): its rows act on that target only, so
+    /// What a layer, type layer or crop menu was opened on (#13057): its rows act on that target only, so
     /// the menu closes once it changes, as `point` expires with its document revision. `None`
     /// (other menus, or saved UI state from before this field) checks nothing.
     #[serde(default)]
@@ -216,6 +217,9 @@ pub enum MenuTarget {
     /// The pending crop frame (its rect `x0, y0, x1, y1` and angle): the menu closes once another
     /// frame replaces it.
     CropFrame([f64; 5]),
+    /// The layer the layer menu ([`COUNT_MENU`]) was opened on: its rows act on the active layer, so
+    /// the menu closes once another layer is active (#10835).
+    ActiveLayer(Option<u64>),
 }
 
 /// A misspelled word in the type layer being edited (`edit.checkSpelling`'s `list` entry).
@@ -835,7 +839,9 @@ pub const PCROP_COMMIT: &str = "canvasMenu.perspectiveCrop.crop";
 pub const PCROP_CANCEL: &str = "canvasMenu.perspectiveCrop.cancel";
 pub const PERSPECTIVE_CROP_MENU: &[Row] = &[Some(("Crop", PCROP_COMMIT)), Some(("Cancel", PCROP_CANCEL))];
 
-/// The selection tools' context menu with nothing selected: making a selection.
+/// The selection tools' context menu with nothing selected and no pixel layer active: making a
+/// selection. Over a pixel layer they show [`COUNT_MENU`] (#10835), except the Content-Aware Move
+/// tool, which keeps these rows.
 pub const NO_SELECTION_MENU: &[Row] = &[
     Some(("Select All", "select.all")),
     Some(("Reselect", "select.reselect")),
@@ -907,7 +913,8 @@ fn is_wand(menu: &CanvasToolMenu) -> bool {
 
 /// Photoshop's generic layer menu, in its order for a pixel layer without a selection: the Count
 /// tool's canvas menu on a marker or off one (#11772), the Red Eye and Object Selection (#12866)
-/// tools' without a selection, and the Horizontal Type tool's away from text (#12042). Each row is
+/// tools' without a selection, the Horizontal Type tool's away from text (#12042), and the Quick
+/// Selection, marquee, lasso and Patch tools' over a pixel layer without a selection (#10835). Each row is
 /// enabled as the Layers panel menu enables it for the active layer (`menus::is_enabled`) and runs
 /// like the menu item.
 pub const COUNT_MENU: &[Row] = &[
@@ -1538,7 +1545,7 @@ pub const SAMPLER_DELETE: &str = "view.colorSamplers.delete";
 
 /// The Color Sampler's canvas menu (#11733), in the reference application's order: Delete, then
 /// the readout modes for the sampler under the pointer. The readout rows are this menu's own ids
-/// and stay greyed until samplers have their own readout mode.
+/// for `view.colorSamplers.setReadout` ([`sampler_mode`]).
 pub const SAMPLER_MENU: &[Row] = &[
     Some(("Delete", SAMPLER_DELETE)),
     None,
@@ -1561,14 +1568,21 @@ pub const SAMPLER_MENU: &[Row] = &[
     Some(("Total Ink", "colorSampler.readout.totalInk")),
 ];
 
+/// The mode a readout row of [`SAMPLER_MENU`] picks. The "16 bit" rows pick the mode alone, as measured: the range
+/// stays what it is.
+fn sampler_mode(command: &str) -> Option<&str> {
+    let mode = command.strip_prefix("colorSampler.readout.")?;
+    Some(mode.strip_suffix("16").unwrap_or(mode))
+}
+
 /// Is the document `menu` was opened on still the active one (#12359)? A menu built without a
 /// document checks nothing.
 pub(crate) fn opened_here(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     menu.doc.is_none_or(|doc| app.session.active().is_some_and(|st| st.doc.id == doc))
 }
 
-/// Is the target `menu` was opened on still there (#13057): its type layer still the active
-/// layer, its crop frame not replaced by another? A menu without a target checks nothing.
+/// Is the target `menu` was opened on still there (#13057): its layer still the active layer, its
+/// crop frame not replaced by another? A menu without a target checks nothing.
 pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     if menu.direct_points.as_ref().is_some_and(|owner| !owner.current(app, menu)) {
         return false;
@@ -1583,7 +1597,13 @@ pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool
                 && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)) || (shape_too && matches!(l.content, LayerContent::Shape(_))))
         }),
         Some(target @ MenuTarget::CropFrame(_)) => crop_target(app) == Some(target),
+        Some(target @ MenuTarget::ActiveLayer(_)) => active_layer_target(app) == Some(target),
     }
+}
+
+/// The active layer, which the layer menu is bound to.
+fn active_layer_target(app: &PhotocraftApp) -> Option<MenuTarget> {
+    app.session.active().map(|st| MenuTarget::ActiveLayer(st.active_layer.map(|id| id.0)))
 }
 
 /// The crop frame the crop menu is bound to: the current frame's rect and angle.
@@ -1591,12 +1611,17 @@ fn crop_target(app: &PhotocraftApp) -> Option<MenuTarget> {
     crate::crop_ui::frame(app).map(|f| MenuTarget::CropFrame([f.rect.x0, f.rect.y0, f.rect.x1, f.rect.y1, f.angle]))
 }
 
-/// Does the Color Sampler menu's index still name the sampler it opened on, in the same document?
-/// `true` off a sampler, where there is nothing to go stale.
+/// Does the Color Sampler menu's index still name the sampler it opened on (same position and id), in the same
+/// document? `true` off a sampler, where there is nothing to go stale.
 fn sampler_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     let Some(i) = menu.sampler else { return true };
-    let now = app.session.active_index().zip(app.session.active().and_then(|d| d.color_samplers.get(i).copied()));
-    now.is_some() && now == menu.sampler_at
+    now_sampler_at(app, i).is_some_and(|now| Some(now) == menu.sampler_at)
+}
+
+/// The active document's index, and sampler `i`'s position and id there.
+fn now_sampler_at(app: &PhotocraftApp, i: usize) -> Option<(usize, [f64; 2], Option<u32>)> {
+    let doc = app.session.active()?;
+    Some((app.session.active_index()?, *doc.color_samplers.get(i)?, doc.sampler_id(i)))
 }
 
 /// Is `menu` the Color Sampler's own menu (not the pasteboard or guide menu opened with it)?
@@ -1926,14 +1951,9 @@ pub fn is_view_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Zoom | Tool::Hand)
 }
 
-/// The selection tools' rows, with or without an active selection. With one, the marquee and
-/// lasso tools (and the Patch tool outside its selection, which opens the Lasso's menu) show the
-/// measured table: no Distort or Perspective, Delete and Fill Selection after the fills (#19566).
-pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
-    if !has_selection {
-        return NO_SELECTION_MENU;
-    }
-    if matches!(
+/// The marquee and lasso tools, and the Patch tool, which opens the Lasso's menu.
+fn marquee_or_lasso_menu(tool: Tool) -> bool {
+    matches!(
         tool,
         Tool::RectMarquee
             | Tool::EllipseMarquee
@@ -1943,7 +1963,17 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
             | Tool::PolygonLasso
             | Tool::MagneticLasso
             | Tool::Patch
-    ) {
+    )
+}
+
+/// The selection tools' rows, with or without an active selection. With one, the marquee and
+/// lasso tools (and the Patch tool outside its selection) show the measured table: no Distort or
+/// Perspective, Delete and Fill Selection after the fills (#19566). With none, [`rows`] gives
+/// them the layer menu over a pixel layer.
+pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
+    if !has_selection {
+        NO_SELECTION_MENU
+    } else if marquee_or_lasso_menu(tool) {
         MEASURED_SELECTION_MENU
     } else {
         SELECTION_MENU
@@ -2000,11 +2030,14 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type | Tool::Count) {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
-            } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
-                // #12935: the same rows as Object Selection, but without a selection measured over
-                // a pixel layer only; over the Background, type or shape layers it keeps the
-                // selection tools' menu.
-                if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
+            } else if menu.tool == Tool::QuickSelection && menu.has_selection {
+                // #12935: the same rows as Object Selection.
+                MEASURED_SELECTION_MENU
+            } else if !menu.has_selection && menu.pixel_layer && (menu.tool == Tool::QuickSelection || marquee_or_lasso_menu(menu.tool)) {
+                // Nothing selected: the layer menu, measured over a pixel layer only (#12935,
+                // #10835); over the Background and every other layer kind these tools keep
+                // [`NO_SELECTION_MENU`].
+                COUNT_MENU
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
             } else if matches!(menu.tool, Tool::Slice | Tool::SliceSelect) {
@@ -2229,7 +2262,11 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         };
     }
     if sampler_menu(menu) {
-        return (command.into(), menu.sampler.map_or(json!({}), |i| json!({"index": i})));
+        return match (menu.sampler, sampler_mode(command)) {
+            (Some(i), Some(mode)) => ("view.colorSamplers.setReadout".into(), json!({"index": i, "mode": mode})),
+            (Some(i), None) => (command.into(), json!({"index": i})),
+            (None, _) => (command.into(), json!({})),
+        };
     }
     // The slice the menu opened on, so the policy sees the same target the row runs.
     if slice_tool_menu(menu)
@@ -2365,8 +2402,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             };
         }
         MenuKind::Pasteboard => return rows(menu).iter().flatten().any(|(_, id)| *id == command),
-        // The Zoom tool’s context menu keeps Zoom Out available at the minimum.
-        MenuKind::View if command == "view.zoomOut" => return app.session.active().is_some(),
+        // The Zoom tool’s context menu keeps Zoom Out available at the minimum and Zoom In at the maximum.
+        MenuKind::View if matches!(command, "view.zoomOut" | "view.zoomIn") => return app.session.active().is_some(),
         MenuKind::View => return crate::menus::is_enabled(app, command),
         MenuKind::TypeEdit { .. } => {
             return match command {
@@ -2431,9 +2468,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
     }
-    // Off a sampler every row is greyed. The readout rows wait for per-sampler readout modes.
+    // Off a sampler every row is greyed.
     if sampler_menu(menu) {
-        return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
+        return (command == SAMPLER_DELETE || sampler_mode(command).is_some()) && menu.sampler.is_some() && sampler_current(app, menu);
     }
     // The Magic Wand's size and selection-mode rows set the options bar: always enabled (#11783).
     if is_wand(menu) && (wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT)) {
@@ -2759,6 +2796,9 @@ fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, d
                 return false;
             }
             capture(app, &mut menu, doc, point);
+            if rows(&menu) == COUNT_MENU {
+                menu.target = active_layer_target(app);
+            }
             // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
             // Size, whatever its Sample setting (#11747). Picking a row later copies this colour.
             if tool == Tool::Eyedropper {
@@ -2804,7 +2844,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     });
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
-        menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
+        menu.sampler_at = menu.sampler.and_then(|i| now_sampler_at(app, i));
     }
 }
 
@@ -3588,6 +3628,12 @@ mod path_selection_states_tests;
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
+mod make_selection_labels_tests;
+
+#[cfg(test)]
+mod make_selection_history_tests;
+
+#[cfg(test)]
 mod fill_path_preserve_tests;
 
 #[cfg(test)]
@@ -3601,6 +3647,9 @@ mod fill_path_anti_alias_tests;
 
 #[cfg(test)]
 mod fill_path_remembered_tests;
+
+#[cfg(test)]
+mod stroke_path_no_source_tests;
 
 #[cfg(test)]
 mod saved_layer_path_tests;
