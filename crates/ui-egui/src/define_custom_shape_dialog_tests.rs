@@ -148,6 +148,18 @@ fn confirmed_custom_name_is_not_remembered_and_reopen_selects_the_whole_suggesti
     h.run_steps(4);
     assert_eq!(h.state().session.edit_state.custom_shapes.len(), 2);
     assert_eq!(h.state().session.edit_state.custom_shapes.last().unwrap().name, "Second typed");
+    // Edit > Define Custom Shape sets the field up on its own: typing replaces the suggestion there too.
+    open(&mut h, false).unwrap();
+    let field = h.get_by_role_and_label(Role::TextInput, "Name");
+    assert!(field.is_focused());
+    assert_eq!(field.value().as_deref(), Some("Shape 1"));
+    h.event(egui::Event::Text("Third typed".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let shapes = &h.state().session.edit_state.custom_shapes;
+    assert_eq!(shapes.len(), 3);
+    assert_eq!((&*shapes[2].name, &shapes[2].path), ("Third typed", &outline()));
 }
 
 #[test]
