@@ -58,7 +58,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
         || (kind == "hueSaturation" && mode == "gray" && depth != 32)
 }
 
-const ALL_KINDS: [&str; 19] = [
+const ALL_KINDS: [&str; 20] = [
     "light",
     "brightnessContrast",
     "levels",
@@ -78,6 +78,7 @@ const ALL_KINDS: [&str; 19] = [
     "colorLookup",
     "clarityDehaze",
     "grain",
+    "hueCurves",
 ];
 
 /// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
@@ -182,6 +183,11 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     rects
 }
 
+/// The Hue Curves graph: the box its point at cyan (180°, neutral) is the centre of.
+fn hue_graph(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<Rect> {
+    h.query_all_by_label("Hue").filter(|n| n.accesskit_node().role() == Role::Group).map(|n| n.rect()).max_by(|a, b| a.height().total_cmp(&b.height()))
+}
+
 /// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
 fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
     Some(match kind {
@@ -206,6 +212,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
         "colorLookup" => json!({"lut": "warm"}),
         "clarityDehaze" => json!({"clarity": 30, "dehaze": 20}),
         "grain" => json!({"amount": 40}),
+        "hueCurves" => json!({"hue": [[0, 30], [180, 0]]}),
         other => panic!("unhandled adjustment kind: {other}"),
     })
 }
@@ -343,7 +350,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 }
 
 /// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
-/// The 13 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
+/// The 13 `SLIDER_KINDS`, `gradientMap` (Reverse) and `hueCurves` (a curve point) take a real pointer gesture, checked for a layer
 /// change, one history step and the end of the preview. The other kinds are only checked for what
 /// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
 /// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
@@ -369,6 +376,10 @@ fn every_adjustment_control_family_edits_through_properties() {
         } else if kind == "gradientMap" {
             let r = label_rect(&h, "Reverse").expect("Reverse button");
             click(&mut h, r.center());
+        } else if kind == "hueCurves" {
+            // The neutral point at cyan (180°) sits in the middle of the graph.
+            let g = hue_graph(&h).expect("hue graph in Properties editor");
+            drag(&mut h, g.center(), g.center() - vec2(0.0, g.height() * 0.2));
         } else if kind == "levels" {
             assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
         } else if kind == "invert" {
@@ -381,7 +392,7 @@ fn every_adjustment_control_family_edits_through_properties() {
         h.run_steps(4);
         let (_, after) = layer(&h);
         assert!(h.state().live_adjust.is_none(), "{kind}: preview ended with the gesture");
-        if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
+        if SLIDER_KINDS.contains(&kind) || matches!(kind, "gradientMap" | "hueCurves") {
             assert_ne!(after, before, "{kind}: the edit reached the layer");
             assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
         }
@@ -1122,4 +1133,26 @@ fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
     h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).unwrap().click();
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "Adjustment tab returns to the note");
+}
+
+/// #6241: the Curve list picks which of the three curves the graph edits; the other two stay as they were, and a point
+/// moved up on the Luminance curve lightens its hue.
+#[test]
+fn hue_curves_edits_the_curve_picked_in_the_list() {
+    let mut h = app_harness("hueCurves", "rgb", 8);
+    h.query_all_by_role(Role::ComboBox).find(|n| n.accesskit_node().value().as_deref() == Some("Hue")).expect("the Curve list").click();
+    h.run_steps(2);
+    h.get_by_label("Luminance").click();
+    h.run_steps(3);
+    let graph = h
+        .query_all_by_label("Luminance")
+        .filter(|n| n.accesskit_node().role() == Role::Group)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("the Luminance graph");
+    drag(&mut h, graph.center(), graph.center() - vec2(0.0, graph.height() * 0.2));
+    let (_, after) = layer(&h);
+    let Adjustment::HueCurves { hue, saturation, luminance } = after else { panic!("Hue Curves layer") };
+    assert!(hue.is_empty() && saturation.is_empty(), "only the picked curve changes");
+    assert!(luminance.iter().any(|p| (p.input - 180.0).abs() < 3.0 && p.output > 5.0), "{luminance:?}");
 }

@@ -27,6 +27,7 @@ pub mod filter_layer;
 pub mod filter_mask;
 pub mod gradient_fill;
 pub mod gray_bands;
+pub mod hue_curves;
 pub mod lut_rows;
 pub mod masks;
 pub mod multichannel;

@@ -344,6 +344,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
         }
         "light" => AdjustValue::Light { values: LIGHT_KEYS.iter().map(|key| number(&v, key, 0.0)).collect() },
         "clarityDehaze" => AdjustValue::ClarityDehaze { values: vec![number(&v, "clarity", 0.0), number(&v, "dehaze", 0.0)] },
+        "hueCurves" => AdjustValue::HueCurves { curves: super::hue_curves::read(&v) },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
 }
@@ -462,6 +463,7 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
         AdjustValue::ClarityDehaze { .. } => "clarityDehaze",
         AdjustValue::Light { .. } => "light",
+        AdjustValue::HueCurves { .. } => "hueCurves",
     }
 }
 
@@ -588,6 +590,7 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert(key.into(), json!(x));
             }
         }
+        AdjustValue::HueCurves { curves } => super::hue_curves::write(&mut out, curves),
     }
     let out = Value::Object(out);
     if matches!(value, AdjustValue::Levels { .. } | AdjustValue::Curves { .. }) && cx.gray() { neutral_colour_records(kind_name(value), &out) } else { out }

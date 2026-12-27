@@ -177,6 +177,7 @@ fn sample_params(kind: &str) -> Value {
         "threshold" => json!({"level": 90}),
         "gradientMap" => json!({"stops": [[0, "#200040"], [1, "#ffd080"]]}),
         "selectiveColor" => json!({"method": "absolute", "blues": [10, 0, -20, 0]}),
+        "hueCurves" => json!({"hue": [[0, 40], [120, -30], [240, 0]]}),
         _ => json!({}),
     }
 }
