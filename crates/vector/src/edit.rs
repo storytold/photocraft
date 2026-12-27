@@ -183,13 +183,23 @@ pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 
     Ok(())
 }
 
-/// The Curvature Pen's double-click on an anchor: a corner becomes smooth and a smooth knot a
+/// The Curvature Pen's double-click or ⌥-click on an anchor: a corner becomes smooth and a smooth knot a
 /// corner (handles retracted), then the subpath reflows as [`move_anchors_curvature`] does, so the
 /// segments around a new smooth point curve through it.
 pub fn toggle_curvature_point(path: &mut Path, knot: [usize; 2]) -> Result<(), String> {
     let k = knot_mut(path, knot)?;
     *k = if k.smooth { Knot::corner(k.anchor.x, k.anchor.y) } else { Knot { smooth: true, ..*k } };
     move_anchors_curvature(path, &[knot], [0.0, 0.0])
+}
+
+/// The Curvature Pen's ⌥-drag of an anchor: a smooth knot becomes a corner (handles retracted), then it moves by `d` as
+/// [`move_anchors_curvature`] does. A corner stays one, with its handles.
+pub fn move_curvature_corner(path: &mut Path, knot: [usize; 2], d: [f64; 2]) -> Result<(), String> {
+    let k = knot_mut(path, knot)?;
+    if k.smooth {
+        *k = Knot::corner(k.anchor.x, k.anchor.y);
+    }
+    move_anchors_curvature(path, &[knot], d)
 }
 
 /// Puts handle `h` of a knot at `to`. A smooth knot turns its other handle to stay collinear,
