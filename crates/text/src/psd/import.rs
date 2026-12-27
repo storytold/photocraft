@@ -892,6 +892,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
+        hanging_punctuation: lookup(d, base, "Hanging").and_then(E::as_bool).unwrap_or(false),
         hyphenate_word_size: count("HyphenatedWordSize").unwrap_or(default.hyphenate_word_size),
         hyphenate_after_first: count("PreHyphen").unwrap_or(default.hyphenate_after_first),
         hyphenate_before_last: count("PostHyphen").unwrap_or(default.hyphenate_before_last),

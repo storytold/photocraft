@@ -1012,9 +1012,18 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 return;
             }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+            let leaves_canvas = app.session.active().is_some_and(|state| {
+                let (w, h) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
+                points.iter().any(|&[x, y]| x < 0.0 || y < 0.0 || x > w || y > h)
+            });
             let mut params = json!({"points": points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
+            }
+            // The Lasso adds only what lies on the canvas (#34074). Without a feather, its Subtract and Intersect
+            // still reach a selection's part past the canvas, and the Polygonal Lasso keeps the rest too (#18117).
+            if tool == Tool::Lasso && matches!(op, SelectionOperation::New | SelectionOperation::Add) {
+                params["clipToCanvas"] = json!(true);
             }
             let tool_step = match tool {
                 Tool::Patch => Some("Patch Tool"),
@@ -1027,6 +1036,15 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             match app.run("select.lasso", params) {
                 Ok(_) if line && op == SelectionOperation::New => {
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+                }
+                // An outline that leaves the canvas and encloses none of its pixels (#34074).
+                Ok(_)
+                    if tool == Tool::Lasso
+                        && op == SelectionOperation::New
+                        && leaves_canvas
+                        && app.session.active().is_some_and(|state| state.doc.selection.is_none()) =>
+                {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), LASSO_NO_PIXELS_PREF);
                 }
                 // Only the Lasso's own drag warns of a selection too weak to show its edges (#34064); the other
                 // tools that draw with this command were not measured.
@@ -1073,6 +1091,13 @@ mod polygon_lasso_two_point_close_tests;
 #[cfg(test)]
 #[path = "../../polygon_lasso_click_inside_selection_tests.rs"]
 mod polygon_lasso_click_inside_selection_tests;
+
+/// The "Don't show again" key of the Lasso's "No pixels are selected." alert (#34074).
+pub(crate) const LASSO_NO_PIXELS_PREF: &str = "lasso.noPixelsSelected";
+
+#[cfg(test)]
+#[path = "lasso_past_canvas_tests.rs"]
+mod lasso_past_canvas_tests;
 
 #[cfg(test)]
 #[path = "lasso_backspace_drag_tests.rs"]
