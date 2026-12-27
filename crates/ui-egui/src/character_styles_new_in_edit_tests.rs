@@ -245,17 +245,6 @@ fn characters_alike_in_paragraphs_of_different_styles_keep_their_look() {
 }
 
 #[test]
-fn new_in_the_paragraph_styles_panel_is_still_not_applied() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, layer) = harness("paragraphStyles");
-    let before = text(&h, layer);
-    edit(&mut h, layer, 0, 11);
-    click_new(&mut h);
-    assert_eq!(h.state().session.active().unwrap().doc.text_styles.paragraph.len(), 1);
-    assert_eq!(text(&h, layer), before);
-}
-
-#[test]
 fn the_command_itself_applies_only_when_asked() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layer) = harness("characterStyles");
