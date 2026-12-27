@@ -65,6 +65,23 @@ fn a_16_bit_value_from_a_scale_to_32768_is_at_its_level() {
     }
 }
 
+/// A 32-bit value is compared with the level as it is: the allowance for 16-bit rounding does not move the line.
+#[test]
+fn a_32_bit_value_near_the_level_is_not_rounded_onto_it() {
+    let canvas = Rect::new(0, 0, 3, 1);
+    let t = 128.0 / 255.0;
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    for (x, v) in [t - 3e-5, t - 1e-5, t + 1e-5].into_iter().enumerate() {
+        s.fill_rect(Rect::new(x as i32, 0, x as i32 + 1, 1), &[v]);
+    }
+    let dark = |upper| {
+        let out = apply(&s, &FilterParams::TraceContour { level: 128.0, upper }, canvas, canvas, None);
+        (0..3).filter(|x| out.pixel(*x, 0)[0] == 0.0).collect::<Vec<i32>>()
+    };
+    assert_eq!(dark(LOWER), [2]);
+    assert_eq!(dark(UPPER), [1]);
+}
+
 #[test]
 fn upper_also_takes_pure_white_in_8_bits() {
     let step = |x: i32| if x < 32 { 0 } else { 255 };

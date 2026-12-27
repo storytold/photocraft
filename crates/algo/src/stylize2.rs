@@ -377,7 +377,22 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
 
 /// How far a value may miss a level by rounding. 16-bit files made on a scale of 0 to 32768 hold half of the 256 levels
 /// one step of 1/65535 off, so this is just over one step. It also covers 1 minus the ink of a CMYK pixel.
+/// Samples of 32 bits are compared exactly (see `level_rounding`).
 const LEVEL_ROUNDING: f32 = 2e-5;
+
+/// What 1 minus the ink of a 32-bit CMYK pixel can be off by, far below a step of any 16-bit file.
+const FLOAT_ROUNDING: f32 = 1e-6;
+
+/// The allowance for a value that misses the level by rounding: none for floating-point samples, which hold their
+/// value exactly, so that the line stays where an exact comparison puts it; only the ink of a CMYK pixel is turned
+/// into light by a subtraction that is not exact.
+fn level_rounding(sample: photocraft_color::SampleType, subtractive: bool) -> f32 {
+    match sample {
+        photocraft_color::SampleType::F32 if subtractive => FLOAT_ROUNDING,
+        photocraft_color::SampleType::F32 => 0.0,
+        _ => LEVEL_ROUNDING,
+    }
+}
 
 /// Trace Contour: per channel, outlines where values cross `level` (0–255)
 /// with a 1 px line (dark in additive models) on a white canvas.
@@ -385,11 +400,13 @@ const LEVEL_ROUNDING: f32 = 2e-5;
 /// those at or below it that touch a higher one (#32261). In an 8-bit image Upper also
 /// draws it on pure white next to anything darker, at every level (#32262).
 /// In Lab it traces the lightness only (#32264). A transparent neighbour does not count (#32266).
-pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool, eight_bit: bool) -> Vec<f32> {
+pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool, sample: photocraft_color::SampleType) -> Vec<f32> {
+    let eight_bit = sample == photocraft_color::SampleType::U8;
     let n = src.ch;
     let cc = ncol(ctx, n);
     let traced = if ctx.mode == photocraft_color::ColorMode::Lab { 1 } else { cc };
     let sub = subtractive(ctx);
+    let rounding = level_rounding(sample, sub);
     let bounds = ctx.bounds.intersect(&src.rect);
     let area = if bounds.is_empty() { src.rect } else { bounds };
     let t = level.clamp(0.0, 255.0) / 255.0;
@@ -404,11 +421,11 @@ pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper
             // Whether this pixel, at `limit` or above it, touches one below it.
             let touches_lower = |limit: f32| own >= limit && near.iter().flatten().any(|at| value(*at, c) < limit);
             let line = if upper {
-                let limit = t + LEVEL_ROUNDING;
+                let limit = t + rounding;
                 let touches_higher = own <= limit && near.iter().flatten().any(|at| value(*at, c) > limit);
-                touches_higher || (eight_bit && touches_lower(1.0 - LEVEL_ROUNDING))
+                touches_higher || (eight_bit && touches_lower(1.0 - rounding))
             } else {
-                touches_lower(t - LEVEL_ROUNDING)
+                touches_lower(t - rounding)
             };
             let paper = if line { 0.0 } else { 1.0 };
             *v = if sub { 1.0 - paper } else { paper };

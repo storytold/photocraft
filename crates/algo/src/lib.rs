@@ -998,8 +998,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Tiles { count, max_offset, fill, foreground, background, seed } => {
             stylize2::tiles(src, out, ctx, *count, *max_offset, *fill, (*foreground, *background), *seed)
         }
-        // Only `apply_tiled_with_impl` knows the bit depth.
-        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper, false),
+        // Only `apply_tiled_with_impl` knows the bit depth; here 16 bits is assumed.
+        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper, photocraft_color::SampleType::U16),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
         FilterParams::Displace { horizontal, vertical, stretch, undefined, map, map_8bit } => {
             distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref().map(|m| (m, *map_8bit)))
@@ -1719,9 +1719,7 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
-                FilterParams::TraceContour { level, upper } => {
-                    Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample == photocraft_color::SampleType::U8))
-                }
+                FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
