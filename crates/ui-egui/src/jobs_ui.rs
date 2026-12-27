@@ -1189,6 +1189,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = e.label;
             app.ui.status_error = false;
             app.tell_side_results(&e.command, result);
+            // A mode or depth change that merges or drops a Light layer, or another adjustment whose reply
+            // carries warnings, says what it lost also when it ran as a job (#33782): the inline path shows
+            // them right after the command's result, and a job's result is only seen here.
+            if let Some(label) = app.adjustment_warning_label(&e.command, &Value::Null) {
+                notices::io_result_warnings(app, result, label);
+            }
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {

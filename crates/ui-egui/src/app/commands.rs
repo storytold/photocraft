@@ -185,7 +185,7 @@ impl PhotocraftApp {
 
     /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
     /// `layer.setAdjustment` edits. `None` for commands whose reply carries no adjustment warnings.
-    fn adjustment_warning_label(&self, id: &str, params: &Value) -> Option<&'static str> {
+    pub(crate) fn adjustment_warning_label(&self, id: &str, params: &Value) -> Option<&'static str> {
         match id {
             "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
             "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
