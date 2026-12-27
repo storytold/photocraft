@@ -340,8 +340,9 @@ struct CompiledSplit {
     canvas_fill: Option<(Rect, CompiledShape)>,
     stroke: CompiledShape,
     cached_pattern: bool,
-    /// True when `stroke` holds a live pattern tile that `PreparedPatterns` did not retain, so
-    /// the compiled split must not be kept across bands.
+    /// True when `stroke` holds a live pattern tile that `PreparedPatterns` did not retain, or
+    /// lacks one only because its conversion failed and may succeed later, so the compiled split
+    /// must not be kept across bands.
     transient_pattern: bool,
 }
 
@@ -362,7 +363,13 @@ impl CompiledSplit {
         // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
         let compiled_stroke = CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, coverage, canvas, &|paint, bounds| {
             let Fill::Pattern { id, name, .. } = paint else { return None };
-            let tile = patterns.get(id, name)?;
+            let Some(tile) = patterns.get(id, name) else {
+                // A failed conversion of an uncached pattern (memory) may succeed on a later band.
+                if patterns.failed_get_may_retry(id, name) {
+                    transient_pattern.store(true, Ordering::Relaxed);
+                }
+                return None;
+            };
             let placed = crate::shape_paint::place_pattern(tile, paint, bounds, canvas)?;
             if !patterns.retains(id, name) {
                 transient_pattern.store(true, Ordering::Relaxed);
