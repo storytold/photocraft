@@ -7,15 +7,15 @@ use web_sys::ClipboardEvent;
 
 const MARKER: &str = "application/x-photocraft-type-copy";
 
-#[derive(Default)]
 pub(super) struct Browser {
     copying: Rc<Cell<Option<ClipboardEvent>>>,
     pub(super) pasted: Rc<RefCell<PasteQueue>>,
+    on_copy: Rc<dyn Fn()>,
 }
 
 impl Browser {
-    pub(super) fn listen() -> Self {
-        let clipboard = Self::default();
+    pub(super) fn listen(on_copy: impl Fn() + 'static) -> Self {
+        let clipboard = Self { copying: Rc::default(), pasted: Rc::default(), on_copy: Rc::new(on_copy) };
         let Some(window) = web_sys::window() else { return clipboard };
         let copying = clipboard.copying.clone();
         let pasted = clipboard.pasted.clone();
@@ -46,6 +46,9 @@ impl photocraft_ui_egui::TypeClipboard for Browser {
         }
         let marker = js_sys::Math::random().to_string();
         self.pasted.borrow_mut().copied(data.set_data(MARKER, &marker).ok().map(|()| marker));
+        // A text copy replaces the system clipboard's image, so an image pasted from the
+        // clipboard later must not bring the old one back as if it were still there.
+        (self.on_copy)();
         event.prevent_default();
         true
     }
