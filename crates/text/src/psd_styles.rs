@@ -489,7 +489,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
 mod tests {
     use super::*;
     use photocraft_doc::text::{TextAlign, TextRun};
-    use photocraft_doc::text_styles::CharacterStyleDef;
+    use photocraft_doc::text_styles::{CharacterStyleDef, diff_attrs};
 
     #[test]
     fn a_negative_sheet_index_is_not_a_slot_and_infinite_dpi_uses_72() {
