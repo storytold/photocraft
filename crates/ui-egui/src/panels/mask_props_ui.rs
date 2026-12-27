@@ -149,7 +149,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 fn refine_row(ui: &mut egui::Ui, greyed: bool) {
     Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
         ui.add_enabled_ui(!greyed, |ui| {
-            Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
+            Button::command(CommandRef::with_params("select.selectAndMask", crate::select_mask_ui::on_mask_params())).label(tl!("Select and Mask…")).show(ui);
             Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
             Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
         });
