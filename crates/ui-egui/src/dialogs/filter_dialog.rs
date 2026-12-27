@@ -557,7 +557,8 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
-/// Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846), Lens Flare (#30718). A dialog run remembers its values itself on OK.
+/// Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846), Lens Flare
+/// (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.distort.displace",
@@ -565,6 +566,7 @@ const STICKY_RUNS: &[&str] = &[
     "filter.distort.ripple",
     "filter.distort.spherize",
     "filter.distort.twirl",
+    "filter.distort.wave",
     "filter.render.lensFlare",
     "filter.render.fibers",
     "filter.distort.zigZag",
