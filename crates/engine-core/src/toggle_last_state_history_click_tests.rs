@@ -119,6 +119,16 @@ fn a_click_after_a_click_on_the_current_state_still_arms_the_swap() {
     assert_eq!(at(&s), 3);
 }
 
+/// A second click on the clicked row is a click of the run: it keeps today's behaviour (redo one step).
+#[test]
+fn clicking_the_clicked_state_again_leaves_the_swap_disarmed() {
+    let mut s = session(false);
+    click(&mut s, 2);
+    click(&mut s, 2);
+    toggle(&mut s);
+    assert_eq!(at(&s), 3, "redoes one step, not back to the state before the click");
+}
+
 #[test]
 fn a_click_after_a_fallback_toggle_stays_unarmed() {
     // Kept under its first name: a plain-step toggle leaves no click record, so the click after it arms the swap
