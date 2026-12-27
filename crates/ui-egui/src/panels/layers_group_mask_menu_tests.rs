@@ -43,44 +43,18 @@ fn masked_layers() -> (Box<PhotocraftApp>, LayerId, LayerId, LayerId) {
     (app, pixel, group, adjust)
 }
 
-/// A group's mask menu keeps every entry but greys Apply Layer Mask, as the reference does:
-/// Disable and Delete stay live, and the selection rows follow `select.selectAndMask`.
+/// The entry follows the clicked row's kind, not the active layer's: a group greys Apply Layer Mask, also with the pixel
+/// layer active, and keeps Disable and Delete live, as the reference does.
 #[test]
-fn a_group_mask_menu_greys_apply_layer_mask() {
-    let (mut app, _pixel, group, _adjust) = masked_layers();
-    app.run("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
-    let menu = mask_menu(&app, group);
-    assert!(!enabled_of(&menu, APPLY), "a group cannot apply its layer mask: {menu:?}");
-    assert!(enabled_of(&menu, "layer.layerMask.delete"), "Delete Layer Mask stays live");
-    assert!(enabled_of(&menu, "layer.layerMask.enabled"), "Disable Layer Mask stays live");
-    let label = |value: &str| menu.iter().find(|e| e.value().is_some_and(|v| v == value)).map(|e| e.label().as_str().to_string()).expect("entry shown");
-    assert_eq!(label(APPLY), "Apply Layer Mask");
-}
-
-/// A pixel layer with a layer mask keeps Apply Layer Mask enabled.
-#[test]
-fn a_pixel_layer_mask_menu_keeps_apply_layer_mask_live() {
-    let (mut app, pixel, _group, _adjust) = masked_layers();
-    app.run("layer.select", json!({"layer": pixel.0, "mode": "replace"})).unwrap();
-    let menu = mask_menu(&app, pixel);
-    assert!(enabled_of(&menu, APPLY), "a pixel layer can apply its layer mask: {menu:?}");
-}
-
-/// An adjustment layer's mask menu keeps Apply Layer Mask greyed, as it is today.
-#[test]
-fn an_adjustment_layer_mask_menu_keeps_apply_layer_mask_greyed() {
-    let (mut app, _pixel, _group, adjust) = masked_layers();
-    app.run("layer.select", json!({"layer": adjust.0, "mode": "replace"})).unwrap();
-    let menu = mask_menu(&app, adjust);
-    assert!(!enabled_of(&menu, APPLY), "an adjustment layer does not apply its layer mask: {menu:?}");
-}
-
-/// A right-click on a group's mask thumbnail while a pixel layer is active still greys Apply:
-/// the entry follows the clicked row, not whichever layer happens to be active.
-#[test]
-fn a_group_mask_menu_greys_apply_even_with_another_layer_active() {
-    let (mut app, pixel, group, _adjust) = masked_layers();
-    app.run("layer.select", json!({"layer": pixel.0, "mode": "replace"})).unwrap();
-    let menu = mask_menu(&app, group);
-    assert!(!enabled_of(&menu, APPLY), "the group row cannot apply a mask: {menu:?}");
+fn apply_layer_mask_is_live_on_a_pixel_layers_mask_and_greyed_on_a_groups_and_an_adjustments() {
+    let (mut app, pixel, group, adjust) = masked_layers();
+    for (case, active, clicked, live) in
+        [("pixel", pixel, pixel, true), ("adjustment", adjust, adjust, false), ("group", group, group, false), ("group, pixel active", pixel, group, false)]
+    {
+        app.run("layer.select", json!({"layer": active.0, "mode": "replace"})).unwrap();
+        let menu = mask_menu(&app, clicked);
+        assert!(menu.iter().any(|e| e.value().is_some_and(|v| v == APPLY)), "{case}: listed");
+        assert_eq!(enabled_of(&menu, APPLY), live, "{case}: {menu:?}");
+        assert!(enabled_of(&menu, "layer.layerMask.delete") && enabled_of(&menu, "layer.layerMask.enabled"), "{case}: Delete and Disable stay live");
+    }
 }

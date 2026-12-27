@@ -1,5 +1,5 @@
 //! Dodge in a 32-bit document tones the linear values it holds, with the reference's curve
-//! for each range (#12687, #33513); 8- and 16-bit documents keep their results.
+//! for each range (#12687, #33513); 8- and 16-bit RGB documents take the Protect Tones curve (#12680).
 
 use crate::Session;
 use photocraft_color::convert::linear_to_srgb;
@@ -73,14 +73,18 @@ fn dodge_tones_linear_values_in_32_bit() {
 }
 
 #[test]
-fn dodge_keeps_8_and_16_bit_results() {
-    // Pinned from main 406ac677e1: this change only adds the 32-bit path.
-    let mut s = patches(8);
-    let got: Vec<_> = dodge_each(&mut s, json!({})).into_iter().map(|c| c.map(|v| (v * 255.0).round() as u16)).collect();
-    assert_eq!(got, [[46, 46, 46], [161, 161, 161], [228, 228, 228], [255, 65, 65], [242, 187, 154], [191, 212, 244]]);
-    let mut s = patches(16);
-    let got: Vec<_> = dodge_each(&mut s, json!({})).into_iter().map(|c| c.map(|v| (v * 65535.0).round() as u16)).collect();
-    assert_eq!(got, [[11825, 11825, 11825], [41392, 41392, 41392], [58654, 58654, 58654], [65535, 16658, 16658], [62104, 47989, 39521], [49139, 54599, 62789]]);
+fn dodge_in_8_and_16_bit_matches_the_reference() {
+    // Measured in the reference: one default click in an 8-bit (#12680) and a 16-bit RGB document.
+    let expected = [
+        (8, [[34, 34, 34], [145, 145, 145], [230, 230, 230], [210, 43, 43], [226, 183, 158], [194, 210, 235]]),
+        (16, [[34, 34, 34], [146, 146, 146], [230, 230, 230], [210, 42, 42], [226, 183, 157], [194, 210, 234]]),
+    ];
+    for (depth, expected) in expected {
+        let got: Vec<_> = dodge_each(&mut patches(depth), json!({})).into_iter().map(|c| c.map(|v| (v * 255.0).round() as i32)).collect();
+        for ((g, e), p) in got.iter().zip(expected).zip(PATCHES) {
+            assert!(g.iter().zip(e).all(|(g, e)| (g - e).abs() <= 2), "{depth}-bit Dodge of {p:?}: got {g:?}, expected {e:?} (+-2)");
+        }
+    }
 }
 
 /// Fill the first patch with light above white (4.0, 1.5, 0.2, linear).
