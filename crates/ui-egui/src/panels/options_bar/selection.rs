@@ -19,7 +19,7 @@ use craft::ui::popover::Popover;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label, UnitKind, with_env};
 use craft::ui::text::NumberField;
 use photocraft_engine::prefs::Unit;
 
@@ -430,17 +430,6 @@ pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: 
     }
 }
 
-/// The marquee's Style, Width, swap and Height cells over the stored tool options.
-fn constraint_of(app: &PhotocraftApp) -> Constraint {
-    let o = &app.ui.tool_options;
-    let (w, h) = (f64::from(o.marquee_width), f64::from(o.marquee_height));
-    match o.marquee_style.as_str() {
-        "fixedRatio" => Constraint::Ratio(w, h),
-        "fixedSize" => Constraint::Size(w, h),
-        _ => Constraint::Free,
-    }
-}
-
 /// The framework's kind of the stored unit `name`; pixels for a unit Fixed Size does not offer.
 fn unit_kind(name: &str) -> UnitKind {
     let unit = Unit::parse(name).unwrap_or_default();
@@ -452,45 +441,52 @@ fn unit_name(kind: UnitKind) -> Option<String> {
     FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == kind).map(|(unit, _)| unit.name().into())
 }
 
-/// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
-fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
-    if !enabled {
+/// `tool`'s Style, Width, swap and Height cells, greyed and empty for a tool without them. Fixed Size keeps exact
+/// pixels and shows Width and Height each in its own stored unit (#18145).
+fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    let Some(marquee) = app.ui.tool_options.marquee(tool) else {
         ConstraintFields::new(Bind::given(Constraint::Free)).unavailable().show(ui);
         return;
-    }
+    };
 
-    let mut constraint = constraint_of(app);
-    let o = &app.ui.tool_options;
-    let (width_kind, height_kind) = (unit_kind(&o.marquee_unit), unit_kind(o.marquee_height_unit()));
+    let mut constraint = marquee.constraint();
+    let (width_kind, height_kind) = (unit_kind(&marquee.unit), unit_kind(marquee.height_unit()));
     let entries: Vec<Entry<UnitKind>> = FIXED_SIZE_UNITS.iter().map(|(u, k)| Entry::new(*k, label(unit_text(*u)))).collect();
     let (dpi, size) = app
         .session
         .active()
         .map_or((72.0, PixelSize::new(1, 1)), |d| (f64::from(d.doc.resolution_dpi.max(1.0)), PixelSize::new(d.doc.size.width, d.doc.size.height)));
-    let out =
-        ConstraintFields::new(Bind::bound(&mut constraint)).enabled(enabled).size_units(width_kind, &entries, dpi, size).height_unit(height_kind).show(ui);
+    // The cells' ids are the tool's, so an edit left open on one marquee's bar never commits to the other's.
+    let out = with_env(
+        ui,
+        |env| env.id_salt = Some(egui::Id::unique(("marquee-constraint", tool))),
+        |ui| ConstraintFields::new(Bind::bound(&mut constraint)).size_units(width_kind, &entries, dpi, size).height_unit(height_kind).show(ui),
+    );
+    // Only an edit borrows the tracked options mutably.
+    if !out.changed && out.unit_picked.is_none() {
+        return;
+    }
+    let Some(marquee) = app.ui.tool_options.marquee_mut(tool) else { return };
     if out.changed {
         let (style, w, h) = match constraint {
             Constraint::Ratio(w, h) => ("fixedRatio", w, h),
             Constraint::Size(w, h) => ("fixedSize", w, h),
             _ => ("normal", 1.0, 1.0),
         };
-        let o = &mut app.ui.tool_options;
-        if style == o.marquee_style {
-            (o.marquee_width, o.marquee_height) = (w as f32, h as f32);
+        if style == marquee.style {
+            (marquee.width, marquee.height) = (w as f32, h as f32);
         } else {
             // A Style pick: the cells start from 1 : 1 or 64 x 64, but each Style shows the pair it kept.
-            o.set_marquee_style(style);
+            marquee.set_style(style);
         }
     }
-    let o = &mut app.ui.tool_options;
     if let Some(unit) = out.width_unit_picked.and_then(unit_name) {
         // Height keeps the unit it showed, also where it still followed Width's.
-        o.marquee_height_unit = Some(o.marquee_height_unit().to_owned());
-        o.marquee_unit = unit;
+        marquee.height_unit = Some(marquee.height_unit().to_owned());
+        marquee.unit = unit;
     }
     if let Some(unit) = out.height_unit_picked.and_then(unit_name) {
-        o.marquee_height_unit = Some(unit);
+        marquee.height_unit = Some(unit);
     }
 }
 
@@ -525,7 +521,7 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     }
     divider(ui);
     // A single row or column has no style or size: Photoshop greys them.
-    constraint_fields(app, ui, sized);
+    constraint_fields(app, ui, tool);
     divider(ui);
     select_and_mask(app, ui);
 }

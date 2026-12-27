@@ -366,6 +366,12 @@ fn hidden_frame_ancestors_hide_placeholders_and_handles() {
     assert!(h.query_all_by_label("Frame").next().is_none(), "no box for a hidden frame");
 }
 
+/// The bottom right handle of the image in `frame`: a press there opens its transform box.
+fn image_corner(app: &PhotocraftApp, frame: LayerId) -> [f64; 2] {
+    let corner = child_box(app, frame).expect("an image").quad[2];
+    [corner.x, corner.y]
+}
+
 /// Esc during a frame's content drag ends its automatic transform: a Free Transform started
 /// afterwards waits for Enter instead of committing on its first pointer release.
 #[test]
@@ -376,7 +382,8 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     let frame = selected(&app).unwrap().id;
     select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
-    tool_event(&mut app, ToolEvent::Down { x: 70., y: 75., pressure: 1.0 }, egui::Modifiers::NONE);
+    let corner = image_corner(&app, frame);
+    tool_event(&mut app, ToolEvent::Down { x: corner[0], y: corner[1], pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(app.ui.frame_tool.auto_transform, "a content drag transforms automatically");
     crate::transform_tool::cancel(&mut app);
     assert!(app.ui.transform.is_none());
@@ -395,8 +402,9 @@ fn filtered_frame_content_drag() -> (egui_kittest::Harness<'static, Box<Photocra
     let st = app.session.active().unwrap();
     assert_eq!(st.active_layer, Some(child));
     assert!(photocraft_engine::transform_cmds::smart_filtered_among(&st.doc, &[child]));
+    let [x, y] = image_corner(&app, frame);
     let mut h = harness(app);
-    let (from, to) = (screen_at(&h, 70., 75.), screen_at(&h, 95., 90.));
+    let (from, to) = (screen_at(&h, x, y), screen_at(&h, x + 25., y + 15.));
     let modifiers = egui::Modifiers::NONE;
     h.event(egui::Event::PointerMoved(from));
     h.step();

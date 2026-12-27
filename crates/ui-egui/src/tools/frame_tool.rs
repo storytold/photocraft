@@ -176,7 +176,7 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
-/// and leaves it the active layer; a click keeps frame and image selected. Without a frame, a shape lying above an
+/// and leaves it the active layer; a click keeps what the press selected. Without a frame, a shape lying above an
 /// empty frame under the press (#13882): a drag moves the shape and the frame stays.
 struct ImageMove {
     frame: Option<LayerId>,
@@ -253,8 +253,7 @@ fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Result<Option<u64>, String
             if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
                 return None;
             }
-            let locks = st.doc.effective_locks(l.id);
-            if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
+            if photocraft_engine::frame_cmds::locked_out_of_new_frame(&st.doc, l.id) || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
                 return None;
             }
             let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
@@ -571,12 +570,12 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     }
     let zoom = f64::from(app.point_zoom());
     let active = selected(app).map(|l| (l.id, target(app, l)));
-    // A handle of the selected image's bounds reaches outside the frame.
-    let content_control = active.is_some_and(|(id, t)| {
+    let image_part = active.filter(|(_, t)| *t == Target::Content).and_then(|(id, _)| {
         let reference_point = app.session.prefs().tools.show_reference_point;
-        t == Target::Content
-            && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
+        child_box(app, id).map(|b| content_part(&b, at, reach, reference_point))
     });
+    // A handle of the selected image's bounds reaches outside the frame.
+    let content_control = matches!(image_part, Some(BoxPart::Corner(_) | BoxPart::Edge(_)));
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
     // A shape lying above an empty frame where the press is: the drag moves the shape, one "Move" step, and the
     // frame stays (#13882). The frame's bounds are no gesture for it, so it does not snap them.
@@ -605,8 +604,10 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
         (f, t, l.children().and_then(|c| c.first()).map(|c| c.id))
     };
     select(app, id, t);
-    // Inside a frame with an image: a drag moves the image alone and a click keeps both selected (#13878).
-    if t == Target::Both
+    // Inside a frame with an image: a drag moves the image alone and a click keeps the selection (#13878), also when
+    // the image is the selected one (#33936). Its handles, and a press beside it, open its transform box below.
+    let on_image = !content_control && image_part != Some(BoxPart::Outside);
+    if (t == Target::Both || (t == Target::Content && on_image))
         && let Some(image) = image
     {
         return Pressed::Image(ImageMove { frame: Some(id), image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
@@ -704,11 +705,10 @@ fn drag_content(app: &mut PhotocraftApp, c: &mut ContentPress, to: KPoint, mods:
 /// The release of a content press: the box's Commit (when it moved) and the automatic commit of the session.
 fn release_content(app: &mut PhotocraftApp, c: &ContentPress, to: KPoint, mods: Mods) {
     if !c.begun {
-        // A click moved nothing: the session its press opened ends with the press, as the release of any press that
-        // opened one. The untouched box closes without a step.
+        // A click moved nothing: the session its press opened ends with the press, without a step. A commit would add
+        // one, as it does for an untouched box on a smart object (#33936).
         if app.ui.frame_tool.auto_transform {
-            app.ui.frame_tool.auto_transform = false;
-            crate::transform_tool::commit(app);
+            crate::transform_tool::cancel(app);
         }
         return;
     }
@@ -1221,11 +1221,11 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let stroke = app.ui.frame_tool.stroke.clone();
     let mut style = stroke.clone().unwrap_or_else(|| app.ui.frame_tool.stroke_style.clone());
     let mut changed: Option<Option<photocraft_doc::ShapeStroke>> = None;
-    let bg = app.session.tools.background;
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let fallback = crate::shape_paint_ui::srgba(bg);
+    // Solid turns the stroke on in its own colour, kept while it is off (#33951).
+    let fallback = stroke::color_of(&style);
     // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
     let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))

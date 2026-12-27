@@ -16,7 +16,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 mod validation;
-pub(crate) use validation::validate_params;
+pub(crate) use validation::{validate_params, validate_stored_params};
 
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
@@ -580,6 +580,20 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
+/// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
+pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.pixelate.colorHalftone" || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let Some(radius) = p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) else { return Ok(()) };
+    let layer = crate::commands::layer_param(s, p)?;
+    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") });
+    }
+    Ok(())
+}
+
 /// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
 /// application (#30460, #31528, #32088, #32198, #30203). On a smart object, a mask or a channel the step keeps the filter's name.
 fn step_on_pixels(id: &str) -> Option<&'static str> {
@@ -614,6 +628,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
     }
     validate_params(id, p)?;
+    smart_halftone_refusal(s, id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
@@ -628,6 +643,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     crate::filters_ext::resolve(s, &mut fp, p)?;
     crate::filters_ext::displace_map_refusal(&fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    if id == "filter.blur.surfaceBlur"
+        && let FilterParams::SurfaceBlur { radius, .. } = &mut fp
+    {
+        // A script goes past the dialog's 100 px, up to 225 as measured, and 0 changes nothing (#32145). Saved smart filters
+        // keep the limits in `plain_params`.
+        *radius = f(p, "radius", 5.0).clamp(0.0, 225.0);
+    }
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
     // the filter would change only the variation showing, which picking another one would lose.
@@ -646,6 +668,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        // Reopening a smart filter drops an out-of-range size and shows the default instead (#27718).
+        if let FilterParams::Crystallize { cell_size, .. } = &fp
+            && let Some(size) = m.get_mut("cellSize").filter(|v| v.is_number())
+        {
+            *size = json!(*cell_size as u32);
+        }
     }
     // A new smart filter holds the radius that runs, not one out of range (#30894).
     store_run_radius(id, &mut params);
@@ -706,7 +734,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let (locks, is_background) = (doc.effective_locks(layer), doc.is_background(layer));
             let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
             if locks.pixels || locks.all {
-                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+                return Err(layer_locked(&l.name));
             }
             // Putting the old alpha back (below) would leave unmixed colours fully opaque.
             if locks.transparency && changes_alpha && matches!(l.content, LayerContent::Raster(_)) {
@@ -740,6 +768,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     };
                     // Non-destructive: record the filter and re-render the smart object from its source.
                     // A Blur Gallery filter records the space its pins are fractions of (the object, #13558).
+                    // Surface Blur keeps to its dialog's ranges here, whatever called the runner (#32145); dispatch asks the same
+                    // beforehand (`admit_stored_params`) so that a floating selection stays.
+                    validate_stored_params(&id, &params)?;
                     let params = crate::smart_cmds::with_pin_space(&id, params);
                     let sf = SmartFilter { command: id.clone(), params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
                     return crate::smart_cmds::add_smart_filter_in(doc, layer, sf, selection.as_ref(), ctx).map(|()| fp);
@@ -948,6 +979,53 @@ macro_rules! filter_cmd {
             journal: true,
         }
     };
+}
+
+/// A smart object stores the values of its filters, so there Surface Blur keeps to its dialog's ranges (#32145). Asked before a
+/// floating selection drops, so that a refused filter changes nothing.
+pub(crate) fn admit_stored_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let smart = || {
+        let layer = crate::commands::layer_param(s, &p).ok()?;
+        s.active()?.doc.layer(layer).filter(|l| matches!(l.content, LayerContent::Smart(_)))
+    };
+    if crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Pixels && smart().is_some() { validate_stored_params(id, &p) } else { Ok(()) }
+}
+
+fn layer_locked(name: &str) -> EngineError {
+    EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked"))
+}
+
+/// Refuses, before a floating selection drops, a Surface Blur whose target [`run_filter`] would refuse (#32145): a missing
+/// or unfit layer, a locked one, or a mask or channel that can't be written. The precondition judges the active layer, not
+/// the one the call names, and reads no lock. Dropping first would add a Move step, which discards the redo states, for a
+/// filter that changes nothing.
+pub(crate) fn admit_surface_blur_target(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let layer = crate::commands::layer_param(s, &p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if crate::channel_cmds::target_of(&p) != crate::channel_cmds::Target::Pixels {
+        // The runner's own lookup of the mask or channel, on a copy.
+        return crate::channel_cmds::target_surface(&mut photocraft_doc::Document::clone(doc), Some(layer), &p).map(|_| ());
+    }
+    let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
+    if l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    let locks = doc.effective_locks(layer);
+    if locks.pixels || locks.all {
+        return Err(layer_locked(&l.name));
+    }
+    if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
+        return Err(EngineError::Other("not a pixel layer".into()));
+    }
+    Ok(())
 }
 
 /// The filter command specs.
