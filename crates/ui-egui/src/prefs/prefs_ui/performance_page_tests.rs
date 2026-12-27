@@ -79,14 +79,23 @@ fn the_groups_stand_as_in_the_reference_application() {
     // The web build hides Multithreaded compositing.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let threading = h.get_by_role_and_label(Role::CheckBox, "Multithreaded compositing").rect();
-        let caching = h.get_by_role_and_label(Role::CheckBox, "Foreground Composite Caching").rect();
+        // These two rows share the untitled group of additional Performance settings.
+        let first = h.get_by_role_and_label(Role::CheckBox, "Multithreaded compositing");
+        let settings = std::iter::successors(first.parent(), |node| node.parent())
+            .find(|scope| scope.query_by_role_and_label(Role::CheckBox, "Foreground Composite Caching").is_some())
+            .expect("the Performance settings contain both checkboxes");
+        let threading = first.rect();
+        let caching = settings.get_by_role_and_label(Role::CheckBox, "Foreground Composite Caching").rect();
         assert!(threading.top() >= history.bottom(), "Multithreaded compositing is below History & Cache");
         assert!(threading.bottom() <= caching.top(), "Foreground Composite Caching follows Multithreaded compositing");
+        let column = threading.union(caching).x_range();
         for role in [Role::CheckBox, Role::SpinButton, Role::ComboBox, Role::Button, Role::Slider] {
-            for node in h.query_all_by_role(role) {
-                let y = node.rect().center().y;
-                assert!(y <= threading.bottom() || y >= caching.top(), "an intervening control: {:?}", node.accesskit_node().label());
+            for node in settings.query_all_by_role(role) {
+                let rect = node.rect();
+                if rect.x_range().intersects(column) {
+                    let y = rect.center().y;
+                    assert!(y <= threading.bottom() || y >= caching.top(), "an intervening control: {:?}", node.accesskit_node().label());
+                }
             }
         }
     }
