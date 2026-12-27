@@ -35,14 +35,19 @@ fn resolve(cmd: &str, snapshot: Option<u64>) -> (&str, Value) {
     }
 }
 
-fn command_state(app: &PhotocraftApp, cmd: &str) -> bool {
+fn command_state(app: &PhotocraftApp, cmd: &str, params: &Value) -> bool {
     // An open Free Transform owns the history (see `panels::history`), and a drawn crop frame
     // holds its jumps back (`crop_ui::holds_history`), as waiting Remove strokes do (`retouch_ui::wait`). A Pen path being drawn steps back anchor
     // by anchor (`vector_ui::pen_history_enabled`).
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, cmd) {
         return on;
     }
-    app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && !crate::retouch_ui::wait::blocks(app, cmd) && app.session.is_enabled(cmd)
+    // Deleting the selected snapshot moves the document, so it waits as a click on the snapshot above does (#30344).
+    let waits_as = crate::panels::history::waits_as(app, cmd, params);
+    app.ui.transform.is_none()
+        && !crate::crop_ui::holds_history(app, waits_as)
+        && !crate::retouch_ui::wait::blocks(app, waits_as)
+        && app.session.is_enabled(cmd)
 }
 
 /// The History items of the panel menu, as command rows: their labels and chords come from the menu
@@ -54,7 +59,14 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 /// Whether each item can run now.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let snapshot = crate::panels::selected_snapshot(app);
-    ITEMS.iter().flatten().map(|&id| (CommandRef::new(id), CommandState::new().enabled(command_state(app, resolve(id, snapshot).0)))).collect()
+    ITEMS
+        .iter()
+        .flatten()
+        .map(|&id| {
+            let (cmd, params) = resolve(id, snapshot);
+            (CommandRef::new(id), CommandState::new().enabled(command_state(app, cmd, &params)))
+        })
+        .collect()
 }
 
 /// What [`command_states`] reads: the rules (the Pen and Crop histories and an open Free Transform among them) and the
@@ -88,6 +100,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     }
     let snapshot = crate::panels::selected_snapshot(app);
     let (cmd, params) = resolve(&command.id, snapshot);
+    // Waiting Remove strokes hold Delete of the selected snapshot, as its greyed item says (#30344); a crop frame holds it
+    // in `app.run`.
+    if crate::retouch_ui::wait::blocks(app, crate::panels::history::waits_as(app, cmd, &params)) {
+        return true;
+    }
     let result = crate::history_options_ui::menu(app, cmd, &params)
         .or_else(|| crate::vector_ui::pen_history_step(app, cmd).map(|r| r.map(|_| Value::Null)))
         .unwrap_or_else(|| app.run(cmd, params));
