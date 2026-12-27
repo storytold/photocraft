@@ -10,7 +10,7 @@
 //! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
-//! over a range.
+//! over a range, optionally in a font and style of its own.
 
 use std::collections::HashSet;
 
@@ -19,7 +19,9 @@ use photocraft_text::spell::{self, Language, misspellings_for_layer_with, unchec
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::type_cmds::{check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text};
+use crate::type_cmds::{
+    apply_char_props, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text, style_range,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -399,8 +401,24 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+/// The `font` and `fontStyle` of a `type.insertText` call, as character properties. `None` without either.
+fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
+    let mut props = serde_json::Map::new();
+    for key in ["font", "fontStyle"] {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(name)) if !name.trim().is_empty() => {
+                props.insert(key.into(), json!(name));
+            }
+            Some(_) => return Err(bad(cmd, format!("`{key}` must be a name"))),
+        }
+    }
+    Ok((!props.is_empty()).then_some(Value::Object(props)))
+}
+
 fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.insertText";
+    let font = inserted_font(cmd, p)?;
     let id = layer_param(s, p)?;
     let new = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "missing `text`"))?.to_string();
     let new = norm_text(&new);
@@ -426,6 +444,11 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(l) = doc.layer_mut(id) {
             edit_text_renaming(l, follows, |t| {
                 replace_text(t, ba, bb, &new);
+                if let Some(font) = &font {
+                    style_range(t, ba, ba + new.len(), &|style| {
+                        apply_char_props(style, font);
+                    });
+                }
                 refresh_at(dpi, format, t);
             });
         }
@@ -462,7 +485,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Insert Glyph",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"label":str?} → {"layer","caret"}"#,
+            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str? (of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
             enabled: has_text_layer,
             journal: true,
             run: insert_text,
