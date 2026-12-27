@@ -1654,7 +1654,9 @@ impl PresetStoreExt for Session {
                 .nth(self.tools.current_preset_occurrence)
                 .map(|p| p.brush.tip.source())
         });
-        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way.
+        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way. The
+        // shell follows every preset of the list too, so a selection it holds by name and occurrence stays on its preset.
+        crate::brush_preset_cmds::follow_library(self);
         let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
         let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
         let hide = |p: &BrushPreset| p.builtin && hidden.contains(&p.name.to_ascii_lowercase());

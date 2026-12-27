@@ -146,6 +146,16 @@ fn find_source(presets: &[BrushPreset], source: u64) -> Option<(String, usize)> 
     Some((presets[i].name.clone(), occurrence_of(presets, i)))
 }
 
+/// Has the shell follow every preset of the library through the preset store's merge, not only the ones it noted. A view
+/// may hold a preset's name and occurrence as its selection (the Brushes panel's), and the merge puts the stored
+/// presets before the session's own, so a key that nobody followed would name a stored namesake afterwards.
+pub(crate) fn follow_library(s: &mut Session) {
+    let mut followed: std::collections::HashSet<(String, usize)> =
+        s.tools.followed_presets.iter().map(|f| (f.noted.0.to_ascii_lowercase(), f.noted.1)).collect();
+    let new: Vec<_> = listed_presets(&s.tools.presets).into_iter().filter(|(name, nth)| followed.insert((name.to_ascii_lowercase(), *nth))).collect();
+    s.tools.followed_presets.extend(new.into_iter().map(|noted| crate::FollowedPreset { now: Some(noted.clone()), noted }));
+}
+
 /// The tip sources of the presets set aside for the other tools, then of the ones the shell follows; `None` for one
 /// not in the library. [`follow_noted`] finds them again after the preset store's library joined this one.
 pub(crate) fn noted_sources(s: &mut Session) -> Vec<Option<u64>> {

@@ -184,6 +184,28 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
 }
 
 #[test]
+fn attaching_the_library_keeps_every_live_preset_followed_by_name_and_occurrence() {
+    let mem = MemBackend::default();
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    // The stored library keeps the panel order of names that several presets share.
+    Arc::make_mut(&mut *saved.tools.presets).extend(["one", "two"].map(|group| sampled("Solo", group, tip8(2, 2, 1))));
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    // A preset only the session has, which a view selected by its name: no one noted it.
+    let mut live = crate::session();
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("Solo", "live", tip8(2, 2, 2)));
+    live.attach_preset_store(open(Box::new(mem)));
+    let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "Solo").map(|p| p.group.as_str()).collect();
+    assert_eq!(groups, ["one", "two", "live"], "the stored namesakes come first");
+    let solo = live.tools.followed_presets.iter().find(|f| f.noted == ("Solo".to_string(), 0)).expect("the live preset is followed");
+    assert_eq!(solo.now, Some(("Solo".into(), 2)), "its key moved to the live preset");
+    let moved = live.tools.followed_presets.iter().filter(|f| f.now.as_ref() != Some(&f.noted)).count();
+    assert_eq!(moved, 1, "the factory presets stay where they were");
+}
+
+#[test]
 fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     let dir = TempDir::new("roundtrip");
     let (mut s, w) = session(&dir);
