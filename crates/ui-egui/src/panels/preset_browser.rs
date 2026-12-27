@@ -2545,11 +2545,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
-                // Picking a pattern is an explicit choice for the active tool too: the Pattern
-                // Stamp keeps its own pattern now (#12868), so a panel pick that only changed the
-                // shared selection would leave the next stroke painting the old one.
+                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
+                // active, also with no document open (#31574).
                 if command == "pattern.presets.select"
-                    && app.ui.tool == Tool::PatternStamp
                     && let Some(id) = params.get("pattern").and_then(Value::as_str)
                 {
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
