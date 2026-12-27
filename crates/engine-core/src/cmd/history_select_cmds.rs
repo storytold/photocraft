@@ -30,7 +30,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let target = usize::try_from(v).ok().filter(|i| *i <= last).ok_or_else(|| bad(format!("`state` = {v} is not a state (0..={last})")))?;
     let (leaving, generation) = (st.history.current_id(), st.history.generation());
-    // A click that follows another click or a Toggle Last State keeps today's Toggle Last State (not measured).
+    // A click that follows another click or a Toggle Last State swap keeps today's Toggle Last State (not measured).
     let first_click = st.click_return.is_none_or(|c| c.generation != generation);
     let out = move_to_state(s, target)?;
     if let Some(st) = s.active_mut() {

@@ -108,13 +108,19 @@ fn a_click_on_the_current_state_arms_nothing() {
 
 #[test]
 fn a_click_after_a_fallback_toggle_stays_unarmed() {
+    // Kept under its first name: a plain-step toggle leaves no click record, so the click after it arms the swap
+    // like any first click (#30339); the toggle's own step does not count as an earlier click.
     let mut s = session(false);
     let newest = at(&s);
     toggle(&mut s);
     assert_eq!(at(&s), newest - 1, "no click yet: the toggle undoes the step");
-    click(&mut s, 0);
     toggle(&mut s);
-    assert_eq!(at(&s), 1, "redoes one step, not back to the state before the click");
+    assert_eq!(at(&s), newest, "and redoes it");
+    click(&mut s, 2);
+    for want in [newest, 2, newest] {
+        toggle(&mut s);
+        assert_eq!(at(&s), want);
+    }
 }
 
 #[test]
