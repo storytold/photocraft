@@ -266,8 +266,10 @@ fn unmeasured_presses_keep_the_options_bar_rule_for_every_shape() {
     app.ui.tool_options.shape_mode = VectorMode::Path;
     app.ui.tool_options.shape_path_op = "exclude".into();
     super::shapes::finish_drag_pressed(&mut app, ShapeKind::Rectangle, &kinds[0].1, Mods::NONE, Mods::NONE);
+    // Shift alone is measured for the Ellipse in Path mode (#33961), so it presses Shift+Alt, which is not.
     for (kind, geometry) in &kinds {
-        super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, shift);
+        let press = if *kind == ShapeKind::Ellipse { Mods { alt: true, ..shift } } else { shift };
+        super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, press);
         let work = app.session.active().unwrap().doc.work_path.clone().unwrap();
         assert_eq!(work.subpaths.last().map(|s| s.op), Some(PathOp::Exclude), "{kind:?} in Path mode");
     }

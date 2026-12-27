@@ -197,6 +197,11 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     let l = lay(&mut e, "\u{201C}nnn. ", SIDE, TextAlign::JustifyAll, true);
     let c = &l.clusters;
     assert!(near(end(&c[0]), 0.0) && near(c[1].x, 0.0) && near(end(&c[3]), SIDE) && near(c[4].x, SIDE), "{c:?}");
+    // Behind a tab, only the text after it spreads, up to the mark that hangs.
+    let l = lay(&mut e, "nn\tnnn.", SIDE, TextAlign::JustifyAll, true);
+    let c = &l.clusters;
+    let natural = lay(&mut e, "nn", SIDE, TextAlign::Left, false).lines[0].x1;
+    assert!(near(end(&c[1]), natural) && near(end(&c[5]), SIDE) && near(c[6].x, SIDE), "{c:?}");
 }
 
 #[test]

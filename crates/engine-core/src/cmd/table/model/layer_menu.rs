@@ -42,7 +42,7 @@ fn creation() -> Vec<CommandSpec> {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::NewGroup };
-                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_group_selection_anchor(&st.doc, st.selected_layers())) };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_numbered_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);

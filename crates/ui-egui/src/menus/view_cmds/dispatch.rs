@@ -10,8 +10,8 @@ use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 
-/// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 27] = [
+/// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
+const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",
@@ -39,6 +39,9 @@ const PANEL_IDS: [&str; 27] = [
     "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
+    "type.panels.glyphs",
+    "type.panels.characterStyles",
+    "type.panels.paragraphStyles",
 ];
 
 /// The Window item and its shell command for the contextual task bar, which is a flag of the canvas tools, not a
@@ -394,12 +397,23 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
-/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
-/// Guides is not measured. Selection Edges keeps its check while a selection made with Extras off shows.
+/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does,
+/// and so does Selection Edges while a selection made with Extras off shows. Guides draws the dash
+/// while the document has a guide to hide (#31972); without one the reference is not measured, and
+/// it keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    let shown_anyway = id == "view.show.selectionEdges" && app.active_show().selection_over_extras;
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && !shown_anyway && checked(app, id) == Some(true)
+    if app.ui.view.extras || !id.starts_with("view.show.") || checked(app, id) != Some(true) {
+        return false;
+    }
+    match id {
+        TILE_BOUNDS => false,
+        "view.show.selectionEdges" => !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            held.canvas || held.artboard
+        }
+        _ => true,
+    }
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the

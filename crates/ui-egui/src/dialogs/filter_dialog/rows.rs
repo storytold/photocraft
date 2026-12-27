@@ -1,7 +1,7 @@
 //! The filter dialogs' rows that need the app: what the schema parser cannot build from a spec string.
 //!
 //! [`custom_rows`] turns the parsed rows of one command into the rows the dialog shows: Indexed Color's matte and
-//! colour count, Lens Blur's depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
+//! colour count, Lens Blur's shape menu and depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
 //! source document and layer, Replace Color's droppers and Result, Radial Blur's centre and the Blur Gallery's
 //! blur row.
 //!
@@ -40,7 +40,9 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -69,6 +71,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
@@ -77,6 +80,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
+        MEZZOTINT => mezzotint(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -109,6 +113,24 @@ fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
 fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> ParamKind) {
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
+    }
+}
+
+// --- Extrude ---------------------------------------------------------------------------------------------------
+
+fn extrude(params: &mut [Param]) {
+    // Radio buttons, those for the heights in Depth's row, where only assistive technology names the group (#29813).
+    let radio = |options: [(&str, &str); 2]| {
+        let default = Some(options[0].0.to_owned());
+        ParamKind::radio(options.map(|(id, label)| (id.to_owned(), Label::from(label.to_owned()))).to_vec(), default)
+    };
+    retype(params, "type", |_| radio([("blocks", tl!("Blocks")), ("pyramids", tl!("Pyramids"))]));
+    retype(params, "depthMode", |_| radio([("random", tl!("Random")), ("levelBased", tl!("Level-based"))]));
+    if let Some(p) = row(params, "type") {
+        *p = p.clone().options_after_caption();
+    }
+    if let Some(p) = row(params, "depthMode") {
+        *p = p.clone().options_in_row().beside_previous();
     }
 }
 
@@ -242,6 +264,13 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
 /// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
 fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+    // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
+    relist(params, "shape", lens_blur_shapes(), &[]);
+    if let Some(shape) = row(params, "shape")
+        && let ParamKind::Choice { default, .. } = &mut shape.kind
+    {
+        *default = Some("hexagon".into());
+    }
     let names = channel_names(app);
     if let Some(depth_map) = row(params, "depthMap") {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
@@ -252,6 +281,18 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+}
+
+/// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
+fn lens_blur_shapes() -> Vec<(String, Label)> {
+    menu([
+        ("triangle", Label::from(tl!("Triangle (3)"))),
+        ("square", Label::from(tl!("Square (4)"))),
+        ("pentagon", Label::from(tl!("Pentagon (5)"))),
+        ("hexagon", Label::from(tl!("Hexagon (6)"))),
+        ("heptagon", Label::from(tl!("Heptagon (7)"))),
+        ("octagon", Label::from(tl!("Octagon (8)"))),
+    ])
 }
 
 /// Opens Lens Blur's values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
@@ -863,6 +904,23 @@ fn radial_blur(params: &mut Vec<Param>) {
     // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+// --- Mezzotint -------------------------------------------------------------------------------------------------
+
+/// Where Mezzotint's Type list starts a new group: the lines (Short Lines) and the strokes (Short Strokes). The
+/// dots come first and need no separator above them.
+const MEZZOTINT_GROUP_STARTS: [&str; 2] = ["shortLines", "shortStrokes"];
+
+/// The Type list with a separator after Coarse Dots and after Long Lines. The command's parameter text has no
+/// groups, so they are set here; the options, their order and their values stay the command's own (#30877).
+fn mezzotint(params: &mut [Param]) {
+    let Some(p) = row(params, "type") else { return };
+    let ParamKind::Choice { options, .. } = &p.kind else { return };
+    let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    for index in starts {
+        *p = p.clone().separated_at(index);
+    }
 }
 
 #[cfg(test)]
