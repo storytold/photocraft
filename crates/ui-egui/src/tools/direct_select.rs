@@ -307,13 +307,13 @@ fn undrawn_shape(app: &PhotocraftApp) -> Option<PathRef> {
 
 /// The active layer and its document, when it is a shape layer whose own path is the target (no path of the Paths panel
 /// is) and can be edited.
-fn targeted_shape(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
+fn targeted_shape(app: &PhotocraftApp) -> Option<(crate::view_cmds::DocInstance, u64)> {
     let st = app.session.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
     let own = matches!(layer.content, LayerContent::Shape(_))
         && app.ui.selected_path.as_deref() != Some("work")
         && crate::vector_ui::selected_saved_path_index(app).is_none();
-    (own && writable(app, &PathRef::Layer(layer.id.0))).then_some((st.doc.id, layer.id.0))
+    (own && writable(app, &PathRef::Layer(layer.id.0))).then_some((crate::view_cmds::doc_instance(app, st.doc.id)?, layer.id.0))
 }
 
 /// The active shape layer's anchors show from now on, if `layer` is that one.
@@ -323,16 +323,20 @@ pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
     }
 }
 
-/// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, or a Delete
+/// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, its
+/// document closes (a document reopened under the same id is another instance and does not take the mark), or a Delete
 /// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
 /// targeted shape at once while the paths show, so they are still drawn when Delete Anchor Point is picked after them.
 /// With the paths hidden (Extras off, or Target Path off) nothing is marked.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
-    let Some((doc, layer)) = app.session.active().map(|st| (st.doc.id, st.active_layer)) else { return };
-    let drawn = app.canvas_tools.vector.drawn_shape;
-    if drawn.is_some_and(|(of, shape)| of == doc && layer != Some(LayerId(shape))) {
+    let active = app.session.active().map(|st| (st.doc.id, st.active_layer));
+    if let Some((of, shape)) = app.canvas_tools.vector.drawn_shape
+        && (crate::view_cmds::doc_instance(app, of.0) != Some(of) || active.is_some_and(|(doc, layer)| of.0 == doc && layer != Some(LayerId(shape))))
+    {
         app.canvas_tools.vector.drawn_shape = None;
     }
+    let Some((doc, layer)) = active else { return };
+    let drawn = app.canvas_tools.vector.drawn_shape;
     let draws = matches!(
         app.ui.tool,
         Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
@@ -342,7 +346,7 @@ fn track_drawn_shape(app: &mut PhotocraftApp) {
     if draws
         && crate::vector_ui::overlay::paths_shown(app, Some(doc))
         && let Some(LayerId(layer)) = layer
-        && drawn != Some((doc, layer))
+        && drawn.is_none_or(|(of, shape)| of.0 != doc || shape != layer)
     {
         mark_shape_drawn(app, layer);
     }

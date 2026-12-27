@@ -149,6 +149,29 @@ fn anchors_that_were_never_displayed_with_extras_hidden_are_not_remembered_as_dr
     assert_eq!(steps(&app), n, "no History step");
 }
 
+/// The mark goes with its document: one reopened under the closed document's id shows its anchors again first.
+#[test]
+fn a_document_reopened_under_the_closed_ones_id_does_not_keep_the_drawn_anchors() {
+    let (mut app, shape) = setup(Tool::DirectSelection);
+    let knots = |app: &mut PhotocraftApp| shape_path(app, shape)["subpaths"][0]["knots"].as_array().unwrap().len();
+    select_layer(&mut app, shape);
+    app.sync_views();
+    assert!(app.canvas_tools.vector.drawn_shape.is_some(), "Direct Selection drew the anchors");
+    let copy = (*app.session.active().unwrap().doc).clone();
+    // No sync runs between the close and the reopening, as within one command batch.
+    drop(app.session.close(0));
+    app.session.add_document(copy.clone(), None);
+    assert_eq!(app.session.active().unwrap().doc.id, copy.id, "the reopened document takes the closed one's id");
+    app.ui.tool = Tool::DeleteAnchorPoint;
+    select_layer(&mut app, shape);
+    app.sync_views();
+    assert_eq!(app.canvas_tools.vector.drawn_shape, None);
+    let n = steps(&app);
+    click(&mut app, [650.0, 250.0]);
+    assert_eq!(knots(&mut app), 4, "the first click deletes nothing");
+    assert_eq!(steps(&app), n, "no History step");
+}
+
 #[test]
 fn direct_selection_still_edits_a_shape_layer_that_is_not_active() {
     let (mut app, shape) = setup(Tool::DirectSelection);
