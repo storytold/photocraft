@@ -34,8 +34,9 @@ fn state(app: &PhotocraftApp) -> &photocraft_engine::DocState {
 #[test]
 fn a_drag_in_quick_mask_paints_the_mask_and_leaves_the_layers() {
     let mut app = app();
-    app.run("tools.setColors", json!({"foreground": [0, 0, 0], "background": [1, 1, 1]})).unwrap();
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    // After entering, which brings the mask's own colours, white in front.
+    app.run("tools.setColors", json!({"foreground": [0, 0, 0], "background": [1, 1, 1]})).unwrap();
     let (layers, steps) = (state(&app).doc.layers.len(), state(&app).history.past_len());
     drag(&mut app);
     let masked = |app: &PhotocraftApp| [BAND, HOLE].map(|[x, y]| state(app).doc.quick_mask.as_ref().unwrap().surface.sample_channel(x, y, 0));
