@@ -22,8 +22,12 @@ pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_manage_tests;
 pub mod plugin_ui;
 mod state;
+#[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
@@ -197,7 +201,7 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
 }
 
 /// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the
@@ -227,6 +231,9 @@ mod layer_mask_block_order_tests;
 mod rasterize_layers_label_tests;
 
 #[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
@@ -243,6 +250,9 @@ mod smart_objects_separator_tests;
 
 #[cfg(test)]
 mod view_show_extras_dash_tests;
+
+#[cfg(test)]
+mod type_opentype_mixed_mark_tests;
 
 #[cfg(test)]
 mod view_show_guides_dash_tests;
@@ -286,6 +296,9 @@ mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_zoom_in_maximum_tests;

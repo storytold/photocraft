@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+pub(crate) mod one_step;
 mod validation;
 pub(crate) use validation::{validate_params, validate_stored_params};
 
@@ -392,12 +393,14 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 
 /// A filter's `"rasterize"` param (#8490): with `true`, a shape, type, fill or generative layer
 /// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
-/// as the reference application's Rasterize answer does. Both are their own history steps and
-/// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
+/// as the reference application's Rasterize answer does. Both are their own journal entries, so a recorded action
+/// replays them as two steps, and their own history steps, except for Last Filter on a type layer: that is one step
+/// named after the filter, and a filter that fails or is cancelled brings the type layer back, unless the document was
+/// closed or changed meanwhile, or a recorded action took the rasterize step in (#30213). Any other filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
-/// before anything is rasterized. A filter the document's mode refuses (Solarize in Lab, or a Last
-/// Filter that repeats it) rasterizes nothing and gives the mode's reason, also for a locked layer.
+/// before anything is rasterized. A filter the document's mode refuses (Solarize or Difference Clouds in Lab, or a Last
+/// Filter that repeats one) rasterizes nothing and gives the mode's reason, also for a locked layer.
 /// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
 /// when the call has no `rasterize` param.
 pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
@@ -412,6 +415,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     if let Value::Object(m) = &mut params {
         m.remove("rasterize");
     }
+    let repeats = id == "filter.lastFilter";
     // Last Filter decides on the filter it repeats, with the same target: one that runs on the
     // layer's mask needs no rasterized layer.
     let (id, params) = repeat_last_filter(s, id, &params).unwrap_or((id.to_string(), params));
@@ -427,13 +431,15 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
     // Solarize in a Lab document likewise (#30264), whether the call is Solarize or a Last Filter that repeats it; a targeted mask or channel is not refused.
     let refused = refused || s.lab_refuses_solarize(id, &params);
+    // And Difference Clouds in a Lab document (#30233), under the same rule.
+    let refused = refused || s.lab_refuses_difference_clouds(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
     let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
-    // take back: refuse it before anything changes.
+    // take back (Last Filter's on a type layer can): refuse it before anything changes.
     if let Some(d) = s.active() {
         let locks = d.doc.effective_locks(layer);
         if (locks.pixels || locks.all)
@@ -447,10 +453,29 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let typed_layer = s.typed_layer;
     // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
     let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
+    let shared = s.shared_step.clone();
+    let one_step = repeats && command == "layer.rasterize.type";
+    if one_step && let Some((_, state)) = &checkpoint {
+        s.shared_step = Some(one_step::key(state));
+    }
     if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
+        s.shared_step = shared;
         return Some(Err(e));
     }
+    // The rasterizing ends its step (`compound`), so later edits can't join it: the filter does.
+    let joined = s.shared_step.clone();
+    if one_step && let Some(state) = s.active_mut() {
+        state.coalesce = joined;
+    }
+    let rasterized = s.active().map(|state| state.doc.clone());
     let result = s.dispatch(id, params, background);
+    s.shared_step = shared;
+    if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
+        let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
+        let history_state = s.active().map_or(0, |active| active.history.current_id());
+        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, history_state, journal, typed_layer, provenance, list_revision };
+        s.unrasterize_unless_applied(*job, before);
+    }
     if result.is_err()
         && let Some((index, state)) = checkpoint
         && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
@@ -713,7 +738,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way, and Offset moves the
-            // whole canvas; the selection masks them.
+            // whole canvas; the selection masks them. Trace Contour compares pixels with neighbours past the selection.
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
@@ -805,11 +830,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let apart = opacity_apart(&fp, surf).then_some(selection.as_ref()).flatten();
                 let within = selection.as_ref().filter(|_| apart.is_none());
                 // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
-                // the targeted a or b, as in a mode that has no lightness channel (#27284).
-                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
-                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
-                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                // the targeted a or b, as in a mode that has no lightness channel (#27284). Trace Contour
+                // traces the lightness of all channels (#32264), but each channel of a partial target itself.
+                let format = surf.format();
+                let plain_channels = format.mode == photocraft_color::ColorMode::Lab
+                    && match &fp {
+                        FilterParams::AddNoise { monochromatic: true, .. } => !colors.contains(0),
+                        FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
+                        _ => false,
+                    };
+                if plain_channels {
+                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
                 } else {
                     *surf = filter(surf, &fp, area, frame, within, extent)?;
                 }

@@ -134,7 +134,7 @@ fn the_brush_cursor_lengthens_with_the_dab_under_brush_projection() {
     let pose = |tilt: [f32; 2]| {
         let mut pen = craft::behavior::PointerSample::new(1.0);
         pen.tilt = tilt.map(f32::to_radians);
-        crate::tools::brush_cursor::pose(&brush, Some(pen))
+        crate::tools::brush_cursor::pose(&brush, Some(pen), 0.0)
     };
     let right = pose([45.0, 0.0]);
     assert!((right.x_axis.length() * 41.0 - 51.0).abs() < 1.0 && (right.y_axis.length() - 1.0).abs() < 1e-6, "{right:?}");

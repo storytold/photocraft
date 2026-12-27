@@ -69,6 +69,9 @@ pub struct Prompt {
     /// Unchanged documents held for a running save. Once the save ended without closing the document (it failed or was
     /// cancelled), a later pass leaves it open, so Cancel at a later question keeps it.
     held: Vec<DocId>,
+    /// Those of `docs` listed only because their file is in question ([`photocraft_engine::DocState::file_in_question`]):
+    /// one that turns out to have its own file needs no question.
+    only_held: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
     /// old prompt's and closed.
@@ -80,6 +83,8 @@ pub struct Prompt {
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
     transform_save: Option<JobId>,
+    /// Whether the save of the document asked about wrote only a copy ([`writes`]), which leaves it unsaved.
+    copy: bool,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -124,6 +129,12 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
 /// Whether closing the open document `doc` would lose work: unsaved changes, or an open transform.
 fn is_unsaved(app: &PhotocraftApp, doc: DocId) -> bool {
     Some(doc) == crate::transform_tool::unsaved_transform(app) || index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty())
+}
+
+/// Those of `docs` without an edit or an open transform, listed because their file is in question.
+fn only_held(app: &PhotocraftApp, docs: &[DocId]) -> Vec<DocId> {
+    let edited = |doc: DocId| index_of(app, doc).is_none_or(|i| !app.session.documents()[i].at_saved_revision());
+    docs.iter().copied().filter(|&doc| !edited(doc) && Some(doc) != crate::transform_tool::unsaved_transform(app)).collect()
 }
 
 /// The documents the command closes, unchanged ones too, in the order it goes through them: the one with an open
@@ -262,6 +273,7 @@ fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: Clo
         return false;
     }
     let prompt = Prompt {
+        only_held: only_held(app, &docs),
         id: id.to_string(),
         params: params.clone(),
         target,
@@ -277,6 +289,7 @@ fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: Clo
         auto_answered: None,
         auto_control: false,
         transform_save: None,
+        copy: false,
     };
     match &app.discard {
         None => ask(app, prompt),
@@ -495,7 +508,9 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         rest.sort_by_key(|id| order.iter().position(|doc| doc == id).unwrap_or(usize::MAX));
         if !rest.is_empty() {
             show_tab(app, rest.first().copied());
+            let held = only_held(app, &rest);
             if let Some(p) = app.discard.as_mut() {
+                p.only_held = held;
                 p.docs = rest;
                 // Apply to All covered the documents asked about; these are asked about afresh.
                 (p.auto, p.auto_answered, p.auto_control) = (None, None, false);
@@ -545,6 +560,9 @@ fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: bool) -> Result<bool, String> {
     let Some(i) = index_of(app, doc) else { return Ok(false) };
     app.session.set_active(i);
+    if let Some(prompt) = app.discard.as_mut() {
+        prompt.copy = false;
+    }
     if let Some(job) = crate::transform_tool::commit_for_save(app, from_control)? {
         if let Some(prompt) = app.discard.as_mut() {
             prompt.transform_save = Some(job);
@@ -566,16 +584,30 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     }
     match saved {
         // A Save Document script may have edited the document after it was written: still dirty.
-        // A write the platform can't confirm (a web download) leaves it dirty too, and counts.
-        Ok(_) => Ok(!app.save_options_open()
-            && !app.saving()
-            && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())),
+        // A write the platform can't confirm (a web download) leaves it dirty too, and counts
+        // unless it was only a copy.
+        Ok(_) => Ok(!app.save_options_open() && !app.saving() && is_saved(app, doc)),
         Err(e) if e == crate::file_dialog::CANCELLED => {
             save_as_cancelled(app, doc);
             Ok(false)
         }
         Err(e) => Err(couldnt_save(e)),
     }
+}
+
+/// A save of `doc` writes the document, or only a `copy` (a flat file, or a format that can't store its Content
+/// Credentials): while the prompt asks about `doc`, an unconfirmed write of a copy doesn't count as saving it.
+pub(crate) fn writes(app: &mut PhotocraftApp, doc: DocId, copy: bool) {
+    if let Some(prompt) = app.discard.as_mut().filter(|prompt| prompt.docs.first() == Some(&doc)) {
+        prompt.copy = copy;
+    }
+}
+
+/// Whether the save that just ended saved `doc`: nothing is left unsaved, or the platform can't confirm the write and
+/// it was not only a copy.
+fn is_saved(app: &PhotocraftApp, doc: DocId) -> bool {
+    let unconfirmed = app.services.write_unconfirmed && app.discard.as_ref().is_none_or(|prompt| !prompt.copy);
+    index_of(app, doc).is_some_and(|i| unconfirmed || !app.session.documents()[i].is_dirty())
 }
 
 /// Cancel in the Save As dialog cancels a Close of this one document (#29996). Close All, Close Others and Exit ask about
@@ -604,13 +636,10 @@ pub(crate) fn transform_finished(app: &mut PhotocraftApp, ctx: &egui::Context, j
 
 /// A completed save may release the close prompt. Choosing a path only starts a layered TIFF
 /// save; TIFF Options calls this after the write, and `jobs_ui` when a background save ends.
-/// Copies and failed writes leave the doc dirty; so does any write when it is unconfirmed.
+/// Copies and failed writes leave the doc dirty; so does any write when it is unconfirmed ([`is_saved`]).
 pub(crate) fn saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     // Still the prompt that asked (quitting may have replaced it meanwhile).
-    if !app.save_options_open()
-        && app.discard.as_ref().and_then(|p| p.docs.first()) == Some(&doc)
-        && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())
-    {
+    if !app.save_options_open() && app.discard.as_ref().and_then(|p| p.docs.first()) == Some(&doc) && is_saved(app, doc) {
         advance(app, ctx);
     }
 }
@@ -656,11 +685,28 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         advance(app, ctx);
         return;
     };
+    // Its file turned out to be its own, so there is nothing to ask, unless the question is up already.
+    if p.only_held.contains(&doc) && p.asked != Some(doc) && !is_unsaved(app, doc) {
+        if app.ui.status == app.other_files.said {
+            app.ui.status.clear();
+        }
+        advance(app, ctx);
+        ctx.request_repaint();
+        return;
+    }
     // "Apply to All" answers the rest one document per frame, as Photoshop does. A document that
     // comes back (its save was cancelled or failed) is asked about normally again, so a save that
     // can't succeed never repeats on its own.
     // An Apply to All a control client chose keeps judging each Save as that client's.
     match app.discard.as_ref().and_then(|p| p.auto.map(|a| (a, p.auto_answered == Some(doc), p.auto_control))) {
+        // Held until an earlier save hears whether it lives in the file written: a Save now would ask for a name.
+        Some((Answer::Save, false, _)) if app.other_files.awaits(doc) => {
+            // Esc ends the pending close.
+            if app.wait_for_held(doc) {
+                app.discard = None;
+            }
+            return;
+        }
         Some((answer, false, from_control)) => {
             if let Some(p) = app.discard.as_mut() {
                 p.auto_answered = Some(doc);
@@ -695,9 +741,20 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // The answer replaces an Apply to All left behind (a save that failed at once).
         if let Some(p) = app.discard.as_mut() {
             (p.auto, p.auto_answered, p.auto_control) = (None, None, false);
+            p.asked = None;
         }
         if apply_to_all {
             apply_to_rest(app, doc, answer, from_control);
+            // A held document is answered with the rest, once its file has answered.
+            if matches!(answer, Answer::Save) && app.other_files.awaits(doc) {
+                if let Some(p) = app.discard.as_mut() {
+                    p.auto_answered = None;
+                }
+                if app.wait_for_held(doc) {
+                    app.discard = None;
+                }
+                return;
+            }
         }
         if let Err(e) = apply(app, ctx, doc, answer, from_control) {
             app.ui.status = e.to_string();

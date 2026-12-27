@@ -40,6 +40,15 @@ fn u64_param(p: &Value, key: &str) -> Option<u64> {
     p.get(key).and_then(Value::as_u64)
 }
 
+/// `app.save`'s `documentSave`: a document save unless `false` (the MCP bridge's `doc_export`, #16838).
+fn document_save_param(p: &Value) -> std::result::Result<bool, String> {
+    match p.get("documentSave") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("expected boolean for `documentSave`".into()),
+    }
+}
+
 pub(super) fn wait_param(p: &Value) -> bool {
     p.get("wait").and_then(Value::as_bool).unwrap_or(true)
 }
@@ -253,11 +262,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
-    // and language, or because a pixel layer is selected beside the type layer (#32344), refuses a control-channel
-    // click too, as the menus and shortcuts do (#18314). Only a click bound to the selection, which the menu's state
-    // describes: a request that names its `layer`, `layers` or `range` is a formatting request for that target and,
-    // like `engine.execute`, goes to the engine (a JSON null names nothing, as the engine reads it). An unregistered id
-    // takes the unknown-command path.
+    // and language, or at all for a run with no language (#32343), or because a pixel layer is selected beside the type
+    // layer (#32344), refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
     let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
     if req.method == "ui.menu.invoke"
         && id.starts_with("type.openType.")
@@ -616,7 +625,7 @@ struct ToolSet {
     pen_path_op: Option<String>,
     /// The marquees `marqueeStyle` and `marqueeSize` set, each with its new options.
     marquees: Vec<(Tool, crate::state::MarqueeOptions)>,
-    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    /// Path Selection's and Direct Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
 
@@ -1942,11 +1951,15 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
         Ok(choices) => choices,
         Err(error) => return err(error),
     };
+    let document_save = match document_save_param(params) {
+        Ok(document_save) => document_save,
+        Err(error) => return invalid_params(error),
+    };
     let path = str_param(params, "path").map(str::to_string);
     run_waiting_command(app, wait_param(params), move |app| {
         // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
         crate::type_box_preview::end_drag(app);
-        app.save_automation_typed(path, choices, quality_percent)
+        app.save_automation_typed(path, choices, quality_percent, document_save)
     })
 }
 

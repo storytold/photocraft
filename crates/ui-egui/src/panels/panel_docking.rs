@@ -19,7 +19,8 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellEntry};
+use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellCx, ShellEntry, with_values};
+use craft::ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
     measure, overlay,
@@ -180,6 +181,7 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
     let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
     keep_layers_name(app, before);
     stop_closed_timeline(app, &closed);
+    crate::tools::analysis::panels_closed(app, &closed);
     if !dragging {
         crate::dock::persist(app);
     }
@@ -314,6 +316,7 @@ pub(crate) fn check(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(
 fn planned(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(Workspace, Vec<String>), String> {
     let mut next = Workspace::clone(&app.ui.docking);
     let closed = next.apply_all(actions.iter().cloned(), app.workspaces.set.locked, |panel: &String| permissions(panel)).map_err(|error| error.to_string())?;
+    registry::keep_glyphs_apart(&app.ui.docking, actions, &mut next);
     // The model leaves the panel registry to the application: an action may not bring in an unknown panel.
     if let Some(unknown) = next.layout().panels().into_iter().find(|panel| !registry::registered(panel)) {
         return Err(format!("`{unknown}` is not a registered panel"));
@@ -401,10 +404,22 @@ pub(crate) struct DockModel {
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    /// The flyout the last pass showed and left open ([`renamed_layer`]).
+    flyout_shown: Option<String>,
     /// The layer the flyout was last drawn in ([`Panels`]).
     flyout_layer: Option<egui::Id>,
     toolbar_extra: u16,
     pub(super) layers_name: LayersName,
+    /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
+    over_hidden: Option<OverHidden>,
+}
+
+/// A panel shown while the others are hidden, and the panels of its group as the last pass kept them.
+struct OverHidden {
+    panel: String,
+    group: Arc<Tracked<BTreeSet<PanelKey>>>,
+    /// The name field a rename opened in the group has not given its focus back yet ([`release_renamed_rows`]).
+    renaming: bool,
 }
 
 /// An open name field of the Layers panel, kept through a change of the workspace that hides the panel
@@ -427,11 +442,115 @@ impl Default for DockModel {
             drops_toolbar: Arc::default(),
             flyout_requested: false,
             flyout_focus: None,
+            flyout_shown: None,
             flyout_layer: None,
             toolbar_extra: 0,
+            over_hidden: None,
             layers_name: LayersName::default(),
         }
     }
+}
+
+/// [`show_panel`] for a command that needs its panel on screen: while Tab or Shift+Tab hides the panels, `id`'s group
+/// shows alone, and stays until the panels show again (#28438).
+pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
+    let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
+    show_panel(app, panel, Some(true))?;
+    // The next dock pass drops it again when nothing is hidden.
+    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default(), renaming: false });
+    Ok(())
+}
+
+/// The layer whose name field the Layers panel opens now. In the pass that opens the panel's flyout there is none yet:
+/// the flyout takes its first focus at the end of that pass, which would close the field again.
+pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
+    let opening = app.ui.flyout.as_deref() == Some("layers") && app.dock_model.flyout_shown != app.ui.flyout;
+    app.layers_rename.filter(|_| !opening)
+}
+
+/// Gives up the focus a name field hands to the Layers rows as it closes, while the panel shows over the hidden ones: the
+/// next Tab then brings the other panels back instead of moving on in the panel. `started`: this pass opened the field;
+/// `rows`: the rows' widget; `focused`: it has the focus. A press outside the name field (in another field too) takes the
+/// focus itself, so it ends the wait; one inside the name field only moves its caret. The only fields among the rows are
+/// name fields, so this also holds once Tab in the field went on to another row's.
+pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context, started: bool, rows: egui::Id, focused: bool) {
+    let Some(over) = app.dock_model.over_hidden.as_mut() else { return };
+    if started {
+        over.renaming = true;
+    } else if over.renaming && ctx.input(|i| i.pointer.any_pressed()) {
+        let at = ctx.input(|i| i.pointer.press_origin());
+        let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
+        let rows = ctx.read_response(rows);
+        // Where the press lands, not the field's middle: a field scrolled mostly out of the list takes clicks in what shows.
+        let in_name = at.zip(field).zip(rows).is_some_and(|((at, field), rows)| field.rect.contains(at) && rows.interact_rect.contains(at));
+        over.renaming = in_name;
+    } else if over.renaming && focused && !ctx.text_edit_focused() {
+        over.renaming = false;
+        ctx.memory_mut(|memory| {
+            if let Some(focus) = memory.focused() {
+                memory.surrender_focus(focus);
+            }
+        });
+    }
+}
+
+/// Whether [`show_over_hidden`] keeps `id`'s group on screen while the panels are hidden.
+pub(crate) fn shows_over_hidden(app: &PhotocraftApp, id: &str) -> bool {
+    app.dock_model.over_hidden.as_ref().is_some_and(|over| over.group.contains(&PanelKey::of(id)))
+}
+
+/// Whether `shell` shows the panels at `place`: it shows and hides each side's dock and the floating windows apart.
+fn shows_place(shell: &ShellCx, layout: &Layout<String>, place: &PanelPlace) -> bool {
+    let edge = match place {
+        PanelPlace::Floating { .. } => return shell.floating_visible(),
+        PanelPlace::Dock { path, .. } => match layout.root.as_ref().and_then(|root| node_at(root, path)) {
+            Some(Node::Dock { side: DockEdge::Start, .. }) => PaneEdge::Start,
+            Some(Node::Dock { side: DockEdge::End, .. }) => PaneEdge::End,
+            _ => PaneEdge::Top,
+        },
+        _ => PaneEdge::Top,
+    };
+    shell.dock_visible(edge)
+}
+
+/// The panels to keep while `shell` hides the others: the group of the panel [`show_over_hidden`] showed, with the
+/// toolbar when `tools` stay, or with every docked panel but the toolbar while Shift+Tab flipped the docks in Full
+/// Screen. Once the shell shows the panel, or it left the workspace, there are none.
+fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: bool) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
+    let over = app.dock_model.over_hidden.as_mut()?;
+    let layout = app.ui.docking.layout();
+    // An edge reveal shows the panel only while the pointer is there.
+    let resting = shell.map(|shell| shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false));
+    let place = layout.place(&over.panel).filter(|place| resting.as_ref().is_some_and(|shell| !shows_place(shell, layout, place)));
+    let Some(place) = place else {
+        app.dock_model.over_hidden = None;
+        return None;
+    };
+    // In Full Screen, Shift+Tab after Tab hides the end dock beside panels that show: end that, so it shows with them.
+    if resting.as_ref().is_some_and(|shell| shell.dock_flipped() && !shell.dock_visible(PaneEdge::End)) {
+        app.dock_model.over_hidden = None;
+        request_chrome_toggle(app.ctx(), egui::ViewportId::ROOT, ChromeToggle::ShowPanels);
+        app.ctx().request_repaint();
+        return None;
+    }
+    let mut keep: BTreeSet<PanelKey> = match (layout.group(&place), layout.node_of(&place)) {
+        (Some(group), _) => group.panels.iter().map(PanelKey::of).collect(),
+        (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(PanelKey::of).collect(),
+        _ => BTreeSet::from([PanelKey::of(&over.panel)]),
+    };
+    // Shift+Tab in Full Screen shows the docked panels without the toolbar, which the group keeps showing beside the
+    // floating one. The dock runs in a shell that hides the panels alone ([`show`]), so it needs them named.
+    if resting.as_ref().is_some_and(|shell| shell.dock_flipped()) {
+        let docked = layout.panels().into_iter().filter(|panel| panel.as_str() != TOOLBAR && !matches!(layout.place(panel), Some(PanelPlace::Floating { .. })));
+        keep.extend(docked.map(PanelKey::of));
+    } else if tools {
+        keep.insert(PanelKey::of(TOOLBAR));
+    }
+    // The set's revision keys the dock's pruned layout, so it moves only with the set.
+    if **over.group != keep {
+        over.group = Arc::new(Tracked::new(keep));
+    }
+    Some(Arc::clone(&over.group))
 }
 
 /// Follows a change of the workspace from `before`, whether a tab pick, a key, a command or a workspace switch made
@@ -674,6 +793,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
 /// The registry's panels as the dock asks for them.
 struct Panels<'a> {
     app: &'a mut PhotocraftApp,
+    /// The window's own shell while the dock area runs under another one ([`show_over_hidden`]): the canvas reads this.
+    shell: Option<ShellCx>,
 }
 
 impl DockPanels<String> for Panels<'_> {
@@ -733,7 +854,10 @@ impl DockPanels<String> for Panels<'_> {
             // Protected, the canvas never sits in a flyout, which is what measures.
             GroupAt::Measure(_) => Some(CANVAS_MIN[1]),
             GroupAt::Show(rect) => {
-                crate::canvas::document_area(self.app, ui);
+                match self.shell.clone() {
+                    Some(shell) => with_values(ui, |values| shell.put(values), |ui| crate::canvas::document_area(self.app, ui)),
+                    None => crate::canvas::document_area(self.app, ui),
+                }
                 Some(rect.height())
             }
         }
@@ -991,8 +1115,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
     crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
-    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
-    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
+    // A press in the Color Picker of a style must not close the flyout it was opened from: a paragraph style's picker ends
+    // with its panel. Nor may one in the options dialog of a character style: its panel or Properties may be the flyout.
+    let of_flyout = |panel: &str| app.ui.flyout.as_deref() == Some(panel);
+    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| of_flyout(target.kind.panel()))
+        || ((of_flyout("characterStyles") || of_flyout("properties")) && crate::type_panels_ui::options_dialog::current(app).is_some());
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
@@ -1017,6 +1144,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         && matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, column: 0, .. })
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
+    let shell = Env::of(ui).get::<ShellEntry>().0;
+    let over_hidden = kept_over_hidden(app, shell.as_ref(), panels_hidden && !hide_toolbar);
+    // A flyout hidden with the panels opens anew when they show again.
+    let shown_flyout = flyout.clone().filter(|panel| {
+        let kept = over_hidden.as_ref().is_some_and(|keep| keep.contains(&PanelKey::of(panel)));
+        let shows = |shell: &ShellCx| layout.place(panel).is_some_and(|place| shows_place(shell, layout, &place));
+        kept || shell.as_ref().is_none_or(shows)
+    });
+    // The dock keeps named panels only while the shell says that it hides the panels alone, so after Tab it is told that.
+    // Shift+Tab in Full Screen flips the docks to show, which would make the dock show every panel, so the flip is left out.
+    let own_shell = shell.filter(|_| over_hidden.is_some());
+    let dock_shell = own_shell.clone().map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true).with_dock_flipped(false));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
@@ -1027,7 +1166,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .native_windows(cfg!(not(target_arch = "wasm32")))
         .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
-        let mut panels = Panels { app: &mut *app };
+        let mut panels = Panels { app: &mut *app, shell: own_shell };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
         if locked {
             area = area.locked();
@@ -1035,11 +1174,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         if auto_collapse {
             area = area.auto_collapse();
         }
-        if panels_hidden {
+        if let Some(keep) = over_hidden.as_deref() {
+            area = area.hide(HidePanels::Except(keep));
+        } else if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         } else if let Some(keep) = &without_toolbar {
             area = area.hide(HidePanels::Except(keep));
         }
+        let show = |ui: &mut egui::Ui| match dock_shell {
+            Some(shell) => with_values(ui, |values| shell.put(values), |ui| area.flyout(Bind::given(flyout)).show(ui)),
+            None => area.flyout(Bind::given(flyout)).show(ui),
+        };
         // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
         // sides it hides itself: the canvas then takes the same room as after Tab.
         if hide_toolbar {
@@ -1049,9 +1194,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             } else {
                 room.min.x += craft::ui::shell::EDGE_REVEAL_STRIP;
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| area.flyout(Bind::given(flyout)).show(ui)).inner
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), show).inner
         } else {
-            area.flyout(Bind::given(flyout)).show(ui)
+            show(ui)
         }
     };
     #[cfg(test)]
@@ -1105,6 +1250,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             DockEvent::FlyoutChanged { panel: None } if app.dock_model.flyout_focus.is_some_and(|(id, _)| app.ui.flyout.as_deref() == Some(id)) => {}
             DockEvent::FlyoutChanged { panel } if !app.dock_model.flyout_requested => app.ui.flyout = panel,
             _ => {}
+        }
+    }
+    // A flyout this pass dismissed or replaced is not shown: a command in the next frame that opens it again waits.
+    let shown_flyout = shown_flyout.filter(|panel| app.ui.flyout.as_ref() == Some(panel));
+    if app.dock_model.flyout_shown != shown_flyout {
+        app.dock_model.flyout_shown = shown_flyout;
+        // A rename that waited for its flyout goes on in the next pass.
+        if app.layers_rename.is_some() {
+            ctx.request_repaint();
         }
     }
     if let Some((panel, target)) = app.dock_model.flyout_focus.take()
@@ -1183,7 +1337,7 @@ pub(crate) fn toggle_panel(id: &str) -> Option<&'static str> {
 }
 
 /// The `show` (or `on`) param of a panel toggle: `None` toggles.
-fn show_param(params: &Value) -> Result<Option<bool>, String> {
+pub(crate) fn show_param(params: &Value) -> Result<Option<bool>, String> {
     match params.get("show").or_else(|| params.get("on")) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_bool().map(Some).ok_or_else(|| "show must be a boolean".into()),
@@ -1805,12 +1959,12 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // Notes has no legacy index. Preserve the old fallback for rearranged legacy tabs.
+        // Plugins and Notes have no legacy index. Preserve the old fallback for rearranged legacy tabs.
         let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
-        let notes_front = laid_out
-            .iter()
-            .any(|i| group_members(layout, &members[*i].to_owned()).iter().any(|panel| panel == crate::tools::analysis::NOTES && selected(layout, panel)));
-        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !notes_front)) {
+        let unindexed_front = laid_out.iter().any(|i| {
+            group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::STARTS_CLOSED.contains(&panel.as_str()) && selected(layout, panel))
+        });
+        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !unindexed_front)) {
             tabs.insert((*key).into(), json!(index));
         }
     }

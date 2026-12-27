@@ -1311,7 +1311,7 @@ fn warp_bends_rendered_text_and_outlines() {
     assert!(arced.rect.height() > flat.rect.height() + 10, "{:?} vs {:?}", arced.rect, flat.rect);
     assert!(alpha_sum(&arced.surface, arced.rect) > 0.0);
     // Outlines follow the same warp: the first glyph's outline sits lower than the middle one's.
-    let warp = crate::render::layout_warp(&layout, t.warp.as_ref());
+    let warp = crate::render::layout_warp(&layout, &t);
     let outs = crate::render::outlines(&layout, &t.transform, warp.as_ref());
     assert_eq!(outs.len(), layout.glyphs.iter().filter(|g| g.id != 0).count() - 1, "space has no outline");
     let low_y = |els: &Vec<crate::render::PathEl>| {
@@ -1525,6 +1525,31 @@ fn txt2_glyph_alternates_pick_the_characters_glyph() {
     let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
     crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&txt2_with_alternates(text, &[(5, "/11 1".into())], &odd)).unwrap());
     assert_eq!(feats(&back), vec![(4, vec![])]);
+}
+
+/// #32338: a run of the file's `Txt2` without the Contextual Alternates flag `/20` reads back as on, so a layer that
+/// switched it off does not reuse that run: it is written again with `/20` false. With the flag on (or unset), the
+/// unedited save still writes the file's block back byte for byte.
+#[test]
+fn contextual_alternates_off_is_written_where_the_file_had_no_flag() {
+    let text = "MIKA";
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled(text, CharStyle::default()), 72.0, None).unwrap(), 0);
+    let prev = txt2_with_alternates(text, &[(5, "/11 1".into())], &[(3, ""), (1, "")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "no flag reads as on, so the file's block stays");
+    let flags = |l: &TextLayer| {
+        let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, l)], Some(&prev))).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(|r| r.as_array());
+        runs.unwrap().iter().map(|r| r.path(&["0", "0", "6", "20"]).and_then(|v| v.as_bool())).collect::<Vec<_>>()
+    };
+    let mut off = back.clone();
+    off.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 0 }));
+    let written = flags(&off);
+    assert!(!written.is_empty() && written.iter().all(|v| *v == Some(false)), "{written:?}");
+    let mut on = back.clone();
+    on.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 1 }));
+    assert_eq!(crate::psd::build_txt2(&[(0, &on)], Some(&prev)), prev, "on needs no flag");
 }
 
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
