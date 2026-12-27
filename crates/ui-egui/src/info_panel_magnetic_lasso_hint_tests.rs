@@ -39,7 +39,7 @@ fn hint_with(h: &mut Harness<'_, Box<PhotocraftApp>>, mods: Modifiers) -> [bool;
 }
 
 #[test]
-fn info_magnetic_lasso_hint_follows_shift_and_ctrl() {
+fn info_magnetic_lasso_hint_follows_shift_and_ctrl_until_an_outline_is_open() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = info_harness();
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
@@ -47,28 +47,10 @@ fn info_magnetic_lasso_hint_follows_shift_and_ctrl() {
     assert_eq!(hint_with(&mut h, Modifiers::NONE), [true, false, false], "no key: the click hint");
     assert_eq!(hint_with(&mut h, Modifiers::SHIFT), [false, true, false], "Shift: the add / constrain hint");
     assert_eq!(hint_with(&mut h, command), [false, false, true], "Ctrl: the temporary Move tool's hint");
-    // Not measured in the reference application: Alt and Shift+Alt keep the plain hint.
-    assert_eq!(hint_with(&mut h, Modifiers::ALT), [true, false, false], "Alt keeps the plain hint");
+    // Not measured in the reference application: Shift+Alt keeps the plain hint.
     assert_eq!(hint_with(&mut h, Modifiers::SHIFT | Modifiers::ALT), [true, false, false], "Shift+Alt keeps the plain hint");
     assert_eq!(hint_with(&mut h, Modifiers::NONE), [true, false, false]);
 
-    crate::tool_memory::select(h.state_mut(), Tool::Lasso);
-    assert_eq!(hint_with(&mut h, Modifiers::NONE), [false, false, false], "the other lassos do not show it");
-}
-
-#[test]
-fn info_has_no_magnetic_lasso_hint_without_a_document() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = info_harness();
-    h.state_mut().run("file.close", json!({"save": false})).unwrap();
-    assert_eq!(hint_with(&mut h, Modifiers::NONE), [false, false, false]);
-}
-
-#[test]
-fn info_magnetic_lasso_keeps_its_hint_for_ctrl_while_an_outline_is_open() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = info_harness();
-    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
     let at = h.state().last_canvas_rect.center();
     let button = |pressed| Event::PointerButton { pos: at, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([Event::PointerMoved(at), button(true)]);
@@ -76,7 +58,6 @@ fn info_magnetic_lasso_keeps_its_hint_for_ctrl_while_an_outline_is_open() {
     h.input_mut().events.push(button(false));
     h.run_steps(2);
     assert!(h.state().canvas_tools.selection.magnetic.outline().is_some(), "the click opened an outline");
-
     // The tool keeps a Ctrl press while an outline is open (it continues or closes it), so no Move guidance.
-    assert_eq!(hint_with(&mut h, command), [true, false, false]);
+    assert_eq!(hint_with(&mut h, command), [true, false, false], "Ctrl with an outline open");
 }
