@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -544,7 +544,78 @@ fn build_preset(name: &str) -> Workspace<String> {
     if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
         workspace = Workspace::new(full_layout(glyphs_icon));
     }
+    keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);
     workspace
+}
+
+/// Keeps the places Glyphs and the style panels return to independent of each other (#30298), after `actions` made
+/// `after` of `before`. They are neighbours at the foot of the column of icons, so the dock would record one's place
+/// against the other and take it along wherever the other goes. A place recorded that way is taken as if the other were
+/// not there, and Glyphs, which opens at the foot, goes below the style group again. An order the user chose, Glyphs
+/// above the style group, stays as recorded.
+pub(crate) fn keep_glyphs_apart(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
+    let mut hidden = after.hidden().to_vec();
+    let mut floated = after.floated().to_vec();
+    let mut rewritten = false;
+    let layout = before.layout();
+    let floats = |layout: &Layout<String>, panel: &String| layout.floating.iter().any(|window| window.contains(panel));
+    // Only the places these actions recorded: of a panel they closed, or floated out of the dock.
+    let closed = hidden.iter_mut().filter(|(panel, _)| layout.contains(panel));
+    let undocked = floated.iter_mut().filter(|(panel, _)| layout.contains(panel) && !floats(layout, panel) && floats(after.layout(), panel));
+    for (panel, location) in closed.chain(undocked) {
+        let style = STYLE_GROUP.contains(&panel.as_str());
+        let DockPlacement::Group { below, .. } = location.placement else { continue };
+        let linked = location.anchor.as_deref().is_some_and(|anchor| match panel.as_str() {
+            "glyphs" => below && STYLE_GROUP.contains(&anchor),
+            _ => style && !below && anchor == "glyphs",
+        });
+        if !linked {
+            continue;
+        }
+        // The layout without the other one and without what else closed here: what is left to be placed against.
+        let mut without = layout.clone();
+        for other in layout.panels() {
+            let theirs = if style { other == "glyphs" } else { STYLE_GROUP.contains(&other.as_str()) };
+            if other != panel && (theirs || !after.layout().contains(other)) {
+                // One the layout would not close stays, and the place is taken beside it.
+                let _ = without.apply(Action::close(other.clone()));
+            }
+        }
+        // With nothing else in its column or window the two stay as the user put them.
+        if let Ok(alone) = without.location(panel)
+            && alone.anchor.is_some()
+        {
+            (location.anchor, location.placement, location.size, location.sibling) = (alone.anchor, alone.placement, alone.size, alone.sibling);
+            rewritten = true;
+        }
+    }
+    if rewritten {
+        // Not `replace`, which would give every floating window a new id and so a new OS window.
+        *after = Workspace::from_parts(after.layout().clone(), hidden, floated);
+    }
+
+    let glyphs = "glyphs".to_owned();
+    // The place Glyphs was opened at, when these actions opened it or docked it back.
+    let place = actions.iter().find_map(|action| match action {
+        Action::Open { panel, .. } if *panel == glyphs && !layout.contains(panel) => {
+            before.hidden().iter().find(|(hidden, _)| hidden == panel).map(|(_, location)| location)
+        }
+        Action::Restore { panel, location, .. } if *panel == glyphs => Some(location),
+        _ => None,
+    });
+    if place.is_none_or(|place| place.anchor.as_deref().is_some_and(|anchor| STYLE_GROUP.contains(&anchor))) {
+        return;
+    }
+    let above_styles = after.layout().place(&glyphs).is_some_and(|place| {
+        let groups = after.layout().column(&place).map(|column| &column.groups[..]).unwrap_or_default();
+        let Some(at) = place.group_index() else { return false };
+        groups.get(at).is_some_and(|group| group.panels.len() == 1)
+            && groups.get(at + 1).is_some_and(|below| below.panels.iter().all(|panel| STYLE_GROUP.contains(&panel.as_str())))
+    });
+    // Unlocked: this is part of opening the panel, which a locked workspace allows. A refusal leaves it above them.
+    if above_styles && let Err(error) = after.apply(Action::step_group(glyphs, false), false, |panel: &String| permissions(panel)) {
+        log::warn!("Glyphs did not go below the style panels: {error}");
+    }
 }
 
 /// The workspace a first launch and Reset show: Essentials.
