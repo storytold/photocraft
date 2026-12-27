@@ -629,7 +629,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         let Some(v) = passed.get(&param.key) else { continue };
         let value = match &param.kind {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
-            ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
+            ParamKind::Int { .. } => grid_cell(v).map(FieldValue::Int),
             // Lens Flare's centre can be passed outside the image, which its dialog cannot hold (#30718).
             ParamKind::Range { .. } if command == "filter.render.lensFlare" && matches!(param.key.as_str(), "centerX" | "centerY") => {
                 v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(0.0, 1.0)))
