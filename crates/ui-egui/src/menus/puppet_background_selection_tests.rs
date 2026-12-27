@@ -64,3 +64,32 @@ fn the_session_meshes_shows_and_moves_the_selected_pixels_only() {
     assert_eq!(pixel(after, 25, 35)[3], 0.0);
     assert_eq!(pixel(after, 5, 5), pixel(&before, 5, 5), "the rest stayed");
 }
+
+#[test]
+fn a_selection_changed_while_the_session_is_open_ends_it_and_commits_nothing() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, PUPPET, json!({})).unwrap();
+    let rest = app.distort.puppet.as_ref().unwrap().solver.mesh().rest_of(Point::new(25.0, 35.0)).unwrap();
+    session_apply(&mut app, PinEdit::replace(&[], vec![Pin::new(rest, Point::new(65.0, 35.0))], "Add Pin")).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    app.run("select.deselect", json!({})).unwrap();
+    commit(&mut app);
+    assert!(app.distort.puppet.is_none(), "the session ended");
+    assert!(app.ui.status_error, "and said why");
+    let after = &app.session.active().unwrap().doc;
+    assert_eq!(pixel(after, 25, 35), pixel(&before, 25, 35), "nothing moved");
+    assert_eq!(pixel(after, 5, 5), pixel(&before, 5, 5));
+}
+
+#[test]
+fn an_unchanged_selection_keeps_the_session_open_across_frames() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, PUPPET, json!({})).unwrap();
+    ctx.run_ui(Default::default(), |ui| crate::tools::puppet_ui::options_bar(&mut app, ui)).textures_delta.clear();
+    assert!(app.distort.puppet.is_some());
+    app.run("select.deselect", json!({})).unwrap();
+    ctx.run_ui(Default::default(), |ui| crate::tools::puppet_ui::options_bar(&mut app, ui)).textures_delta.clear();
+    assert!(app.distort.puppet.is_none(), "a frame after the change ends it");
+}
