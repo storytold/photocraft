@@ -254,27 +254,6 @@ fn decorate(row: &mut Row) {
     }
 }
 
-/// Type › Convert Point/Paragraph: one slot; engine still registers both convert ids for
-/// automation, so drop their Type-menu rows here (#18338).
-fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
-    rows.retain(|r| !matches!(r.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText"));
-    if let Some(item) = find(rows, "type.convertTextShape") {
-        let (label, enabled) = super::state::type_convert_slot(app);
-        item.label = label;
-        // The row's own state already asked every rule, a running job's included.
-        item.enabled = item.enabled && enabled;
-    }
-}
-
-/// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
-fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
-    if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
-        && let Some(item) = find(rows, "layer.rasterize.layer")
-    {
-        item.label = "Layers".into();
-    }
-}
-
 /// Whether the Image › Mode entry `id` opens a dialog in the active document, as the reference application's does (#30419).
 /// Only the measured states: RGB 8 asks for Indexed Color; Grayscale 8 for Bitmap and Duotone, and for Indexed Color
 /// only while it still opens its dialog (a document with more than one layer); Duotone for Bitmap and Duotone. The
@@ -299,6 +278,27 @@ fn name_image_mode_rows(app: &PhotocraftApp, rows: &mut [Row]) {
         {
             item.label.push('…');
         }
+    }
+}
+
+/// Type › Convert Point/Paragraph: one slot; engine still registers both convert ids for
+/// automation, so drop their Type-menu rows here (#18338).
+fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    rows.retain(|r| !matches!(r.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText"));
+    if let Some(item) = find(rows, "type.convertTextShape") {
+        let (label, enabled) = super::state::type_convert_slot(app);
+        item.label = label;
+        // The row's own state already asked every rule, a running job's included.
+        item.enabled = item.enabled && enabled;
+    }
+}
+
+/// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
+fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+        && let Some(item) = find(rows, "layer.rasterize.layer")
+    {
+        item.label = "Layers".into();
     }
 }
 
