@@ -796,12 +796,14 @@ impl PhotocraftApp {
             }
         }
         if result.is_ok() && creates_active_vector_mask {
-            // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and the
-            // mask becomes the active path, an empty one from Reveal All or Hide All too (#30661).
+            // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and one
+            // from a menu entry becomes the active path, also when it is empty (#30661).
             self.ui.vector_mask_target = true;
             self.ui.mask_target = false;
-            self.ui.selected_path = Some("layer".into());
-            self.ui.selected_path_saved = false;
+            if id != "layer.vectorMask.add" {
+                self.ui.selected_path = Some("layer".into());
+                self.ui.selected_path_saved = false;
+            }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
         if result.as_ref().is_ok_and(|v| v.get("pending") != Some(&Value::Bool(true))) && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
