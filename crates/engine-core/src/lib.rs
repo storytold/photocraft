@@ -576,6 +576,8 @@ mod despeckle_32_bit_tests;
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;

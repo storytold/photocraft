@@ -375,25 +375,58 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
     res
 }
 
+/// How far a value may miss a level by rounding. 16-bit files made on a scale of 0 to 32768 hold half of the 256 levels
+/// one step of 1/65535 off, so this is just over one step. It also covers 1 minus the ink of a CMYK pixel.
+/// Samples of 32 bits are compared exactly (see `level_rounding`).
+const LEVEL_ROUNDING: f32 = 2e-5;
+
+/// What 1 minus the ink of a 32-bit CMYK pixel can be off by, far below a step of any 16-bit file.
+const FLOAT_ROUNDING: f32 = 1e-6;
+
+/// The allowance for a value that misses the level by rounding: none for floating-point samples, which hold their
+/// value exactly, so that the line stays where an exact comparison puts it; only the ink of a CMYK pixel is turned
+/// into light by a subtraction that is not exact.
+fn level_rounding(sample: photocraft_color::SampleType, subtractive: bool) -> f32 {
+    match sample {
+        photocraft_color::SampleType::F32 if subtractive => FLOAT_ROUNDING,
+        photocraft_color::SampleType::F32 => 0.0,
+        _ => LEVEL_ROUNDING,
+    }
+}
+
 /// Trace Contour: per channel, outlines where values cross `level` (0–255)
 /// with a 1 px line (dark in additive models) on a white canvas.
-pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool) -> Vec<f32> {
+/// Lower draws it on the pixels at or above the level that touch a lower one, Upper on
+/// those at or below it that touch a higher one (#32261). In an 8-bit image Upper also
+/// draws it on pure white next to anything darker, at every level (#32262).
+/// In Lab it traces the lightness only (#32264). A transparent neighbour does not count (#32266).
+pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool, sample: photocraft_color::SampleType) -> Vec<f32> {
+    let eight_bit = sample == photocraft_color::SampleType::U8;
     let n = src.ch;
     let cc = ncol(ctx, n);
+    let traced = if ctx.mode == photocraft_color::ColorMode::Lab { 1 } else { cc };
     let sub = subtractive(ctx);
+    let rounding = level_rounding(sample, sub);
     let bounds = ctx.bounds.intersect(&src.rect);
     let area = if bounds.is_empty() { src.rect } else { bounds };
     let t = level.clamp(0.0, 255.0) / 255.0;
-    let bright = |x: i32, y: i32, c: usize| {
-        let v = src.get_edge(x, y, c, crate::image::Edge::Repeat, area);
-        if sub { 1.0 - v } else { v }
-    };
+    let read = |(x, y): (i32, i32), c: usize| src.get_edge(x, y, c, crate::image::Edge::Repeat, area);
+    let value = |at: (i32, i32), c: usize| if sub { 1.0 - read(at, c) } else { read(at, c) };
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        for (c, v) in px.iter_mut().enumerate().take(cc) {
-            let me = bright(x, y, c) > t;
-            let line = me == upper && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| (bright(x + dx, y + dy, c) > t) != me);
+        let near = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].map(|at| (!ctx.alpha || read(at, cc) > 0.0).then_some(at));
+        for (c, v) in px.iter_mut().enumerate().take(traced) {
+            let own = value((x, y), c);
+            // Whether this pixel, at `limit` or above it, touches one below it.
+            let touches_lower = |limit: f32| own >= limit && near.iter().flatten().any(|at| value(*at, c) < limit);
+            let line = if upper {
+                let limit = t + rounding;
+                let touches_higher = own <= limit && near.iter().flatten().any(|at| value(*at, c) > limit);
+                touches_higher || (eight_bit && touches_lower(1.0 - rounding))
+            } else {
+                touches_lower(t - rounding)
+            };
             let paper = if line { 0.0 } else { 1.0 };
             *v = if sub { 1.0 - paper } else { paper };
         }

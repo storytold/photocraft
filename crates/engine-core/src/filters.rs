@@ -736,7 +736,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way, and Offset moves the
-            // whole canvas; the selection masks them.
+            // whole canvas; the selection masks them. Trace Contour compares pixels with neighbours past the selection.
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
@@ -828,11 +828,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let apart = opacity_apart(&fp, surf).then_some(selection.as_ref()).flatten();
                 let within = selection.as_ref().filter(|_| apart.is_none());
                 // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
-                // the targeted a or b, as in a mode that has no lightness channel (#27284).
-                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
-                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
-                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                // the targeted a or b, as in a mode that has no lightness channel (#27284). Trace Contour
+                // traces the lightness of all channels (#32264), but each channel of a partial target itself.
+                let format = surf.format();
+                let plain_channels = format.mode == photocraft_color::ColorMode::Lab
+                    && match &fp {
+                        FilterParams::AddNoise { monochromatic: true, .. } => !colors.contains(0),
+                        FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
+                        _ => false,
+                    };
+                if plain_channels {
+                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
                 } else {
                     *surf = filter(surf, &fp, area, frame, within, extent)?;
                 }
