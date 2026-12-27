@@ -24,6 +24,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.freeTransform.smartFilters",
     "edit.transform.warpGrid.discard",
     "notes.delete.confirmation",
+    "layerComp.delete.confirmation",
     "measurementLog.delete.confirmation",
     "type.characterStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
