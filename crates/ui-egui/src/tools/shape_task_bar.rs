@@ -361,8 +361,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                 report(app, result);
                 continue;
             }
+            // A cancelled drag (Escape) carries the value the gesture began with: restore it
+            // through the same coalesced step, so the layer ends where the drag started. A
+            // cancel with no shared start value (the target changed) has nothing to restore.
             Change::Fill(event) => {
-                let Some(paint) = event.value() else { continue };
+                let Some(paint) = event.landed() else { continue };
                 if committed(event) {
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[0]));
@@ -370,7 +373,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                 (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
             }
             Change::Stroke(event) => {
-                let Some(paint) = event.value() else { continue };
+                let Some(paint) = event.landed() else { continue };
                 if committed(event) {
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[1]));
@@ -381,11 +384,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                 (json!({"stroke": stroke}), coalesce(t, "stroke", event))
             }
             Change::Cells(event) => {
-                let Some(patch) = event.value().and_then(|c| cell_patch(c, &t.shape)) else { continue };
+                let Some(patch) = event.landed().and_then(|c| cell_patch(c, &t.shape)) else { continue };
                 (patch, coalesce(t, "stroke-cells", event))
             }
             Change::Radius(corner, event) => {
-                let Some(r) = event.value().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
+                let Some(r) = event.landed().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
                 let Some(patch) = Corners::of(&t.shape).and_then(|corners| corners.patch(*corner, r)) else { continue };
                 let field = match corner {
                     None => "radius-all".to_owned(),
@@ -464,3 +467,7 @@ mod task_bar_shape_layer_tests;
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_selection_tests.rs"]
 mod task_bar_shape_layer_selection_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_escape_tests.rs"]
+mod task_bar_shape_layer_escape_tests;
