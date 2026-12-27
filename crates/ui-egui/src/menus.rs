@@ -240,6 +240,9 @@ mod equalize_label_tests;
 mod language_options_text_entries_tests;
 
 #[cfg(test)]
+mod rasterize_menu_rows_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
