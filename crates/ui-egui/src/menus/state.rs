@@ -28,6 +28,9 @@ mod type_paste_lorem_greyed_tests;
 #[cfg(test)]
 #[path = "undo_step_name_tests.rs"]
 mod undo_step_name_tests;
+#[cfg(test)]
+#[path = "view_fit_enabled_tests.rs"]
+mod view_fit_enabled_tests;
 
 /// What the host's clipboard probes said, and for which state of the app's own clipboard.
 #[derive(Clone, Copy)]
@@ -126,6 +129,11 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// Whether View › Zoom In has stopped at the greatest zoom, the same for every document (#32393).
+pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
+}
+
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
 /// So does every other step's, as in the reference application (#31826): "Undo " and the History name of the current
 /// state. The Actions library's and a text paste's own labels come first. Plain while nothing can be undone, while
@@ -159,8 +167,7 @@ pub(super) fn redo_menu_label(app: &PhotocraftApp) -> Option<String> {
         return None;
     }
     let history = &app.session.active()?.history;
-    let next = history.row_id(history.past_len() + 1)?;
-    if !history.can_redo() || history.is_kept_source(next) {
+    if !history.can_redo() {
         return None;
     }
     Some(format!("Redo {}", history.redo_label()?))
@@ -254,9 +261,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::tool_shortcuts::tool(id).is_some() {
         return Some(true);
     }
-    // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
+    // Fit Artboard on Screen needs a selected board or a selected layer inside one, and Fit Layer(s) on Screen any
+    // selected layer (#32389; the bridged view commands carry no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
+        return Some(app.session.active().is_some_and(|d| d.selected_layers().iter().any(|l| d.doc.artboard_of(*l).is_some())));
+    }
+    if id == "view.fitLayersOnScreen" && app.session.active().is_some_and(|d| d.selected_layers().is_empty()) {
+        return Some(false);
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::can_transform(app));
@@ -311,7 +322,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     }
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
-    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask)
+        && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id) || id == "type.resetParagraph")
+    {
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
@@ -412,8 +425,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // it, and the session's copy is stale.
         "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
-        // Path components selected or copied last (#7321): Copy and Paste act on them.
-        "edit.copy" if crate::path_components::copies(app) => true,
+        // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
+        "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
@@ -431,6 +444,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // and of the Selection Brush's own tip (#20341).
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
+        "view.zoomIn" => app.session.active().is_some() && !zoom_in_at_maximum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
