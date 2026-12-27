@@ -471,7 +471,7 @@ fn marquee_steps_are_named_after_their_tool() {
 }
 
 #[test]
-fn selection_inverse_preserves_coverage_history_and_empty_selection() {
+fn selection_inverse_preserves_coverage_and_history_and_drops_an_empty_result() {
     for depth in [8, 16, 32] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 530, "height": 270, "depth": depth})).unwrap();

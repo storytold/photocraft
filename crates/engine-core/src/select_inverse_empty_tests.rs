@@ -13,6 +13,12 @@ fn selection_bounds(session: &mut Session) -> serde_json::Value {
     session.execute("document.inspect", json!({})).unwrap()["selectionBounds"].clone()
 }
 
+/// The selection's 8-bit coverage over the canvas.
+fn coverage(session: &Session) -> Vec<u8> {
+    let doc = &session.active().unwrap().doc;
+    doc.selection.as_ref().expect("there is a selection").to_interleaved(doc.bounds())
+}
+
 #[test]
 fn inverse_of_select_all_leaves_no_selection() {
     let mut session = session_4x3();
@@ -73,23 +79,21 @@ fn inverse_of_a_soft_selection_stays_a_selection() {
     session.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
     session.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
     session.execute("select.modify.feather", json!({"radius": 2})).unwrap();
+    let feathered = coverage(&session);
+    assert!(feathered.iter().any(|v| (1..255).contains(v)), "the feathered edge is soft");
     session.execute("select.inverse", json!({})).unwrap();
-
-    let selection = session.active().unwrap().doc.selection.as_ref().expect("the soft inverse is a selection");
-    let mut value = [0.0];
-    selection.read_pixel(0, 0, &mut value);
-    assert_eq!(value[0], 1.0, "far from the feathered square the inverse is fully selected");
+    assert_eq!(coverage(&session), feathered.iter().map(|v| 255 - v).collect::<Vec<_>>());
     assert!(session.is_enabled("select.deselect"));
 
-    // A whole-canvas selection that is only partly selected leaves a faint inverse, which is kept.
+    // A canvas selected one level short of fully leaves the faintest inverse, which is kept.
     session
         .edit("Soft selection", |doc, _| {
             let mut mask = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
-            mask.fill_rect(doc.bounds(), &[0.9]);
+            mask.fill_rect(doc.bounds(), &[254.0 / 255.0]);
             doc.selection = Some(mask);
             Ok(())
         })
         .unwrap();
     session.execute("select.inverse", json!({})).unwrap();
-    assert_eq!(selection_bounds(&mut session), json!([0, 0, 20, 20]));
+    assert!(coverage(&session).iter().all(|v| *v == 1));
 }

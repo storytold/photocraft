@@ -76,8 +76,8 @@ fn sample(s: &mut Session, w: i32, h: i32, ellipse: Option<bool>) -> Result<(f64
     s.execute("select.inverse", json!({}))?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let (payloads, tiles) = diagnostics(s)?;
-    // Refused when nothing is selected, as after inverting `select.all`.
-    if s.is_enabled("select.deselect") {
+    // Only inverting `select.all` leaves nothing selected; Deselect is then refused.
+    if ellipse.is_some() || s.is_enabled("select.deselect") {
         s.execute("select.deselect", json!({}))?;
     }
     Ok((ms, payloads, tiles))
