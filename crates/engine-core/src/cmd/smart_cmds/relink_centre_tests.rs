@@ -124,3 +124,39 @@ fn a_redraw_after_the_file_changed_size_counts_as_the_size_shown() {
     s.execute(RELINK, json!({"layer": id.0, "path": new})).unwrap();
     assert_eq!(smart(&s, id).transform.m, transform, "a file of the size shown changes nothing in the placement");
 }
+
+#[test]
+fn a_copy_that_was_not_redrawn_keeps_the_size_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = write_png(dir.path(), "old.png", 80, 80);
+    let new = write_png(dir.path(), "new.png", 100, 60);
+    let (mut s, first) = linked(&old, [1.0, 0.0, 0.0, 1.0, 160.0, 110.0]);
+    let second = LayerId(s.execute("layer.duplicate", json!({"layer": first.0})).unwrap()["layer"].as_u64().unwrap());
+    // The file is saved at another size and only the first copy is drawn again from it.
+    std::fs::copy(&new, &old).unwrap();
+    s.execute("layer.smartObjects.setInterpolation", json!({"layer": first.0, "interpolation": "nearest"})).unwrap();
+    s.execute(RELINK, json!({"layer": first.0, "path": new})).unwrap();
+    // The first copy showed 100 x 60 and stays; the second still showed 80 x 80 and keeps that centre.
+    near(corners(&s, first, (100.0, 60.0)), [(160.0, 110.0), (260.0, 110.0), (260.0, 170.0), (160.0, 170.0)]);
+    near(corners(&s, second, (100.0, 60.0)), [(150.0, 120.0), (250.0, 120.0), (250.0, 180.0), (150.0, 180.0)]);
+}
+
+#[test]
+fn any_redraw_from_the_changed_file_counts_as_the_size_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = write_png(dir.path(), "old.png", 80, 80);
+    let new = write_png(dir.path(), "new.png", 100, 60);
+    let transform = [1.0, 0.0, 0.0, 1.0, 160.0, 110.0];
+    let (mut s, id) = linked(&old, transform);
+    std::fs::copy(&new, &old).unwrap();
+    // The redraw a transform or a canvas change makes, which does not go through a command of the object.
+    s.edit("redraw", |doc, _| {
+        let mut layer = doc.layer(id).unwrap().clone();
+        assert!(crate::smart_cmds::refresh_layer(doc, &mut layer)?);
+        *doc.layer_mut(id).unwrap() = layer;
+        Ok(())
+    })
+    .unwrap();
+    s.execute(RELINK, json!({"layer": id.0, "path": new})).unwrap();
+    assert_eq!(smart(&s, id).transform.m, transform, "a file of the size shown changes nothing in the placement");
+}

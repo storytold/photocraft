@@ -884,6 +884,7 @@ impl Ctx<'_> {
             // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
             source_size: None,
+            drawn_from: None,
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),

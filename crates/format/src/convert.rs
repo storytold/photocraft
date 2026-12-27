@@ -649,6 +649,7 @@ impl Loader<'_> {
                 },
                 source_size: source_size
                     .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
+                drawn_from: None,
                 svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source

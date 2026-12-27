@@ -1,7 +1,7 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
 use super::rendering::{
-    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
+    drawn_digest, preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
 };
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
@@ -250,14 +250,21 @@ fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     source_box(doc, sm).or_else(|| placed_frame(sm))
 }
 
-/// The frame `sm` shows its contents in. A linked file may have changed or gone since the layer read it, so the size it
-/// had then counts (the one recorded when it was placed or updated), unless the file is as the document's layers last
-/// read it: a redraw after the file changed already shows it as it is now, so it is measured.
+/// The frame `sm` shows its contents in. A linked file may have changed or gone since the layer drew it, so the size it
+/// had then counts (the one recorded when it was placed or updated), unless the layer was drawn from the bytes the file
+/// has now ([`SmartObject::drawn_from`]): a redraw after the file changed already shows it as it is now, so it is
+/// measured. Each layer is judged by its own last draw, not by what other layers read.
 fn shown_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    let SmartSource::Linked { path } = &sm.source else { return contents_frame(doc, sm) };
+    if !matches!(sm.source, SmartSource::Linked { .. }) {
+        return contents_frame(doc, sm);
+    }
     let recorded = sm.source_size.map(|size| [0.0, 0.0, f64::from(size.width), f64::from(size.height)]);
+    let drawn_from_file_now = || {
+        let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
+        (sm.drawn_from? == drawn_digest(&bytes) && !super::source::is_embedded(&doc.metadata, &sm.source)).then_some(())
+    };
     match recorded {
-        Some(_) if !crate::link_watch::is_as_last_read(doc, path) => recorded,
+        Some(_) if drawn_from_file_now().is_none() => recorded,
         _ => contents_frame(doc, sm).or(recorded),
     }
 }

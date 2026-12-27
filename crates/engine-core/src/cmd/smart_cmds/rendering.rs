@@ -852,6 +852,7 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
     {
         updated.source_size = Some(Size::new((x1 - x0) as u32, (y1 - y0) as u32));
     }
+    updated.drawn_from = matches!(updated.source, SmartSource::Linked { .. }).then(|| drawn_digest(&original));
     let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
     if updated.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
@@ -904,6 +905,12 @@ pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter:
     require_refresh(doc, id, refreshed)
 }
 
+/// The digest a linked layer records of the file bytes it was drawn from ([`SmartObject::drawn_from`]).
+pub(super) fn drawn_digest(bytes: &[u8]) -> u64 {
+    let digest = blake3::hash(bytes);
+    u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap_or_default())
+}
+
 /// Refresh from one authorized snapshot so the new size describes the pixels actually shown. With `centre`, the frame
 /// the replaced contents filled, the placement moves so that the centre of the frame of the pixels drawn here lies where
 /// its centre was: measured and drawn from the same bytes ([`super::contents::centre_on`]).
@@ -946,6 +953,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, centre: Option<
     let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
     sm.source_size = size;
+    sm.drawn_from = matches!(sm.source, SmartSource::Linked { .. }).then(|| drawn_digest(&original));
     let old_raw = smart(doc, id)?.psd_raw.clone();
     if let Some(l) = doc.layer_mut(id) {
         follow_rebased_record(&mut l.psd_blocks, old_raw.as_ref(), &sm);

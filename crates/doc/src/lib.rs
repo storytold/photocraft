@@ -660,6 +660,9 @@ pub struct SmartObject {
     pub source: SmartSource,
     /// Canvas size recorded when a linked source was placed or updated.
     pub source_size: Option<Size>,
+    /// Short digest of the linked file's bytes the layer's pixels were last drawn from, so a file that is these bytes now
+    /// is what the layer shows. `None` until a redraw or an update draws the layer from its file. Not saved.
+    pub drawn_from: Option<u64>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
@@ -707,6 +710,7 @@ impl SmartObject {
             contents_id: SmartContentsId::fresh(),
             source,
             source_size: None,
+            drawn_from: None,
             vector_preview: None,
             svgz_as_vector: false,
             transform,
