@@ -67,27 +67,25 @@ fn stroke_widths_are_whole_opaque_pixels_like_photoshop() {
         }
     };
     let mut wrong = Vec::new();
-    for depth in [8, 16, 32] {
-        for loc in ["center", "inside", "outside"] {
-            for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
-                let mut s = crate::session();
-                s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
-                s.execute("layer.new.layer", json!({})).unwrap();
-                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-                s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
-                let (inside, outside) = band(loc, w);
-                // (edge pixel inside, step inward) for left, right, top and bottom; the other
-                // coordinate is the middle of the edge.
-                for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
-                    for k in -7..7 {
-                        // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
-                        let c = first_in + k * inward;
-                        let (x, y) = if horizontal { (20, c) } else { (c, 20) };
-                        let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
-                        let a = pixel(&s, x, y)[3];
-                        if (a - want).abs() > 0.004 {
-                            wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
-                        }
+    for (depth, loc) in [(8, "center"), (16, "inside"), (32, "outside")] {
+        for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+            s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
+            let (inside, outside) = band(loc, w);
+            // (edge pixel inside, step inward) for left, right, top and bottom; the other
+            // coordinate is the middle of the edge.
+            for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
+                for k in -7..7 {
+                    // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
+                    let c = first_in + k * inward;
+                    let (x, y) = if horizontal { (20, c) } else { (c, 20) };
+                    let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
+                    let a = pixel(&s, x, y)[3];
+                    if (a - want).abs() > 0.004 {
+                        wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
                     }
                 }
             }

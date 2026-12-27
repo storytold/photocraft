@@ -15,7 +15,7 @@
 //!    the layers it left are released (`B, C1*, C2*` + Bring Forward on B → `C1, B*, C2`).
 //! 4. A clipped layer left with nothing below it to clip to is released.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 
@@ -71,6 +71,57 @@ pub(crate) fn clipped_above(doc: &Document, id: LayerId) -> Vec<LayerId> {
     let Some(path) = doc.path_of(id) else { return Vec::new() };
     let Some((list, idx)) = siblings(doc, &path) else { return Vec::new() };
     list.iter().skip(idx.saturating_add(1)).take_while(|l| l.clipped).map(|l| l.id).collect()
+}
+
+/// Release the clipped layers directly above the duplicate `copy`, as the reference application does when Duplicate Layer
+/// puts a copy inside a clip group (#32898): they would clip to the copy, or past it to its base. The copy keeps the
+/// clipping it has. An artboard's copy changes nothing (not measured).
+pub(crate) fn release_above_copy(doc: &mut Document, copy: LayerId) {
+    release_above_copies(doc, &[copy], &[]);
+}
+
+/// [`release_above_copy`] for several copies at once, leaving the layers in `keep` clipped: the originals and copies of
+/// one Duplicate Layer, which keep their own clipping while other copies sit below them. Once a layer of a run is released,
+/// the layers above it in that run are released too, kept or not, as they would clip to the released layer. Each sibling list holding a copy
+/// is passed over once, so a long clipped run is not scanned again for every copy in it.
+pub(crate) fn release_above_copies(doc: &mut Document, copies: &[LayerId], keep: &[LayerId]) {
+    // Every path is read before the first change, so the layer index is built once.
+    let parents: BTreeSet<Vec<usize>> = copies
+        .iter()
+        .filter_map(|&copy| {
+            let mut path = doc.path_of(copy)?;
+            path.pop()?;
+            Some(path)
+        })
+        .collect();
+    let copies: HashSet<LayerId> = copies.iter().copied().collect();
+    let keep: HashSet<LayerId> = keep.iter().copied().collect();
+    for parent in parents {
+        let list: &mut [Layer] = if parent.is_empty() {
+            &mut doc.layers[..]
+        } else {
+            match doc.layer_at_mut(&parent).and_then(Layer::children_mut) {
+                Some(children) => children.as_mut_slice(),
+                None => continue,
+            }
+        };
+        // Whether only clipped layers lie between this one and a copy below it.
+        let mut above_copy = false;
+        // Whether this run already lost a layer: the kept layers above it would clip to a released
+        // layer instead of to their own base, so they are released too.
+        let mut released = false;
+        for l in list.iter_mut() {
+            let in_run = above_copy && l.clipped;
+            if in_run && (released || !keep.contains(&l.id)) {
+                l.clipped = false;
+                released = true;
+            }
+            if !in_run {
+                released = false;
+            }
+            above_copy = in_run || (copies.contains(&l.id) && l.artboard().is_none());
+        }
+    }
 }
 
 /// Whether the run of sibling layers `placed` sits inside a clip group: the layer right above the
@@ -324,6 +375,60 @@ mod tests {
             run(&mut s, "layer.new.layer", json!({"name": n}));
         }
         assert_eq!(shown(&s), "tpl L3* L2* L1* Cont*");
+    }
+
+    /// Duplicate Layer releases the clipped layers above the copies, which keep the clipping of their sources (#32898).
+    #[test]
+    fn duplicate_layer_releases_the_clipped_layers_above_the_copies() {
+        for (selected, want) in [
+            (vec!["B"], "B B copy C1 C2"),
+            (vec!["C1"], "B C1* C1 copy* C2"),
+            (vec!["B", "C1"], "B C1* B copy C1 copy* C2"),
+            (vec!["B", "C1", "C2"], "B C1* C2* B copy C1 copy* C2 copy*"),
+        ] {
+            let mut s = stack("B C1* C2*");
+            for (i, name) in selected.iter().enumerate() {
+                let l = id(&s, name);
+                run(&mut s, "layer.select", json!({"layer": l, "mode": if i == 0 { "replace" } else { "add" }}));
+            }
+            run(&mut s, "layer.duplicate", json!({}));
+            assert_eq!(shown(&s), want, "{selected:?}");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(shown(&s), "B C1* C2*", "{selected:?}: undo");
+        }
+        // An artboard in the selection puts each copy right above its original; the ordinary copies still release the
+        // unselected clipped layers above them, and the selected originals keep their clipping.
+        // Once the run lost a layer, the kept layers above it are released too: they would clip to the released one.
+        for (selected, want) in [
+            (vec!["B"], "B B copy C1 C2 Board Board copy"),
+            (vec!["B", "C1"], "B B copy C1* C1 copy* C2 Board Board copy"),
+            (vec!["B", "C2"], "B B copy C1 C2 C2 copy Board Board copy"),
+        ] {
+            let mut s = stack("B C1* C2*");
+            run(&mut s, "layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 8, 8], "takeBackground": false}));
+            let before = shown(&s);
+            for (i, name) in selected.iter().chain(&["Board"]).enumerate() {
+                let l = id(&s, name);
+                run(&mut s, "layer.select", json!({"layer": l, "mode": if i == 0 { "replace" } else { "add" }}));
+            }
+            run(&mut s, "layer.duplicate", json!({"inPlace": true}));
+            assert_eq!(shown(&s), want, "{selected:?} with an artboard");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(shown(&s), before, "{selected:?} with an artboard: undo");
+        }
+        // Into another document, as the dialog sends it. A drag (no `centerOutside`) still joins the clip group.
+        for (active, duplicate, want) in [("B", true, "B T U* C1 C2"), ("C1", true, "B C1* T U* C2"), ("B", false, "B T* U* C1* C2*")] {
+            let mut s = stack("B C1* C2*");
+            select(&mut s, active);
+            run(&mut s, "file.new", json!({"width": 16, "height": 16}));
+            let mut layers = Vec::new();
+            for name in ["T", "U"] {
+                layers.push(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].clone());
+            }
+            run(&mut s, "layer.setProps", json!({"layer": layers[1], "clipped": true}));
+            run(&mut s, "layer.copyToDocument", json!({"document": 0, "layers": layers, "centerOutside": duplicate}));
+            assert_eq!(shown(&s), want, "{active} active, duplicate {duplicate}");
+        }
     }
 
     /// Bring Forward / Send Backward (rows 7–12).

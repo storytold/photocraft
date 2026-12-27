@@ -476,14 +476,23 @@ pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<Stri
     path
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go, renamed ones show their new name in
+/// place, and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
     let path = ["View", "Pixel Aspect Ratio"];
-    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+    let (added, renamed): (Vec<_>, Vec<_>) = crate::workspace_ui::pixel_aspect_entries(app)
         .into_iter()
         .filter(|entry| entry.saved.is_some())
+        .partition(|entry| entry.command.starts_with(crate::workspace_ui::SAVED_PAR));
+    for entry in renamed {
+        if let Some(row) = find(rows, &entry.command) {
+            row.label = entry.label;
+        }
+    }
+    let saved: Vec<Row> = added
+        .into_iter()
         .map(|entry| {
             let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
             if let Some(chord) = shortcut_of(app, &entry.command, None) {
@@ -671,24 +680,41 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+fn settle(node: &mut Node) -> bool {
+    match node {
+        Node::Item(item) => item.enabled,
+        Node::Submenu { children, enabled, .. } => {
+            // Every child is settled, so no nested submenu is skipped.
+            let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+            *enabled = *enabled && any;
+            *enabled
+        }
+        _ => false,
+    }
+}
+
+/// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
+/// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
+/// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
+/// bar does by itself.
+fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    if !super::enable_rules::editing_here(app) {
+        return;
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
+    for node in &mut menu.children {
+        if matches!(node, Node::Submenu { .. }) {
+            settle(node);
+        }
+    }
+}
+
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
 /// for a font that offers none of its features to the text's language.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
-    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
-    fn settle(node: &mut Node) -> bool {
-        match node {
-            Node::Item(item) => item.enabled,
-            Node::Submenu { children, enabled, .. } => {
-                // Every child is settled, so no nested submenu is skipped.
-                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
-                *enabled = *enabled && any;
-                *enabled
-            }
-            _ => false,
-        }
-    }
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {
         if let Node::Submenu { label, children, enabled, .. } = node
@@ -697,6 +723,23 @@ fn opentype_submenu_availability(bar: &mut MenuBar) {
             *enabled = children.iter_mut().fold(false, |any, child| settle(child) | any);
             break;
         }
+    }
+}
+
+/// File › Automate › Generator Plug-Ins is available while its one row, Image Assets, is (#29973), for the native menu as
+/// in [`opentype_submenu_availability`].
+fn generator_submenu_availability(bar: &mut MenuBar) {
+    fn submenu<'a>(nodes: &'a mut [Node], name: &str) -> Option<(&'a mut Vec<Node>, &'a mut bool)> {
+        nodes.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, children, enabled, .. } if label == name => Some((children, enabled)),
+            _ => None,
+        })
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "File") else { return };
+    if let Some((automate, _)) = submenu(&mut menu.children, "Automate")
+        && let Some((rows, enabled)) = submenu(automate, "Generator Plug-Ins")
+    {
+        *enabled = rows.iter().any(|row| matches!(row, Node::Item(item) if item.enabled));
     }
 }
 
@@ -742,7 +785,11 @@ fn build(app: &PhotocraftApp) -> Built {
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
-        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") { crate::workspace_ui::region_par_label(app, &row.label, shown) } else { shown };
+        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") {
+            crate::workspace_ui::shown_par_label(app, &row.command.id, &row.label, shown)
+        } else {
+            shown
+        };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }
@@ -762,6 +809,8 @@ fn build(app: &PhotocraftApp) -> Built {
     customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
+    generator_submenu_availability(&mut bar);
+    layer_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")

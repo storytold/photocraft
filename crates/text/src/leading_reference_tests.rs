@@ -126,4 +126,12 @@ fn an_edited_choice_reaches_the_files_text_block() {
     assert_eq!(opened.paragraph_runs().iter().map(|p| p.style.leading_reference).collect::<Vec<_>>(), [B, B]);
     let untouched = TextLayer { psd_raw: Some(std::sync::Arc::new(crate::psd::build_tysh(&choice(B), 72.0, None).unwrap())), ..choice(T) };
     assert_eq!(written(untouched), [(4, 0, 2)], "not edited since its record was made");
+    // One edit of the leading and the hyphenation, in a block whose runs hold no settings.
+    let mut both = choice(T);
+    both.paragraphs[1].style.hyphenate_word_size = 10;
+    let out = crate::psd::build_txt2(&[(0, &both)], Some(block.replace(settings, "/0 << >>").as_bytes()));
+    let out = crate::psd::parse_txt2(&out).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    let last = runs.last().unwrap().path(&["0", "0", "5"]).unwrap();
+    assert_eq!((last.get("8").and_then(E::as_i64), last.get("10").and_then(E::as_i64)), (Some(1), Some(10)));
 }

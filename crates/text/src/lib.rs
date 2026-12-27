@@ -448,6 +448,8 @@ mod color_tests;
 #[cfg(test)]
 mod hyphen_tests;
 #[cfg(test)]
+mod hyphenation_limit_values_tests;
+#[cfg(test)]
 mod leading_reference_tests;
 #[cfg(test)]
 mod list_marker_tests;
@@ -455,5 +457,7 @@ mod list_marker_tests;
 mod tests;
 #[cfg(test)]
 mod type_box_tests;
+#[cfg(test)]
+mod vertical_hyphenation_tests;
 #[cfg(test)]
 mod vertical_tests;

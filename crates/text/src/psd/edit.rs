@@ -240,11 +240,11 @@ pub(super) fn with_leading_types(model: &E, paragraphs: &[(usize, i64)]) -> Opti
     changed.then_some(out)
 }
 
-/// The leading type of a paragraph run of a `Txt2` text model: Bottom-to-Bottom (0) when its
-/// settings don't name one, `None` when it has no settings.
+/// The leading type of a paragraph run of a `Txt2` text model: Bottom-to-Bottom (0) unless its
+/// settings say exactly 1, `None` when it has no settings.
 fn leading_type_of(run: &E) -> Option<i64> {
     let settings = run.path(&["0", "0", "5"]).filter(|s| matches!(s, E::Dict(_)))?;
-    Some(settings.get("8").and_then(E::as_i64).unwrap_or(0))
+    Some(i64::from(settings.get("8").and_then(E::as_f64) == Some(1.0)))
 }
 
 /// The leading type each paragraph of `text` (`\r` breaks) has in the paragraph runs of the `Txt2`
