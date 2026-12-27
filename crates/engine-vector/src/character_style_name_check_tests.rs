@@ -45,6 +45,25 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
             assert!(photocraft_engine_core::float_cmds::floating(s.active().unwrap()).is_some(), "{command} {name:?}: a floating selection stays");
         }
     }
+    // The commands' other refusals come before the drop too.
+    for (command, params) in [
+        (RENAME, json!({"id": ids[0]})),
+        (RENAME, json!({"id": 99, "name": "Free"})),
+        (SET, json!({"id": 99, "name": "Free"})),
+        (SET, json!({"id": ids[0], "attrs": {"align": "center"}})),
+    ] {
+        assert!(s.execute(command, params.clone()).is_err(), "{command} {params}");
+        assert_eq!(state(&s), before, "{command} {params}");
+        assert!(photocraft_engine_core::float_cmds::floating(s.active().unwrap()).is_some(), "{command} {params}: a floating selection stays");
+    }
+}
+
+#[test]
+fn a_style_a_file_gave_an_empty_name_can_be_edited_under_it() {
+    let mut styles = photocraft_doc::TextStyles::default();
+    styles.character.push(photocraft_doc::text_styles::CharacterStyleDef { id: 1, ..Default::default() });
+    let edited = super::edited_styles(&styles, &json!({"id": 1, "name": " ", "attrs": {"size": 36}}), false).unwrap();
+    assert!(!edited.character[0].attrs.is_empty());
 }
 
 #[test]

@@ -355,9 +355,11 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     assert!(listed.to_string().contains("Strong"), "the dialog and its values are listed: {listed}");
     let bad = [("name", json!("  ")), ("page", json!("none")), ("attrs", json!({"size_pt": -1.0})), ("attrs", json!({"nothing": 1})), ("other", json!(1))];
+    let opening = fields(&h);
     for (field, value) in bad {
         let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
         assert!(reply.get("error").is_some(), "{field} {value}: {reply}");
+        assert_eq!(fields(&h), opening, "{field} {value}: a refused value changes nothing");
     }
     let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
     assert!(reply.get("error").is_none(), "{reply}");

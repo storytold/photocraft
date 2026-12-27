@@ -75,9 +75,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     };
     let style = params.get("options").and_then(Value::as_u64)?;
     if !paragraph {
-        let opened = u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| options_dialog::open(app, style));
-        return Some(opened.and_then(|dialog| {
+        return Some(u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| {
+            // The panel first: when it can't be shown, no dialog stays open behind the error.
+            options_dialog::check_open(app, style)?;
             let visible = crate::panel_docking::show_panel(app, "characterStyles", Some(true))?;
+            let dialog = options_dialog::open(app, style)?;
             Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
         }));
     }

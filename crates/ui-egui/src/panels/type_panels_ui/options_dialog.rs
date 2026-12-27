@@ -351,17 +351,30 @@ pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Valu
     app.framework.dialogs.get_by_id::<CharacterStyleOptions>(id).map(|open| (SET.to_owned(), open.params()))
 }
 
+/// Whether [`open`] can show the options of character style `id`: the active document has the style and no dialog but
+/// its own is open.
+pub(crate) fn check_open(app: &PhotocraftApp, id: u32) -> Result<(), String> {
+    let st = app.session.active().ok_or("no active document")?;
+    if st.doc.text_styles.char_style(id).is_none() {
+        return Err("no such character style".into());
+    }
+    let shown = current(app).is_some_and(|open| open.document == st.doc.id && open.style() == id);
+    if !shown && app.dialog_open() {
+        return Err("close the current dialog before opening the options of a character style".into());
+    }
+    Ok(())
+}
+
 /// Opens the options of character style `id` of the active document on the first page. With that style's dialog open
 /// already, answers with it.
 pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
+    check_open(app, id)?;
     let st = app.session.active().ok_or("no active document")?;
     let opening = st.doc.text_styles.char_style(id).ok_or("no such character style")?.clone();
-    let (document, styles) = (st.doc.id, st.doc.text_styles.clone());
+    // Without the style sheets kept from a PSD, which the dialog never reads: `styles` is copied on every pass.
+    let (document, styles) = (st.doc.id, TextStyles { psd_raw: None, ..st.doc.text_styles.clone() });
     if let Some(open) = current(app).filter(|open| open.document == document && open.style() == id) {
         return Ok(open.id());
-    }
-    if app.dialog_open() {
-        return Err("close the current dialog before opening the options of a character style".into());
     }
     let dialog = CharacterStyleOptions {
         document,
@@ -402,7 +415,7 @@ fn name_fault(app: &PhotocraftApp, document: DocId, params: &Value) -> Option<&'
     let styles = &app.session.active().filter(|st| st.doc.id == document)?.doc.text_styles;
     check_character_style_name(styles, id, name).err().map(|fault| match fault {
         StyleNameFault::Empty => tl!("The style needs a name. Type one and try again."),
-        StyleNameFault::InUse => tl!("Another style already has this name. Type a different one."),
+        StyleNameFault::InUse => tl!("Another character style already has this name. Type a different one."),
     })
 }
 

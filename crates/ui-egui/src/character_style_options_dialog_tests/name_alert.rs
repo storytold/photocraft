@@ -3,7 +3,7 @@
 use super::*;
 
 const EMPTY: &str = "The style needs a name. Type one and try again.";
-const USED: &str = "Another style already has this name. Type a different one.";
+const USED: &str = "Another character style already has this name. Type a different one.";
 
 /// [`opened`] on "Strong", in a document that also has the style "Other".
 fn opened_beside_other() -> (Window, u64, u32) {
@@ -29,10 +29,14 @@ fn ok_with_an_empty_or_used_name_shows_a_message_and_keeps_the_options_open() {
         if typed.is_empty() {
             key(&mut h, Key::Delete);
         }
+        let titled = |h: &Window| h.query_all_by_label("Character Style Options").count();
+        let titles = titled(&h);
         // OK right from the field takes what was typed.
         click(&mut h, "OK");
         assert!(has(&h, message), "{typed:?}: the message says why");
+        assert!(titled(&h) > titles, "{typed:?}: the message has the title of the options");
         let dialogs = listed(&mut h);
+        assert_eq!(dialogs[1]["key"], "characterStyleName", "{typed:?}");
         assert!(dialogs.len() == 2 && dialogs[1]["fields"] == json!({"title": "Character Style Options", "message": message}), "{typed:?}: {dialogs:?}");
         key(&mut h, Key::Enter);
         assert!(is_open(&h) && !has(&h, message), "{typed:?}: its OK closes the message alone");

@@ -991,7 +991,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
     crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
-    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
+    // A press in the Color Picker of a style must not close its panel's flyout: a paragraph style's picker would end with it.
     let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
     // A flyout stays open only while its panel is in a column collapsed to icons.

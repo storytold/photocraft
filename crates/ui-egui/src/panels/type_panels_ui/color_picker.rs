@@ -30,7 +30,7 @@ impl Kind {
         if self.paragraph() { "paragraph" } else { "character" }
     }
 
-    /// The panel that shows the style's list and Style Options.
+    /// The panel that shows the style's list, and a paragraph style's Style Options.
     pub(crate) fn panel(self) -> &'static str {
         if self.paragraph() { "paragraphStyles" } else { "characterStyles" }
     }

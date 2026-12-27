@@ -266,13 +266,19 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
 /// refused call changes nothing and adds no History step.
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
-        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        let (_, paragraph) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        if id == "type.characterStyle.set" {
+            refuse_paragraph_attrs(id, &paragraph)?;
+        }
     }
     if matches!(id, "type.characterStyle.rename" | "type.characterStyle.set")
         && let Some(st) = s.active()
-        && let Ok(style) = lookup_id(id, &st.doc.text_styles, p, false, false)
     {
+        let style = lookup_id(id, &st.doc.text_styles, p, false, false)?;
         check_name_param(id, &st.doc.text_styles, style, p)?;
+        if id == "type.characterStyle.rename" {
+            new_name(id, p)?;
+        }
     }
     Ok(())
 }
@@ -829,11 +835,13 @@ impl StyleNameFault {
 /// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around them.
 pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
     let name = name.trim();
+    if styles.char_style(id).is_some_and(|d| d.name.trim() == name) {
+        return Ok(());
+    }
     if name.is_empty() {
         return Err(StyleNameFault::Empty);
     }
-    let kept = styles.char_style(id).is_some_and(|d| d.name.trim() == name);
-    if !kept && styles.character.iter().any(|d| d.id != id && d.name.trim() == name) {
+    if styles.character.iter().any(|d| d.id != id && d.name.trim() == name) {
         return Err(StyleNameFault::InUse);
     }
     Ok(())
@@ -845,6 +853,15 @@ fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value) -> Resul
     check_character_style_name(styles, id, name).map_err(|fault| fault.error(cmd, name))
 }
 
+/// The `name` that a rename needs.
+fn new_name(cmd: &str, p: &Value) -> Result<String> {
+    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+}
+
+fn refuse_paragraph_attrs(cmd: &str, attrs: &StyleAttrs) -> Result<()> {
+    if attrs.is_empty() { Ok(()) } else { Err(bad(cmd, "character styles have no paragraph attributes")) }
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
@@ -852,7 +869,7 @@ fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     if !paragraph {
         check_name_param(cmd, &st, id, p)?;
     }
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let name = new_name(cmd, p)?;
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
@@ -899,9 +916,7 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
             d.name = n;
         }
     } else {
-        if !pa.is_empty() {
-            return Err(bad(cmd, "character styles have no paragraph attributes"));
-        }
+        refuse_paragraph_attrs(cmd, &pa)?;
         check_name_param(cmd, &st, id, p)?;
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
