@@ -1214,10 +1214,12 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
     ("layer-style-swatch", draft.render_hash(), crate::scratch_reads::generation())
 }
 
-/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`.
+/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`: always on the
+/// sample tile, so the blend mode and Fill show for a draft without effects as well (the Styles panel's
+/// "none" picture is for saved styles).
 fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
     match pending_style(patterns, style) {
-        Some(preset) => crate::panels::preset_browser::preview_style_image(patterns, &preset),
+        Some(preset) => crate::panels::preset_browser::preview_sample_image(patterns, &preset),
         None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
     }
 }
