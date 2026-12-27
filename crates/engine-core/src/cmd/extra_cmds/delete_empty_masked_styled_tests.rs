@@ -156,3 +156,25 @@ fn a_masked_or_styled_empty_layer_is_kept_in_an_indexed_document() {
     assert_eq!(delete_empty(&mut s), 1);
     assert!(has(&s, masked) && has(&s, styled) && !has(&s, plain));
 }
+
+/// A pixel layer whose default pixel is opaque (as an Affinity import's white Background) has
+/// pixels everywhere though it holds no tiles: it is kept, with or without a mask.
+#[test]
+fn a_layer_with_an_opaque_default_pixel_is_kept() {
+    let mut s = session();
+    let opaque = |l: &mut Layer| {
+        let fmt = l.surface().unwrap().format();
+        let mut surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+        surf.prune();
+        l.content = photocraft_doc::LayerContent::Raster(surf);
+    };
+    let plain = new_layer(&mut s, "plain");
+    edit_layer(&mut s, plain, opaque);
+    let masked = new_layer(&mut s, "masked");
+    edit_layer(&mut s, masked, |l| {
+        opaque(l);
+        with_mask(l);
+    });
+    assert_eq!(delete_empty(&mut s), 0);
+    assert!(has(&s, plain) && has(&s, masked));
+}
