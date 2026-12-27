@@ -65,6 +65,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     if let Some(i) = moved {
         super::select_note(app, Some(i));
+        app.ui.analysis.restored_note = None;
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {
