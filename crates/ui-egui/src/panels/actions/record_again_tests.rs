@@ -339,3 +339,58 @@ fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
         assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
     }
 }
+
+/// #32434: Record Again runs the step on OK, so a step on a position-locked type layer answers with the alert at once
+/// and stays; a step on another layer is recorded again although the locked one is selected.
+#[test]
+fn warp_text_record_again_is_judged_by_the_steps_own_layer() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "B", "size": 4})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let step = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.actions().list.actions()[0].steps[0].params.clone();
+    let stored = step(&h);
+
+    let alert = open(&mut h);
+    assert_eq!(number(&h, alert, "bend"), None, "the alert, not the editor");
+    confirm(&mut h, alert).unwrap();
+    assert_eq!(step(&h), stored);
+
+    let own = ActionStep::new("type.warpText", json!({"style": "arc", "bend": 10, "layer": free.0}));
+    h.state_mut().session.actions_mut().list.replace_step(0, 0, own).unwrap();
+    let editor = open(&mut h);
+    set_field(&mut h, editor, "bend", json!(30));
+    confirm(&mut h, editor).unwrap();
+    assert_eq!(step(&h)["bend"].as_f64(), Some(30.0));
+}
+
+/// #32434: the engine refuses first while a selection floats, and Record Again still shows the alert.
+#[test]
+fn warp_text_record_again_shows_the_alert_while_a_selection_floats() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    let painted = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": painted.0})).unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 6), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 3})).unwrap();
+    app.run("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    app.session.restore_layer_selection(Some(text), &[text], Some(text)).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "selecting the type layer keeps the piece");
+
+    open(&mut h);
+    let dialogs: Vec<_> = h.state().framework.dialogs.open_dialogs();
+    assert_eq!(dialogs.len(), 1, "the alert, not the editor");
+    let message = dialogs[0].fields.as_ref().and_then(|fields| fields.get("message")?.as_str().map(str::to_owned));
+    assert_eq!(message.as_deref(), Some(photocraft_engine::type_extra_cmds::WARP_TEXT_LOCKED));
+    assert!(h.state().session.active().unwrap().floating.is_some());
+}
