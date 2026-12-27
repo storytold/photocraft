@@ -183,72 +183,14 @@ pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
     Some(object)
 }
 
-/// The paragraph runs (`/5`) of the `Txt2` text model `model` with each paragraph's leading type
-/// (its length in UTF-16 units, then the value) written into them, each kept from the run its text
-/// starts in. Measured (#31473): the reference application takes paragraph settings from these
-/// runs, not from EngineData. `None` when every run already agrees (one that says nothing is
-/// Bottom-to-Bottom) or the model has no paragraph runs.
-pub(super) fn with_leading_types(model: &E, paragraphs: &[(usize, i64)]) -> Option<Vec<E>> {
-    let runs = model.path(&["5", "0"]).and_then(E::as_array).filter(|r| !r.is_empty())?;
-    let len = |i: usize| runs.get(i).and_then(|r| r.get("1")).and_then(E::as_i64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
-    let (mut run, mut run_end, mut at, mut changed, mut copied, mut last) = (0, len(0), 0usize, false, None, 0i64);
-    let r_value = |r: &E| leading_type_of(r).unwrap_or(0);
-    let mut out: Vec<E> = Vec::new();
-    for &(n, value) in paragraphs {
-        while run_end <= at && run + 1 < runs.len() {
-            run += 1;
-            run_end = run_end.saturating_add(len(run));
-        }
-        let source = runs.get(run)?;
-        let differs = i64::from(r_value(source) == 1) != value;
-        // Paragraphs of one run that agree share its copy.
-        if copied == Some(run)
-            && last == value
-            && let Some(r) = out.last_mut()
-        {
-            let length = r.get("1").and_then(E::as_i64).unwrap_or(0).saturating_add(i64::try_from(n).ok()?);
-            r.set("1", E::Int(length));
-            at = at.saturating_add(n);
-            continue;
-        }
-        last = value;
-        // Each run once is no more than the file holds; only more copies of one can grow it.
-        if copied == Some(run) && !fits_budget(source, &mut nodes, &mut bytes) {
-            return None;
-        }
-        copied = Some(run);
-        let mut r = source.clone();
-        r.set("1", E::Int(i64::try_from(n).ok()?));
-        if differs {
-            if let Some(settings @ E::Dict(_)) = r.get_mut("0").and_then(|s| s.get_mut("0")).and_then(|s| s.get_mut("5")) {
-                settings.set("8", E::Int(value));
-            } else {
-                // The runs of a block PhotoCraft made hold no settings.
-                let settings = E::Dict(vec![("8".into(), E::Int(value))]);
-                if let Some(sheet @ E::Dict(_)) = r.get_mut("0").and_then(|s| s.get_mut("0")) {
-                    sheet.set("5", settings);
-                } else {
-                    r.set("0", E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), settings)]))]));
-                }
-            }
-            changed = true;
-        }
-        out.push(r);
-        at = at.saturating_add(n);
-    }
-    changed.then_some(out)
-}
-
-/// The leading type of a paragraph run of a `Txt2` text model: Bottom-to-Bottom (0) unless its
-/// settings say exactly 1, `None` when it has no settings.
-fn leading_type_of(run: &E) -> Option<i64> {
-    let settings = run.path(&["0", "0", "5"]).filter(|s| matches!(s, E::Dict(_)))?;
-    Some(i64::from(settings.get("8").and_then(E::as_f64) == Some(1.0)))
+/// The leading type of a paragraph run of a `Txt2` text model, 1 for Top-to-Top; `None` when its
+/// settings don't name one.
+pub(super) fn leading_type_of(run: &E) -> Option<i64> {
+    Some(i64::from(run.path(&["0", "0", "5", "8"])?.as_f64() == Some(1.0)))
 }
 
 /// The leading type each paragraph of `text` (`\r` breaks) has in the paragraph runs of the `Txt2`
-/// text model `model`; `None` for one whose run has no settings.
+/// text model `model`; `None` for one whose run does not say.
 pub(super) fn txt2_leading_types(model: &E, text: &str) -> Vec<Option<i64>> {
     let runs = model.path(&["5", "0"]).and_then(E::as_array).unwrap_or(&[]);
     let mut ends = runs.iter().scan(0usize, |end, r| {

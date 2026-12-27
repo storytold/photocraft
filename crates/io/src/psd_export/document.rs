@@ -235,12 +235,12 @@ fn export_supported_document(
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, with the hyphenation settings brought up to date, and the export says so.
-    // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
+    // was, with the leading choices and hyphenation settings brought up to date, and the export says so.
+    // A layer whose choices and settings the block cannot take (its paragraph runs are too large or
     // too many to split) is written without them; the other layers' objects are written as usual.
     let hyphenation_warning = |refused: usize| {
         format!(
-            "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
+            "the leading choice and hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
         )
     };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {

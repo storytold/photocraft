@@ -78,11 +78,26 @@ fn lines_stand_where_the_reference_puts_them() {
     assert!((top[1] - 8.5).abs() < 0.3 && (top[2] - 18.5).abs() < 0.3, "{top:?}, measured 8.5 and 18.5");
     // The caret goes to the small line that is clicked, not the large one around it.
     assert!((2..4).contains(&small_up.hit_test_line(1.0, top[1] - 4.0)), "the second line");
+    let middle = laid(&layer(&[(100.0, 45.0, T), (10.0, 10.0, T)]), crate::fonts::INTER_REGULAR.to_vec());
+    for up in [1.0, 7.0] {
+        assert!(middle.hit_test_line(1.0, middle.lines[1].baseline - up) >= 2, "the small line in the middle of the large one");
+    }
     // Auto leading of a superscript line counts from its type size.
     let mut auto = layer(&[(50.0, 0.0, T), (50.0, 0.0, T)]);
     auto.runs.iter_mut().for_each(|r| r.style.leading_pt = None);
     auto.runs[0].style.baseline = FontBaseline::Superscript;
     measured(&auto, &[60.0]);
+    // Bottom-to-Bottom paragraphs stand as they do without a Top-to-Top one in the layer, also
+    // superscript with auto leading and an empty last line.
+    let below_a = |choice| {
+        let mut l = layer(&[(18.0, 20.0, choice), (50.0, 0.0, B), (50.0, 0.0, B), (30.0, 0.0, B)]);
+        l.runs[1..].iter_mut().for_each(|r| r.style.leading_pt = None);
+        l.runs[2].style.baseline = FontBaseline::Superscript;
+        l.text.pop();
+        (l.runs[3].len, l.paragraphs[3].len) = (0, 0);
+        baselines(&l)
+    };
+    assert_eq!(below_a(T), below_a(B));
     // The lower line's leading, from baseline to baseline.
     measured(&layer(&[(18.0, 20.0, B), (18.0, 30.0, B), (18.0, 50.0, B), (18.0, 25.0, B)]), &[30.0, 50.0, 25.0]);
     // Where the choice changes, the lower line's paragraph decides.
@@ -126,12 +141,26 @@ fn an_edited_choice_reaches_the_files_text_block() {
     assert_eq!(opened.paragraph_runs().iter().map(|p| p.style.leading_reference).collect::<Vec<_>>(), [B, B]);
     let untouched = TextLayer { psd_raw: Some(std::sync::Arc::new(crate::psd::build_tysh(&choice(B), 72.0, None).unwrap())), ..choice(T) };
     assert_eq!(written(untouched), [(4, 0, 2)], "not edited since its record was made");
-    // One edit of the leading and the hyphenation, in a block whose runs hold no settings.
+    // A block whose runs hold no settings takes the leading and the hyphenation, in one save or one
+    // after the other, and so does one that is only kept because a style can't be written.
+    let bare = block.replace(settings, "/0 << >>");
     let mut both = choice(T);
     both.paragraphs[1].style.hyphenate_word_size = 10;
-    let out = crate::psd::build_txt2(&[(0, &both)], Some(block.replace(settings, "/0 << >>").as_bytes()));
-    let out = crate::psd::parse_txt2(&out).unwrap();
-    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
-    let last = runs.last().unwrap().path(&["0", "0", "5"]).unwrap();
-    assert_eq!((last.get("8").and_then(E::as_i64), last.get("10").and_then(E::as_i64)), (Some(1), Some(10)));
+    let last = |out: &[u8]| {
+        let runs = crate::psd::parse_txt2(out).unwrap().path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).cloned().unwrap();
+        let last = runs.as_array().unwrap().last().unwrap().path(&["0", "0", "5"]).cloned().unwrap();
+        ["8", "10"].map(|key| last.get(key).and_then(E::as_i64))
+    };
+    let first = crate::psd::build_txt2(&[(0, &choice(T))], Some(bare.as_bytes()));
+    for previous in [bare.as_bytes(), &first] {
+        assert_eq!(last(&crate::psd::build_txt2(&[(0, &both)], Some(previous))), [Some(1), Some(10)]);
+        assert_eq!(last(&crate::psd::keep_txt2(&[(0, &both)], Some(previous))), [Some(1), Some(10)]);
+    }
+    // Every other paragraph of very many: each choice is written.
+    let many: Vec<_> = (0..2000).map(|i| (18.0, 20.0, if i % 2 == 0 { B } else { T })).collect();
+    let text = "H\r".repeat(many.len());
+    let long = block.replace("H\rH\r", &text).replace("/1 4", "/1 4000").replace("/8 0", &(20..60).map(|k| format!("/{k} 0 ")).collect::<String>());
+    let written = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer(&many))], Some(long.as_bytes()))).unwrap();
+    let runs = written.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).cloned().unwrap();
+    assert_eq!(runs.as_array().unwrap().iter().filter(|r| r.path(&["0", "0", "5", "8"]).and_then(E::as_i64) == Some(1)).count(), 1000);
 }

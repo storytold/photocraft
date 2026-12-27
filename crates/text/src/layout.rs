@@ -219,6 +219,18 @@ impl TextLayout {
     /// The visual line nearest to a line-space ordinate, including its ascent and descent.
     /// Pointer hit testing uses this even where adjacent lines share a caret byte offset.
     fn closest_line(&self, y: f32) -> Option<(usize, &LineInfo)> {
+        let height = |l: &LineInfo| l.ascent + l.descent;
+        let covers = |l: &LineInfo, y: f32| (l.baseline - l.ascent..=l.baseline + l.descent).contains(&y);
+        // A small line whose middle stands in a larger one (Top-to-Top leading) takes the points it
+        // covers: the larger line has others.
+        let inner = |l: &LineInfo| {
+            let middle = l.baseline + (l.descent - l.ascent) / 2.0;
+            self.lines.iter().any(|of| height(of) > height(l) && covers(of, middle))
+        };
+        let small = self.lines.iter().enumerate().filter(|(_, l)| self.fitted.is_empty() && covers(l, y) && inner(l));
+        if let Some(small) = small.min_by(|a, b| height(a.1).total_cmp(&height(b.1))) {
+            return Some(small);
+        }
         self.lines.iter().enumerate().min_by(|a, b| {
             let d = |l: &LineInfo| {
                 if y < l.baseline - l.ascent {
@@ -230,12 +242,9 @@ impl TextLayout {
                 }
             };
             // A large fitted line reaches into the small one below it: the line whose middle is
-            // nearer, for its height, takes a point both cover. So for a small line standing wholly
-            // inside a large one (Top-to-Top leading).
-            let inside = |l: &LineInfo, of: &LineInfo| l.baseline - l.ascent >= of.baseline - of.ascent && l.baseline + l.descent <= of.baseline + of.descent;
-            let nearer = !self.fitted.is_empty() || inside(a.1, b.1) || inside(b.1, a.1);
+            // nearer, for its height, takes a point both cover.
             let off = |l: &LineInfo| {
-                if nearer { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
             };
             d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })

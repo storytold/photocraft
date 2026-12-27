@@ -1,3 +1,5 @@
+use photocraft_doc::text::{FontBaseline, LeadingReference};
+
 use super::{CharStyle, Env, Layout, ParagraphStyle, PositionedLayoutItem, RunBrush, Slot};
 
 /// A line's ascent, descent and leading (px); for area type, the largest over a paragraph.
@@ -241,6 +243,8 @@ pub(super) fn line_metrics(
     // Largest leading among the glyph runs, and half the largest em (a vertical column's half width).
     let mut leading = 0.0f32;
     let (mut half, mut below) = (0.0f32, 0.0f32);
+    // What Top-to-Top leading counts a style by: columns by the size they are drawn at.
+    let type_px = |st: &CharStyle| if vertical { st.size_pt * k } else { super::style::type_size(st) * k };
     for item in line.items() {
         if let PositionedLayoutItem::GlyphRun(gr) = item {
             let px = gr.run().font_size();
@@ -248,16 +252,16 @@ pub(super) fn line_metrics(
             let st = styles.get(gr.style().brush.0 as usize);
             let stated = st.and_then(|st| st.leading_pt).map(|l| l * k);
             leading = leading.max(stated.unwrap_or(ps.auto_leading * px));
-            below = below.max(stated.or(st.map(|st| ps.auto_leading * super::style::type_size(st) * k)).unwrap_or(0.0));
+            // Only measured for superscript, and for horizontal type.
+            let script = st.filter(|st| st.baseline != FontBaseline::Normal);
+            below = below.max(stated.unwrap_or(ps.auto_leading * script.map_or(px, type_px)));
         }
     }
     if leading == 0.0 {
         leading = fallback.leading_pt.map_or(ps.auto_leading * first_px, |l| l * k);
-        below = own.leading_pt.unwrap_or(ps.auto_leading * super::style::type_size(own)) * k;
     }
-    // Only measured for horizontal type.
-    if vertical {
-        below = leading;
+    if half == 0.0 {
+        below = own.leading_pt.map_or(ps.auto_leading * type_px(own), |l| l * k);
     }
     let (ascent, descent) = if vertical {
         let h = if half > 0.0 { half } else { first_px * 0.5 };
@@ -271,8 +275,9 @@ pub(super) fn line_metrics(
         (false, _) => 0.0,
         // A column's leading runs from right edge to right edge, as wide as it is drawn: the first
         // one touches the box with that width.
+        (true, true) if half == 0.0 => type_px(own) * 0.5,
         (true, true) => ascent,
-        (true, false) => super::style::leading_top(line, styles, k).unwrap_or(super::style::type_size(own) * k * super::style::DEFAULT_TOP_EM),
+        (true, false) => super::style::leading_top(line, styles, k).unwrap_or(type_px(own) * super::style::DEFAULT_TOP_EM),
     };
     LineMetrics { ascent, descent, leading, top, below }
 }
@@ -280,11 +285,13 @@ pub(super) fn line_metrics(
 /// Largest ascent, descent and leading over the lines of a broken paragraph, by
 /// [`line_metrics`], so an area paragraph's rows are planned with the metrics it is stacked with.
 pub(super) fn area_metrics(layout: &Layout<RunBrush>, para: &super::shaping::Para<'_>) -> LineMetrics {
-    layout.lines().enumerate().map(|(i, line)| para.metrics(&line, i, layout.len())).fold(LineMetrics::default(), |a, b| LineMetrics {
+    let m = layout.lines().enumerate().map(|(i, line)| para.metrics(&line, i, layout.len())).fold(LineMetrics::default(), |a, b| LineMetrics {
         ascent: a.ascent.max(b.ascent),
         descent: a.descent.max(b.descent),
         leading: a.leading.max(b.leading),
         top: a.top.max(b.top),
         below: a.below.max(b.below),
-    })
+    });
+    // The rows of a shape are one leading apart, whichever the paragraph goes by.
+    LineMetrics { leading: if para.ps.leading_reference == LeadingReference::TopToTop { m.below } else { m.leading }, ..m }
 }
