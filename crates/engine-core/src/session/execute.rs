@@ -271,6 +271,13 @@ impl Session {
         difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
     }
 
+    /// Whether Sharpen Edges, Reduce Noise or Despeckle (or Last Filter repeating one) on `params`' target is refused for an
+    /// RGB 32-bit document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn rgb_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        let params = channel_cmds::inject_target(self, id, params.clone());
+        ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -471,7 +478,7 @@ impl Session {
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
-        if sharpen_edges_refused(self, spec.id, params) {
+        if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -885,18 +892,27 @@ fn makes_selection(params: &Value) -> bool {
 
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
 fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
-    const EDGES: &str = "filter.sharpen.sharpenEdges";
-    if !matches!(id, EDGES | "filter.lastFilter")
+    rgb_32_bit_refused(s, id, params, "filter.sharpen.sharpenEdges")
+}
+
+/// Reduce Noise is greyed in RGB 32-bit documents like Sharpen Edges; a grayscale target stays filterable (#31762).
+fn reduce_noise_refused(s: &Session, id: &str, params: &Value) -> bool {
+    rgb_32_bit_refused(s, id, params, "filter.noise.reduceNoise")
+}
+
+/// `filter` (or Last Filter about to repeat it) on RGB pixels of a 32-bit document.
+fn rgb_32_bit_refused(s: &Session, id: &str, params: &Value, filter: &str) -> bool {
+    if !(id == filter || id == "filter.lastFilter")
         || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
     {
         return false;
     }
-    if id == EDGES {
+    if id == filter {
         return channel_cmds::gray_target(params).is_none();
     }
     // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
     crate::filters::repeat_last_filter(s, id, params)
-        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
+        .is_some_and(|(last, p)| last == filter && channel_cmds::gray_target(&channel_cmds::inject_target(s, filter, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
