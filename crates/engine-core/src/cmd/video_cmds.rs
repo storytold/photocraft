@@ -59,6 +59,16 @@ fn clip_ended(v: &VideoData, cur: usize) -> bool {
     !v.frames.is_empty() && cur >= v.frames.len()
 }
 
+/// The refusal of an edit to the pixels of a video layer while the playhead is past the end of its clip (#27131).
+pub const PAST_CLIP_END: &str = "Could not complete your request because the playhead is not over the target layer in the timeline.";
+
+/// Whether the playhead of `doc` is past the end of the clip of the video layer `layer`. The layer has no frame
+/// there, so nothing could keep an edit of its pixels.
+pub(crate) fn past_clip_end(doc: &Document, layer: &Layer) -> bool {
+    let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
+    layer.video.as_ref().is_some_and(|v| clip_ended(v, cur))
+}
+
 fn sync_layers(layers: &mut [Layer], cur: usize) {
     for l in layers.iter_mut() {
         if let (Some(v), LayerContent::Raster(s)) = (&l.video, &mut l.content) {
@@ -1022,9 +1032,9 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
-mod clip_end_tests;
-#[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod clip_end_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]

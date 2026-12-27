@@ -202,7 +202,7 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 }
 
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
-/// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
+/// the Eraser targets, a video layer past the end of its clip, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if id == "path.stroke" {
         return path_stroke_hidden(s, params);
@@ -249,7 +249,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let layer = st.doc.layer(layer_of(s, id, &params)?)?;
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) };
     if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
-        return None;
+        // Shown, but a video layer past the end of its clip has no pixels to change (#27131). Its masks have no frames
+        // and stay editable.
+        let pixels = target == Target::Pixels || (edit && !uses_channel_target(id)) || id == "edit.cut";
+        return (pixels && crate::video_cmds::past_clip_end(&st.doc, layer)).then_some(crate::video_cmds::PAST_CLIP_END);
     }
     // `altSwap`: a stroke of the other tool with ⌥ held, which was not measured.
     let tones = matches!(id, "paint.dodge" | "paint.burn") && params.get("altSwap").and_then(Value::as_bool) != Some(true);

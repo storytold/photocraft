@@ -38,6 +38,34 @@ fn painting_or_moving_a_hidden_layer_is_refused() {
     assert_ne!(pixel(&mut s), json!([1.0, 1.0, 1.0, 1.0]));
 }
 
+/// #27131: past the end of its clip a video layer has no frame that could keep a stroke.
+#[test]
+fn painting_a_video_layer_past_the_end_of_its_clip_is_refused() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    s.execute("timeline.create", json!({"duration": 3})).unwrap();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
+    let paints = [
+        ("paint.stroke", json!({"points": [[10, 10], [12, 12]], "color": "#ff0000", "size": 9})),
+        ("paint.bucket", json!({"x": 10, "y": 10, "color": "#00ff00"})),
+        ("paint.gradient", json!({"from": [0, 0], "to": [60, 60]})),
+        ("edit.fill", json!({"color": "#0000ff"})),
+    ];
+    s.execute("timeline.setFrame", json!({"frame": 3})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for (cmd, p) in &paints {
+        let e = s.execute(cmd, p.clone()).unwrap_err().to_string();
+        assert!(e.contains(photocraft_engine::video_cmds::PAST_CLIP_END), "{cmd}: {e}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    for (cmd, p) in &paints {
+        s.execute(cmd, p.clone()).unwrap_or_else(|e| panic!("{cmd} on the clip's last frame: {e}"));
+    }
+    assert_ne!(pixel(&mut s), json!([1.0, 1.0, 1.0, 1.0]));
+}
+
 #[test]
 fn a_layer_in_a_hidden_group_is_hidden() {
     let (mut s, id) = session();

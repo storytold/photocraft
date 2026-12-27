@@ -95,9 +95,14 @@ pub fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
     locked_refusal(doc, id, |locks| locks.all)
 }
 
-/// Refuse a layer whose pixels are locked (directly or through a group), with Photoshop's message.
+/// Refuse a layer whose pixels are locked (directly or through a group), with Photoshop's message, and a
+/// video layer past the end of its clip, where it has no frame that could keep the edit (#27131).
 pub fn check_pixels_unlocked(doc: &Document, id: LayerId) -> Result<()> {
-    locked_refusal(doc, id, |locks| locks.pixels || locks.all)
+    locked_refusal(doc, id, |locks| locks.pixels || locks.all)?;
+    if doc.layer(id).is_some_and(|l| crate::video_cmds::past_clip_end(doc, l)) {
+        return Err(EngineError::Other(crate::video_cmds::PAST_CLIP_END.into()));
+    }
+    Ok(())
 }
 
 /// The params target a grayscale mask of the layer: its layer mask (`"mask"`) or, on a smart

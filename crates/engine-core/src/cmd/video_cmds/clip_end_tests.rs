@@ -123,3 +123,26 @@ fn without_a_timeline_the_layer_shows_its_first_frame() {
     s.execute("timeline.delete", json!({})).unwrap();
     assert!(shown(&s, id) == video(&s, id).frames[0], "the first frame is back");
 }
+
+/// Past the end of the clip no frame could keep an edit of the layer's pixels: it is refused with the reason, before
+/// a history step is made, and works again on the clip's last frame.
+#[test]
+fn pixel_edits_are_refused_past_the_end_of_the_clip_and_work_on_its_last_frame() {
+    let edits = [("filter.pixelate.mosaic", json!({"cellSize": 4})), ("image.adjustments.invert", json!({})), ("edit.clear", json!({}))];
+    for (id, params) in edits {
+        let (mut s, layer, _) = short_clip();
+        s.execute("select.all", json!({})).unwrap();
+        go_to(&mut s, CLIP);
+        let steps = s.active().unwrap().history.past_len();
+        let doc = s.active().unwrap().doc.clone();
+        let refused = s.execute(id, params.clone()).expect_err(id).to_string();
+        assert!(refused.contains(PAST_CLIP_END), "{id}: {refused}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{id}: no history step");
+        assert!(s.active().unwrap().doc == doc, "{id}: nothing changed");
+
+        go_to(&mut s, CLIP - 1);
+        s.execute(id, params).unwrap_or_else(|e| panic!("{id} on the last frame: {e}"));
+        assert!(s.active().unwrap().history.past_len() > steps, "{id}: a step on the clip's last frame");
+        assert!(!s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds().is_empty() || id == "edit.clear");
+    }
+}
