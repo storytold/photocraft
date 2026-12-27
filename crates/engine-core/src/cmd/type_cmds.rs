@@ -928,8 +928,15 @@ pub fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
     style
 }
 
-/// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs). A touched paragraph is
-/// restyled as a whole from the style at its start; the other paragraphs keep their runs.
+/// The style the paragraph holding byte `at` is shown with: the style at the paragraph's start, whichever of its runs
+/// holds `at` (a paragraph made by deleting a line break keeps both runs). A byte past every paragraph reads at itself.
+pub fn shown_paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
+    let start = photocraft_text::layout::split_paragraphs(&t.text).into_iter().find(|pr| pr.start <= at && at < pr.end).map_or(at, |pr| pr.start);
+    paragraph_style_at(t, start)
+}
+
+/// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs). `f` is applied to every
+/// run of a touched paragraph, so each run keeps the fields `f` leaves alone; the other paragraphs keep their runs.
 pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut ParagraphStyle)) {
     let old = t.paragraph_runs();
     let starts: Vec<usize> = old
@@ -951,21 +958,27 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
         let terminal_empty = pr.start == pr.end;
         let touches =
             whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
-        if touches {
-            f(&mut st);
-        } else if !terminal_empty {
-            // An untouched paragraph keeps the runs it has, also when they differ inside it.
+        if !terminal_empty {
+            // Each run of the paragraph keeps its own fields: `f` is applied to every run of a touched paragraph, and an
+            // untouched paragraph keeps the runs it has, also when they differ inside it.
             let mut kept = false;
             for (r, s) in old.iter().zip(&starts) {
                 let (from, to) = ((*s).max(pr.start), (s + r.len).min(pr.end));
                 if from < to {
-                    push_merge(&mut out, to - from, r.style.clone());
+                    let mut run = r.style.clone();
+                    if touches {
+                        f(&mut run);
+                    }
+                    push_merge(&mut out, to - from, run);
                     kept = true;
                 }
             }
             if kept {
                 continue;
             }
+        }
+        if touches {
+            f(&mut st);
         }
         if terminal_empty && trailing_break {
             // This paragraph has no bytes but must retain its own style for the
@@ -2174,9 +2187,7 @@ fn copied_attributes(src: &TextLayer, p: &Value) -> (CharStyle, Value) {
             break;
         }
     }
-    // The paragraph is shown with the style at its start, whichever of its runs holds the first copied character.
-    let paragraph_start = photocraft_text::layout::split_paragraphs(&src.text).into_iter().find(|pr| pr.start <= at && at < pr.end).map_or(at, |pr| pr.start);
-    (style, pasted_paragraph(&paragraph_style_at(src, paragraph_start)))
+    (style, pasted_paragraph(&shown_paragraph_style_at(src, at)))
 }
 
 /// Whether `range` is an explicit empty range: a bare caret.

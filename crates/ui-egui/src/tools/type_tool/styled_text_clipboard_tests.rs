@@ -512,6 +512,23 @@ fn copies_made_by_automation_input_keep_their_styles() {
     }
 }
 
+/// A copy from inside a paragraph that holds two paragraph runs (a line break was deleted) remembers the style the
+/// paragraph is shown with, the style at its start, not that of the run holding the first copied character (#28246).
+#[test]
+fn a_styled_copy_inside_a_paragraph_with_two_runs_remembers_the_shown_paragraph_style() {
+    use photocraft_doc::text::TextAlign;
+    let mut app = app();
+    let source = app.run("type.create", json!({"text": "A\nB", "size": 18, "x": 40, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": source, "range": [2, 3], "align": "center"})).unwrap();
+    app.run("type.edit", json!({"layer": source, "replace": {"start": 1, "end": 2, "text": ""}})).unwrap();
+    assert_eq!(photocraft_engine::type_cmds::paragraph_style_at(text_of(&app, LayerId(source)), 1).align, TextAlign::Center);
+
+    begin_edit(&mut app, LayerId(source));
+    super::remember_selection(&mut app, TextSelection::new(1, 2));
+    let remembered = app.ui.styled_text_clipboard.as_ref().and_then(|clip| clip.paragraph.clone()).expect("a styled copy");
+    assert_eq!(remembered.align, TextAlign::Left);
+}
+
 /// Paste Text Attributes at a caret gives its paragraph the attributes of the first copied character's paragraph
 /// (#28246), here from a copy that starts inside the first of two paragraphs. A font chosen at the caret stays chosen.
 #[test]

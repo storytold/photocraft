@@ -120,6 +120,24 @@ fn copied_paragraph_attributes_go_to_every_paragraph_the_range_touches() {
         "the untouched paragraph keeps its runs"
     );
 
+    // Each run of a touched paragraph keeps the fields the paste does not carry, and a paste that changes none of the
+    // carried fields records no edit although the runs differ in the others.
+    let lists = create(&mut s, "AB");
+    let leaded = |auto_leading: f32| ParagraphStyle { align: TextAlign::Center, auto_leading, ..ParagraphStyle::default() };
+    {
+        let Some(LayerContent::Text(t)) = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(lists)).map(|l| &mut l.content) else {
+            panic!("type layer")
+        };
+        t.paragraphs = vec![ParagraphRun { len: 1, style: leaded(1.0) }, ParagraphRun { len: 1, style: leaded(2.0) }];
+    }
+    let before = entries(&s);
+    s.execute(CMD, json!({"layer": lists, "range": [1, 1], "paragraph": center})).unwrap();
+    assert_eq!(entries(&s), before, "every run has the alignment already");
+    s.execute(CMD, json!({"layer": lists, "range": [1, 1], "paragraph": {"align": "right"}})).unwrap();
+    let t = text(&s, lists);
+    assert_eq!([0, 1].map(|at| paragraph_style_at(&t, at).auto_leading), [1.0, 2.0], "the fields not pasted stay per run");
+    assert_eq!([0, 1].map(|at| paragraph_style_at(&t, at).align), [TextAlign::Right; 2]);
+
     // The copied paragraph is the one the first copied character is in, read at its start.
     let source_mixed = joined(&mut s, "A\nB", &[("center", 2, 3)]);
     let right_target = create(&mut s, "X");

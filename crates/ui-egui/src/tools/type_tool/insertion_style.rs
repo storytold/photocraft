@@ -249,7 +249,7 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
-    let paragraph = Some(photocraft_engine::type_cmds::paragraph_style_at(t, ba));
+    let paragraph = Some(photocraft_engine::type_cmds::shown_paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
     app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph });
