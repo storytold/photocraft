@@ -13,13 +13,14 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use craft::behavior::IconId;
 use craft::behavior::geometry::SnapLine;
 use craft::draw::ui::transform::{
     ApplyBy, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession, TransformSettings,
     TransformWarp,
 };
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
-use craft::ui::choice::Checkbox;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
@@ -349,7 +350,12 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
             next.protect = protect.clone();
         }
     });
-    let skin = Checkbox::new(Bind::given(o.protect_skin_tones)).label(tl!("Protect skin tones")).show(ui);
+    // An icon toggle after the list: flat when off, boxed when on (#30930).
+    let skin = ToggleButton::new(tl!("Protect skin tones"), Bind::given(o.protect_skin_tones))
+        .icon(IconId::new("skin-tone-person"))
+        .icon_only()
+        .tooltip(tl!("Protect skin tones"))
+        .show(ui);
     if let Some(on) = skin.value().copied() {
         next.protect_skin_tones = on;
     }
@@ -359,6 +365,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         s.content_aware = Some(next);
     }
 }
+
+#[cfg(test)]
+#[path = "cas_skin_toggle_tests.rs"]
+mod cas_skin_toggle_tests;
 
 #[cfg(test)]
 #[path = "cas_amount_field_tests.rs"]
