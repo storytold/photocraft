@@ -208,7 +208,12 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 /// nothing (#18164). A targeted channel is edited instead.
 pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
     let d = s.active()?;
-    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
+    d.active_layer.and_then(|id| ink_background_refusal_for(d, id))
+}
+
+/// [`ink_background_refusal`] for layer `id`, which a call may name instead of the active layer.
+pub(crate) fn ink_background_refusal_for(d: &DocState, id: photocraft_doc::LayerId) -> Option<&'static str> {
+    (d.doc.is_multichannel_inks_only() && d.doc.is_background(id))
         .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
 }
 

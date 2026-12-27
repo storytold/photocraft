@@ -184,3 +184,39 @@ fn a_liquify_smart_filter_already_in_a_32_bit_document_keeps_its_behaviour() {
     s.execute("layer.new.layer", json!({})).unwrap();
     assert!(!s.is_enabled(LIQUIFY), "plain layer in the same document");
 }
+
+/// A type layer in a 32-bit RGB document is refused for the depth, not for being a type layer: that
+/// reason would make the menu offer to rasterize the text, and Liquify would then be refused on the
+/// result. Asking to rasterize first leaves the type layer in place.
+#[test]
+fn a_type_layer_in_32_bit_rgb_is_refused_for_the_depth_not_the_layer() {
+    let mut s = doc("rgb", 32);
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    for params in [json!({}), json!({"target": "pixels"}), json!({"rasterize": true})] {
+        let why = s.disabled_reason_with(LIQUIFY, &params).expect("greyed");
+        assert!(why.contains("32-bit"), "{params}: {why}");
+        let (before, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        let e = s.execute(LIQUIFY, params.clone()).unwrap_err().to_string();
+        assert!(e.contains("32-bit"), "{params}: {e}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{params}: document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{params}");
+    }
+}
+
+/// A call that names its layer is judged on that layer's kind too, in the query as at admission:
+/// with a type layer active, naming a smart object that holds Liquify is live, and with that smart
+/// object active, naming the type layer is refused.
+#[test]
+fn the_query_and_admission_agree_on_the_kind_of_a_named_layer() {
+    let mut s = smart_liquify_in_32_bit();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    for (active, named, allowed) in [(text, smart, true), (smart, text, false)] {
+        s.execute("layer.select", json!({"layer": active.0})).unwrap();
+        let mut params = strokes();
+        params["layer"] = json!(named.0);
+        assert_eq!(s.is_enabled_with(LIQUIFY, &params), allowed, "query naming {}", named.0);
+        assert_eq!(s.execute(LIQUIFY, params).is_ok(), allowed, "admission naming {}", named.0);
+    }
+}

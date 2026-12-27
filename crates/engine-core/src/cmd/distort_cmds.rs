@@ -724,13 +724,15 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 /// Liquify is greyed in RGB 32-bit documents (#30785). Indexed Color is refused for every filter
 /// in `Session::execute`; the other modes and depths were not measured and keep their behaviour.
 fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
-    crate::filters::has_filterable_layer(s)?;
     // Not measured, so unchanged: a targeted mask, alpha channel or Quick Mask.
     if crate::channel_cmds::filters_target_a_channel(s) {
-        return Ok(());
+        return crate::filters::has_filterable_layer(s);
     }
     let d = s.active().ok_or("no document open")?;
-    liquify_depth_refusal(d, d.active_layer)
+    // The depth before the layer kind: the kind's reason on a type layer makes the menu offer to
+    // rasterize it, and Liquify would then be refused on the result.
+    liquify_depth_refusal(d, d.active_layer)?;
+    crate::filters::has_filterable_layer(s)
 }
 
 /// [`liquify_enabled`] for a call that edits the layer's pixels (`"target":"pixels"`,
@@ -740,11 +742,13 @@ fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
 /// which is the one it edits. Called through `channel_cmds::mask_target_enabled`, so a call that
 /// names a mask or channel keeps its own check.
 pub(crate) fn liquify_pixels_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
-    crate::filters::has_filterable_layer(s)?;
     let d = s.active().ok_or("no document open")?;
     // A name that matches no layer is the command's own error; the query judges the active layer.
     let layer = if names_layer(p) { target(s, p).ok().or(d.active_layer) } else { d.active_layer };
-    liquify_depth_refusal(d, layer)
+    // The depth before the layer kind, as in `liquify_enabled`.
+    liquify_depth_refusal(d, layer)?;
+    // The layer the call edits, also when the query doesn't activate a named one.
+    crate::filters::layer_filterable(s, layer.ok_or("no active layer")?)
 }
 
 /// The 32-bit RGB refusal for Liquify on `layer`, unless that smart object already holds a Liquify

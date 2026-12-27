@@ -374,11 +374,16 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
 /// targets: a call that names the layer's pixels while the panel targets a channel is judged on
 /// the layer (`channel_cmds::mask_target_enabled`, #17243).
 pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), String> {
-    if let Some(why) = crate::ink_background_refusal(s) {
+    let d = s.active().ok_or("no document open")?;
+    layer_filterable(s, d.active_layer.ok_or("no active layer")?)
+}
+
+/// [`pixel_layer_filterable`] for layer `id`, which a call may name instead of the active layer.
+pub(crate) fn layer_filterable(s: &Session, id: photocraft_doc::LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if let Some(why) = crate::ink_background_refusal_for(d, id) {
         return Err(why.into());
     }
-    let d = s.active().ok_or("no document open")?;
-    let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
     match &l.content {
         // A filter would change only the variation showing, and picking another one would lose
