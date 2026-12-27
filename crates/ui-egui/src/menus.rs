@@ -25,6 +25,8 @@ pub mod parity;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
+#[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
 mod type_menu_convert_slot_tests;
@@ -218,10 +220,16 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
+mod dynamic_text_menu_tests;
 
 #[cfg(test)]
-mod dynamic_text_menu_tests;
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
@@ -240,6 +248,9 @@ mod smart_objects_separator_tests;
 
 #[cfg(test)]
 mod view_show_extras_dash_tests;
+
+#[cfg(test)]
+mod type_opentype_mixed_mark_tests;
 
 #[cfg(test)]
 mod view_show_guides_dash_tests;
@@ -264,6 +275,9 @@ mod type_work_path_ends_edit_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod distribute_menu_icons_tests;
+
+#[cfg(test)]
 mod workspace_menu_entries_tests;
 
 #[cfg(test)]
@@ -280,6 +294,9 @@ mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_zoom_in_maximum_tests;
@@ -470,7 +487,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();

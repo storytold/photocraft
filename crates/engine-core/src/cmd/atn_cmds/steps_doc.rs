@@ -343,8 +343,18 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
     }
 }
 
+/// Whether the step `id` with `p` is a Bitmap conversion with Diffusion Dither and a chosen grain. The event has no
+/// field for the grain: without it the step would draw other dots on each replay, so the step has no Photoshop
+/// equivalent.
+pub fn bitmap_seed_unsupported(id: &str, p: &Value) -> bool {
+    id == "image.mode.bitmap" && jstr(p, "method").unwrap_or("diffusion") == "diffusion" && p.get("seed").is_some_and(|seed| !seed.is_null())
+}
+
 fn bitmap_to(p: &Value) -> Option<Descriptor> {
     let method = lookup_back(BITMAP_METHOD, jstr(p, "method").unwrap_or("diffusion"))?;
+    if bitmap_seed_unsupported("image.mode.bitmap", p) {
+        return None;
+    }
     let mut options = desc("BtmM").with("Mthd", enm("Mthd", method));
     // Omitted Output uses the playback document's resolution. An explicit Output keeps the print size.
     if p.get("resolution").is_some_and(|v| !v.is_null()) {

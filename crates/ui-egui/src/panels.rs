@@ -47,6 +47,8 @@ pub mod color_hud;
 pub mod color_panel_ui;
 pub mod comps_ui;
 pub mod doc_props_ui;
+#[cfg(test)]
+mod histogram_menu_shortcut_tests;
 pub mod histogram_panel;
 pub(crate) mod history;
 pub mod history_menu_ui;
@@ -322,7 +324,11 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod histogram_compact_source_tests;
+#[cfg(test)]
 mod histogram_readout_clear_tests;
+#[cfg(test)]
+mod histogram_source_fallback_tests;
 
 #[cfg(test)]
 mod layers_alt_drag_only_layer_tests;

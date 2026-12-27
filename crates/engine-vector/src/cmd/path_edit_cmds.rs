@@ -261,11 +261,17 @@ fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
 fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.deleteAnchor";
     let k = knot(CMD, p)?;
-    // A saved path may lose its last anchor and stay listed, empty; the Work Path, a shape's path,
-    // a vector mask and a Type Path keep refusing it.
-    let saved = p.get("name").and_then(Value::as_str).is_some_and(|n| !crate::vector_cmds::names_layer(p) && !crate::vector_cmds::is_work(Some(n)));
     let whole = p.get("whole").and_then(Value::as_bool).unwrap_or(false);
     let segments = whole || p.get("segments").and_then(Value::as_bool).unwrap_or(false);
+    let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
+    // A saved path may lose its last anchor and stay listed, empty (#12764). So may the Work Path and a shape's path
+    // with the tool's click (#33463), but not with Delete (`segments`), which isn't measured there. A vector mask and
+    // a Type Path keep refusing it.
+    let on_layer = crate::vector_cmds::names_layer(p);
+    let shape =
+        on_layer && layer_id(s, p).is_ok_and(|id| s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    let saved = !on_layer && p.get("name").and_then(Value::as_str).is_some_and(|n| !crate::vector_cmds::is_work(Some(n)));
+    let may_empty = saved || (!segments && (shape || !on_layer));
     let mut removed = false;
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
         // Every anchor of the subpath goes: as one after the other, down to this one, but in one edit (#33084).
@@ -280,12 +286,24 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
             sp.knots.truncate(1);
             k[1] = 0;
         }
-        // The path's only anchor has no segments: it goes, or is refused, as without `segments`.
+        // The path's only anchor has no segments to take: `may_empty` decides whether it goes or is refused.
         let only = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add) <= 1;
-        removed = if segments && !only {
+        removed = if curvature {
+            let removed = edit::delete_anchor_curvature(path, k, saved)?;
+            // As below: an emptied path is not inverted.
+            if path.is_empty() {
+                path.inverted = false;
+            }
+            removed
+        } else if segments && !only {
             edit::delete_anchor_and_segments(path, k)?
-        } else if saved {
-            edit::delete_anchor_allow_empty(path, k)?
+        } else if may_empty {
+            let removed = edit::delete_anchor_allow_empty(path, k)?;
+            // An inverted path without anchors covers the whole canvas; an emptied one covers nothing.
+            if path.is_empty() {
+                path.inverted = false;
+            }
+            removed
         } else {
             edit::delete_anchor(path, k)?
         };
@@ -309,10 +327,11 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
 fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.deleteComponents";
     let heads = p.get("subpaths").and_then(Value::as_array).filter(|a| !a.is_empty()).ok_or_else(|| bad(CMD, "`subpaths` must list component starts"))?;
-    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(CMD, "`name` must identify a saved path or layer"))?;
-    if crate::vector_cmds::is_work(Some(name)) || p.get("typePath").and_then(Value::as_bool) == Some(true) {
-        return Err(bad(CMD, "only saved paths, shape paths and vector masks are supported"));
+    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(CMD, "`name` must identify a path or layer"))?;
+    if p.get("typePath").and_then(Value::as_bool) == Some(true) {
+        return Err(bad(CMD, "a Type Path has no components to delete"));
     }
+    let work = crate::vector_cmds::is_work(Some(name));
     let on_layer = crate::vector_cmds::names_layer(p);
     if on_layer {
         let id = layer_id(s, p)?;
@@ -336,6 +355,9 @@ fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if on_layer && remove.iter().all(|v| *v) {
             return Err("cannot remove the last component of a shape path or vector mask".into());
+        }
+        if work && remove.iter().all(|v| *v) {
+            return Err("cannot remove every component of the Work Path: `path.delete` deletes it".into());
         }
         let mut keep = remove.into_iter().map(|v| !v);
         path.subpaths.retain(|_| keep.next().unwrap_or(false));
@@ -460,7 +482,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor, or with whole its only subpath, empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor, or with whole its only subpath, empties a saved path; without segments, whole or curvature, the only anchor also empties the work path or a shape layer's path, whose layer stays and, at full density, draws nothing; it is refused elsewhere),"curvature":bool=false (the Curvature Pen's ⌫/Delete: the neighbours are joined, also with segments, and every smooth knot of the subpath gets its handles recomputed) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(
@@ -480,7 +502,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Selection",
             menu: &[],
             shortcut: None,
-            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"layer" (a saved path name or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete)} → {name,path}"#,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer" (a saved path name, the Work Path, or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete; not every one of the Work Path)} → {name,path}"#,
             enabled: has_doc,
             run: delete_components,
             journal: true,
@@ -766,13 +788,13 @@ mod tests {
     }
 
     #[test]
-    fn the_last_anchor_of_a_shape_is_refused() {
+    fn the_last_anchor_of_a_shape_is_refused_with_its_segments() {
         let mut s = session();
         let one = json!({"subpaths": [{"closed": false, "knots": [[10, 10], [50, 10]]}]});
         let id = s.execute("shape.create", json!({"kind": "path", "path": one, "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
         s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap();
         let steps = s.active().unwrap().history.entries().len();
-        let e = s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap_err();
+        let e = s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0, "segments": true})).unwrap_err();
         assert!(e.to_string().contains("only anchor"), "{e}");
         assert_eq!(s.active().unwrap().history.entries().len(), steps);
     }
