@@ -45,6 +45,7 @@ pub use navigate::{
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
+pub use shaping::list_item_hangs;
 use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes};
 use style::SmallCapsMode;
 pub(crate) use style::effective_horizontal_scale;

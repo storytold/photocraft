@@ -112,3 +112,40 @@ fn a_nested_list_item_gets_the_box_it_had_before() {
     super::point_to_box(&mut plain, 72.0, false);
     assert_eq!(nested.shape, plain.shape);
 }
+
+/// `item` with `text` as its whole text, in one run.
+fn item_with_text(text: &str, style: ParagraphStyle) -> TextLayer {
+    let mut t = item(ListStyle::numbered(Numbering::Decimal, "."), 1.0, 1.0);
+    t.runs = vec![TextRun { len: text.len(), style: t.runs[0].style.clone() }];
+    t.paragraphs = vec![ParagraphRun { len: text.len(), style: ParagraphStyle { list: t.paragraphs[0].style.list.clone(), ..style } }];
+    t.text = text.into();
+    t
+}
+
+#[test]
+fn a_list_item_whose_lines_do_not_hang_gets_the_box_it_had_before() {
+    // Text that starts right to left, and a negative first-line indent over a tab, keep their lines
+    // where they are in a box (Para::hang_list), so conversion does not make room for a hang.
+    let cases = [
+        item_with_text("שלום עולם שלום עולם", ParagraphStyle::default()),
+        item_with_text("One\tlist item long enough to hang", ParagraphStyle { start_indent_pt: 20.0, first_line_indent_pt: -20.0, ..Default::default() }),
+    ];
+    for mut hung in cases {
+        let mut plain = hung.clone();
+        super::point_to_box(&mut hung, 72.0, true);
+        super::point_to_box(&mut plain, 72.0, false);
+        assert_eq!(hung.shape, plain.shape, "{:?}", hung.text);
+    }
+}
+
+#[test]
+fn a_list_item_with_a_run_of_no_width_still_fits_one_line_in_its_new_box() {
+    // A run at 0 % draws no width but lines still break on its shaped width at the largest scale.
+    let mut t = item(ListStyle::numbered(Numbering::Decimal, "."), 0.0, 1.5);
+    t.runs[0].len = 12;
+    t.runs[1].len = t.text.len() - 12;
+    super::point_to_box(&mut t, 72.0, true);
+    let after = super::layout_at(72.0, &t);
+    assert_eq!(after.lines.len(), 1);
+    assert!(!after.overflows(&t.text), "the new box must keep the whole item");
+}

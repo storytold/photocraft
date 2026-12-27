@@ -422,6 +422,24 @@ pub(super) struct Para<'a> {
     pub(super) split_hyphens: bool,
 }
 
+/// Whether a list item's wrapped lines hang under its text (#31460) wherever it is set in a
+/// horizontal box (`Para::hang_list` adds that the text is box text): the item is left-aligned, of
+/// the outermost tier, with a marker and left-to-right text. `marker` is the marker's text, `text`
+/// the item's text without its paragraph break. A right-to-left direction, marker or text can take
+/// the marker's gap along to its right. A tab goes to its stop from where the marker ends, which a
+/// paragraph's own hanging indent counts on.
+pub fn list_item_hangs(ps: &ParagraphStyle, marker: &str, text: &str) -> bool {
+    // A marker's control characters and line breaks are left out of the text (see `Para::new`).
+    let marker_drawn = marker.chars().any(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+    ps.list.as_ref().is_some_and(|list| list.tier == 0)
+        && ps.align == TextAlign::Left
+        && ps.direction != TextDirection::Rtl
+        && marker_drawn
+        && !crate::digits::starts_rtl(marker)
+        && !crate::digits::starts_rtl(text)
+        && !(ps.first_line_indent_pt < 0.0 && text.contains('\t'))
+}
+
 impl<'a> Para<'a> {
     pub(super) fn new(env: &'a Env<'a>, fonts: &mut FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle, marker: &str) -> Self {
         let k = env.k;
@@ -511,23 +529,13 @@ impl<'a> Para<'a> {
     /// paragraph's indent, as does an item whose box would leave its text less than an em.
     pub(super) fn hang_list(&mut self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext) {
         let env = self.env;
-        let Some(list) = self.ps.list.as_ref().filter(|l| l.tier == 0) else { return };
+        let Some(list) = self.ps.list.as_ref() else { return };
         let em = match list.marker {
             ListMarker::Bullet { .. } => BULLET_INDENT_EM,
             ListMarker::Numbered { .. } => NUMBER_INDENT_EM,
         };
         let text = env.text.get(self.start..self.content_end).unwrap_or("");
-        // A right-to-left marker or text can take the marker's gap along to its right. A tab goes to
-        // its stop from where the marker ends, which a paragraph's own hanging indent counts on.
-        if self.marker.is_empty()
-            || crate::digits::starts_rtl(&self.marker)
-            || crate::digits::starts_rtl(text)
-            || (self.first_indent < 0.0 && text.contains('\t'))
-            || !env.is_box
-            || env.vertical
-            || self.prefix != LRM
-            || self.ps.align != TextAlign::Left
-        {
+        if !list_item_hangs(&self.ps, &self.marker, text) || !env.is_box || env.vertical {
             return;
         }
         let st = self.first_style();
