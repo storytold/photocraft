@@ -450,6 +450,10 @@ pub struct Session {
     /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
     held_opens: Vec<(u64, Document, bool)>,
     next_held_open: u64,
+    /// The identity of the file an interactive open of a raw read, taken from the handle the import decoded
+    /// (`(id, identity)`): the open's result names it, and the shell takes it with [`Session::take_source_file`].
+    source_files: Vec<(u64, photocraft_io::FileIdentity)>,
+    next_source_file: u64,
     pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
