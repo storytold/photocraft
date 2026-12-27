@@ -45,7 +45,7 @@ fn a_recording_of_the_events_has_commands_history_and_alerts_in_order() {
     // The new layer is empty: an alert says there is nothing to define.
     dispatch(&mut app, &ctx, "edit.defineBrushPreset");
     let alert = crate::dialogs::alerts::alerts(&app)[0];
-    app.framework.dialogs.close_by_id(alert);
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, alert));
     development::frame_ends(&mut app);
     let (client, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "layer.new.layerViaCopy"}));
     crate::control::handle(&mut app, &ctx, &client);
