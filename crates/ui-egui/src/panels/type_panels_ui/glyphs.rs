@@ -1,17 +1,78 @@
 //! The Glyphs panel body: the framework's `GlyphsPanel` over PhotoCraft's text engine.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
 use craft::ui::contract::Bind;
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::run;
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
 use crate::type_tool;
 
-/// The glyph cells of the shared text engine. It holds no lock between calls.
-pub(crate) struct PhotoGlyphs;
+/// The order of the panel's grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlyphSort {
+    /// By the glyphs' ids in the face.
+    #[default]
+    GlyphId,
+    /// By code point.
+    Unicode,
+}
+
+/// The panel menu's own commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "glyphsPanel")]
+enum GlyphsMenuCommand {
+    #[command(label = "Sort Glyphs by GID/CID")]
+    SortByGlyphId,
+    #[command(label = "Sort Glyphs by Unicode")]
+    SortByUnicode,
+    #[command(label = "Clear Recent Glyphs")]
+    ClearRecent,
+}
+
+/// The panel menu's rows, before the dock's closing rows.
+pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let command = |command: GlyphsMenuCommand| PanelRow::Command(command.into());
+    vec![command(GlyphsMenuCommand::SortByGlyphId), command(GlyphsMenuCommand::SortByUnicode), PanelRow::Separator, command(GlyphsMenuCommand::ClearRecent)]
+}
+
+/// The states of the panel menu's rows: the sort in use is checked, and Clear Recent Glyphs needs a recent glyph.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let panels = &app.ui.type_panels;
+    let by_glyph_id = panels.glyph_sort == GlyphSort::GlyphId;
+    let has_recent = !panels.glyph_settings.recent.is_empty();
+    derived_states(app, name, &(by_glyph_id, has_recent), || {
+        vec![
+            (GlyphsMenuCommand::SortByGlyphId.into(), CommandState::new().checked(by_glyph_id)),
+            (GlyphsMenuCommand::SortByUnicode.into(), CommandState::new().checked(!by_glyph_id)),
+            (GlyphsMenuCommand::ClearRecent.into(), CommandState::new().enabled(has_recent)),
+        ]
+    })
+}
+
+/// Runs a fired command of the panel menu; `false` when the command is not the panel's.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(command) = GlyphsMenuCommand::from_ref(command) else { return false };
+    let panels = &mut app.ui.type_panels;
+    match command {
+        GlyphsMenuCommand::SortByGlyphId => panels.glyph_sort = GlyphSort::GlyphId,
+        GlyphsMenuCommand::SortByUnicode => panels.glyph_sort = GlyphSort::Unicode,
+        GlyphsMenuCommand::ClearRecent => panels.glyph_settings.recent.clear(),
+    }
+    ctx.request_repaint();
+    true
+}
+
+/// The glyph cells of the shared text engine, in the given order. It holds no lock between calls.
+pub(crate) struct PhotoGlyphs(GlyphSort);
 
 /// The style of `family`'s named face `style`, as the engine's face lookup takes it.
 fn char_style_for(family: &str, style: &str) -> photocraft_doc::text::CharStyle {
@@ -35,21 +96,28 @@ fn in_category(c: char, category: &str) -> bool {
 
 impl GlyphSource for PhotoGlyphs {
     /// The face's mapped characters in the category. The entire font also has every other glyph but glyph 0: the
-    /// spaces with a glyph of their own as characters, then the glyphs text has no character for, by id (#30302).
+    /// spaces with a glyph of their own as characters, and the glyphs text has no character for (#30302). By glyph id
+    /// they are all in one order; by code point the glyphs without a character come last, by id.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
         let st = char_style_for(family, style);
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-        let mut chars = eng.fonts.charmap_for_style(&st);
-        if category != CATEGORIES[0] {
-            drop(eng);
-            return chars.into_iter().filter(|c| in_category(*c, category)).map(GlyphCell::Char).collect();
-        }
-        let unlisted = photocraft_text::glyphs::unlisted_glyphs(&mut eng, &st);
+        let mut mapped = eng.fonts.mapped_glyphs_for_style(&st);
+        let unlisted = if category == CATEGORIES[0] {
+            photocraft_text::glyphs::unlisted_glyphs(&mut eng, &st)
+        } else {
+            mapped.retain(|(c, _)| in_category(*c, category));
+            Vec::new()
+        };
         drop(eng);
-        chars.extend(unlisted.iter().filter_map(|(_, c)| *c));
-        chars.sort_unstable();
-        let unencoded = unlisted.into_iter().filter(|(_, c)| c.is_none()).map(|(id, _)| GlyphCell::Glyph(id));
-        chars.into_iter().map(GlyphCell::Char).chain(unencoded).collect()
+        mapped.extend(unlisted.iter().filter_map(|&(id, c)| Some((c?, id))));
+        mapped.sort_by_key(|(c, _)| *c);
+        let unencoded = unlisted.into_iter().filter(|(_, c)| c.is_none()).map(|(id, _)| (id, GlyphCell::Glyph(id)));
+        let mut cells: Vec<(u32, GlyphCell)> = mapped.into_iter().map(|(c, id)| (id, GlyphCell::Char(c))).chain(unencoded).collect();
+        if self.0 == GlyphSort::GlyphId {
+            // Stable: characters that share a glyph stay in code point order.
+            cells.sort_by_key(|(id, _)| *id);
+        }
+        cells.into_iter().map(|(_, cell)| cell).collect()
     }
 
     fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<egui::ColorImage> {
@@ -75,14 +143,17 @@ impl GlyphSource for PhotoGlyphs {
 
     fn revision(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (photocraft_text::fonts::shared_generation(), photocraft_text::served::generation()).hash(&mut hasher);
+        // The panel keeps a face's cells until this changes, so the order is part of it.
+        (photocraft_text::fonts::shared_generation(), photocraft_text::served::generation(), self.0).hash(&mut hasher);
         hasher.finish()
     }
 }
 
-/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go. And what its menu
+/// changes: the order, and whether there are recent glyphs.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, GlyphSort, bool) {
+    let panels = &app.ui.type_panels;
+    (face(app), can_insert(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
 }
 
 /// The family and style of `st`, as the panel names them.
@@ -167,12 +238,12 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let can = can_insert(app);
     let families = type_tool::families_unless_scanning();
     let styles = type_tool::styles_unless_scanning(&family);
-    let out =
-        GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
-            .families(&families)
-            .styles(&styles)
-            .can_insert(can)
-            .show(ui);
+    let source = PhotoGlyphs(app.ui.type_panels.glyph_sort);
+    let out = GlyphsPanel::new(tl!("Glyphs"), &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
+        .families(&families)
+        .styles(&styles)
+        .can_insert(can)
+        .show(ui);
     if out.font_changed {
         let mut fonts = type_tool::font_state(app);
         fonts.settings.note_recent(&family);
@@ -272,6 +343,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_flyout_tests.rs"]
+mod flyout_tests;
 
 #[cfg(test)]
 #[path = "glyphs_insert_font_tests.rs"]
