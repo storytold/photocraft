@@ -328,6 +328,12 @@ impl Session {
         self.symmetry_map = Some(geometry);
     }
 
+    /// The next [`Session::edit`] makes the canvas change `step`: the document's before image takes it along
+    /// ([`crate::DocState::before_image`]). Cleared by the edit it is set for.
+    pub(crate) fn set_canvas_step(&mut self, step: crate::before_image_cmds::CanvasStep) {
+        self.canvas_step = Some(step);
+    }
+
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
         self.set_tools_mask_target(mask);

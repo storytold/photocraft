@@ -1,6 +1,6 @@
-//! #12892: ↩ ends a Pen path and deselects the Work Path, as in Photoshop: it stays in the Paths
+//! #12892, #33412: ↩ ends a Pen or Curvature Pen path and deselects the Work Path: it stays in the Paths
 //! panel, no outline is drawn and the Make buttons are greyed, so the next path replaces it. Esc
-//! keeps it selected, and so does ↩ into a saved path or a vector mask, or with the Curvature Pen.
+//! keeps it selected, and so does ↩ into a saved path or a vector mask.
 
 use egui::Key;
 use egui_kittest::Harness;
@@ -141,15 +141,98 @@ fn enter_into_a_vector_mask_keeps_the_work_path_selected() {
     assert!(work_path_shown(h.state()));
 }
 
+/// ↩ deselects the Work Path it wrote even when the new path is the same as the one it replaced.
 #[test]
-fn enter_with_the_curvature_pen_keeps_the_work_path_selected() {
+fn enter_deselects_a_new_work_path_identical_to_the_one_it_replaced() {
+    let mut h = harness(Tool::CurvaturePen);
+    for round in ["first", "identical"] {
+        draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
+        assert_eq!(work_anchors(&h), [[[20.0, 20.0], [120.0, 20.0]]], "{round}");
+        assert_eq!(h.state().ui.selected_path, None, "{round}: not selected");
+        assert_eq!(overlaid(&h), 0, "{round}: no outline on the canvas");
+    }
+}
+
+/// ↩ on a refused draft that went stale drops it without a write, so the Work Path stays selected.
+#[test]
+fn enter_that_drops_a_stale_draft_keeps_the_work_path_selected() {
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        let mut h = harness(tool);
+        draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Escape);
+        for p in [[30.0, 60.0], [150.0, 80.0]] {
+            click(&mut h, p);
+        }
+        let app = h.state_mut();
+        let pen = app.ui.pen.as_mut().expect("a path being drawn");
+        // As after a refused commit of a path that a save had put into the document. A live Work Path draft would
+        // follow its path instead of going stale.
+        pen.commit_failed = true;
+        pen.saved = true;
+        pen.live_path = false;
+        app.run("layer.new.layer", json!({})).unwrap();
+        h.run_steps(2);
+        let steps = h.state().session.active().unwrap().history.past_len();
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_none(), "{tool:?}: the draft is dropped");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "{tool:?}: nothing was written");
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "{tool:?}: still selected");
+    }
+}
+
+/// ↩ on a draft whose document is no longer the active one commits it to its own document and leaves the active
+/// document's selected Work Path alone.
+#[test]
+fn enter_that_commits_a_draft_to_another_document_keeps_the_work_path_selected() {
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        let mut h = harness(tool);
+        for p in [[20.0, 20.0], [120.0, 20.0]] {
+            click(&mut h, p);
+        }
+        // As after a refused commit of a path that a save had put into the document: a frame in another document
+        // leaves such a draft as it is, and only ↩ retries it.
+        let pen = h.state_mut().ui.pen.as_mut().expect("a path being drawn");
+        pen.commit_failed = true;
+        pen.saved = true;
+        pen.live_path = false;
+        let app = h.state_mut();
+        app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        let path = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
+        app.session.execute("path.set", json!({"name": "work", "path": path})).unwrap();
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_some(), "{tool:?}: the draft waits for ↩");
+        // The switch cleared the selection: select the active document's Work Path again.
+        h.state_mut().ui.selected_path = Some("work".into());
+        h.run_steps(2);
+        let steps = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>();
+        let before = steps(&h);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_none(), "{tool:?}: the draft is finished");
+        let after = steps(&h);
+        let drawn = h.state().session.documents()[0].doc.work_path.as_ref().expect("a work path");
+        let drawn: Vec<[f64; 2]> = drawn.subpaths[0].knots.iter().map(|k| [k.anchor.x.round(), k.anchor.y.round()]).collect();
+        assert_eq!(drawn, [[20.0, 20.0], [120.0, 20.0]], "{tool:?}: it is in the document it was drawn in");
+        assert_eq!(after[1], before[1], "{tool:?}: and nothing went into the active one");
+        assert_eq!(work_anchors(&h), [[[10.0, 90.0], [60.0, 90.0]]], "{tool:?}: the active Work Path is as it was");
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "{tool:?}: still selected");
+        assert!(work_path_shown(h.state()), "{tool:?}: still shown");
+    }
+}
+
+/// #33412: ↩ with the Curvature Pen hides the Work Path as the Pen's does, and the next path replaces it.
+#[test]
+fn enter_with_the_curvature_pen_deselects_the_work_path_and_the_next_path_replaces_it() {
     let mut h = harness(Tool::CurvaturePen);
     draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
     assert!(h.state().ui.pen.is_none(), "drawing ended");
-    assert_eq!(work_anchors(&h).len(), 1);
-    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "not measured: today's behaviour");
+    assert!(listed(&h), "the Work Path is still in the Paths panel");
+    assert_eq!(overlaid(&h), 0, "no outline on the canvas");
+
+    draw_path(&mut h, [[30.0, 60.0], [150.0, 80.0]], Key::Escape);
+    assert_eq!(work_anchors(&h), [[[30.0, 60.0], [150.0, 80.0]]], "the new path replaced the old one");
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "nor with nothing being drawn");
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "not measured with nothing being drawn");
     assert!(work_path_shown(h.state()));
 }

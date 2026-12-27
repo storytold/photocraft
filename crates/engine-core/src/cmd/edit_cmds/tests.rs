@@ -8,6 +8,10 @@ mod legacy_undo_state_change_tests;
 #[path = "../toggle_last_state_enabled_tests.rs"]
 mod toggle_last_state_enabled_tests;
 
+// Copy and Cut of transparent pixels under a floating selection refuse before it drops (#29664).
+#[path = "../edit_copy_floating_empty_tests.rs"]
+mod edit_copy_floating_empty_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
@@ -188,7 +192,7 @@ fn injected_clear_buffer_failure_leaves_the_document_unchanged() {
     let revision = st.revision;
 
     crate::allocation::fail_next_for_test();
-    let result = s.execute("edit.clear", json!({}));
+    let result = s.execute("edit.clear", json!({"wholeLayer": true}));
 
     assert!(result.as_ref().is_err_and(|e| e.to_string().contains("not enough memory for erasing pixels")));
     let st = s.active().unwrap();

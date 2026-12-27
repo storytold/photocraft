@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
-use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
+use photocraft_doc::text::{CharStyle, DesiredSpacing, ListMarker, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
@@ -20,9 +20,16 @@ use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
 use crate::fonts::FontDb;
 use crate::layout::DEFAULT_TAB_STOP_PT;
 
-/// The space between a list marker and the paragraph's text (a figure space, about an en wide).
+/// The space between a list marker and the paragraph's text (a figure space, about an en wide;
+/// `Para::hang_list` widens it).
 /// No break is allowed after it (see `Para::shape`), which would leave the marker alone on its line.
 const LIST_MARKER_GAP: char = '\u{2007}';
+
+/// How far from its marker's start a list item's text starts, in ems of its first character
+/// (#31460): measured in the reference application at 18 px, 24 px after a bullet and 34 px after
+/// a one-digit number. A marker too wide for that keeps [`LIST_MARKER_GAP`] before the text.
+const BULLET_INDENT_EM: f32 = 24.0 / 18.0;
+const NUMBER_INDENT_EM: f32 = 34.0 / 18.0;
 
 /// How far (shaped px) a line's text and hyphen may pass the width the line was broken at and
 /// still count as fitting: rounding in the sums, not room.
@@ -379,6 +386,9 @@ pub(super) struct Para<'a> {
     /// The list marker after it (#6725), with its gap; empty when the paragraph is no list item.
     /// It is drawn, but it is not part of the layer's text: no caret stops in it.
     marker: String,
+    /// The width the list marker and its gap take, where the item's other lines hang under its
+    /// text (see `hang_list`), and the letter spacing (shaped px) that gives the gap that width.
+    list_indent: Option<(f32, f32)>,
     ptext: String,
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
@@ -410,6 +420,26 @@ pub(super) struct Para<'a> {
     /// Whether each soft hyphen starts a shaping run of its own, so no ligature joins the letters
     /// around it and the line can break there (see `hyphens_in_ligatures`).
     pub(super) split_hyphens: bool,
+    /// The paragraph's word and letter spacing (shares of a space).
+    spacing: DesiredSpacing,
+}
+
+/// Whether a list item's wrapped lines hang under its text (#31460) wherever it is set in a
+/// horizontal box (`Para::hang_list` adds that the text is box text): the item is left-aligned, of
+/// the outermost tier, with a marker and left-to-right text. `marker` is the marker's text, `text`
+/// the item's text without its paragraph break. A right-to-left direction, marker or text can take
+/// the marker's gap along to its right. A tab goes to its stop from where the marker ends, which a
+/// paragraph's own hanging indent counts on.
+pub fn list_item_hangs(ps: &ParagraphStyle, marker: &str, text: &str) -> bool {
+    // A marker's control characters and line breaks are left out of the text (see `Para::new`).
+    let marker_drawn = marker.chars().any(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+    ps.list.as_ref().is_some_and(|list| list.tier == 0)
+        && ps.align == TextAlign::Left
+        && ps.direction != TextDirection::Rtl
+        && marker_drawn
+        && !crate::digits::starts_rtl(marker)
+        && !crate::digits::starts_rtl(text)
+        && !(ps.first_line_indent_pt < 0.0 && text.contains('\t'))
 }
 
 impl<'a> Para<'a> {
@@ -461,11 +491,13 @@ impl<'a> Para<'a> {
         let mut para = Self {
             env,
             index,
+            spacing: ps.desired_spacing(),
             ps,
             start: range.start,
             content_end,
             prefix,
             marker,
+            list_indent: None,
             ptext,
             synthetic_small_caps,
             tabs,
@@ -492,6 +524,75 @@ impl<'a> Para<'a> {
         para
     }
 
+    /// Hangs a list item's wrapped lines under its text (#31460): the marker and its gap take a
+    /// fixed width, which becomes the indent of every line but the first. The first line still
+    /// starts at the paragraph's own indents, and the stored style keeps them. Only for left-aligned,
+    /// left-to-right, horizontal box text; other lists and nested items keep their lines at the
+    /// paragraph's indent, as does an item whose box would leave its text less than an em.
+    pub(super) fn hang_list(&mut self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext) {
+        let env = self.env;
+        let Some(list) = self.ps.list.as_ref() else { return };
+        let em = match list.marker {
+            ListMarker::Bullet { .. } => BULLET_INDENT_EM,
+            ListMarker::Numbered { .. } => NUMBER_INDENT_EM,
+        };
+        let text = env.text.get(self.start..self.content_end).unwrap_or("");
+        if !list_item_hangs(&self.ps, &self.marker, text) || !env.is_box || env.vertical {
+            return;
+        }
+        let st = self.first_style();
+        let px = st.size_pt * env.k;
+        let (shaped, drawn) = self.lead_advance(lcx, fcx);
+        let fixed = env.whole_pixel.map_or(em * px, |step| (em * px / step).round() * step);
+        // A paragraph's own hanging indent keeps its other lines where they are when it is wider.
+        let width = fixed.max(drawn).max(-self.first_indent);
+        let indent = self.indent_start + self.first_indent + width;
+        let avail = env.box_rect.2 - indent - self.indent_end;
+        let spacing = letter_spacing(st, px, false) + width / self.break_scale - shaped;
+        // Not finite with extreme sizes or indents.
+        if !(avail >= px && avail.is_finite() && spacing.is_finite()) {
+            return;
+        }
+        self.list_indent = Some((width, spacing));
+        self.indent_start = indent;
+        self.first_indent = -width;
+        self.avail = Some(avail);
+    }
+
+    /// The advance of the direction mark and the list marker with its gap: as shaped, and as drawn
+    /// with horizontal scale and whole-pixel spacing.
+    fn lead_advance(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext) -> (f32, f32) {
+        let env = self.env;
+        let lead = self.text_of(0..self.lead());
+        let mut b = lcx.ranged_builder(fcx, lead, 1.0, false);
+        for p in style_props(self.first_style(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+            b.push_default(p);
+        }
+        b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
+        for (range, size) in self.synthetic_small_caps.iter().filter(|(range, _)| range.end <= lead.len()) {
+            b.push(StyleProperty::FontSize(*size), range.clone());
+        }
+        let mut layout = b.build(lead);
+        layout.break_all_lines(None);
+        let scale = effective_horizontal_scale(self.first_style());
+        let (mut shaped, mut drawn) = (0.0, 0.0);
+        for line in layout.lines() {
+            for run in line.runs() {
+                for cluster in run.visual_clusters() {
+                    let advance = cluster.advance() * scale;
+                    shaped += cluster.advance();
+                    drawn += env.whole_pixel.map_or(advance, |step| (advance / step).round() * step);
+                }
+            }
+        }
+        (shaped, drawn)
+    }
+
+    /// The width the list marker and its gap take, where the item's other lines hang under its text.
+    pub(super) fn list_indent(&self) -> Option<f32> {
+        self.list_indent.map(|(width, _)| width)
+    }
+
     /// The upright roman characters of vertical type, which are set one per em: the range in the
     /// paragraph text, tracking (px), em (px) and run of each.
     fn roman_ranges(&self) -> Vec<(Range<usize>, f32, f32, usize)> {
@@ -505,7 +606,7 @@ impl<'a> Para<'a> {
                 for (i, ch) in self.text_of(self.prefix.len()..self.lead()).char_indices() {
                     if upright_roman(ch) && !ch.is_whitespace() {
                         let at = self.prefix.len() + i;
-                        roman.push((at..at + ch.len_utf8(), st.tracking / 1000.0 * px, px, self.si0));
+                        roman.push((at..at + ch.len_utf8(), st.tracking / 1000.0 * px + self.added_spacing(self.si0).0, px, self.si0));
                     }
                 }
             }
@@ -522,7 +623,7 @@ impl<'a> Para<'a> {
                     let at = base + i..base + i + ch.len_utf8();
                     // An inserted soft hyphen is no character of its own: it takes no em.
                     if upright_roman(ch) && !ch.is_whitespace() && !self.is_soft_hyphen(&at) {
-                        roman.push((at, st.tracking / 1000.0 * px, px, ri));
+                        roman.push((at, st.tracking / 1000.0 * px + self.added_spacing(ri).0, px, ri));
                     }
                 }
             }
@@ -718,11 +819,27 @@ impl<'a> Para<'a> {
             })
     }
 
-    /// Whether a run of the paragraph has letter spacing: tracking, or faux bold's widening. The
+    /// What the paragraph's spacing adds after each character of run `ri`, and to each of its word spaces (px, before
+    /// horizontal scale).
+    fn added_spacing(&self, ri: usize) -> (f32, f32) {
+        let space = self.env.space_px.get(ri).copied().unwrap_or(0.0);
+        (self.spacing.letter * space, (self.spacing.word - 1.0) * space)
+    }
+
+    /// The letter and word spacing of run `ri`, when the paragraph sets them.
+    fn spacing_props(&self, ri: usize) -> Option<[StyleProperty<'static, RunBrush>; 2]> {
+        let (letter, word) = self.added_spacing(ri);
+        let st = &self.env.styles[ri];
+        let own = letter_spacing(st, (st.size_pt * self.env.k).max(0.001), self.env.vertical);
+        (self.spacing.letter != 0.0 || self.spacing.word != 1.0).then_some([StyleProperty::LetterSpacing(own + letter), StyleProperty::WordSpacing(word)])
+    }
+
+    /// Whether a run of the paragraph has letter spacing: its own, tracking, or faux bold's widening. The
     /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
     /// around its soft hyphens.
     pub(super) fn is_letter_spaced(&self) -> bool {
-        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+        self.spacing.letter != 0.0
+            || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -778,6 +895,9 @@ impl<'a> Para<'a> {
         for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
             b.push_default(p);
         }
+        for p in self.spacing_props(self.si0).into_iter().flatten() {
+            b.push_default(p);
+        }
         // Paragraph text breaks a word wider than the box at the box edge, as Photoshop
         // does (#6694): parley's default only breaks at UAX #14 opportunities and lets the
         // word run out of the box. Point text has no width to overflow.
@@ -794,6 +914,9 @@ impl<'a> Para<'a> {
         // the marker overflows the box instead of standing alone on a line.
         if !self.marker.is_empty() {
             b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), self.prefix.len()..self.lead());
+        }
+        if let Some((_, spacing)) = self.list_indent {
+            b.push(StyleProperty::LetterSpacing(spacing), self.lead() - LIST_MARKER_GAP.len_utf8()..self.lead());
         }
         // The list marker, in the paragraph's first style, stands upright or turns as that style
         // sets its text.
@@ -833,6 +956,7 @@ impl<'a> Para<'a> {
         }
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
+            b.push(StyleProperty::WordSpacing(0.0), at..at + 1);
         }
         for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), range.clone());
@@ -853,6 +977,9 @@ impl<'a> Para<'a> {
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
         for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
+            b.push(p, range.clone());
+        }
+        for p in self.spacing_props(ri).into_iter().flatten() {
             b.push(p, range.clone());
         }
         if env.vertical {
@@ -937,7 +1064,10 @@ impl<'a> Para<'a> {
 
     /// The widths of the tabs on the broken lines of `layout`.
     fn tab_widths(&self, layout: &Layout<RunBrush>) -> Vec<TabWidth> {
-        tab_widths(layout, &self.tabs, self.env.styles, self.indent_start, self.first_indent, self.tab_px)
+        // The room a list marker is shaped with counts at the paragraph's largest horizontal scale:
+        // the pen after it is where the item's text is drawn.
+        let short = self.list_indent().map_or(0.0, |width| width * (1.0 - effective_horizontal_scale(self.first_style()) / self.break_scale));
+        tab_widths(layout, &self.tabs, self.env.styles, self.indent_start, self.first_indent + short, self.tab_px)
     }
 
     /// Shapes and breaks the paragraph into lines (and area slots).

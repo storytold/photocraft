@@ -1106,7 +1106,7 @@ pub(super) fn rect_to_quad_affine(r: [f64; 4], q: [[f64; 2]; 4]) -> Option<photo
 }
 
 /// Start Select › Transform Selection: the same box over the selection's bounds, previewing the
-/// selection mask (the marching ants are hidden meanwhile); commits `select.transformSelection`.
+/// selection (its marching ants follow the box, the picture under it is left alone); commits `select.transformSelection`.
 pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
@@ -1119,17 +1119,11 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
-    let (w, h) = (b.width() as usize, b.height() as usize);
-    let k = w.max(h).div_ceil(2048).max(1);
-    let (tw, th) = (w.div_ceil(k), h.div_ceil(k));
-    let mut px = vec![Color32::TRANSPARENT; tw * th];
-    for ty in 0..th {
-        for tx in 0..tw {
-            let m = sel.sample_channel(b.x0 + (tx * k) as i32, b.y0 + (ty * k) as i32, 0).clamp(0.0, 1.0);
-            px[ty * tw + tx] = Color32::from_rgba_unmultiplied(120, 170, 255, (m * 110.0) as u8);
-        }
-    }
-    let uv = [w as f32 / (tw * k) as f32, h as f32 / (th * k) as f32];
+    // The picture under the box keeps its colours: the preview texture is one transparent texel, and the
+    // selection's own outline (the marching ants) follows the box through `selection_map`.
+    let (tw, th) = (1, 1);
+    let px = vec![Color32::TRANSPARENT; tw * th];
+    let uv = [1.0, 1.0];
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(egui::ColorImage::new([tw, th], px), uv));
     let mut pd = (*doc).clone();
     pd.selection = None;
@@ -1550,9 +1544,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
-    // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
-    // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
-    // shape the commit gives. The box `begin` framed stays the session's outside Warp.
+    // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
+    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
+    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
     let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();

@@ -220,6 +220,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
+/// The Plugins panel shows the installed plug-ins and what greys them.
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
@@ -243,7 +244,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (
-                app.layers_rename,
+                super::panel_docking::renamed_layer(app),
                 app.dock_model.layers_name.commit,
                 app.find_layers_focus,
                 app.pending_reveal.as_ref().map(|(layer, _)| *layer),
@@ -325,6 +326,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.properties_field_units,
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
+                // Its type values follow the pending style of the Character Style Options dialog (#28051).
+                crate::type_panels_ui::color_picker::pending_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode and whether the document is in
@@ -342,6 +345,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
+        // Its rows are the installed plug-ins, which grey with their command.
+        super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -359,11 +364,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     }
 }
 
-/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and can start or
-/// end without a command or a document edit: an open transform box, a pending crop, a job on the active document.
+/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and the plug-ins of the Plugins panel, and can start or
+/// end without a command or a document edit: an open transform box, a pending crop, a job on the active document, Remove strokes
+/// waiting for their answer (#33029).
 /// Which job: the reason names it, and a failed queued place starts the next one in the same frame.
-fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>) {
-    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().map(|job| job.id))
+fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>, bool) {
+    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().map(|job| job.id), crate::retouch_ui::bar::strokes_wait(app))
 }
 
 /// The version of a panel in the dock whose body does not show: its title, in the UI language, and its icon.
@@ -530,9 +536,10 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
 /// A type tool preset in force takes the values over from the selected type (#31404).
+/// The style waiting at a bare caret for the next letters is what the caret shows (#34075), and sets no revision.
 fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
-    (edit, crate::type_tool::chosen_preset::in_force(app))
+    (edit, crate::type_tool::chosen_preset::in_force(app), serialized(&app.ui.type_insertion_style))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.
@@ -682,10 +689,12 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.layer_picker,
         (&ui.clone_source, &ui.clone_offset, &ui.pattern_stamp_phase),
         (&ui.canvas_tool_menu, &ui.brush_picker),
-        &ui.selected_guide,
+        (&ui.selected_guide, crate::vector_ui::shape_path_unselected(app)),
         &ui.direct_selection,
         (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        // The selected note decides what Delete does on the canvas, and its map is not in `ui.analysis`'s serial form.
+        crate::analysis::selected_note(app),
     ));
     let sessions = (
         crate::transform_tool::bar_key(app),
@@ -895,6 +904,50 @@ mod tests {
         assert_eq!(moved(&mut app, &|app| app.ui.status = "Saved".into()), ["statusBar"], "a status message");
     }
 
+    /// #34075: a size entered at a bare caret waits there for the next letters and runs no command, so the revision
+    /// holds. Properties and the Character panel show it at the caret, so it moves their versions.
+    #[test]
+    fn a_size_waiting_at_a_caret_moves_the_properties_and_character_versions() {
+        let _catalog = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+        let layer = app.run("type.create", serde_json::json!({"x": 100, "y": 100, "text": "Alpha", "size": 50})).unwrap()["layer"].as_u64().unwrap();
+        app.ui.tool = Tool::Type;
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "s".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        let (properties, character) = (panel(&app, "properties"), panel(&app, "character"));
+        let (document, revision) = {
+            let st = app.session.active().unwrap();
+            (st.doc.id.0, st.revision)
+        };
+        let shown = crate::type_tool::styles_at(&app).unwrap().0.size_pt;
+        app.ui.type_insertion_style = Some(crate::state::TypeInsertionStyle {
+            document,
+            layer,
+            session: "s".into(),
+            revision,
+            caret: 2,
+            style: photocraft_doc::text::CharStyle { size_pt: 30.0, ..Default::default() },
+            show_run_font: false,
+            size_explicit: true,
+            baseline_shift_explicit: false,
+            toggles: Default::default(),
+        });
+        assert_eq!(app.session.active().unwrap().revision, revision, "no command ran");
+        assert_eq!(shown, 50.0, "the caret showed the layer's size");
+        assert_eq!(crate::type_tool::styles_at(&app).unwrap().0.size_pt, 30.0, "the waiting size is in effect at the caret");
+        assert_ne!(panel(&app, "properties"), properties, "Properties shows the waiting size");
+        assert_ne!(panel(&app, "character"), character, "the Character panel shows the waiting size");
+    }
+
     /// #26497: a Free Transform box over several type layers changed without a command (a skew typed into the options
     /// bar, a handle drag) changes the size the Character panel shows, so it moves that panel's version as it moves
     /// Properties'.
@@ -1007,6 +1060,25 @@ mod tests {
         assert!(app.remove_pending.is_empty(), "the answer cleared the strokes");
         assert_ne!(panel(&app, "layers"), waiting_layers, "the Layers version moves back when nothing waits");
         assert_ne!(options_bar(&app), waiting_bar, "and the options bar's");
+    }
+
+    /// Waiting Remove strokes grey the Adjustments panel's buttons and every plug-in of the Plugins panel without a
+    /// command, so both versions move when a stroke starts waiting and when the answer clears it (#33029).
+    #[test]
+    fn a_waiting_remove_stroke_moves_the_adjustments_and_plugins_version() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 100, "height": 100})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        let free = (panel(&app, "adjustments"), panel(&app, "plugins"));
+        crate::retouch_ui::remove_pending_add(&mut app, &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+        assert!(!app.remove_pending.is_empty(), "the stroke waits");
+        let waiting = (panel(&app, "adjustments"), panel(&app, "plugins"));
+        assert_ne!(waiting.0, free.0, "a stroke waiting moves the Adjustments version");
+        assert_ne!(waiting.1, free.1, "and the Plugins version");
+        crate::retouch_ui::remove_pending_cancel(&mut app);
+        assert_ne!(panel(&app, "adjustments"), waiting.0, "the Adjustments version moves back when nothing waits");
+        assert_ne!(panel(&app, "plugins"), waiting.1, "and the Plugins version");
     }
 
     /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the

@@ -1145,7 +1145,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     if photocraft_engine::commands::find(id).is_none() && !crate::menu_catalog::CATALOG.iter().any(|m| m.3 == id) {
                         continue;
                     }
-                    let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
+                    let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::can_run(app, id);
                     if !enabled && crate::layer_menu_ui::hidden_while_off(id) {
                         continue;
                     }

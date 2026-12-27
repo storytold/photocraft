@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextRun};
+use photocraft_doc::text::{CharStyle, ParagraphStyle, SpacingRange};
 use photocraft_doc::text_styles::{self as ts, CharacterStyleDef, ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
@@ -19,8 +19,9 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, refresh_at, type_size_in_range,
+    check_size_tracking, check_spacing, refresh_at, type_size_in_range,
 };
+use crate::type_restyle::{Op, Target, apply_styles, reached_paragraphs};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -146,6 +147,9 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
+        word_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        letter_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        glyph_scaling: SpacingRange::new(-9.0, -9.0, -9.0),
     }
 }
 
@@ -283,6 +287,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
     check_ranges(cmd, obj)?;
     check_style_values(obj).map_err(|m| bad(cmd, m))?;
+    check_spacing(v).map_err(|m| bad(cmd, m))?;
     // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
     // spelling: a negative or huge zone or word size would reach layout and the saved document.
     for (model, panel) in [
@@ -362,6 +367,18 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     ts::validate::<CharStyle>(&c).map_err(|e| bad(cmd, e))?;
     ts::validate::<ParagraphStyle>(&pa).map_err(|e| bad(cmd, e))?;
+    // Spacing under its model names (shares, not percent) is held to the limits of the panel keys.
+    for (key, limits) in
+        [("word_spacing", SpacingRange::WORD_LIMITS), ("letter_spacing", SpacingRange::LETTER_LIMITS), ("glyph_scaling", SpacingRange::GLYPH_LIMITS)]
+    {
+        let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
+        if range.is_some_and(|r| !r.is_valid(limits)) {
+            return Err(bad(
+                cmd,
+                format!("{key} must be between {} and {} (shares, not percent: 1 = 100 %), with minimum <= desired <= maximum", limits.0, limits.1),
+            ));
+        }
+    }
     // A model-form list (`{"marker":{"Bullet":{"marker":…}}}`) bypasses `check_list`: its marker
     // and suffix are held to the same one-line rule here.
     if let Some(list) = pa.get("list") {
@@ -374,42 +391,6 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
 }
 
 // ---------- restyling ----------
-
-/// What to do to the targeted text while re-resolving against new styles.
-#[derive(Clone, Copy, Default)]
-struct Op {
-    /// Set the character style of the range (`Some(None)` = "None").
-    set_char: Option<Option<u32>>,
-    /// Set the paragraph style of paragraphs touching the range (`Some(None)` = Basic).
-    set_para: Option<Option<u32>>,
-    /// Drop character overrides in the range.
-    clear_char: bool,
-    /// Drop paragraph overrides of paragraphs touching the range.
-    clear_para: bool,
-}
-
-/// The paragraphs of `t`: byte range, style, and whether a paragraph change to `range` (`None` = the whole layer)
-/// reaches it. A caret reaches the paragraph it is in; at the end of the text that is every paragraph that ends there.
-fn reached_paragraphs(t: &TextLayer, range: Option<(usize, usize)>) -> Vec<(std::ops::Range<usize>, ParagraphStyle, bool)> {
-    let (a, b) = range.unwrap_or((0, t.text.len()));
-    let runs = t.paragraph_runs();
-    let starts: Vec<usize> = runs
-        .iter()
-        .scan(0, |acc, r| {
-            let s = *acc;
-            *acc += r.len;
-            Some(s)
-        })
-        .collect();
-    photocraft_text::layout::split_paragraphs(&t.text)
-        .into_iter()
-        .map(|pr| {
-            let style = runs[starts.iter().rposition(|&s| s <= pr.start).unwrap_or(0)].style.clone();
-            let reached = range.is_none() || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == t.text.len()));
-            (pr, style, reached)
-        })
-        .collect()
-}
 
 /// Whether every paragraph that a change to `target` reaches has the paragraph style `id` (`None` = Basic) already. A
 /// deleted line break can leave runs of two styles in one paragraph, which the change makes one: all of them count.
@@ -427,75 +408,6 @@ fn paragraph_style_in_use(doc: &Document, target: &[Target], id: Option<u32>) ->
         }
         reached_paragraphs(t, range).iter().all(|(pr, style, reached)| !reached || (has(style) && !others.iter().any(|o| o.start < pr.end && o.end > pr.start)))
     })
-}
-
-/// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
-/// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
-fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
-    let before = (t.runs.clone(), t.paragraphs.clone());
-    let text = t.text.clone();
-    let (a, b) = range.unwrap_or((0, text.len()));
-    let whole = range.is_none();
-    // Paragraphs.
-    let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
-    for (pr, old_p, touches) in reached_paragraphs(t, range) {
-        let new_ref = match op.set_para {
-            Some(r) if touches => r,
-            _ => old_p.style_sheet,
-        };
-        let np = if op.clear_para && touches { new.resolve_para(new_ref) } else { new.restyle_para(old, &old_p, new_ref) };
-        paras.push((pr, np, old_p.style_sheet));
-    }
-    // Character runs, split at paragraph boundaries and the range edges.
-    let mut cuts: Vec<usize> = paras.iter().map(|p| p.0.start).collect();
-    cuts.extend([a, b, text.len()]);
-    let mut runs: Vec<(usize, CharStyle)> = Vec::new();
-    let mut at = 0;
-    for r in t.char_runs() {
-        let (rs, re) = (at, at + r.len);
-        at = re;
-        let mut edges: Vec<usize> = cuts.iter().copied().filter(|&c| c > rs && c < re).collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let mut s0 = rs;
-        for e in edges.into_iter().chain(std::iter::once(re)) {
-            if e <= s0 && rs != re {
-                continue;
-            }
-            let pi = paras.iter().rposition(|p| p.0.start <= s0).unwrap_or(0);
-            let (old_pref, new_pref) = (paras[pi].2, paras[pi].1.style_sheet);
-            let inside = whole || (s0 >= a && e <= b && a < b);
-            let chr = match op.set_char {
-                Some(c) if inside => c,
-                _ => r.style.style_sheet,
-            };
-            let st = if op.clear_char && inside {
-                new.resolve_char(new_pref, chr, FAMILY)
-            } else {
-                new.restyle_char(old, &r.style, old_pref, new_pref, chr, FAMILY)
-            };
-            match runs.last_mut() {
-                Some(last) if last.1 == st => last.0 += e - s0,
-                _ => runs.push((e - s0, st)),
-            }
-            s0 = e;
-        }
-    }
-    let mut pruns: Vec<(usize, ParagraphStyle)> = Vec::new();
-    for (r, st, _) in paras {
-        match pruns.last_mut() {
-            Some(last) if last.1 == st => last.0 += r.len(),
-            _ => pruns.push((r.len(), st)),
-        }
-    }
-    if runs.is_empty() {
-        let first = t.char_runs().into_iter().next().map(|r| r.style).unwrap_or_default();
-        runs.push((0, new.restyle_char(old, &first, None, pruns.first().and_then(|p| p.1.style_sheet), op.set_char.unwrap_or(first.style_sheet), FAMILY)));
-    }
-    t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
-    t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
-    t.sync_summary();
-    (t.runs.clone(), t.paragraphs.clone()) != before
 }
 
 /// Replaces the document's styles with `new` and re-resolves every type layer (as one history
@@ -538,31 +450,6 @@ fn commit_character_list(s: &mut Session, label: &str, new: TextStyles) -> Resul
 fn character_style_in_use(doc: &Document, id: u32) -> bool {
     doc.walk().into_iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if t.runs.iter().any(|r| r.style.style_sheet == Some(id))))
 }
-
-// Shared by history-backed commands and isolated preview documents.
-fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
-    let old = doc.text_styles.clone();
-    doc.text_styles = new.clone();
-    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-    let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
-    let mut changed = 0;
-    for id in ids {
-        let tgt = target.iter().find(|(t, _)| *t == id);
-        let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
-        let did = match tgt {
-            Some((_, r)) => restyle(t, &old, new, *r, op),
-            None => restyle(t, &old, new, Some((0, 0)), Op::default()),
-        };
-        if did {
-            refresh_at(dpi, format, t);
-            changed += 1;
-        }
-    }
-    changed
-}
-
-/// A type layer and an optional byte range in it.
-type Target = (LayerId, Option<(usize, usize)>);
 
 /// Target list with byte ranges (`range` applies only to a single layer).
 fn target_ranges(s: &Session, p: &Value) -> Result<Vec<Target>> {
@@ -901,6 +788,11 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         }
     }
     Ok((st, id))
+}
+
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
 }
 
 /// Apply Style Options to an isolated document, using exactly the command's resolution and

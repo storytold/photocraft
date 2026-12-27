@@ -4,8 +4,10 @@ use craft::draw::geometry::shape::ShapeGeometry;
 use craft::draw::ui::shape_drag::{BoxConstraints, ShapeKind};
 use craft::keymap::Mods;
 
-use super::options::draws_path;
+use super::options::{drawing_mode, draws_path, paints_channel};
 use super::{Color32, PhotocraftApp, Tool, Value, json, paint_param};
+use crate::direct_select::PathRef;
+use crate::shape_controls::AddedComponent;
 use crate::state::ToolOptions;
 
 pub fn is_shape_tool(t: Tool) -> bool {
@@ -158,7 +160,7 @@ fn whole_box(rect: &Rect, whole: bool) -> Option<Rect> {
 pub(super) fn snaps_to_pixels(app: &PhotocraftApp, kind: ShapeKind) -> bool {
     let o = &app.ui.tool_options;
     !(matches!(kind, ShapeKind::Triangle | ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star)
-        && o.shape_mode == super::VectorMode::Shape
+        && drawing_mode(app) == super::VectorMode::Shape
         && !o.align_edges)
 }
 
@@ -285,11 +287,21 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
-/// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
+/// make a shape layer. While the Quick Mask or an alpha channel is edited, every tool outside Path mode paints there
+/// instead ([`paint_into_channel`]). A geometry too small to draw changes nothing. `mods` are the modifiers held
 /// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
+    if paints_channel(app) {
+        let Some(outline) = outline_of(app, kind, &geometry, mods.shift) else {
+            return report(app, tl!("This shape can't be created").into());
+        };
+        if let Err(e) = paint_into_channel(app, kind, &outline) {
+            report(app, e);
+        }
+        return;
+    }
     let history = tool_history_name(kind)
         .filter(|_| kind != ShapeKind::Polygon || matches!(app.ui.tool_options.shape_mode, super::VectorMode::Shape | super::VectorMode::Path));
     if draws_path(&app.ui.tool_options) {
@@ -410,12 +422,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
+    let mut before = 0;
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
     // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
     // Shape tools' rows in the same epic are open, and Pixels mode keeps the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
+        before = subpath_count(app, id);
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
         // `shape.create` gives every subpath of an arrow the operation, and the rasterizer applies
@@ -442,6 +456,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             && let Some(params) = p.as_object_mut()
         {
             params.remove("useAlignedRendering");
+            params.insert("addHistoryName".into(), json!("Rectangle Tool"));
         }
         // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
         // the Add Shape label.
@@ -453,9 +468,31 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
-    if let Err(e) = app.run("shape.create", p) {
-        report(app, e);
+    let target = p.get("addTo").and_then(Value::as_u64);
+    match app.run("shape.create", p) {
+        Ok(_) => app.ui.added_component = target.and_then(|layer| AddedComponent::last_in(app, layer, before)),
+        Err(e) => report(app, e),
     }
+}
+
+/// Paints `outline` with the foreground colour into the Quick Mask or alpha channel being edited, as one step named
+/// after the tool and without a layer (#33437). The request carries the colour, so a recorded drag replays with the one
+/// it painted, whatever the foreground is by then.
+fn paint_into_channel(app: &mut PhotocraftApp, kind: ShapeKind, outline: &photocraft_doc::vector::Path) -> Result<Value, String> {
+    let history = match kind {
+        ShapeKind::Rectangle => Some("Rectangle Tool"),
+        ShapeKind::Star => Some("Star Tool"),
+        _ => tool_history_name(kind),
+    };
+    let path = photocraft_engine::vector_cmds::path_json(outline);
+    let target = crate::canvas::strokes::paint_target(app);
+    let color = app.session.tools.foreground;
+    app.run("paint.outlineFill", json!({"path": path, "color": color, "target": target, "historyName": history}))
+}
+
+/// How many subpaths the shape layer `id` has.
+fn subpath_count(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> usize {
+    crate::direct_select::path_of(app, &PathRef::Layer(id.0)).map_or(0, |path| path.subpaths.len())
 }
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
@@ -618,10 +655,15 @@ pub(super) fn fill_param(app: &PhotocraftApp) -> Value {
     if app.ui.tool_options.shape_fill { tool_paint_param(app, false) } else { Value::Null }
 }
 
-/// Create a shape layer from `geometry` with the options bar's fill and stroke, as one History
+/// Paint `geometry` into the Quick Mask or alpha channel being edited ([`paint_into_channel`], which names the step
+/// itself), else create a shape layer from it with the options bar's fill and stroke, as one History
 /// step named `history` (the commands' own name without one): the Create Rectangle / Ellipse / …
 /// dialogs' OK (`shape_dialog`). The geometry is used as given, with no pixel rounding.
 pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKind, history: Option<&str>) -> Result<Value, String> {
+    if paints_channel(app) {
+        let outline = photocraft_engine::vector_cmds::shape_path(&geometry_params(app, geometry, kind, false)?).map_err(|e| e.to_string())?;
+        return paint_into_channel(app, kind, &outline);
+    }
     let history =
         history.filter(|_| kind != ShapeKind::Polygon || matches!(app.ui.tool_options.shape_mode, super::VectorMode::Shape | super::VectorMode::Path));
     let mut p = create_params(app, geometry, kind, false)?;
@@ -697,6 +739,10 @@ fn shape_outline(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry,
 fn preview_layer(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, keep_angle: bool) -> Option<photocraft_doc::ShapeLayer> {
     let o = &app.ui.tool_options;
     let path = shape_outline(app, kind, geometry, keep_angle)?;
+    if paints_channel(app) {
+        // In the picked colour: the mask or channel gets its grey.
+        return Some(photocraft_doc::ShapeLayer { path, fill: Some(photocraft_doc::Fill::Solid(foreground_color(app))), ..Default::default() });
+    }
     let paint = !draws_path(o);
     Some(photocraft_doc::ShapeLayer {
         path,
@@ -811,6 +857,10 @@ mod triangle_history_ui_tests {
 #[cfg(test)]
 #[path = "shape_ctrl_path_selection_tests.rs"]
 mod shape_ctrl_path_selection_tests;
+
+#[cfg(test)]
+#[path = "shape_channel_target_tests.rs"]
+mod shape_channel_target_tests;
 
 #[cfg(test)]
 #[path = "star_align_edges_tests.rs"]
