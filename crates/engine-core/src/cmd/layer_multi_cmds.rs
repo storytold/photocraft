@@ -87,10 +87,16 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
     let sel = d.selected_layers();
-    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
-        return Err("cannot distribute layers with the Background selected".into());
+    // Where links join, a layer linked to a selected one counts as selected (#30479).
+    let joining = align::distribute_partners(&d.doc, sel);
+    let partners = joining.as_deref().unwrap_or_default();
+    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id) || partners.contains(&bg.id)) {
+        return Err("cannot distribute layers with the Background selected or linked to a selected layer".into());
     }
-    if sel.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    if sel.len() + partners.len() < 3 {
+        return Err("select three or more layers to distribute".into());
+    }
+    position_locked(&d.doc, &align::linked_taking_part(&d.doc, sel, joining.as_deref()), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -196,7 +202,7 @@ pub fn specs() -> Vec<CommandSpec> {
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
-        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
+        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", structure::can_reverse, |s, _| reverse(s)),
         spec!(
             "layer.lockLayers",
             "Lock Layers…",
@@ -274,3 +280,6 @@ mod align_one_layer_enabled_tests;
 
 #[cfg(test)]
 mod distribute_background_enabled_tests;
+
+#[cfg(test)]
+mod reverse_parents_tests;

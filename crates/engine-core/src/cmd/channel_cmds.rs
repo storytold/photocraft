@@ -36,6 +36,8 @@ mod rename_history_name_tests;
 mod tests;
 
 #[cfg(test)]
+mod alpha_target_quick_mask_eye_tests;
+#[cfg(test)]
 mod bitmap_name_tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
@@ -47,6 +49,9 @@ mod reorder_history_tests;
 
 #[cfg(test)]
 mod toggle_colors_tests;
+
+#[cfg(test)]
+mod spot_options_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -246,18 +251,18 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
+pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
-pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
 pub(crate) use view::{
-    RedoView, activate_colors_after_delete, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo,
-    pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, view_before_step,
+    RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo,
+    keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha, view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

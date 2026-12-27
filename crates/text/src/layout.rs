@@ -33,6 +33,7 @@ pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
 mod shaping;
+mod spacing;
 mod style;
 mod type_box;
 mod vertical;
@@ -45,6 +46,7 @@ pub use navigate::{
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
+pub use shaping::list_item_hangs;
 use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes};
 use style::SmallCapsMode;
 pub(crate) use style::effective_horizontal_scale;
@@ -156,7 +158,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
-    /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
+    /// Resolved character styles (one per run of the layer, cut at paragraph starts where a paragraph scales its glyphs,
+    /// which the horizontal scale here includes; Dynamic Text Block has one per run of
     /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
     /// Byte offset in the layer text where each run of [`Self::styles`] starts.
@@ -383,13 +386,18 @@ impl Layouter {
             return block;
         }
         let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-        let runs = t.char_runs();
+        let mut runs = t.char_runs();
         let paras = t.paragraph_runs();
         let vertical = t.orientation == Orientation::Vertical;
         let mut out = TextLayout { px_per_pt: k, vertical, ..Default::default() };
-        let styles = resolve_run_styles(fonts, &runs);
-        let run_starts = running_starts(runs.iter().map(|r| r.len));
+        let mut styles = resolve_run_styles(fonts, &runs);
         let para_starts = running_starts(paras.iter().map(|r| r.len));
+        let pranges = split_paragraphs(&t.text);
+        let pstyles: Vec<&ParagraphStyle> = pranges.iter().map(|r| &paras[run_index_at(&para_starts, r.start)].style).collect();
+        // Glyph scaling is a horizontal scale of the paragraph's own on top of the characters'.
+        spacing::scale_glyphs(&mut runs, &mut styles, &pranges, &pstyles);
+        let run_starts = running_starts(runs.iter().map(|r| r.len));
+        let space_px = self.space_widths(fonts, &styles, &pstyles, k);
         let (box_rect, is_box) = match t.shape {
             TextShape::Box { x, y, width, height } => ((x, y, width, height), true),
             // Path text is laid out as one point-text line, then bent onto the path. Area text
@@ -418,11 +426,10 @@ impl Layouter {
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             on_path: matches!(t.shape, TextShape::Path { .. }),
             area,
+            space_px: &space_px,
             whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
         };
         let mut flow = Flow::default();
-        let pranges = split_paragraphs(&t.text);
-        let pstyles: Vec<&ParagraphStyle> = pranges.iter().map(|r| &paras[run_index_at(&para_starts, r.start)].style).collect();
         let numbers = photocraft_doc::text::list_numbers(&pstyles);
         for (pi, prange) in pranges.iter().enumerate() {
             if flow.stop {
@@ -442,6 +449,7 @@ impl Layouter {
     /// Breaks one paragraph and stacks its lines below the previous paragraph's.
     fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
+        para.hang_list(&mut self.lcx, &mut fonts.fcx);
         let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
         // A soft hyphen inside a ligature (the letters of "of-fice" in a font with an "ff"
         // ligature) is skipped by the shaper, so the letters still join: the line could not end
@@ -458,8 +466,19 @@ impl Layouter {
         // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that
         // ends one (`break_lines`). Shape again with those hyphens' advances in the text, until
         // the lines end where the advances went.
-        let mut passes = 0;
+        let (mut passes, mut refused) = (0, 0);
         while !para.hyphens.points.is_empty() {
+            // A word that fills its line and may not hyphenate there (too many hyphens in a row)
+            // has nowhere to go: it is shaped without its points and breaks where the line is full.
+            if refused < hyphen::MAX_REFUSED_WORDS
+                && let Some(word) = para.refused_word(&layout, &area_slots)
+            {
+                refused += 1;
+                let next = para.hyphens.without_word(&word);
+                para = para.with_hyphens(next);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+                continue;
+            }
             let ends = para.hyphen_ends(&layout, &area_slots);
             let Some(mut next) = para.hyphens.next(&ends) else { break };
             passes += 1;
@@ -521,6 +540,9 @@ struct Env<'a> {
     /// Start offset of each run.
     run_starts: &'a [usize],
     small_caps: &'a [SmallCapsMode],
+    /// The width of each run's space (px), which paragraph word and letter spacing are shares of; empty when no
+    /// paragraph sets either.
+    space_px: &'a [f32],
     k: f32,
     vertical: bool,
     is_box: bool,
