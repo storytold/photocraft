@@ -1704,7 +1704,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // Image › Mode › Indexed Color from a flat Grayscale 8 document converts at once, each gray staying one gray (#30431).
         "image.mode.indexedColor" if params.as_object().is_none_or(|object| object.is_empty()) && gray_converts_directly(app) => {
-            Some(app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"})))
+            // The engine refuses some gray documents (Exact with transparency needs 255 or fewer colours): the
+            // dialog opens as before, with no error left in the status bar.
+            let status = (app.ui.status.clone(), app.ui.status_error);
+            match app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"})) {
+                Ok(reply) => Some(Ok(reply)),
+                Err(_) => {
+                    (app.ui.status, app.ui.status_error) = status;
+                    Some(crate::filter_dialog::open(app, id).map(dialog_reply))
+                }
+            }
         }
         fl if crate::filter_dialog::has_dialog(fl)
             && !crate::filter_dialog::menu_runs_at_once(fl)

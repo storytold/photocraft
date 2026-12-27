@@ -68,3 +68,31 @@ fn a_call_with_parameters_still_uses_them() {
     assert!(!app.dialog_open());
     assert_eq!(app.session.active().unwrap().doc.color_table.as_ref().unwrap().colors.len(), 8);
 }
+
+#[test]
+fn a_refused_direct_conversion_opens_the_dialog_and_leaves_no_error() {
+    // 256 distinct grays plus a clear pixel: Exact needs a free slot for the clear entry, so the engine refuses.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    // With the default Dot Gain 20 gray some of the 256 grays share one RGB value; a gamma 2.2 working gray keeps all 256.
+    app.run("edit.colorSettings", json!({"workingGray": "gray-gamma-2.2"})).unwrap();
+    app.run("file.new", json!({"width": 256, "height": 2, "mode": "gray", "depth": 8})).unwrap();
+    app.session
+        .edit("grays", |doc, _| {
+            let surface = doc.layers[0].surface_mut().unwrap();
+            for x in 0..256i32 {
+                surface.write_pixel(x, 0, &[x as f32 / 255.0, 1.0]);
+                surface.write_pixel(x, 1, &[0.5, 0.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let past = app.session.active().unwrap().history.past_len();
+    let direct = json!({"palette": "exact", "dither": "none", "forced": "none"});
+    assert!(app.session.execute("image.mode.indexedColor", direct).is_err(), "premise: the engine refuses this document");
+    click(&mut app);
+    assert!(app.dialog_open(), "the dialog opens instead of an error");
+    assert!(!app.ui.status_error, "no error in the status bar: {}", app.ui.status);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    assert_eq!(st.history.past_len(), past);
+}
