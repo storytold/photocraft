@@ -361,6 +361,9 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
+        // Imported fill pixels are bounded in document coordinates. Render the fill afresh so a
+        // moved mask can reveal pixels outside those old bounds (#34353).
+        LayerContent::Fill(_) if dx != 0 || dy != 0 => l.fill_cache = None,
         LayerContent::Text(t) => {
             t.transform = photocraft_geom::Affine::translate(dx as f64, dy as f64).mul(&t.transform);
             // A whole-pixel move shifts the rendered text and its PSD position as they are.
@@ -520,6 +523,43 @@ mod tests {
 
     use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerId, StrokeFx, StrokePosition};
     use photocraft_geom::Rect;
+
+    #[test]
+    fn a_moved_mask_reveals_the_fill_outside_its_imported_pixels() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, SampleType, Size};
+
+        let mut doc = Document::new("Fill", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let fill = Fill::Solid(photocraft_color::Color::BLACK);
+        let mut layer = Layer::new("Black", LayerContent::Fill(fill.clone()));
+        let bounds = Rect::new(12, 2, 16, 6);
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+        layer.fill_cache = Some(FillCache { fill, surface });
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(bounds, &[1.0]);
+        layer.mask = Some(mask);
+        let id = layer.id;
+        doc.layers.push(Layer::group("Group", vec![layer]));
+        let alpha = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 3, 1, 1)).px[0][3];
+        let visible = alpha(&doc, 13);
+        assert!(visible > 0.0);
+        let mut stationary = doc.clone();
+        super::translate_layer(&doc, &mut stationary.layers[0], 0, 0);
+        assert_eq!(stationary.layer(id).unwrap().fill_cache, doc.layer(id).unwrap().fill_cache, "a zero move keeps the imported pixels");
+
+        for (dx, wrap, destination) in [(-8, None, 5), (6, Some(doc.bounds()), 3)] {
+            let mut moved = doc.clone();
+            super::translate_layer_wrapped(&doc, &mut moved.layers[0], dx, 0, wrap);
+            assert_eq!(alpha(&moved, 13), 0.0, "the linked mask left the old position");
+            assert_eq!(alpha(&moved, destination), visible, "the fill shows through the moved mask");
+        }
+
+        let mut unlinked = doc.clone();
+        unlinked.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = false;
+        super::translate_layer(&doc, &mut unlinked.layers[0], 0, 8);
+        assert!(unlinked.layer(id).unwrap().fill_cache.is_none(), "the fill moved even though its mask stayed put");
+        assert_eq!(alpha(&unlinked, 13), visible, "an unlinked mask stays put");
+    }
 
     /// A 40 × 200 canvas whose artboard holds a group (a gradient stroke) over a white rectangle at
     /// y 170..190. Returns the session and the group's id.
