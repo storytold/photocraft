@@ -2,6 +2,8 @@
 //! and the event mapping the Brush Preset picker shares: rows in the engine's panel order, and one
 //! mapping from preset events to `brush.presets.*` and `tools.setBrush`.
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, Pr
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
@@ -259,15 +262,19 @@ fn brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &E
 /// The rows of every preset in the engine's panel order (the order `,` and `.` step through): a
 /// group row before the first preset of each group and each folder, with its count.
 pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardParts) -> Vec<PresetRow<BrushKey>> {
-    let mut counts: std::collections::HashMap<(&str, &[String]), usize> = std::collections::HashMap::new();
+    let mut counts: HashMap<(&str, &[String]), usize> = HashMap::new();
+    let mut seen = HashMap::<String, usize>::new();
+    let mut nth = Vec::with_capacity(presets.len());
     for p in presets {
+        // Count names in engine order before the panel groups the rows, as presetOccurrence does.
+        let occurrence = seen.entry(p.name.to_ascii_lowercase()).or_default();
+        nth.push(*occurrence);
+        *occurrence += 1;
         let path = path_of(p);
         for k in 0..=path.len() {
             *counts.entry((group_label(p), &path[..k])).or_default() += 1;
         }
     }
-    // Which of the presets sharing a name each one is, in the engine's order (as `presetOccurrence` counts).
-    let nth: Vec<usize> = presets.iter().enumerate().map(|(i, p)| presets[..i].iter().filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count()).collect();
     let mut rows = Vec::with_capacity(presets.len());
     let mut group: Option<&str> = None;
     let mut raw = "";
@@ -312,11 +319,44 @@ fn color_chip(p: &BrushPreset) -> Option<(IconSpec<'static>, String)> {
     p.captures.color.then(|| (IconSpec::swatch(color), format!("{} {}", tl!("Color"), color.to_hex())))
 }
 
-/// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
-pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
-    let name = tools.current_preset.as_deref()?;
-    let nth = tools.current_preset_occurrence;
-    tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).map(|p| BrushKey::preset(&p.name, nth))
+/// Repeated lookups outside the memoized views: the recent row checks each entry every frame,
+/// and the panel and picker need the current preset before they can decide to replay.
+/// Keep only positions, in engine order, and do no work until there is a name to look up.
+pub(crate) struct PresetLookup<'a> {
+    app: &'a PhotocraftApp,
+    names: OnceCell<Arc<HashMap<String, Vec<usize>>>>,
+}
+
+impl<'a> PresetLookup<'a> {
+    pub(crate) fn new(app: &'a PhotocraftApp) -> Self {
+        Self { app, names: OnceCell::new() }
+    }
+
+    fn find(&self, name: &str, nth: usize) -> Option<&BrushPreset> {
+        let presets = &self.app.session.tools.presets;
+        let names = self.names.get_or_init(|| {
+            derived(self.app.ctx(), egui::Id::unique("photocraft-brush-preset-names"), presets, || {
+                let mut index = HashMap::<String, Vec<usize>>::new();
+                for (i, p) in presets.iter().enumerate() {
+                    index.entry(p.name.to_ascii_lowercase()).or_default().push(i);
+                }
+                index
+            })
+        });
+        presets.get(*names.get(&name.to_ascii_lowercase())?.get(nth)?)
+    }
+
+    /// The current preset's row, in its own spelling. A deleted preset does not stay picked.
+    pub(crate) fn current(&self) -> Option<BrushKey> {
+        let tools = &self.app.session.tools;
+        let nth = tools.current_preset_occurrence;
+        self.find(tools.current_preset.as_deref()?, nth).map(|p| BrushKey::preset(&p.name, nth))
+    }
+
+    /// Stored row keys use the exact spelling of their preset, even among case-insensitive namesakes.
+    pub(crate) fn contains(&self, key: &BrushKey) -> bool {
+        key.preset_name().is_some_and(|(name, nth)| self.find(name, nth).is_some_and(|p| p.name == name))
+    }
 }
 
 /// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
@@ -363,9 +403,8 @@ impl Highlight {
 
     /// The highlight over the library `presets`: the current preset's once no row has the highlighted key, for good,
     /// so a preset that later takes that key does not take the highlight back.
-    fn among(mut self, presets: &[BrushPreset]) -> Self {
-        let shown = |key: &BrushKey| key.preset_in(presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
-        if self.row.as_ref().is_some_and(|row| !shown(row)) {
+    fn among(mut self, presets: &PresetLookup<'_>) -> Self {
+        if self.row.as_ref().is_some_and(|row| !presets.contains(row)) {
             self.row.clone_from(&self.current);
         }
         self
@@ -410,9 +449,10 @@ fn run_panel_picks(app: &mut PhotocraftApp, highlight: &mut Highlight, picks: Ve
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let revision = app.ui.brushes_panel.revision();
-    let current = current_key(&app.session.tools);
+    let presets = PresetLookup::new(app);
+    let current = presets.current();
     let highlight_id = ui.scope_id().with("brushes-highlight");
-    let mut highlight = ui.data(|data| data.get_temp::<Highlight>(highlight_id)).unwrap_or_default().at(current.clone()).among(&app.session.tools.presets);
+    let mut highlight = ui.data(|data| data.get_temp::<Highlight>(highlight_id)).unwrap_or_default().at(current.clone()).among(&presets);
     let mut sent = Vec::new();
     let props = BrushesProps {
         presets: &app.session.tools.presets,

@@ -32,7 +32,7 @@ use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
 use super::brush_panel::SECTIONS;
-use super::brush_panel::brushes::{BrushKey, current_key, pencil_tip_paint, preset_label, tip_paint};
+use super::brush_panel::brushes::{BrushKey, PresetLookup, pencil_tip_paint, preset_label, tip_paint};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::dialogs::brush_preset_dialog::same_tip;
@@ -481,7 +481,7 @@ impl Pane<'_> {
         let source = PresetSource::new((&tools.presets, pencil), PresetFns::new(tip_rows));
         let selected = frame.then(|| {
             // Kept while the brush and the presets are unchanged: comparing bitmap tips can mean hashing a large one.
-            let facts = (&tools.presets, &tools.brush, current_key(tools));
+            let facts = (&tools.presets, &tools.brush, PresetLookup::new(self.app).current());
             *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
                 let rows = source.rows(ui.ctx(), &Env::of(ui));
                 let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
@@ -717,7 +717,7 @@ impl Pane<'_> {
             && let Some(p) = tools.presets.get(key.preset)
         {
             let tip_name = if key.dual { sampled_name(&tools.presets, tip.0).cloned() } else { p.brush.tip_name.clone() };
-            let current = current_key(tools).and_then(|key| key.preset_in(&tools.presets));
+            let current = PresetLookup::new(self.app).current().and_then(|key| key.preset_in(&tools.presets));
             if !key.dual && !current.is_some_and(|c| same_entry(main_tip(&c.brush), tip)) {
                 let nth = tools.presets.iter().take(key.preset).filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count();
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
