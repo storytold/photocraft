@@ -713,6 +713,9 @@ mod tests;
 mod background_selection_preview_tests;
 
 #[cfg(test)]
+mod selection_preview_tests;
+
+#[cfg(test)]
 mod locked_alert_text_tests;
 
 #[cfg(test)]

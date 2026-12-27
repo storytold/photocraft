@@ -991,16 +991,16 @@ fn mapped_runs(points: &[Point], closed: bool, map: &dyn Fn(Point) -> Option<Poi
 }
 
 /// Applying the open box moves the selection outline with it: `edit.transform` and
-/// `edit.transform.warp` map it like the pixels. Not Transform Selection (its ants are hidden), a
+/// `edit.transform.warp` map it like the pixels, and Transform Selection's box maps it alone. Not a
 /// path, Content-Aware Scale, a type layer's Warp Text or layers that all move whole (a shape,
 /// #21860), which leave the selection alone.
 fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    !t.selection
-        && !crate::frame_tool::frame_transform(t)
-        && t.path.is_none()
-        && t.content_aware.is_none()
-        && !(t.session.warp().is_some() && super::warps_type(app))
-        && (t.target.is_some() || carries_layers_selection(app, t))
+    t.selection
+        || (!crate::frame_tool::frame_transform(t)
+            && t.path.is_none()
+            && t.content_aware.is_none()
+            && !(t.session.warp().is_some() && super::warps_type(app))
+            && (t.target.is_some() || carries_layers_selection(app, t)))
 }
 
 /// Do the layers the box moves take the selection along (`transform_cmds::carries_selection`)? The
