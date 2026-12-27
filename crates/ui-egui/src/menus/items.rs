@@ -700,10 +700,14 @@ fn settle(node: &mut Node) -> bool {
 /// bar does by itself. Layer Mask is greyed as a whole outside a text edit too (#30512).
 fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
     let editing = super::enable_rules::editing_here(app);
+    let no_masks = super::enable_rules::layer_mask_menu_blocks(app, "layer.layerMask.");
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
     for node in &mut menu.children {
-        if matches!(node, Node::Submenu { label, .. } if editing || label == "Layer Mask") {
-            settle(node);
+        match node {
+            // Show All Menu Items, listed while one of its rows is hidden, does not hold the entry open.
+            Node::Submenu { label, enabled, .. } if no_masks && label == "Layer Mask" => *enabled = false,
+            Node::Submenu { .. } if editing => _ = settle(node),
+            _ => {}
         }
     }
 }

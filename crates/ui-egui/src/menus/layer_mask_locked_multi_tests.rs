@@ -31,6 +31,15 @@ fn opens(app: &PhotocraftApp) -> bool {
     entry.expect("the submenu is listed")
 }
 
+const REVEAL_ALL: &str = "layer.layerMask.revealAll";
+
+/// Whether the macOS menu bar holds the key of Reveal All.
+fn native_key(app: &mut PhotocraftApp) -> bool {
+    let ctx = app.ctx().clone();
+    let bar = crate::menus::native_menu::laid_out(app, &ctx).bar;
+    bar.items().into_iter().any(|item| item.command.id == REVEAL_ALL && item.shortcut.is_some())
+}
+
 #[test]
 fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
     let mut app = app();
@@ -63,8 +72,15 @@ fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
 #[test]
 fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
     let mut app = app();
+    app.session.edit_prefs(|prefs| _ = prefs.shortcuts.insert(REVEAL_ALL.into(), "Cmd+Alt+Shift+J".into()));
+    assert!(native_key(&mut app));
     app.run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
     assert!(!opens(&app));
+    assert!(!native_key(&mut app), "a greyed native row would swallow the key, which still runs");
+    assert!(crate::shortcut_dispatch::disabled_reason(&app, REVEAL_ALL).contains("one selected layer"));
+    // Show All Menu Items, listed for a hidden row, does not open the entry.
+    app.session.edit_prefs(|prefs| prefs.menus.hidden = vec![REVEAL_ALL.into()]);
+    assert!(!opens(&app), "with a hidden row");
 
     let st = app.session.active().unwrap();
     let mut target = MenuTarget::new(st.active_layer.map(LayerRowKey::Layer));
