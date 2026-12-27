@@ -225,26 +225,26 @@ fn each_panel_uses_a_preset_its_own_way() {
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 
-/// #12868: the Patterns panel changes the stamp's own choice only for Pattern Stamp; other tools
-/// keep that choice while their shared selection still follows the panel.
+/// #31574 (measured): a pick in the Patterns panel sets the Pattern Stamp's own choice (#12868) whatever tool is active,
+/// also with no document open, and the shared selection follows it. A pick in another tool's options bar leaves it alone.
 #[test]
-fn a_pattern_panel_pick_updates_only_the_active_tools_choice() {
-    let mut app = app();
+fn a_pattern_panel_pick_sets_the_pattern_stamps_choice_with_any_tool() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let other = app.session.patterns.items.iter().find(|p| p.name == "Bricks").unwrap().id.clone();
     let held = app.session.patterns.items.iter().find(|p| p.name == "Checkerboard").unwrap().id.clone();
-    app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
     let event = PresetEvent::select(item(&other), Mods::default());
-
-    app.ui.tool = Tool::PaintBucket;
     let ctx = app.ctx().clone();
-    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
-    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(held.as_str()));
-    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(held.as_str()));
-    assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()));
-
-    app.ui.tool = Tool::PatternStamp;
-    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event]);
-    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(other.as_str()));
+    for tool in [Tool::Move, Tool::PaintBucket, Tool::PatternStamp] {
+        app.ui.tool = tool;
+        app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
+        app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+        apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
+        assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()), "{tool:?}");
+        assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()), "{tool:?}");
+    }
+    // What the options bars of the other tools run.
+    app.ui.tool = Tool::PaintBucket;
+    app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
     assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));
 }
 
