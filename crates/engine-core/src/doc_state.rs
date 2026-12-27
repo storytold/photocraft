@@ -536,7 +536,7 @@ pub(crate) struct ClickReturn {
     pub(crate) before: u64,
     /// [`History::current_id`] the click reached.
     pub(crate) clicked: u64,
-    /// Toggle Last State swaps the two. Not for a click that followed a click or a toggle (not measured): the later
+    /// Toggle Last State swaps the two. Not for a click that followed a click or a swap by the toggle (not measured): the later
     /// clicks of a run stay unarmed too.
     pub(crate) armed: bool,
 }

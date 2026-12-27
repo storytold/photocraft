@@ -1414,11 +1414,6 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
     }
     let redo = st.history.can_redo();
     let taken = if redo { s.step_forward() } else { s.step_back() };
-    // A click right after this step stays unarmed, as one after a click does: it records a disarmed return here.
-    if taken && let Some(st) = s.active_mut() {
-        let now = st.history.current_id();
-        st.click_return = Some(crate::ClickReturn { generation: st.history.generation(), before: now, clicked: now, armed: false });
-    }
     Ok(json!(taken))
 }
 
