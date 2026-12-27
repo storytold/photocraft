@@ -27,7 +27,7 @@ use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, apply_event, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
+use crate::brush_panel::brushes::{BrushKey, PresetLookup, apply_event, brush_source, run_picks, size_at_track, size_track_position, tip_paint};
 use crate::brush_panel::{brush_patch, commit_keyed};
 use crate::state::{Tool, ToolOptions};
 
@@ -118,11 +118,13 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
     let tool = app.ui.tool;
     let owns_brush = crate::paint_mouse::has_brush_picker(tool) && app.ui.brush_tool == tool;
-    let current = current_key(tools)
-        .filter(|_| owns_brush)
+    let presets = PresetLookup::new(app);
+    let current = owns_brush
+        .then(|| presets.current())
+        .flatten()
         .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
     // Entries are noted under the preset's own spelling, so another spelling at that place is another preset.
-    let exists = |key: &BrushKey| key.preset_in(&tools.presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
+    let exists = |key: &BrushKey| presets.contains(key);
     let mut state = (*app.ui.brush_picker_state).clone();
     let moved = tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted));
     if moved {
@@ -461,7 +463,7 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         presets: &tools.presets,
         tip: &tools.brush.tip,
         face: BrushFace::of(&tools.brush),
-        current: current_key(tools),
+        current: PresetLookup::new(app).current(),
         state: &mut app.ui.brush_picker_state,
         at,
         compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
@@ -561,7 +563,7 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         presets: &tools.presets,
         tip: &tools.brush.tip,
         face: BrushFace::of(&tools.brush),
-        current: current_key(tools),
+        current: PresetLookup::new(app).current(),
         enabled,
         size_and_hardness: app.ui.tool == Tool::SelectionBrush,
         state: &mut app.ui.brush_picker_state,
@@ -624,7 +626,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
 
 /// Scrolls the open picker to the current preset: one the user just made in the New Brush dialog (#28239).
 pub(crate) fn reveal_current(app: &mut PhotocraftApp) {
-    if let Some(key) = current_key(&app.session.tools) {
+    if let Some(key) = PresetLookup::new(app).current() {
         app.ui.brush_picker_state.reveal(key);
     }
 }

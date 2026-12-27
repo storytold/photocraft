@@ -125,3 +125,28 @@ fn renaming_or_adding_a_brush_preset_builds_the_rows_once_and_settles() {
         assert!(views(&h, "ListProps", MemoRun::Ran).is_empty(), "{command}: {settle} frames after it every list replays");
     }
 }
+
+/// #16184: the panel, the closed chip and the recent row can ask about many presets in one frame.
+/// Changing the selected brush needs no new pass over the library. Editing the library does.
+#[test]
+fn brush_name_lookups_share_one_build_per_library_revision() {
+    let mut h = opened();
+    let id = egui::Id::unique("photocraft-brush-preset-names");
+    let builds = |h: &H| last_frame_derived_builds(&h.ctx).into_iter().find(|(key, _)| *key == id).map_or(0, |(_, n)| n);
+    let first = h.state().session.tools.presets[0].name.clone();
+    let added = "Imported brush";
+    h.state_mut().run("brush.presets.save", json!({"name": added})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"preset": added})).unwrap();
+    h.run_steps(1);
+    assert_eq!(builds(&h), 1, "lookups share the new library");
+    let recent = |h: &H| h.state().ui.brush_picker_state.recent.iter().filter_map(|e| e.key.preset_name().map(|(s, _)| s.to_owned())).collect::<Vec<_>>();
+    assert!(recent(&h).contains(&added.to_string()));
+    h.state_mut().run("tools.setBrush", json!({"preset": first})).unwrap();
+    h.run_steps(1);
+    assert_eq!(builds(&h), 0, "picking another brush reuses the library");
+    assert_eq!(recent(&h).first(), Some(&first));
+    h.state_mut().run("brush.presets.delete", json!({"name": added})).unwrap();
+    h.run_steps(1);
+    assert_eq!(builds(&h), 1, "deletion invalidates the lookup");
+    assert!(!recent(&h).contains(&added.to_string()));
+}
