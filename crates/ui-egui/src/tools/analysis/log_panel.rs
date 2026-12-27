@@ -22,6 +22,9 @@ const SELECT_ALL: &str = "measurementLogMenu.selectAll";
 const DESELECT_ALL: &str = "measurementLogMenu.deselectAll";
 const EXPORT_SELECTED: &str = "measurementLogMenu.exportSelected";
 const DELETE_SELECTED: &str = "measurementLogMenu.deleteSelected";
+/// The keys Edit › Menus names the two submenus by.
+const SCALE_SUBMENU: &str = "measurementLogMenu.setMeasurementScale";
+const DATA_POINTS_SUBMENU: &str = "measurementLogMenu.selectDataPoints";
 
 /// The commands of the panel menu that are the menu's own; the others are the Image › Analysis commands of the same
 /// name.
@@ -34,9 +37,15 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let own = |id: &str, label: &str| PanelRow::Labelled(Label::from(label.to_owned()), CommandRef::new(id));
     // The submenus are greyed as a whole without a document, as the Image › Analysis ones are.
     let usable = crate::menus::is_enabled(app, SET_SCALE);
+    // The engine labels these two "Set Measurement Scale…" and "Select Data Points…"; in the submenus they read Custom…,
+    // as in the Image › Analysis submenus.
+    let custom = |id: &str| PanelRow::Labelled(Label::from(tl!("Custom…").to_owned()), CommandRef::new(id));
+    // Keyed, so Edit › Menus lists each submenu and can hide it, as it does the Character panel's.
+    let submenu =
+        |key: &str, label: &str, rows: Vec<PanelRow>| PanelRow::keyed(key.to_owned(), PanelRow::SubmenuEnabled(label.to_owned().into(), usable, rows));
     vec![
-        PanelRow::SubmenuEnabled(tl!("Set Measurement Scale").to_string().into(), usable, vec![command(DEFAULT_SCALE), command(SET_SCALE)]),
-        PanelRow::SubmenuEnabled(tl!("Select Data Points").to_string().into(), usable, vec![command(SELECT_DATA_POINTS)]),
+        submenu(SCALE_SUBMENU, tl!("Set Measurement Scale"), vec![command(DEFAULT_SCALE), custom(SET_SCALE)]),
+        submenu(DATA_POINTS_SUBMENU, tl!("Select Data Points"), vec![custom(SELECT_DATA_POINTS)]),
         command(RECORD),
         PanelRow::Separator,
         own(SELECT_ALL, tl!("Select All")),
@@ -93,13 +102,11 @@ fn selected_rows(app: &PhotocraftApp) -> Vec<u64> {
     app.ui.analysis.log_selected.items.iter().copied().filter(|id| app.session.analysis.log.iter().any(|row| row.id == *id)).collect()
 }
 
-/// Runs a fired command of the panel menu; `false` when it is not the menu's. Export Selected… and Delete Selected
-/// change nothing while no row is selected.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+/// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
+/// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row
+/// is selected.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
-    if ![DEFAULT_SCALE, SET_SCALE, SELECT_DATA_POINTS, RECORD].contains(&id) && !OWN.contains(&id) {
-        return false;
-    }
     let result = match id {
         SELECT_ALL => {
             let ids: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
@@ -120,7 +127,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                 app.ui.analysis.log_selected = Selection::default();
             }),
         },
-        _ => crate::menus::invoke(app, ctx, id, json!({})).map(|_| ()),
+        _ => return false,
     };
     if let Err(e) = result
         && e != "cancelled"

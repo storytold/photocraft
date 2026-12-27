@@ -25,10 +25,16 @@ fn rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     (registry::entry("measurementLog").unwrap().rows)(app)
 }
 
-/// A row as text: its label (the command's id for a catalogue row), `---` for a separator, submenus indented.
+/// A row as text: its label (the command's id for a catalogue row), `---` for a separator, submenus indented, a keyed
+/// row's key in front as `#key`.
 fn describe(row: &PanelRow, out: &mut Vec<String>, depth: usize) {
     let pad = "  ".repeat(depth);
     match row {
+        PanelRow::Keyed(key, inner) => {
+            let at = out.len();
+            describe(inner, out, depth);
+            out[at] = format!("#{key} {}", out[at]);
+        }
         PanelRow::Separator => out.push(format!("{pad}---")),
         PanelRow::Command(c) => out.push(format!("{pad}{}", c.id)),
         PanelRow::Labelled(label, c) => out.push(format!("{pad}{} [{}]", label.as_str(), c.id)),
@@ -56,8 +62,16 @@ fn enabled(app: &PhotocraftApp, id: &str) -> bool {
     state(app, id) == state(app, id).clone().enabled(true)
 }
 
+/// Runs one of the menu's own entries, which the panel takes.
 fn fire(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     assert!(registry::run_fired(app, ctx, &CommandRef::new(id)), "{id} belongs to the panel");
+}
+
+/// Runs an Image › Analysis entry of the menu as a click on it does: no panel or command source takes it, so it goes
+/// through the normal dispatch, as from the menu bar.
+fn run_entry(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
+    assert!(!crate::app::framework::run_command(app, ctx, &CommandRef::new(id)), "{id} is not the panel's");
+    crate::menus::invoke(app, ctx, id, json!({})).unwrap();
 }
 
 fn ids(app: &PhotocraftApp) -> Vec<u64> {
@@ -73,11 +87,11 @@ fn the_menu_lists_the_entries_in_the_measured_order() {
     assert_eq!(
         menu(&app),
         [
-            "Set Measurement Scale >".to_string(),
+            "#measurementLogMenu.setMeasurementScale Set Measurement Scale >".to_string(),
             format!("  {DEFAULT_SCALE}"),
-            format!("  {SET_SCALE}"),
-            "Select Data Points >".to_string(),
-            format!("  {DATA_POINTS}"),
+            format!("  Custom… [{SET_SCALE}]"),
+            "#measurementLogMenu.selectDataPoints Select Data Points >".to_string(),
+            format!("  Custom… [{DATA_POINTS}]"),
             RECORD.to_string(),
             "---".to_string(),
             "Select All [measurementLogMenu.selectAll]".to_string(),
@@ -94,7 +108,7 @@ fn without_a_document_the_submenus_and_every_entry_are_greyed() {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let listed = menu(&app);
     assert!(listed[0].ends_with("(greyed)") && listed[3].ends_with("(greyed)"), "{listed:?}");
-    for id in [DEFAULT_SCALE, SET_SCALE, DATA_POINTS].into_iter().chain(OWN) {
+    for id in [DEFAULT_SCALE, SET_SCALE, DATA_POINTS, RECORD].into_iter().chain(OWN) {
         assert!(!enabled(&app, id), "{id}");
     }
 }
@@ -116,7 +130,7 @@ fn record_follows_the_menu_bar_rule_and_adds_a_row() {
     app.ui.tool = Tool::RectMarquee;
     assert!(!enabled(&app, RECORD), "no selection to measure");
     app.ui.tool = Tool::Ruler;
-    fire(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
     assert_eq!(ids(&app).len(), 1);
 }
 
@@ -126,7 +140,7 @@ fn the_log_actions_are_greyed_on_an_empty_log_and_enabled_with_rows_whatever_is_
     for id in OWN {
         assert!(!enabled(&app, id), "{id} on an empty log");
     }
-    fire(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
     assert!(app.ui.analysis.log_selected.items.is_empty());
     for id in OWN {
@@ -137,8 +151,8 @@ fn the_log_actions_are_greyed_on_an_empty_log_and_enabled_with_rows_whatever_is_
 #[test]
 fn select_all_and_deselect_all_change_the_selection() {
     let (mut app, ctx) = app_with_ruler();
-    fire(&mut app, &ctx, RECORD);
-    fire(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
     assert!(app.ui.analysis.log_selected.items.is_empty());
     fire(&mut app, &ctx, "measurementLogMenu.selectAll");
@@ -148,8 +162,8 @@ fn select_all_and_deselect_all_change_the_selection() {
 #[test]
 fn delete_selected_removes_the_selected_rows_only_and_does_nothing_without_any() {
     let (mut app, ctx) = app_with_ruler();
-    fire(&mut app, &ctx, RECORD);
-    fire(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
     let all = ids(&app);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
     fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
@@ -164,10 +178,10 @@ fn delete_selected_removes_the_selected_rows_only_and_does_nothing_without_any()
 #[test]
 fn export_selected_without_a_selected_row_does_nothing() {
     let (mut app, ctx) = app_with_ruler();
-    fire(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
     fire(&mut app, &ctx, "measurementLogMenu.exportSelected");
-    assert!(!app.dialog_open());
+    assert!(!app.dialog_open() && !app.file_dialog_open(), "no dialog and no save picker");
     assert!(app.ui.status.is_empty() || !app.ui.status_error);
     assert_eq!(ids(&app).len(), 1);
 }
@@ -176,19 +190,97 @@ fn export_selected_without_a_selected_row_does_nothing() {
 fn the_scale_entries_run_the_analysis_commands() {
     let (mut app, ctx) = app_with_ruler();
     app.run(SET_SCALE, json!({"pixelLength": 2, "logicalLength": 3, "units": "mm"})).unwrap();
-    fire(&mut app, &ctx, DEFAULT_SCALE);
+    run_entry(&mut app, &ctx, DEFAULT_SCALE);
     assert!(app.session.active().unwrap().doc.measurement.scale.is_default());
-    fire(&mut app, &ctx, SET_SCALE);
+    run_entry(&mut app, &ctx, SET_SCALE);
     assert!(app.dialog_open(), "Custom… opens the Measurement Scale dialog");
 }
 
-/// Not measured: the menu with a saved data point or scale preset. Today's panel body keeps its buttons: Export with no
-/// selected row exports every row, and the unfiltered log stays as recorded.
+/// The panel takes only the menu's own commands: the Image › Analysis ones, from the menu bar, a shortcut or this menu,
+/// go through the normal dispatch, which reports a refusal and keeps their parameters.
+#[test]
+fn the_panel_takes_only_its_own_commands() {
+    let (mut app, ctx) = app_with_ruler();
+    for id in [DEFAULT_SCALE, SET_SCALE, DATA_POINTS, RECORD] {
+        assert!(!registry::run_fired(&mut app, &ctx, &CommandRef::new(id)), "{id}");
+    }
+    assert!(ids(&app).is_empty(), "nothing ran");
+    for id in OWN {
+        assert!(registry::run_fired(&mut app, &ctx, &CommandRef::new(id)), "{id}");
+    }
+}
+
+/// Edit › Menus lists both submenus by their keys and hides one on request, as it does the Character panel's.
+#[test]
+fn edit_menus_lists_and_hides_the_two_submenus() {
+    use photocraft_engine::prefs::MenuCustomization;
+    let (mut app, ctx) = app_with_ruler();
+    let listed = crate::prefs::prefs_ui::shortcuts::panel_menu_rows(&app, &ctx);
+    let ids: Vec<String> = ["measurementLogMenu.setMeasurementScale", "measurementLogMenu.selectDataPoints"]
+        .into_iter()
+        .map(|key| MenuCustomization::panel_item_id("measurementLog", key))
+        .collect();
+    for (id, label) in ids.iter().zip(["Set Measurement Scale", "Select Data Points"]) {
+        assert!(listed.iter().any(|r| r.command.id == *id && r.label.ends_with(label)), "{label} is listed as {id}");
+    }
+    app.run("edit.menus", json!({"hide": [ids[0].clone()]})).unwrap();
+    let hidden = crate::panels::panel_docking::customized_rows(&app, "measurementLog").iter().filter(|row| is_hidden(row)).count();
+    assert_eq!(hidden, 1, "the hidden submenu row is marked hidden, the other is not");
+}
+
+fn is_hidden(row: &PanelRow) -> bool {
+    match row {
+        PanelRow::Hidden(_) => true,
+        PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) => is_hidden(row),
+        _ => false,
+    }
+}
+
+/// A file the stubbed writer was given: its path and bytes.
+type Written = (String, Vec<u8>);
+
+/// Not measured: the menu with a saved data point or scale preset. Today's panel body keeps its buttons: its Export
+/// button with no selected row exports every row.
 #[test]
 fn the_panel_body_actions_keep_working_with_the_menu_present() {
-    let (mut app, ctx) = app_with_ruler();
-    crate::menus::invoke(&mut app, &ctx, RECORD, json!({})).unwrap();
-    let csv = app.run("measurementLog.export", json!({})).unwrap();
-    assert_eq!(csv["rows"], json!(1));
-    assert_eq!(app.ui.analysis.log_selected.items, ids(&app));
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::{Arc, Mutex};
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let written: Arc<Mutex<Vec<Written>>> = Arc::default();
+    let sink = Arc::clone(&written);
+    let write: crate::services::WriteFn = Box::new(move |path, bytes| {
+        sink.lock().unwrap().push((path.to_owned(), bytes.to_vec()));
+        Ok(())
+    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files), write: Some(write), ..Default::default() });
+    app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
+    app.run("image.analysis.selectDataPoints", json!({"ruler": ["label", "length"]})).unwrap();
+    app.run("image.analysis.rulerTool", json!({"start": [10, 50], "end": [60, 50]})).unwrap();
+    app.ui.tool = Tool::Ruler;
+    let ctx = app.ctx().clone();
+    run_entry(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
+    fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
+    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(700.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                super::log_panel::body(app, ui);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    assert!(h.state().ui.analysis.log_selected.items.is_empty(), "no row selected");
+    h.get_by_label("Export selected measurements (CSV)").click();
+    h.run_steps(4);
+    h.state_mut().poll_file_dialog();
+    h.run_steps(2);
+    let written = written.lock().unwrap();
+    assert_eq!(written.len(), 1, "one file written");
+    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "the header and both rows: {text:?}");
+    assert!(text.contains("Ruler 1") && text.contains("Ruler 2"), "{text:?}");
 }
