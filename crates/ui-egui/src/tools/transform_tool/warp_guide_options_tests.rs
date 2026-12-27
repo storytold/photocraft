@@ -38,9 +38,29 @@ fn type_into(h: &mut Harness, caption: &str, text: &str) {
     h.run_steps(3);
 }
 
+/// The number the popup's field named `caption` shows, as a person reads it off the field.
+fn number_shown(h: &Harness, caption: &str) -> f32 {
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(caption))
+        .expect(caption)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+        .parse()
+        .unwrap_or(f32::NAN)
+}
+
 #[test]
 fn a_row_or_a_typed_number_changes_the_guide_options() {
     let mut h = guide_popup();
+    let held = h.state().ui.tool_options.warp_guides;
+    assert_eq!(
+        (held.color, held.opacity, held.density, held.show),
+        (WarpGuideColor::Default, 70.0, 2.0, WarpGuideShow::Always),
+        "Default, 70 %, 2 lines, Always at the start"
+    );
+    assert_eq!(number_shown(&h, "Opacity"), 70.0, "the Opacity field reads 70 at the start");
+    assert_eq!(number_shown(&h, "Density"), 2.0, "and the Density field 2");
     h.query_by_label("Never Show Guides").expect("the Never row").click();
     h.run_steps(3);
     assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Never);
@@ -49,6 +69,23 @@ fn a_row_or_a_typed_number_changes_the_guide_options() {
     assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Auto);
     h.get_by_role_and_label(Role::ComboBox, "Color").click();
     h.run_steps(3);
+    // Every measured name is a row, and the rows run down the list in the measured order. A missing
+    // row fails the get_by_label with the whole tree in its message.
+    let names = ["Classic", "Default", "Green", "Chartreuse", "Yellow", "Orange", "Red", "Magenta", "Purple", "Indigo", "Fuchsia", "Seafoam", "White", "Black"];
+    let tops: Vec<(f32, &str)> = names.iter().map(|name| (h.get_by_label(name).rect().top(), *name)).collect();
+    for pair in tops.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "{} sits above {} in the dropdown", pair[0].1, pair[1].1);
+    }
+    // The measured separator after Default: the framework's separator row carries no accessible node
+    // of its own (it is a drawn rule), so the popup tree pins it by the room it takes - the step from
+    // Default to Green is wider than any step between the twelve named rows below it.
+    let gaps: Vec<f32> = tops.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+    let named = gaps[2..].iter().fold(0.0f32, |all, &gap| all.max(gap));
+    assert!(
+        gaps[1] >= named + 3.0,
+        "a separator row stands between Default and Green: the step there is {}, the widest step between named rows {named}",
+        gaps[1]
+    );
     h.get_by_label("Red").click();
     h.run_steps(3);
     assert_eq!(h.state().ui.tool_options.warp_guides.color, WarpGuideColor::Red, "so does picking a colour");
