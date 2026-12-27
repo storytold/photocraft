@@ -29,6 +29,9 @@ mod type_opentype_pixel_selection_tests;
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 #[cfg(test)]
+#[path = "undo_step_name_tests.rs"]
+mod undo_step_name_tests;
+#[cfg(test)]
 #[path = "view_fit_enabled_tests.rs"]
 mod view_fit_enabled_tests;
 
@@ -134,26 +137,55 @@ pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
     app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
 }
 
-/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
-pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
-    if crate::vector_ui::pen_can_undo(app)
-        || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
-        || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
-        || crate::caf_ui::owns_history_shortcuts(app)
-        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
-    {
+/// Edit › Undo names the step it takes back, as in the reference application (#31826): "Undo " and the History name of
+/// the current state, the layer-opacity step's included. The Actions library's and a text paste's own labels come
+/// first. Plain while nothing can be undone, while [`history_labels_held`], while a moved piece floats (Undo then only
+/// puts it back), and while text is edited, apart from the layer-opacity step (not measured there).
+pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
+    if history_labels_held(app, "edit.undo") {
         return None;
     }
     if let Some(label) = crate::actions::library::edit_undo_label(app) {
-        return Some(label);
+        return Some(label.to_owned());
     }
     if let Some(label) = crate::type_tool::insertion_style::plain_paste_undo_label(app) {
-        return Some(label);
+        return Some(label.to_owned());
     }
-    match app.session.active()?.history.undo_label()? {
-        "Master Opacity Change" => Some("Undo Master Opacity Change"),
-        _ => None,
+    let st = app.session.active()?;
+    // While text is edited only the opacity step keeps its name, as before #31826; the others were not measured there.
+    if app.ui.text_edit.is_some() {
+        return (st.history.undo_label()? == "Master Opacity Change").then(|| "Undo Master Opacity Change".to_owned());
     }
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    Some(format!("Undo {}", st.history.undo_label()?))
+}
+
+/// Edit › Redo names the state it brings back (#31826): "Redo " and the next state's History name, never the source
+/// state a step only kept in the list. Plain while nothing can be redone, while [`history_labels_held`] and while text
+/// is edited. A change of the Actions library takes only Undo, so Redo keeps its name then.
+pub(super) fn redo_menu_label(app: &PhotocraftApp) -> Option<String> {
+    if history_labels_held(app, "edit.redo") || app.ui.text_edit.is_some() {
+        return None;
+    }
+    let history = &app.session.active()?.history;
+    if !history.can_redo() {
+        return None;
+    }
+    Some(format!("Redo {}", history.redo_label()?))
+}
+
+/// Whether Edit › Undo and Redo stay plain because something other than the document's History owns them: a Pen
+/// path (including one whose Redo the Pen greys out), a transform or crop box, Content-Aware Fill or waiting Remove
+/// strokes.
+fn history_labels_held(app: &PhotocraftApp, id: &str) -> bool {
+    crate::vector_ui::pen_can_undo(app)
+        || crate::vector_ui::pen_history_enabled(app, id).is_some()
+        || crate::transform_tool::is_enabled(app, id).is_some()
+        || crate::crop_ui::is_enabled(app, id).is_some()
+        || crate::caf_ui::owns_history_shortcuts(app)
+        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
 }
 
 /// The Type menu convert slot's (label, enabled) and the engine command it should run.
@@ -660,10 +692,18 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_POINTS {
         return crate::i18n::tr(lang, label).to_string();
     }
-    if id == "edit.undo"
-        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
-    {
-        return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
+    // Undo and Redo name their step (#31826): the translated verb and the step's translated History name, which stays
+    // English without a translation. A label the catalog has whole (the Actions library's) keeps its own translation.
+    if let Some((verb, step)) = match id {
+        "edit.undo" => label.strip_prefix("Undo ").map(|step| ("Undo", step)),
+        "edit.redo" => label.strip_prefix("Redo ").map(|step| ("Redo", step)),
+        _ => None,
+    } {
+        let whole = crate::i18n::tr(lang, label);
+        if step != "Master Opacity Change" && whole != label {
+            return whole.to_string();
+        }
+        return format!("{} {}", crate::i18n::tr_id(lang, id, verb), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()
 }
