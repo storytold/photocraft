@@ -191,6 +191,9 @@ fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
     layer_new_mode_enabled(s)?;
     has_pixels(s)?;
     let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("select a single layer to use Layer Via Cut".into());
+    }
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
     let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
     if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
@@ -1243,6 +1246,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
 fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     s.edit(label, |doc, _| {
         let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
+        let icc = crate::adjust_cmds::tone_profile(doc).cloned();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let mut planes = Vec::new();
         let mut all = [0u64; 256];
@@ -1255,7 +1259,7 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         for (k, own) in &planes {
             let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
-            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
         }
         Ok(Value::Null)
     })
@@ -1986,3 +1990,7 @@ mod layer_via_copy_history_tests;
 #[cfg(test)]
 #[path = "layer_via_appearance_tests.rs"]
 mod layer_via_appearance_tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_multi_tests.rs"]
+mod layer_via_cut_multi_tests;
