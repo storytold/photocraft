@@ -69,8 +69,8 @@ fn gpu_checker_origin_lies_near_the_view_on_the_same_cells() {
     for degrees in [0.0, 30.0, 90.0, 217.0] {
         let mut view = CanvasView::new(Rect::from_min_size(Pos2::new(40.0, 30.0), vec2(900.0, 600.0)), Point::new(2.0e7, 1.0e7), 128.0);
         view.rotation = degrees;
-        let cell = 8.0;
-        let o = super::checker_origin(&view, Point::ZERO, cell);
+        let cell = 8.0_f32;
+        let o = super::checker_origin(&view, Point::ZERO, f64::from(cell));
         let step = 2.0 * cell;
         assert!(o.distance(view.rect.center()) <= step * std::f32::consts::SQRT_2, "{degrees}°: origin {o:?} is not near the view's middle");
         // On a corner of the corner cell's own pairs of cells: an even number of cells from it along each axis.

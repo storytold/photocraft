@@ -305,7 +305,7 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
 /// The top-left corner of a light cell near the middle of `view`, in screen points, for cells of `cell` points that run
 /// along the document's axes with a light one at document point `corner`. The GPU canvas measures every pixel from it in
 /// `f32`, which past some ten thousand pixels would turn the rounding of each pixel's distance into ragged cell edges.
-pub(crate) fn checker_origin(view: &CanvasView, corner: Point, cell: f32) -> Pos2 {
+pub(crate) fn checker_origin(view: &CanvasView, corner: Point, cell: f64) -> Pos2 {
     let a = view.affine();
     let at = a * corner;
     // The document's axes on screen, from the matrix itself: two points billions of points off screen would leave their
@@ -315,7 +315,7 @@ pub(crate) fn checker_origin(view: &CanvasView, corner: Point, cell: f32) -> Pos
         let n = v.hypot();
         (n.is_finite() && n > 0.0).then(|| v / n)
     };
-    let step = 2.0 * f64::from(cell);
+    let step = 2.0 * cell;
     let mut o = at;
     if let (Some(x), Some(y)) = (axis(craft::behavior::kurbo::Vec2::new(xx, xy)), axis(craft::behavior::kurbo::Vec2::new(yx, yy)))
         && step.is_finite()
@@ -835,7 +835,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
         if let Some(picture) = &gpu {
             let under = cells.map(|(cell, [light, dark])| CheckerUnder {
-                origin: checker_origin(&space.view, Point::new(f64::from(bounds.x0), f64::from(bounds.y0)), cell / ppp),
+                origin: checker_origin(&space.view, Point::new(f64::from(bounds.x0), f64::from(bounds.y0)), f64::from(cell) / f64::from(ppp)),
                 cell,
                 light,
                 dark,

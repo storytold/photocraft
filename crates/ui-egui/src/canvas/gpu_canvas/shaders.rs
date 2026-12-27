@@ -149,7 +149,7 @@ fn checker_cell(p: vec2<f32>) -> vec3<f32> {
     let cs = view.h.xy;
     let u = vec2(v.x * cs.x + v.y * cs.y, -v.x * cs.y + v.y * cs.x) / view.a.w;
     // A pixel centre on a cell edge belongs to the cell right of or below the edge, as the rasterizer gives a pixel on
-    // the document's edge: along an axis that runs left or up on screen, that is the cell before.
+    // the document's edge: at a quarter turn, along an axis that runs left or up on screen, that is the cell before.
     let back = vec2(cs.x + cs.y, cs.x - cs.y) < vec2(0.0);
     let k = select(floor(u), ceil(u) - 1.0, back);
     let sum = k.x + k.y;

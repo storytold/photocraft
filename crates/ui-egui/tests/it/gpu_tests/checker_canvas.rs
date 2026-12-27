@@ -436,7 +436,7 @@ fn cells_turn_with_the_view(gpu: bool, ppp: f32, degrees: f32) {
     assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
     let (at, view) = corner(&h);
     if quarter {
-        // Within the f32 rounding a fractional interface scale leaves; the shader snaps it as the rasterizer does.
+        // Within the f32 rounding a fractional interface scale leaves; the canvas snaps the cell origin as the rasterizer does.
         let centred = |v: f32| (v.rem_euclid(1.0) - 0.5).abs() < 1e-3;
         assert!(centred(at.x) && centred(at.y), "the document's corner lies on a pixel centre, at {at:?}");
     }
