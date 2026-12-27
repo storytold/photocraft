@@ -3,9 +3,11 @@ use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
 use super::settings::{WebFormat, WebSettings, rgb_hex};
 use super::{EngineError, Rect, ResolvedSlice, Result, Session, SliceKind, Value, bad, join, json, other, portable_device_name, slices, stem, write_file};
 
-/// A file-name-safe slice name.
-fn slice_file(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
+/// Keep interior dots from the picked file name. Otherwise `banner.v2` and `banner_v2`
+/// write different HTML pages but overwrite each other's images (#8596).
+fn slice_file(name: &str, generated: bool) -> String {
+    let keep = |i, c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || (generated && i > 0 && c == '.');
+    let s: String = name.char_indices().map(|(i, c)| if keep(i, c) { c } else { '_' }).collect();
     let s = if s.is_empty() { "slice".into() } else { s };
     portable_generated_stem(s)
 }
@@ -421,7 +423,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         .map(|r| {
             let named = r.id.and_then(|id| doc.slices.get(id)).is_some_and(|s| !s.name.is_empty());
             let written = r.kind != SliceKind::NoImage && picked(r) && !piece_for(r).is_empty();
-            (named && written).then(|| unique(&slice_file(&r.name), ext))
+            (named && written).then(|| unique(&slice_file(&r.name, false), ext))
         })
         .collect();
     // Slices never overlap here: one covered by later slices comes as its visible pieces (see
@@ -451,7 +453,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
             continue;
         }
         let o = optimize(&buf.px, bw, piece, &st, icc, exif, xmp.as_deref(), dpi, false)?;
-        let name = reserved.unwrap_or_else(|| unique(&slice_file(&r.name), o.ext));
+        let name = reserved.unwrap_or_else(|| unique(&slice_file(&r.name, true), o.ext));
         let rel = if images.is_empty() { name.clone() } else { format!("{images}/{name}") };
         let out = join(&dir, &rel);
         write(&web_derived_path(&dir, &rel, native_paths)?, &o.bytes)?;

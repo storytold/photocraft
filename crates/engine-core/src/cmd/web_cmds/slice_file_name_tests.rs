@@ -51,6 +51,28 @@ fn a_path_names_the_generated_slice_files_and_the_page() {
 }
 
 #[test]
+fn dotted_and_underscored_exports_do_not_overwrite_each_others_slices() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 64, 24]})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 24, 64, 24]})).unwrap();
+    let mut output = std::collections::HashMap::new();
+    for base in ["banner_v2", "banner.v2"] {
+        let params = json!({"path": format!("out/{base}.png"), "dir": "out", "slices": "all", "format": "png24", "html": true});
+        let r = save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
+            assert!(output.insert(path.to_owned(), bytes.to_vec()).is_none(), "overwrote {path}");
+            Ok(())
+        })
+        .unwrap();
+        let page = std::str::from_utf8(&output[r["html"].as_str().unwrap()]).unwrap();
+        for n in [1, 2] {
+            let image = format!("images/{base}_{n:02}.png");
+            assert!(output.contains_key(&format!("out/{image}")) && page.contains(&image), "{page}");
+        }
+    }
+}
+
+#[test]
 fn without_a_path_the_slices_keep_the_document_name() {
     let dir = tmp("dir");
     let r = template().execute("file.export.saveForWebLegacy", json!({"dir": dir, "format": "png24", "html": true})).unwrap();
