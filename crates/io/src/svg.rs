@@ -414,13 +414,105 @@ fn parse_checked_svg(
     text: &str,
     resolver: &craft_svg::tree::ValidatedImageResolver,
     load_fonts: fn() -> Arc<usvg::fontdb::Database>,
-) -> Result<(usvg::Tree, bool), IoError> {
+) -> Result<(usvg::Tree, bool, LinkedImages), IoError> {
     let checked = craft_svg::tree::preflight(text, &resolver.limits()).map_err(svg_parse_error)?;
     let loaded = OnceLock::new();
     let options = usvg::Options { resources_dir: None, font_resolver: font_resolver(&loaded, load_fonts), ..usvg::Options::default() };
     let tree = resolver.parse_preflight(checked, options).map_err(svg_parse_error)?;
     let fontless_text = loaded.get().is_some_and(|db| db.faces().next().is_none());
-    Ok((tree, fontless_text))
+    Ok((tree, fontless_text, linked_images(text)))
+}
+
+/// The drawing's pictures that lie outside it: the import reads no linked files, and the parser drops such an image
+/// without counting it.
+#[derive(Debug, Default)]
+struct LinkedImages {
+    /// How many different files and addresses the images link to.
+    count: usize,
+    /// The first few file names, for the warning.
+    names: Vec<String>,
+}
+
+/// The links of the images in `text`, which has passed the parser's checks.
+fn linked_images(text: &str) -> LinkedImages {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    const XLINK: &str = "http://www.w3.org/1999/xlink";
+    const NAMED: usize = 3;
+    let mut linked = LinkedImages::default();
+    if !text.contains("<image") && !text.contains(":image") && !text.contains("feImage") {
+        return linked;
+    }
+    let options = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let Ok(xml) = usvg::roxmltree::Document::parse_with_options(text, options) else { return linked };
+    let is_image = |tag: usvg::roxmltree::ExpandedName| matches!(tag.name(), "image" | "feImage") && matches!(tag.namespace(), None | Some(SVG));
+    let mut seen = std::collections::HashSet::new();
+    for node in xml.descendants().filter(|n| is_image(n.tag_name())) {
+        // As the parser does: a plain `href` counts, whatever `xlink:href` says.
+        let link = |ns: Option<&str>| node.attributes().find(|a| a.name() == "href" && a.namespace() == ns).map(|a| a.value().trim());
+        let href = link(None).or_else(|| link(Some(XLINK))).unwrap_or_default();
+        // Data in the drawing itself has its own warning; `#id` is an element of the drawing.
+        let embedded = href.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if href.is_empty() || href.starts_with('#') || embedded || !seen.insert(href) {
+            continue;
+        }
+        linked.count = linked.count.saturating_add(1);
+        if linked.names.len() < NAMED {
+            linked.names.extend(linked_file_name(href));
+        }
+    }
+    linked
+}
+
+/// The file a link names, short enough to show: no folder, server, user name or password, and no characters that are
+/// invisible or turn the text around. `None` when nothing is left.
+fn linked_file_name(link: &str) -> Option<String> {
+    const SHOWN_CHARS: usize = 60;
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let slash = ['/', '\\'];
+    let link: String = link.chars().filter(|c| !hidden(*c)).collect();
+    let link = link.split(['?', '#']).next().unwrap_or_default();
+    // One letter before the colon is a Windows drive.
+    let scheme = link.split_once(':').filter(|(scheme, _)| scheme.len() > 1 && !scheme.contains(slash));
+    let path = match scheme {
+        Some((scheme, rest)) if !scheme.eq_ignore_ascii_case("file") => rest.trim_start_matches(slash).split_once(slash).map_or("", |(_, path)| path),
+        _ => {
+            let path = scheme.map_or(link, |(_, rest)| rest);
+            // `//server/file`: the server, with whatever login it is given, is not a file.
+            match path.strip_prefix(slash).and_then(|p| p.strip_prefix(slash)) {
+                Some(server) => server.split_once(slash).map_or("", |(_, path)| path),
+                None => path,
+            }
+        }
+    };
+    let file = path.trim_end_matches(slash).rsplit(slash).next().unwrap_or_default().trim();
+    // A login can still stand here when one address is written inside another.
+    if file.split_once(':').is_some_and(|(_, rest)| rest.contains('@')) {
+        return None;
+    }
+    let mut shown: String = file.chars().take(SHOWN_CHARS).collect();
+    if file.chars().count() > SHOWN_CHARS {
+        shown.push('…');
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
+/// Says how many linked pictures were not loaded, and names a few of them.
+fn linked_image_warning(linked: &LinkedImages) -> Option<String> {
+    let LinkedImages { count, names } = linked;
+    let what = if *count == 1 { "picture was" } else { "pictures were" };
+    let mut warning = format!("SVG: {count} linked {what} not loaded, because linked files are not read");
+    if !names.is_empty() {
+        warning.push_str(": ");
+        warning.push_str(&names.join(", "));
+        let more = count.saturating_sub(names.len());
+        if more != 0 {
+            warning.push_str(&format!(" and {more} more"));
+        }
+    }
+    (*count != 0).then_some(warning)
 }
 
 /// A parsed drawing.
@@ -434,6 +526,7 @@ struct Parsed {
     /// Resolution may safely omit hostile/unreadable data URLs; disclose those omissions
     /// after conversion, including when editable nodes collapse to one raster layer.
     image_usage: craft_svg::tree::ImageUsage,
+    linked_images: LinkedImages,
 }
 
 /// Parses a drawing, `.svgz` included. The XML is inflated and checked here, before the parser
@@ -486,10 +579,10 @@ fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Databas
     let limits = tree_limits(MAX_XML_DEPTH, max_image_pixels);
     let image_resolver = craft_svg::tree::ValidatedImageResolver::new(limits);
     parse_at_depth(depth, || {
-        let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
+        let (tree, fontless_text, linked_images) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
         // Ordinary Open retains usable artwork and discloses optional omissions.
         // Strict stored previews enforce completeness in their separate path.
-        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage() })
+        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage(), linked_images })
     })
     .map_err(IoError::from)
 }
@@ -533,6 +626,7 @@ struct ImageBudget {
     repeatable_raster: bool,
     repeatable_svg: bool,
     fontless_text: bool,
+    linked_images: LinkedImages,
     /// An embedded image that can't be read fails the drawing instead of being left out. A
     /// stored display preview must draw completely, or it isn't used.
     strict: bool,
@@ -571,10 +665,11 @@ fn parse_image_bounded_with(
     parse_at_depth(depth, || {
         let resolver = Arc::clone(&budget.lock().unwrap_or_else(PoisonError::into_inner).resolver);
         let text = std::str::from_utf8(&xml).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
-        let (tree, fontless_text) =
+        let (tree, fontless_text, linked_images) =
             guarded_parse(|| parse_checked_svg(text, &resolver, fonts)).inspect_err(|error| image_error(&budget, error.to_string()))??;
         let mut counter = budget.lock().unwrap_or_else(PoisonError::into_inner);
         counter.fontless_text |= fontless_text;
+        counter.linked_images = linked_images;
         let usage = counter.resolver.usage();
         counter.pixels = counter.pixels.saturating_sub(usage.raster_pixels);
         counter.xml_bytes = counter.xml_bytes.saturating_sub(u64::try_from(usage.embedded_svg_bytes).unwrap_or(u64::MAX));
@@ -723,15 +818,21 @@ fn parse_bounded_work_with_source_limit(
         repeatable_raster: false,
         repeatable_svg: false,
         fontless_text: false,
+        linked_images: LinkedImages::default(),
         strict,
         error: None,
         resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, max_pixels.min(MAX_RASTER_PIXELS)))),
     }));
     let tree = parse_image_bounded_with(bytes, budget.clone(), fonts, source_limit)?;
-    let counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let decoded = max_pixels.min(MAX_RASTER_PIXELS).saturating_sub(counter.pixels);
     Ok(ParsedWork {
-        parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage() },
+        parsed: Parsed {
+            tree,
+            fontless_text: counter.fontless_text,
+            image_usage: counter.resolver.usage(),
+            linked_images: std::mem::take(&mut counter.linked_images),
+        },
         svg_images: counter.svg_images,
         svg_chain: counter.svg_chain,
         decoded,
@@ -1054,11 +1155,8 @@ fn import_parsed_with_limits(
     pixel_budget: u64,
     omission_policy: OmissionPolicy,
 ) -> Result<ImportResult, IoError> {
-    let Parsed { tree, fontless_text, image_usage } = parsed;
-    let mut warnings = Vec::new();
-    if let Some(warning) = omitted_image_warning(image_usage) {
-        warnings.push(warning);
-    }
+    let Parsed { tree, fontless_text, image_usage, linked_images } = parsed;
+    let mut warnings: Vec<String> = omitted_image_warning(image_usage).into_iter().chain(linked_image_warning(&linked_images)).collect();
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
@@ -1174,7 +1272,7 @@ pub fn rasterize_bounded_with_warnings(bytes: &[u8], scale: f32, max_decoded_pix
 fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict: bool) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
     on_svg_stack(|| {
         let (parsed, chain) = parse_bounded_inner(bytes, max_decoded_pixels)?;
-        let warnings = omitted_image_warning(parsed.image_usage).into_iter().collect();
+        let warnings = omitted_image_warning(parsed.image_usage).into_iter().chain(linked_image_warning(&parsed.linked_images)).collect();
         let tree = if strict { complete_raster_tree(parsed)? } else { parsed.tree };
         if chain != 0 {
             let cv = canvas(&tree, &mut Vec::new());
@@ -1880,3 +1978,6 @@ mod tests;
 
 #[cfg(test)]
 mod optional_image_review_tests;
+
+#[cfg(test)]
+mod linked_image_tests;
