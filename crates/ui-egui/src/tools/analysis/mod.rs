@@ -7,6 +7,8 @@
 //! [`bars`], the two panels in [`log_panel`] and [`notes_panel`], the dialogs in [`dialogs`], and the note alerts in
 //! [`note_alerts`].
 
+use std::collections::HashSet;
+
 use craft::behavior::Selection;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::analysis_cmds;
@@ -28,6 +30,9 @@ pub(crate) mod notes_panel;
 mod menu_enabled_no_doc_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod log_select_new_row_tests;
 
 #[cfg(test)]
 mod sampler_menu_tests;
@@ -133,6 +138,10 @@ pub struct AnalysisUi {
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+    /// The openings of documents a sampler was placed in while View › Extras was off: their marks show without Extras
+    /// until Extras is next turned off (#33281). Not the document ids: a file opened again keeps its id.
+    #[serde(skip)]
+    pub(crate) samplers_over_extras: HashSet<photocraft_engine::Opening>,
 }
 
 impl AnalysisUi {
@@ -158,13 +167,13 @@ impl Default for AnalysisUi {
             note_loaded: None,
             use_measurement_scale: false,
             hide_color_samplers: false,
+            samplers_over_extras: HashSet::new(),
         }
     }
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
-pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
-pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
@@ -273,10 +282,16 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 Tool::RectMarquee => "selection",
                 _ => "auto",
             };
+            let before: std::collections::HashSet<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
                     let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    // The rows this recording added become the selection, so Export and Delete act on them.
+                    let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
+                    if !added.is_empty() {
+                        app.ui.analysis.log_selected = craft::behavior::Selection::new(added.clone(), added.last().copied(), added.first().copied());
+                    }
                 }
                 Err(e) if e.starts_with(analysis_cmds::NO_DATA_POINTS) => no_data_points_alert(app, e),
                 Err(_) => {}
@@ -388,6 +403,15 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see
+/// [`refresh_note_options`]). The bar reloads over it once another document is active, also when another tool is
+/// selected meanwhile: the draft stays in `note_author` until the Note tool is selected again.
+pub(crate) fn author_draft_open(app: &PhotocraftApp) -> bool {
+    let a = &app.ui.analysis;
+    let shown_here = selected_note(app).is_some_and(|i| a.note_shown == app.session.active().map(|d| (d.doc.id.0, i)));
+    shown_here && a.note_loaded.as_ref().is_some_and(|(loaded, _)| *loaded != a.note_author)
 }
 
 /// Brings the bar up to date with note `i` when its author or colour changed since the bar read them (undo, redo, a

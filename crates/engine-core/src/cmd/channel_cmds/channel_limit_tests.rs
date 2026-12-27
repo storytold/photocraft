@@ -99,6 +99,8 @@ fn a_document_over_the_limit_changes_mode_when_it_does_not_grow() {
     .unwrap();
     refused(&mut s, "image.mode.cmyk", json!({}));
     s.execute("image.mode.lab", json!({})).unwrap();
+    // The new channel is active, and Grayscale would keep only that one (#29064).
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("image.mode.grayscale", json!({})).unwrap();
     assert_eq!(alphas(&s), MAX_CHANNELS - 2);
 }
