@@ -257,8 +257,8 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 }
 
 /// Filters whose features have a fixed size in document pixels that no dialog parameter scales:
-/// per-pixel noise and dots (Add Noise, Diffuse, Mezzotint, Fibers, and Dust & Scratches, whose
-/// specks a proxy averages away — so the preview would show nothing removed at all, #3265 — while
+/// per-pixel noise and dots (Add Noise, Diffuse, Mezzotint, Fibers, the cells of Clouds and
+/// Difference Clouds, and Dust & Scratches, whose specks a proxy averages away — so the preview would show nothing removed at all, #3265 — while
 /// its radius stays in document pixels), pixel kernels and scan lines
 /// (Custom, Reduce Noise, De-Interlace, Trace Contour's one-pixel lines), fixed lengths and
 /// widths (Ripple, Oil Paint, Wind's streaks, Extrude's depth, Flame's length, width and
@@ -283,6 +283,9 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.oilPaint",
     "filter.render.flame",
     "filter.render.fibers",
+    // Clouds' cells are 2 to 256 document pixels whatever the size of the bounds (#30229).
+    "filter.render.clouds",
+    "filter.render.differenceClouds",
     "filter.pixelate.mezzotint",
     "filter.noise.addNoise",
     "filter.noise.dustAndScratches",
