@@ -918,6 +918,25 @@ fn transform_translation_reaches_beyond_a_million() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
+/// #34025: a shift whose result leaves f32's range is refused for the whole path and for anchors alike, and leaves the
+/// path and History as they were; one whose result stays in range is kept. A layer's shape keeps the limit of 1000000.
+#[test]
+fn transform_refuses_a_result_outside_the_path_range() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[3e38, 0], [3e38, 10]]}]}})).unwrap();
+    let before = doc(&s).work_path.clone();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("path.transform", json!({"translateX": 3e38})).is_err());
+    assert!(s.execute("path.transform", json!({"translateX": 3e38, "anchors": [[0, 0], [0, 1]]})).is_err());
+    assert_eq!(doc(&s).work_path, before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("path.transform", json!({"translateX": -3e38})).unwrap();
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths[0].knots[0].anchor.x, 0.0);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let id = s.execute("shape.create", json!({"kind":"rect","rect":[10,10,20,20]})).unwrap()["layer"].as_u64().unwrap();
+    assert!(s.execute("path.transform", json!({"name":"layer","layer":id,"translateX":2_000_000})).is_err());
+}
+
 /// Distort / Perspective and Warp of a path (#3027): the anchors land on the quad's corners, one
 /// undo step; hostile quads and warps are refused without a step.
 #[test]

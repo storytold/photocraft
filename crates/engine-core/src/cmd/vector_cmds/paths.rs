@@ -532,13 +532,19 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         // A translation is a distance on the path's own plane, which work and saved paths let reach f32's
-        // range: scaling a far-off path about its centre needs a shift beyond 1000000 (#34025).
+        // range: scaling a far-off path about its centre needs a shift beyond 1000000 (#34025). A layer's
+        // shape or vector mask keeps the limit of 1000000, as its coordinates do. The mapped work or saved
+        // path is checked before it is stored, below.
         let translation = |key: &str| -> Result<f64> {
             match p.get(key) {
-                Some(value) => value
+                Some(value) if layer_id.is_none() => value
                     .as_f64()
                     .filter(|n| n.is_finite() && n.abs() <= f64::from(f32::MAX))
                     .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number representable as f32"))),
+                Some(value) => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= 1_000_000.0)
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number with magnitude at most 1000000"))),
                 None => Ok(0.0),
             }
         };
@@ -594,7 +600,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     let follows = layer_id.is_none() && crate::symmetry_cmds::follows_path(s, source);
     s.edit(label, |doc, _| {
         let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
+        let mapped = match &anchors {
             Some(anchors) => map_selected_points(path, anchors, &map)?,
             None => match &map {
                 PathMap::Affine(a) => path.transform(a),
@@ -602,6 +608,12 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        // A work or saved path is checked as `path.set` checks it, so a far shift cannot leave one that a later
+        // edit refuses; the refusal leaves the path and History as they were.
+        if layer_id.is_none() {
+            vector::flatten::validate_path(&mapped).map_err(|e| bad(CMD, e))?;
+        }
+        *path = mapped;
         if layer_id.is_none()
             && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
         {
