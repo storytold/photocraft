@@ -70,19 +70,26 @@ fn a_selection_on_a_path_taken_out_of_the_selection_is_dropped() {
     }
 }
 
-/// The second Delete, with no anchor left on the path an anchor was deleted from, deletes that path, not the target.
+/// Delete pressed again and again stays on "B": the rest of its subpath goes first, as with one path selected (#33483),
+/// then the empty path. The target path "A" and the layers are never touched.
+fn delete_twice_more(app: &mut PhotocraftApp) {
+    let (a, count) = (path(app, "A"), layers(app));
+    delete(app);
+    assert!(path(app, "B").is_some_and(|b| b.subpaths.is_empty()), "the rest of B's subpath is gone: {}", app.ui.status);
+    delete(app);
+    assert!(path(app, "B").is_none(), "B is deleted: {}", app.ui.status);
+    assert_eq!(path(app, "A"), a, "A stays");
+    assert_eq!(layers(app), count, "every layer is still there");
+}
+
 #[test]
-fn a_second_delete_deletes_the_path_the_anchor_was_deleted_from() {
+fn deletes_after_an_anchor_stay_on_the_path_it_was_deleted_from() {
     let mut app = app();
-    let count = layers(&app);
     testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
     assert_eq!((app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone()), (Some(PathRef::Saved(1)), vec![[0, 1]]));
     delete(&mut app);
     assert_eq!(path(&app, "B").unwrap().subpaths[0].knots.len(), 3, "an anchor of B is gone");
-    delete(&mut app);
-    assert!(path(&app, "B").is_none(), "B is deleted");
-    assert!(path(&app, "A").is_some(), "A stays");
-    assert_eq!(layers(&app), count, "every layer is still there");
+    delete_twice_more(&mut app);
 }
 
 /// Free Transform Points frames and transforms the anchors selected on the other path.
@@ -98,19 +105,13 @@ fn free_transform_takes_the_path_the_anchors_are_selected_on() {
     assert_eq!(path.subpaths[0].knots.len(), 4, "B's, not A's");
 }
 
-/// A segment's delete leaves the selection on the path it was made on, so the next Delete deletes that path and not the
-/// target path.
 #[test]
-fn a_second_delete_after_a_segment_deletes_the_path_the_segment_was_deleted_from() {
+fn deletes_after_a_segment_stay_on_the_path_it_was_deleted_from() {
     let mut app = app();
-    let count = layers(&app);
     testing::click(&mut app, [200.0, 300.0], Modifiers::NONE);
     delete(&mut app);
     assert!(path(&app, "B").is_some_and(|b| !b.subpaths[0].closed), "B's segment is gone");
-    delete(&mut app);
-    assert!(path(&app, "B").is_none(), "B is deleted");
-    assert!(path(&app, "A").is_some(), "A stays");
-    assert_eq!(layers(&app), count, "every layer is still there");
+    delete_twice_more(&mut app);
 }
 
 /// The single-path commands name a saved path "Work Path" as the work path, so such a path selected beside another is

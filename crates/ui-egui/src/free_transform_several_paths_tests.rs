@@ -111,13 +111,14 @@ fn escape_leaves_both_paths_and_the_history_alone() {
     assert!(crate::vector_ui::task_bar_free_transform_path(h.state()).is_some(), "both paths stay selected");
 }
 
-/// With one path selected the icon keeps transforming what it did: the pixel layer, as no path component is selected.
+/// Back to one selected path, the icon frames that path alone, as on main (#28377).
 #[test]
-fn one_selected_path_does_not_take_the_box_from_the_pixel_layer() {
+fn the_box_is_on_one_path_again_after_a_plain_click() {
     let mut h = harness();
     click(&mut h, "Tri", Modifiers::NONE);
     click(&mut h, "Work Path", Modifiers::SHIFT);
     click(&mut h, "Tri", Modifiers::NONE);
     click(&mut h, "Free Transform", Modifiers::NONE);
-    assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.path.is_none()), "the box is on the layer");
+    let frame = h.state().ui.transform.as_ref().map(|t| t.session.rect());
+    assert_eq!(frame, Some(Rect::new(150.0, 350.0, 350.0, 550.0)), "the box is around Tri alone");
 }
