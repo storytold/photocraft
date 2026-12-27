@@ -1,5 +1,5 @@
-//! Ctrl+/ (Cmd+/ on the Mac) runs Layer > Lock Layers..., which locks the layer's All without a dialog, as the Layer
-//! menu does. Plain / still toggles Lock Transparent Pixels (#11397).
+//! Ctrl+/ (Cmd+/ on the Mac) toggles the layer's Lock All without the dialog Layer > Lock Layers... opens (#30760).
+//! Plain / still toggles Lock Transparent Pixels (#11397).
 
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -24,16 +24,15 @@ fn locks(app: &PhotocraftApp) -> photocraft_doc::Locks {
 }
 
 #[test]
-fn command_slash_runs_what_the_menu_item_runs() {
+fn command_slash_locks_without_the_dialog_the_menu_item_opens() {
     let mut via_key = app();
     press(&mut via_key, Key::Slash, Modifiers::COMMAND);
+    assert!(!via_key.dialog_open(), "Ctrl+/ opens no dialog");
+    assert!(locks(&via_key).all, "Ctrl+/ locks the layer");
     let mut via_menu = app();
     crate::menus::invoke(&mut via_menu, &egui::Context::default(), "layer.lockLayers", json!({})).unwrap();
-    for app in [&mut via_key, &mut via_menu] {
-        assert!(!app.dialog_open(), "Lock Layers… opens no dialog");
-    }
-    assert_eq!(locks(&via_key), locks(&via_menu));
-    assert!(locks(&via_key).all, "Lock Layers... locks the layer");
+    assert!(via_menu.dialog_open(), "Lock Layers… opens the dialog");
+    assert!(!locks(&via_menu).all);
 }
 
 #[test]

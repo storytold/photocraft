@@ -1769,7 +1769,8 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
                 if commits {
                     crate::type_tool::commit(app);
                 }
-                crate::menus::invoke(app, ctx, id, params)
+                // Ctrl+/ toggles Lock All at once; only the menu item opens the Lock Layers dialog (#30760).
+                if id == "layer.lockLayers" { app.run(id, params) } else { crate::menus::invoke(app, ctx, id, params) }
             })
         };
         match r {
