@@ -277,3 +277,21 @@ fn default_type_styles_leave_an_empty_mask_open() {
         assert_eq!(styles.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"], "{what}: the loaded style stays");
     }
 }
+
+/// Moving a document tab, as docking a floating window does, only reorders the open documents: an empty mask stays open.
+#[test]
+fn moving_a_document_tab_keeps_an_empty_mask_open() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.session.set_active(0);
+        app.sync_views();
+        empty_mask(&mut app, paragraph);
+        let states = history(&app);
+        app.run("document.move", json!({"document": 0, "to": 1})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session stays open");
+        assert_eq!(mask_text(&app).as_deref(), Some(""), "{what}: with no text in it");
+        assert_eq!(history(&app), states, "{what}: no History step");
+    }
+}
