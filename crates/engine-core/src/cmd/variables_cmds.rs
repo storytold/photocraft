@@ -1270,7 +1270,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.variables.define",
             "Define…",
             &["Image", "Variables"],
-            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step. The Background layer takes no variable, another layer one of each type its kind has: text only on a type layer, pixels not on type, group, Levels or smart object layers",
+            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step. The Background layer takes no variable, another layer one of each type. Refused are text on pixel, solid color fill, shape, group, Levels, smart object and filter layers, and pixels on type, group, Levels and smart object layers; other kinds, artboards, frames and video layers take every type",
             |s, p| define(s, p)
         ),
         spec!(

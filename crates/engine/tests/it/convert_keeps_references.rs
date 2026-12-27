@@ -59,7 +59,8 @@ fn kept_id(s: &Session) -> LayerId {
     s.active().unwrap().doc.variables.defs.iter().find(|d| d.name == "kept").unwrap().layer
 }
 
-/// Also a layer inside a converted group, several layers converted together, and Convert to Mockup's artwork (#26715).
+/// Also a layer inside a converted group, several layers converted together, Convert to Mockup's artwork, and a layer
+/// put into a frame (#26715).
 #[test]
 fn every_layer_that_becomes_a_smart_object_loses_its_variables() {
     let names = |s: &Session| variables(s).0.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
@@ -85,6 +86,20 @@ fn every_layer_that_becomes_a_smart_object_loses_its_variables() {
     s.execute("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
     s.execute("layer.convertToMockup", json!({})).unwrap();
     assert_eq!(names(&s), ["kept"], "the artwork of a mockup");
+
+    let frame = json!({"x": 2, "y": 2, "width": 20, "height": 20});
+    let (mut s, id) = art();
+    let mut around = frame.clone();
+    around["layer"] = json!(id.0);
+    s.execute("layer.new.frame", around).unwrap();
+    assert_eq!(names(&s), ["kept"], "a layer a new frame is drawn around");
+
+    let (mut s, id) = art();
+    let empty = s.execute("layer.new.frame", frame).unwrap()["layer"].clone();
+    s.execute("layer.frame.setContent", json!({"layer": empty, "content": id.0, "copy": true})).unwrap();
+    assert_eq!(names(&s), ["v", "kept"], "a copy leaves the layer as it is");
+    s.execute("layer.frame.setContent", json!({"layer": empty, "content": id.0, "replace": true})).unwrap();
+    assert_eq!(names(&s), ["kept"], "a layer moved into a frame");
 }
 
 #[test]
