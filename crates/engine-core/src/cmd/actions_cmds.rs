@@ -152,6 +152,9 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == "layer.newFillLayer.gradient" {
+        crate::gradient_fill_cmds::played_new_layer(&mut p);
+    }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));

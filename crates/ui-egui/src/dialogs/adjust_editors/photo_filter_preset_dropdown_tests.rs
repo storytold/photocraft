@@ -16,7 +16,7 @@ fn the_dropdown_shows_every_preset_the_engine_applies_by_name() {
     let mut wrong = Vec::new();
     for (filter, label, _) in PHOTO_FILTERS {
         h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "filter": filter})).unwrap();
-        h.run_steps(4);
+        h.run_steps(1);
         let shown = h.get_by_role_and_label(Role::ComboBox, "Filter").accesskit_node().value();
         if shown.as_deref() != Some(*label) {
             wrong.push((*label, shown));

@@ -81,6 +81,9 @@ impl PhotocraftApp {
         if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::dialogs::type_styles_clash_prompt::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -233,6 +236,34 @@ impl PhotocraftApp {
         })
     }
 
+    /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
+    /// a pick calls this when its step ends: a command, an action step of any kind, the script events the shell fires
+    /// (Start Application, Open Document, Save Document), and a background job's finishing step (Print fires its script
+    /// event there), whether a frame or a resumed action applies it. These scripts run on the session. A value left
+    /// pending would apply at a later command, under whatever tool is active then (#28230, #28241).
+    pub(crate) fn apply_picked_preset_captures(&mut self) {
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again. Another tool leaves
+        // the Pattern Stamp's choice alone (#28230). The pick checked that the library had the pattern. A script that
+        // deleted it since leaves the ID, as separate commands would, and the stroke falls back.
+        if let Some(pattern) = self.session.tools.picked_pattern.take()
+            && self.ui.tool == state::Tool::PatternStamp
+        {
+            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
+        }
+        // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        let switched = std::mem::take(&mut self.session.tools.picked_eraser_mode_switched);
+        if let Some(mode) = self.session.tools.picked_eraser_mode.take()
+            && self.ui.tool == state::Tool::Eraser
+            && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
+        {
+            // Picks of both modes changed it on the way, which ends the Shift-click line as separate picks would.
+            if switched {
+                self.last_stroke_end = None;
+            }
+            crate::canvas::strokes::set_eraser_mode(self, mode.name());
+        }
+    }
+
     /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
     /// with their parameters from `journal_start` on, so setting the color it already had counts
     /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
@@ -320,17 +351,12 @@ impl PhotocraftApp {
         // A close here follows the layout as it is now, also when an earlier request of the same control drain,
         // or an earlier step of an action, rearranged the windows without a sync in between.
         self.refresh_neighbour_closes();
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
-        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
-        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
-        if let Some(pattern) = self.session.tools.picked_pattern.take()
-            && self.ui.tool == state::Tool::PatternStamp
-            && self.session.patterns.items.iter().any(|p| p.id == pattern)
-        {
-            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
-        }
+        self.apply_picked_preset_captures();
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;
@@ -377,6 +403,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
@@ -395,6 +422,41 @@ impl PhotocraftApp {
             (Ok(()), Some(result)) => result,
             (Err(error), _) => Err(EngineError::Other(error)),
             (Ok(()), None) => Err(EngineError::Other("no document".into())),
+        }
+    }
+
+    /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
+    /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
+    /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
+    /// inactive document keeps the stored mode. A close that waited (for an answer or a running save) judges the active
+    /// document, the tool and whether a Behind or Clear was stored by what its request found, not by the tab, tool or
+    /// mode at the moment it resumes.
+    fn normal_on_close(&mut self, id: &str) -> Option<(DocId, state::Tool)> {
+        if !matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
+            return None;
+        }
+        // Consume only this close's origin, so a nested action/close qualifies at its own execution.
+        let origin = self.close_request_active.take().unwrap_or_else(|| crate::discard_ui::CloseOrigin::capture(self));
+        let active = origin.active.filter(|_| origin.stored)?;
+        let st = self.session.documents().iter().find(|st| st.doc.id == active)?;
+        let commits = match origin.tool {
+            state::Tool::PaintBucket => st.doc.layers.len() == 1 && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st),
+            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !origin.held,
+            _ => false,
+        };
+        commits.then_some((active, origin.tool))
+    }
+
+    /// Commits what [`Self::normal_on_close`] found, once the document really left the session.
+    fn commit_normal_on_close(&mut self, closing: Option<(DocId, state::Tool)>) {
+        let Some((closed, tool)) = closing else { return };
+        if self.session.documents().iter().any(|st| st.doc.id == closed) {
+            return;
+        }
+        if tool == state::Tool::Pencil {
+            crate::brush_mode_menu::set_pencil_normal(self);
+        } else {
+            self.ui.tool_options.set_bucket_normal();
         }
     }
 
@@ -484,7 +546,13 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        if let Some(r) = crate::distort_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
+        if let Some(r) = crate::cam_transform::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
         // An open type edit takes back its own last change first (#16374).
@@ -575,22 +643,7 @@ impl PhotocraftApp {
             id,
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
-        // A close commits the displayed bucket mode only after the active Background-only
-        // document really leaves the session. Closing an inactive document keeps the stored mode.
-        let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
-            // Consume only this close's origin, so a nested action/close qualifies at its own execution.
-            let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
-            original_active
-                .and_then(|origin| self.session.documents().iter().find(|st| st.doc.id == origin))
-                .filter(|st| {
-                    self.ui.tool == state::Tool::PaintBucket
-                        && st.doc.layers.len() == 1
-                        && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st)
-                })
-                .map(|st| st.doc.id)
-        } else {
-            None
-        };
+        let commits_normal = self.normal_on_close(id);
         let before_paste = self.active_layer_before_paste(id);
         let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
         let r = if id == "actions.play" {
@@ -603,8 +656,8 @@ impl PhotocraftApp {
             self.run_job(target, id, params)
         };
         self.target_pasted_layer(before_paste, &r);
-        if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
-            self.ui.tool_options.set_bucket_normal();
+        if r.is_ok() {
+            self.commit_normal_on_close(commits_normal);
         }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
@@ -649,10 +702,29 @@ impl PhotocraftApp {
                 }
             }
         }
+        self.alert_empty_area(id, &r);
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
         }
         r
+    }
+
+    /// Opens the alert of a Copy or Cut refused for an empty selected area (#29664), if the command was picked in the
+    /// app: one sent by `engine.execute` or run as a step of an action gets the error alone.
+    fn alert_empty_area(&mut self, id: &str, result: &EngineResult<Value>) {
+        if self.run_depth != 1 || self.programmatic_playback {
+            return;
+        }
+        match result {
+            // A Copy that runs as a job finds the area empty only later: its end alerts then.
+            Ok(reply) if id == "edit.copy" => self.jobs.alerting_copies.extend(jobs_ui::pending_job(reply)),
+            Ok(_) => {}
+            Err(error) => {
+                if let Some(message) = empty_area_refusal(&error.to_string()) {
+                    crate::dialogs::alerts::alert(self, message);
+                }
+            }
+        }
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
@@ -735,7 +807,12 @@ impl PhotocraftApp {
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
         }
-        // Making a new selection reveals its outline after View > Extras was hidden (#5597).
+        // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
+        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+            self.reveal_slices();
+        }
+        // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
+        // what else it hides stay off (#21684).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
         if result.as_ref().is_ok_and(|v| v.get("changed") != Some(&Value::Bool(false)) && v.get("pending") != Some(&Value::Bool(true)))
@@ -766,7 +843,7 @@ impl PhotocraftApp {
             )
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
-            self.ui.view.extras = true;
+            self.reveal_selection_edges();
         }
         // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
@@ -909,6 +986,22 @@ impl PhotocraftApp {
         show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
+    /// Shows the active document's selection outline while View › Extras is off, until Extras is next turned off
+    /// (#5597, #21684).
+    pub(crate) fn reveal_selection_edges(&mut self) {
+        self.sync_document_show();
+        if !self.ui.view.extras {
+            self.ui.document_show.selection_over_extras = true;
+        }
+    }
+
+    /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
+    /// unless the selection was made after Extras went off.
+    pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
+    }
+
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
         self.sync_document_show();
         self.ui.view.show.canvas_guides = canvas;
@@ -949,6 +1042,10 @@ impl PhotocraftApp {
     /// index (an untracked view keeps its own), and, with Open Documents as Tabs off, a document
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
+        // Direct and temporary tool changes must expose the same stroke in the bar, inspection and canvas paint.
+        if self.ui.tool_options.needs_shape_stroke_sync(self.ui.tool) {
+            self.ui.tool_options.sync_shape_stroke(self.ui.tool);
+        }
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
@@ -1109,13 +1206,15 @@ fn loaded_type_styles_status(reply: &Value) -> String {
     match reply["reason"].as_str() {
         Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
         Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some("cancelled") => return tl!("No type styles were loaded").into(),
         Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
         None => {}
     }
     let lang = crate::i18n::current();
-    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
-    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
-    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    let added: u64 = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let names = |key: &str| -> usize { reply[key].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum()) };
+    let kept = names("skipped");
+    let mut status = crate::i18n::trn(lang, added + names("replaced") as u64, "{n} type style loaded", "{n} type styles loaded");
     if kept > 0 {
         status.push_str(". ");
         status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
@@ -1130,6 +1229,12 @@ pub(crate) fn refusal_status(error: &str) -> String {
     translated_refusal(error).unwrap_or_else(|| error.replacen("command `file.revert` is not available right now: ", "", 1))
 }
 
+/// Copy's or Cut's refusal of an empty selected area (#29664) in the interface language; `None` for any other error.
+pub(crate) fn empty_area_refusal(error: &str) -> Option<String> {
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
+    matches!(error, EMPTY_AREA_COPY | EMPTY_AREA_CUT).then(|| refusal_status(error))
+}
+
 /// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
 /// that directly precedes the refusal: the status names the reason, not the command id, and the wrapper is English.
 /// Outer text such as "action `X` step N failed: " stays.
@@ -1142,23 +1247,26 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
-/// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
-/// open for editing, and Exposure's document-mode refusal (#14746),
+/// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
+/// open for editing, Warp Text's position lock (#32434), Copy's and Cut's empty selected area (#29664), and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
-/// error keeps the English text for automation. Global Light's, the locked layer's, and Exposure's reasons
-/// are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
+/// error keeps the English text for automation. Global Light's, the locked layer's, Exposure's, and Copy's and
+/// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast and Warp Text alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
+    use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
         let mode = match mode {
             "CMYK Color" => tl!("CMYK Color"),
@@ -1181,7 +1289,12 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        HIDDEN,
         SELECTED_AREA_EMPTY,
+        WARP_TEXT_LOCKED,
+        WARP_TEXT_ONE_LOCKED,
+        EMPTY_AREA_COPY,
+        EMPTY_AREA_CUT,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1194,7 +1307,10 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
+            EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
