@@ -13,7 +13,8 @@
 //! are shared by the tools that show them (Strength by Blur, Sharpen and Smudge). Resetting one of
 //! those tools resets the shared field too. Sample All Layers is kept per tool, and so are the
 //! Tolerance, Anti-alias and Contiguous of the Magic Wand, Paint Bucket and Magic Eraser (#27099) and
-//! the marquees' and lassos' Feather and Anti-alias: resetting a tool resets only its own.
+//! the marquees' and lassos' Feather and Anti-alias, and the marquees' Style (#33536): resetting a tool resets only
+//! its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -258,6 +259,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     // size unit, which Reset Tool never touched: relative position and interpolation go back
     // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
+    // The round trip clears what serde skips. Path Selection keeps the Adjustment Brush's followed
+    // adjustment, as it did while Reset Tool rebuilt none of its options (#13272).
+    let followed = o.adjustment_brush_followed;
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
             cur.insert((*k).to_string(), v.clone());
@@ -265,6 +269,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if tool == Tool::PathSelection {
+        o.adjustment_brush_followed = followed;
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;
@@ -320,6 +327,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         (anti_alias) => {
             "shared_anti_alias"
         };
+        // Blur's, by its stored name; [`ToolOptions::strength`] says why.
+        (strength) => {
+            "blur_strength"
+        };
         ($f:ident) => {
             stringify!($f)
         };
@@ -341,9 +352,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             transform,
             warp_guides
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
-        }
+        Tool::RectMarquee => reset!(rect_marquee),
+        Tool::EllipseMarquee => reset!(ellipse_marquee),
         // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
         Tool::MagneticLasso => reset!(magnetic),
@@ -422,14 +432,14 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
-        Tool::Blur => reset!(strength, protect_detail, blur_mode),
-        Tool::Sharpen => reset!(strength, protect_detail, sharpen_mode),
-        Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
+        Tool::Blur => reset!(strength, blur_mode),
+        Tool::Sharpen => reset!(sharpen_strength, protect_detail, sharpen_mode),
+        Tool::Smudge => reset!(smudge_strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
         Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
-        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
+        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, path_options),
         Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
@@ -527,7 +537,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
-        Tool::PathSelection => reset!(path_select_all_layers),
+        Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
