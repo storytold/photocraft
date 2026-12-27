@@ -98,6 +98,11 @@ struct EditDrag {
 type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
+    /// The text editor last shown over an edit.
+    pub(crate) fn editor(&self) -> Option<egui::Id> {
+        self.editor
+    }
+
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
         self.context.take()
     }
@@ -562,11 +567,20 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
+    // The tool's method, Sharp unless changed, is the new layer's (#9938), set in the creation itself so that a recorded
+    // action folds the typed text into that step. A Type Mask still starts Smooth when the tool is at Sharp: its method is
+    // not measured (#28616).
+    if !(mask && o.type_aa == "sharp") {
+        p["antialias"] = json!(o.type_aa);
+    }
     let from_preset = super::chosen_preset::in_force(app);
     let before = app.session.active().filter(|_| mask).map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     // tools still edit and show their text on this working layer there; the commit decides what it
     // becomes. Only this call makes it past the refusal.
+    // The document a Type Mask starts from: History may list another state before the mask's first (non-linear
+    // History moves the later states in between), so Cancel and Undo compare with this one (#33252).
+    let start = app.session.active().filter(|_| mask).map(|st| st.doc.clone());
     app.session.type_tool_working_layer = true;
     let made = app.run("type.create", p);
     app.session.type_tool_working_layer = false;
@@ -586,12 +600,6 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    // `type.create` makes Smooth text; the tool's method, Sharp unless changed, is the new layer's (#9938). A Type Mask
-    // still starts Smooth when the tool is at Sharp: its method is not measured (#28616).
-    let made_with = if mask { "sharp" } else { photocraft_engine::type_extra_cmds::aa_name(photocraft_doc::text::AntiAlias::default()) };
-    if o.type_aa != made_with {
-        let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
-    }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
     // instead, and committing turns it into the selection.
     if mask {
@@ -600,6 +608,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
             let _ = app.session.restore_layer_selection(*active, selected, *anchor);
         }
         app.ui.type_mask_layer_changes = Some(app.session.active_layer_changes());
+        app.ui.type_mask_start = start;
         // The session's one state is the mask's from the start, not a New Type Layer (#12071).
         if let Some(st) = app.session.active_mut() {
             st.history.set_current_label(photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL);
@@ -628,11 +637,18 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // (#12508).
     let mut snapshot = TypeSnapshot::at_zoom(app, zoom);
     snapshot.mask_start_mode = mask_start_mode(app, is_box, alt_at_press, shift_at_press, shift_alt_at_press);
-    // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
-    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
-    // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
-    // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
+    // The reference application (#12044, #29448): Alt+drag sizes the new paragraph box in the
+    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text with
+    // the box's top-left where the drawn rectangle's was. A drag up or to the left of its start is
+    // measured for the Horizontal Type tool only, so the Vertical Type and Horizontal Type Mask
+    // tools keep the plain box there. Alt+click (a drag too small for a box) stays point text.
+    let right_and_down = end[0] >= start[0] && end[1] >= start[1];
+    let sized_from_corner = match app.ui.tool {
+        crate::state::Tool::Type => true,
+        crate::state::Tool::VerticalType | crate::state::Tool::HorizontalTypeMask => right_and_down,
+        _ => false,
+    };
+    if alt_at_press && is_box && sized_from_corner {
         crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, &snapshot);
         return;
     }
@@ -641,7 +657,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // twice the dragged size and OK centres the box on the drag start. With a selection it
     // prefills the dragged size and OK puts the box's top-left at the drag start. A drag up or
     // to the left of its start is not measured, so it keeps today's plain box.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
+    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && right_and_down {
         if crate::canvas::tool_feedback::has_selection(app) {
             crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, &snapshot);
         } else {

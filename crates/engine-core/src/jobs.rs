@@ -93,6 +93,9 @@ pub struct JobId(pub u64);
 pub struct JobCtx {
     shared: Arc<Shared>,
     fast_filter_preview: bool,
+    /// Until when a render with this context waits for a plug-in its folder is still loading
+    /// ([`JobCtx::for_interface_thread`]); `None`: as long as the load runs.
+    plugin_deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -180,7 +183,28 @@ impl JobCtx {
     /// A context for an interactive filter's first frame. It shares cancellation with
     /// the caller. Normal command jobs and the full preview use the default context.
     pub fn for_fast_filter_preview(&self) -> Self {
-        Self { shared: self.shared.clone(), fast_filter_preview: true }
+        Self { shared: self.shared.clone(), fast_filter_preview: true, plugin_deadline: self.plugin_deadline }
+    }
+
+    /// A context for a render that runs on the interface thread with nothing to cancel it (a dialog reading the
+    /// pixels below a smart filter): it waits for a plug-in whose folder is still loading at most
+    /// [`crate::silent_path::WAIT`] in all, then treats it as missing. Commands that write the result keep the
+    /// default context, which waits for the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self { plugin_deadline: Some(std::time::Instant::now() + crate::silent_path::WAIT), ..Self::default() }
+    }
+
+    /// The web build loads no folder in the background, so there is nothing to wait for.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self::default()
+    }
+
+    /// See [`Self::for_interface_thread`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn plugin_deadline(&self) -> Option<std::time::Instant> {
+        self.plugin_deadline
     }
 
     pub(crate) fn fast_filter_preview(&self) -> bool {
@@ -647,6 +671,8 @@ struct Running {
     coalesce: Option<String>,
     color_restrict: Option<crate::color_channels::Restriction>,
     filter_mask_layer: Option<LayerId>,
+    /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
+    unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -814,10 +840,20 @@ pub enum Started {
     Job(JobId),
 }
 
-/// Commands that never edit the active document, allowed while a job runs on it.
+/// Commands that never edit the active document, or check the document they name themselves, allowed while a job runs on
+/// the active one.
 fn independent_of_document(id: &str) -> bool {
     const PREFIXES: &[&str] = &["jobs.", "tools.", "view.", "window.", "help.", "brush.presets.", "gradient.presets."];
-    const IDS: &[&str] = &["file.new", "file.close", "file.closeAll", "edit.preferences", "edit.colorSettings", "edit.keyboardShortcuts", "edit.menus"];
+    const IDS: &[&str] = &[
+        "file.new",
+        "file.close",
+        "file.closeAll",
+        "file.setContentCredentials",
+        "edit.preferences",
+        "edit.colorSettings",
+        "edit.keyboardShortcuts",
+        "edit.menus",
+    ];
     PREFIXES.iter().any(|p| id.starts_with(p)) || IDS.contains(&id)
 }
 
@@ -896,7 +932,7 @@ pub fn run<T: Send + 'static>(
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
     let _authorization = AuthorizationScope::enter(authorization);
     // The job's document: stored paths it follows are resolved against it on any thread.
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let _document = crate::doc_path::scope(document.as_deref());
     if !s.jobs.threaded() {
         let t = work(&s.jobs.inline.clone().unwrap_or_default())?;
@@ -955,7 +991,7 @@ pub fn run_stepped<T: Send + 'static>(
         return run(s, label, lock_document, move |ctx| drive(work, ctx), apply);
     }
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
     let (label_w, mut work) = (label.to_string(), work);
     // The slices run under the requesting session's authority and document, as a worker would.
@@ -1023,6 +1059,7 @@ fn new_job<T: Send + 'static>(
         coalesce: s.coalesce_request.clone(),
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
+        unrasterize: None,
         layers,
         rx: None,
         stepper: None,
@@ -1063,7 +1100,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     // Meant for this edit: held until it lands, or another document's next edit would use it up.
-    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
+    let (sampler_map, symmetry_map, canvas_step) = (s.sampler_map.take(), s.symmetry_map.take(), s.canvas_step.take());
     run(
         s,
         label,
@@ -1076,7 +1113,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
+            (s.sampler_map, s.symmetry_map, s.canvas_step) = (sampler_map, symmetry_map, canvas_step);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1261,6 +1298,9 @@ pub struct PendingPsdPreflight {
     /// command's job on the held source, so it still opens as a smart object, not as File › Open's
     /// document.
     pub smart_object: bool,
+    /// The absolute path of the file Open as Smart Object read: Edit Contents resolves the contents'
+    /// relative links against it (#12239).
+    pub origin: Option<String>,
 }
 
 impl Session {
@@ -1623,6 +1663,7 @@ impl Session {
                         available_ram,
                         confirm_damage,
                         smart_object: false,
+                        origin: None,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -1847,6 +1888,28 @@ impl Session {
         self.cancel_job_unless(id, true)
     }
 
+    /// Bring the type layer `before` holds back if job `id` is cancelled or fails.
+    pub(crate) fn unrasterize_unless_applied(&mut self, id: JobId, before: crate::filters::one_step::Unrasterize) {
+        if let Some(job) = self.jobs.running.iter_mut().find(|job| job.id == id) {
+            job.unrasterize = Some(Box::new(before));
+        }
+    }
+
+    /// The type layers the running jobs would bring back.
+    pub(crate) fn kept_type_layers(&mut self) -> impl Iterator<Item = &mut crate::filters::one_step::Unrasterize> {
+        self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_deref_mut())
+    }
+
+    /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
+    pub(crate) fn journal_entry_removed(&mut self, at: usize) {
+        crate::type_edit_steps::shift_folded(self, at, false);
+        let marks = self.recording.target.iter_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
+        for position in marks.chain(files).filter(|position| **position > at) {
+            *position -= 1;
+        }
+    }
+
     /// Cancel job `id`; with `finished`, not once its worker has produced its result.
     fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
@@ -2036,17 +2099,19 @@ impl Session {
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
-        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
+        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            // Make Selection refuses a mask that does not fit in memory (#29268).
+            || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
-            || posterize
+            || adjustment
             || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
@@ -2089,6 +2154,12 @@ impl Session {
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
         }
+        // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
+        // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
+        // leave it for a later call, which may be on another document.
+        if id == crate::vp_cmds::VP {
+            self.vanishing_paste = None;
+        }
         self.sync_mask_overlays();
         result
     }
@@ -2112,7 +2183,7 @@ impl Session {
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
             return started;
         }
@@ -2201,7 +2272,7 @@ impl Session {
             None
         };
         let expand_new_fx = crate::commands::layer_panel_option(self, "expandNewEffects", true);
-        self.coalesce_request = params.get("coalesce").and_then(Value::as_str).map(str::to_string);
+        self.coalesce_request = self.shared_step.clone().or_else(|| params.get("coalesce").and_then(Value::as_str).map(str::to_string));
         self.color_restrict = crate::channel_cmds::color_restriction(self, id, &run_params);
         self.filter_mask_layer = crate::channel_cmds::filter_mask_layer(self, id, &run_params);
         self.jobs.spawn = background;
@@ -2219,6 +2290,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2250,6 +2324,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();
@@ -2719,6 +2796,11 @@ impl Session {
         // Every terminal path invalidates a preview, including worker errors, cancellation
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
+        if !matches!(outcome, JobOutcome::Done(_))
+            && let Some(before) = &job.unrasterize
+        {
+            before.restore(self);
+        }
         let (state, result, error) = match &outcome {
             JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
