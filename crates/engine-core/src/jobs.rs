@@ -2071,6 +2071,8 @@ impl Session {
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            // Make Selection refuses a mask that does not fit in memory (#29268).
+            || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
@@ -2116,6 +2118,12 @@ impl Session {
             // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
+        }
+        // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
+        // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
+        // leave it for a later call, which may be on another document.
+        if id == crate::vp_cmds::VP {
+            self.vanishing_paste = None;
         }
         self.sync_mask_overlays();
         result
