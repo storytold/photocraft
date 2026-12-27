@@ -134,12 +134,14 @@ fn escape_after_the_drag_keeps_the_value_and_leaves_the_field() {
 
 #[test]
 fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_value() {
-    let dragged = |from: f32, by: i32| {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-        app.ui.tool = Tool::RectMarquee;
-        app.ui.tool_options.set_feather(Tool::RectMarquee, from);
-        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    let dragged = |h: &mut Bar, from: f32, by: i32| {
+        h.state_mut().ui.tool = Tool::RectMarquee;
+        h.state_mut().ui.tool_options.set_feather(Tool::RectMarquee, from);
+        // Later than a double click after the drag before.
+        h.run_steps(20);
         let at = h
             .query_all(egui_kittest::kittest::by().include_labels())
             .find(|n| n.accesskit_node().role() == Role::Label && n.accesskit_node().label().is_some_and(|l| l.starts_with("Feather")))
@@ -147,18 +149,18 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
             .expect("the Feather label");
         h.hover_at(at);
         h.run_steps(1);
-        button(&mut h, at, true);
+        button(h, at, true);
         for i in 1..=by.abs() {
             h.hover_at(at + vec2((i * by.signum()) as f32, 0.0));
             h.run_steps(1);
         }
-        button(&mut h, at + vec2(by as f32, 0.0), false);
+        button(h, at + vec2(by as f32, 0.0), false);
         let feather = h.state().ui.tool_options.feather(Tool::RectMarquee);
         assert!((feather - from).abs() > 1.0, "the drag moved Feather well past its first step");
-        (h, feather)
+        feather
     };
     for (key, letter, tool, from, by) in [(Key::A, "a", Tool::PathSelection, 2.0, 30), (Key::V, "v", Tool::Move, 0.0, 50)] {
-        let (mut h, feather) = dragged(from, by);
+        let feather = dragged(&mut h, from, by);
         h.key_press(key);
         h.event(Event::Text(letter.into()));
         h.run_steps(6);
@@ -168,7 +170,7 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
 
     // `*2` is read by the field's codec, `*1,000` (a grouped thousand) by Feather's own reading of the other mark.
     for (typed, factor, from, by) in [("*2", 2.0, 2.0, 30), ("*1,000", 1000.0, 3.2, -30)] {
-        let (mut h, feather) = dragged(from, by);
+        let feather = dragged(&mut h, from, by);
         h.event(Event::Text(typed.into()));
         h.run_steps(2);
         press(&mut h, Key::Enter);

@@ -97,7 +97,9 @@ fn count(h: &H) -> usize {
 }
 
 #[test]
-fn menu_opens_the_ordered_modal_with_defaults_and_no_implicit_picker() {
+fn menu_opens_the_ordered_modal_with_defaults_and_its_picker_loads_or_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.txt");
     let (mut h, files) = app();
     let id = open(&mut h);
     assert!(files.requests().is_empty());
@@ -114,14 +116,7 @@ fn menu_opens_the_ordered_modal_with_defaults_and_no_implicit_picker() {
     let ctx = h.ctx.clone();
     assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err());
     assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
-}
 
-#[test]
-fn picker_has_load_title_named_filters_last_data_folder_and_cancel_keeps_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("data.txt");
-    let (mut h, files) = app();
-    let id = open(&mut h);
     choose(&mut h, &files, Picked::Paths(vec![path.clone()]));
     let request = files.requests().last().unwrap().clone();
     assert_eq!(request.kind, PickKind::Open);
@@ -219,7 +214,7 @@ fn web_contents_import_and_late_picker_answers_use_the_correct_opening() {
 }
 
 #[test]
-fn parameterized_path_import_stays_direct_and_opens_no_dialog_or_picker() {
+fn parameterized_path_import_stays_direct_and_a_utf16_file_imports_with_its_encoding() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.csv");
     std::fs::write(&path, CSV).unwrap();
@@ -229,10 +224,22 @@ fn parameterized_path_import_stays_direct_and_opens_no_dialog_or_picker() {
     assert_eq!(reply["imported"], 2);
     assert!(h.state().framework.dialogs.open_dialogs().is_empty());
     assert!(files.requests().is_empty());
+
+    let id = open(&mut h);
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(b"Flag\ntrue\nfalse\ntrue\n".iter().flat_map(|&b| u16::from(b).to_le_bytes())).collect();
+    choose(&mut h, &files, Picked::Contents(vec![("wide.csv".into(), utf16)]));
+    set(&mut h, id, "encoding", json!("utf16"));
+    confirm(&mut h, id);
+    assert_eq!(count(&h), 3, "the UTF-16 file's rows replace the two data sets");
+    let id = open(&mut h);
+    assert_eq!(field(&h, id, "encoding"), json!("utf16"), "the choice is remembered for the session");
 }
 
 #[test]
-fn invalid_web_utf8_is_refused_at_ok_and_the_failed_file_is_remembered() {
+fn refused_files_change_nothing_and_are_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wrong_case.csv");
+    std::fs::write(&path, "flag\ntrue\n").unwrap();
     let (mut h, files) = app();
     let id = open(&mut h);
     choose(&mut h, &files, Picked::Contents(vec![("broken.csv".into(), vec![0xff])]));
@@ -245,31 +252,12 @@ fn invalid_web_utf8_is_refused_at_ok_and_the_failed_file_is_remembered() {
     assert_eq!((count(&h), history(&h)), (0, before));
     let id = open(&mut h);
     assert_eq!(field(&h, id, "path"), json!("broken.csv"));
-}
 
-#[test]
-fn a_utf16_file_imports_with_the_unicode_utf16_encoding() {
-    let (mut h, files) = app();
-    let id = open(&mut h);
-    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(CSV.iter().flat_map(|&b| u16::from(b).to_le_bytes())).collect();
-    choose(&mut h, &files, Picked::Contents(vec![("wide.csv".into(), utf16)]));
-    set(&mut h, id, "encoding", json!("utf16"));
-    confirm(&mut h, id);
-    assert_eq!(count(&h), 2, "both rows of the UTF-16 file are data sets");
-    let id = open(&mut h);
-    assert_eq!(field(&h, id, "encoding"), json!("utf16"), "the choice is remembered for the session");
-}
-
-#[test]
-fn bad_data_file_shows_the_measured_refusal_alert_and_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("wrong_case.csv");
-    std::fs::write(&path, "flag\ntrue\n").unwrap();
-    let (mut h, files) = app();
-    let id = open(&mut h);
-    let before = history(&h);
-    choose(&mut h, &files, Picked::Paths(vec![path]));
+    choose(&mut h, &files, Picked::Paths(vec![path.clone()]));
+    set(&mut h, id, "encoding", json!("automatic"));
     confirm(&mut h, id);
     assert_eq!(dismiss_alert(&mut h), "Could not parse the file contents as a data set. The name 'flag' is not a variable in the current document.");
     assert_eq!((count(&h), history(&h)), (0, before));
+    let id = open(&mut h);
+    assert_eq!(field(&h, id, "path"), json!(path));
 }

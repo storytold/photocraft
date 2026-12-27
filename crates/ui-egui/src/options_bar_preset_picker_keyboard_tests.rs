@@ -88,8 +88,10 @@ fn is_open(h: &H) -> bool {
     h.state().ui.tool_preset_picker && picker(h).is_some()
 }
 
+/// One session with the picker: the arrows, the keys that do nothing in it, Enter, opening it again, Escape and a tool
+/// letter.
 #[test]
-fn down_and_up_select_and_apply_the_next_and_previous_preset_without_wrapping() {
+fn the_pickers_keys_step_and_apply_presets_and_close_it() {
     let mut h = opened();
     let start = crop(&h);
     key(&mut h, Key::ArrowDown);
@@ -102,6 +104,7 @@ fn down_and_up_select_and_apply_the_next_and_previous_preset_without_wrapping() 
     assert_ne!(second, first, "and applies it");
     key(&mut h, Key::ArrowDown);
     let third = crop(&h);
+    assert_ne!(third, second, "Down applies the last preset too");
     let ran = h.state().session.journal.len();
     key(&mut h, Key::ArrowDown);
     assert_eq!(selected(&h).as_deref(), Some(PRESETS[2].0), "Down on the last row stays there");
@@ -111,6 +114,45 @@ fn down_and_up_select_and_apply_the_next_and_previous_preset_without_wrapping() 
     assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "Up selects the previous preset");
     assert_eq!(crop(&h), second, "and applies it");
     assert!(is_open(&h), "the picker stays open");
+
+    let ran = h.state().session.journal.len();
+    let only = crate::panels::preset_panels::tool_presets::inspect_picker(h.state())["currentToolOnly"].clone();
+    for k in [Key::Space, Key::Num2, Key::Num3, Key::End, Key::PageDown, Key::Home] {
+        key(&mut h, k);
+        assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "{k:?} leaves the list's selection");
+    }
+    h.event(egui::Event::Text("3".into()));
+    h.run_steps(3);
+    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "a typed digit leaves the selection");
+    assert!(!h.state().session.journal[ran..].iter().any(|(id, _)| id == "tool.presets.select"), "nothing applied");
+    assert_eq!(crate::panels::preset_panels::tool_presets::inspect_picker(h.state())["currentToolOnly"], only, "Current Tool Only unchanged");
+    assert!(is_open(&h), "the picker stays open");
+
+    // The arrows still step from where the selection is.
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(crop(&h), third);
+    let size = |h: &H| h.state().session.active().map(|st| st.doc.bounds());
+    let before = size(&h);
+    key(&mut h, Key::Enter);
+    h.run_steps(3);
+    assert!(!is_open(&h), "Enter closes the picker");
+    assert_eq!(crop(&h), third, "the selected preset stays applied");
+    assert_eq!(size(&h), before, "no crop is committed");
+
+    open(&mut h);
+    assert_eq!(selected(&h).as_deref(), Some(PRESETS[2].0), "it opens on the preset last applied");
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "Up steps on from it");
+    key(&mut h, Key::Escape);
+    assert!(!is_open(&h), "Escape closes it");
+
+    open(&mut h);
+    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "the preset applied before Escape stays selected");
+    assert_eq!(crop(&h), second, "and applied");
+    key(&mut h, Key::B);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "B goes on to the app");
+    assert!(!is_open(&h), "and closes the picker");
 }
 
 #[test]
@@ -121,80 +163,6 @@ fn up_with_no_row_selected_selects_the_first_row() {
     assert_eq!(selected(&h).as_deref(), Some(PRESETS[0].0), "Up from no selection selects the first preset");
     assert_eq!(crop(&h), before, "without applying it");
     assert!(is_open(&h));
-}
-
-#[test]
-fn enter_closes_the_picker_keeping_the_preset_and_commits_no_crop() {
-    let mut h = opened();
-    key(&mut h, Key::ArrowDown);
-    key(&mut h, Key::ArrowDown);
-    let applied = crop(&h);
-    let size = |h: &H| h.state().session.active().map(|st| st.doc.bounds());
-    let before = size(&h);
-    key(&mut h, Key::Enter);
-    h.run_steps(3);
-    assert!(!is_open(&h), "Enter closes the picker");
-    assert_eq!(crop(&h), applied, "the selected preset stays applied");
-    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0));
-    assert_eq!(size(&h), before, "no crop is committed");
-
-    open(&mut h);
-    key(&mut h, Key::Escape);
-    assert!(!is_open(&h), "Escape closes it");
-}
-
-#[test]
-fn space_and_digits_do_nothing_in_the_picker() {
-    let mut h = opened();
-    key(&mut h, Key::ArrowDown);
-    let ran = h.state().session.journal.len();
-    let only = crate::panels::preset_panels::tool_presets::inspect_picker(h.state())["currentToolOnly"].clone();
-    for k in [Key::Space, Key::Num2, Key::Num3] {
-        key(&mut h, k);
-    }
-    h.event(egui::Event::Text("3".into()));
-    h.run_steps(3);
-    assert_eq!(selected(&h).as_deref(), Some(PRESETS[0].0), "the selection stays");
-    assert!(!h.state().session.journal[ran..].iter().any(|(id, _)| id == "tool.presets.select"), "nothing applied");
-    assert_eq!(crate::panels::preset_panels::tool_presets::inspect_picker(h.state())["currentToolOnly"], only, "Current Tool Only unchanged");
-    assert!(is_open(&h), "the picker stays open");
-}
-
-#[test]
-fn home_end_and_page_down_do_not_move_in_the_list() {
-    let mut h = opened();
-    key(&mut h, Key::ArrowDown);
-    let ran = h.state().session.journal.len();
-    for k in [Key::End, Key::PageDown, Key::Home] {
-        key(&mut h, k);
-        assert_eq!(selected(&h).as_deref(), Some(PRESETS[0].0), "{k:?} leaves the list's selection");
-    }
-    assert!(!h.state().session.journal[ran..].iter().any(|(id, _)| id == "tool.presets.select"), "nothing applied");
-    // The arrows still step from where the selection is.
-    key(&mut h, Key::ArrowDown);
-    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0));
-}
-
-#[test]
-fn a_tool_letter_picks_its_tool_and_closes_the_picker() {
-    let mut h = opened();
-    key(&mut h, Key::B);
-    h.run_steps(3);
-    assert_eq!(h.state().ui.tool, Tool::Brush, "B goes on to the app");
-    assert!(!is_open(&h), "and closes the picker");
-}
-
-#[test]
-fn the_picker_opens_on_the_preset_last_applied() {
-    let mut h = opened();
-    key(&mut h, Key::ArrowDown);
-    key(&mut h, Key::ArrowDown);
-    key(&mut h, Key::Escape);
-    assert!(!is_open(&h));
-    open(&mut h);
-    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "the last preset applied is selected on opening");
-    key(&mut h, Key::ArrowDown);
-    assert_eq!(selected(&h).as_deref(), Some(PRESETS[2].0), "Down steps on from it");
 }
 
 #[test]

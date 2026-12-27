@@ -83,16 +83,21 @@ fn full_screen_hides_the_task_bar_until_tab_shows_the_bars() {
     assert!(task_bar(&mut h));
     mode(&mut h, "fullScreen");
     assert!(!task_bar(&mut h), "an earlier Tab does not carry over");
-}
 
-#[test]
-fn the_f_key_hides_the_task_bar_only_in_full_screen() {
-    let mut h = app_window();
-    for (mode, shown) in [("fullScreenWithMenuBar", true), ("fullScreen", false), ("standard", true)] {
+    mode(&mut h, "standard");
+    for (name, shown) in [("fullScreenWithMenuBar", true), ("fullScreen", false), ("standard", true)] {
         press(&mut h, Modifiers::NONE, Key::F);
-        assert_eq!(control(&mut h, "ui.inspect", json!({}))["view"]["screen_mode"], json!(mode));
-        assert_eq!(task_bar(&mut h), shown, "{mode}");
+        assert_eq!(control(&mut h, "ui.inspect", json!({}))["view"]["screen_mode"], json!(name));
+        assert_eq!(task_bar(&mut h), shown, "{name}");
     }
+
+    // Switched off, it stays off through the modes.
+    control(&mut h, "ui.menu.invoke", json!({"id": "window.panel.contextualTaskBar"}));
+    mode(&mut h, "fullScreen");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(dock(&h) && !task_bar(&mut h));
+    mode(&mut h, "standard");
+    assert!(!task_bar(&mut h));
 }
 
 #[test]
@@ -132,15 +137,4 @@ fn full_screen_hides_the_transform_task_bar_and_keeps_the_transform() {
     h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
     h.run_steps(6);
     assert!(task_bar(&mut h) && crate::transform_task_bar::eligible(h.state()));
-}
-
-#[test]
-fn a_task_bar_switched_off_stays_off_through_the_screen_modes() {
-    let mut h = app_window();
-    control(&mut h, "ui.menu.invoke", json!({"id": "window.panel.contextualTaskBar"}));
-    mode(&mut h, "fullScreen");
-    press(&mut h, Modifiers::NONE, Key::Tab);
-    assert!(dock(&h) && !task_bar(&mut h));
-    mode(&mut h, "standard");
-    assert!(!task_bar(&mut h));
 }

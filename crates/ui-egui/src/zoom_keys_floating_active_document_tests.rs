@@ -303,8 +303,9 @@ mod key_window {
             self.steps(3);
         }
 
-        /// In the window of document `index`, every View shortcut and its menu command change that document only.
-        fn assert_keys_stay_in(&mut self, index: usize) {
+        /// In the window of document `index`, the first `count` View shortcuts and their menu commands change that document
+        /// only.
+        fn assert_keys_stay_in(&mut self, index: usize, count: usize) {
             let plain = Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT;
             for (key, modifiers, command) in [
                 (Key::Plus, Modifiers::COMMAND, "view.zoomIn"),
@@ -314,7 +315,10 @@ mod key_window {
                 (Key::F9, plain, "view.fillScreen"),
                 (Key::F10, plain, "view.rotateRight"),
                 (Key::F11, plain, "view.rotateLeft"),
-            ] {
+            ]
+            .into_iter()
+            .take(count)
+            {
                 self.reset();
                 let before = self.views();
                 self.press(key, modifiers);
@@ -342,9 +346,9 @@ mod key_window {
         windows.click(0);
         windows.click(1);
         // Both canvases had the focus; each window in turn, so neither place in the window order wins by luck.
-        for index in [1, 0, 1] {
+        for (index, count) in [(1, 7), (0, 7), (1, 1)] {
             windows.click(index);
-            windows.assert_keys_stay_in(index);
+            windows.assert_keys_stay_in(index, count);
         }
     }
 
@@ -353,31 +357,31 @@ mod key_window {
         let mut windows = Windows::new(true);
         windows.click(0);
         windows.click(1);
-        for index in [1, 0, 1] {
+        // Every command in one window, one in the other; which window gets it is decided before the command is known.
+        for (index, count) in [(1, 7), (0, 1), (1, 1)] {
             windows.click(index);
-            windows.assert_keys_stay_in(index);
+            windows.assert_keys_stay_in(index, count);
         }
     }
 
     /// A click on the main window's own menu bar moves the keyboard there, not the active document.
     #[test]
     fn the_main_windows_menu_bar_acts_on_the_active_floating_document() {
-        for docked in [false, true] {
-            let mut windows = Windows::new(docked);
-            windows.h.state_mut().services.native_menu = None;
-            windows.click(0);
-            windows.click(1);
-            windows.reset();
-            let before = windows.views();
-            windows.desktop.borrow_mut().keyboard = None;
-            windows.steps(2);
-            for row in ["View", "Zoom In"] {
-                windows.h.get_by_role_and_label(Role::MenuItem, row).click();
-                windows.steps(4);
-            }
-            let after = windows.views();
-            assert_ne!(after[1], before[1], "docked: {docked}");
-            assert_eq!(after[0], before[0], "docked: {docked}");
+        // Document 0 is docked, so the main window has a document of its own that the menu could take.
+        let mut windows = Windows::new(true);
+        windows.h.state_mut().services.native_menu = None;
+        windows.click(0);
+        windows.click(1);
+        windows.reset();
+        let before = windows.views();
+        windows.desktop.borrow_mut().keyboard = None;
+        windows.steps(2);
+        for row in ["View", "Zoom In"] {
+            windows.h.get_by_role_and_label(Role::MenuItem, row).click();
+            windows.steps(4);
         }
+        let after = windows.views();
+        assert!(after[1].0 > before[1].0, "zoomed in: {before:?} to {after:?}");
+        assert_eq!(after[0], before[0]);
     }
 }

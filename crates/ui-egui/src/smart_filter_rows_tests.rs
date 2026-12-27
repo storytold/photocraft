@@ -118,8 +118,8 @@ fn the_delete_key_and_a_selected_filter() {
             true,
         ),
     ];
+    let (mut h, a, _, _) = panel();
     for (case, pick, before, key, left, deleted) in cases {
-        let (mut h, a, _, _) = panel();
         let p = at(&h, pick);
         click_at(&mut h, p);
         before(&mut h, a);
@@ -130,6 +130,19 @@ fn the_delete_key_and_a_selected_filter() {
         if !gone {
             assert_eq!(filters(&h, a).len(), left, "{case}: filters left");
         }
+        // The next case starts from both filters, with no row's click in reach of a double click.
+        if h.ctx.text_edit_focused() {
+            h.key_press(egui::Key::Escape);
+        }
+        if h.state().session.active().unwrap().doc.quick_mask.is_some() {
+            h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        }
+        if left < 2 {
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
+        h.run_steps(20);
+        assert_eq!(filters(&h, a).len(), 2, "{case}: taken back");
+        assert!(!h.ctx.text_edit_focused(), "{case}: no rename field is left open");
     }
 }
 
@@ -137,20 +150,21 @@ fn the_delete_key_and_a_selected_filter() {
 /// its smart object (#27796).
 #[test]
 fn delete_removes_a_filter_row_listed_from_a_closed_group() {
+    let (mut h, a, _, _) = panel();
+    let app = h.state_mut();
+    app.run("layer.select", json!({"layer": a})).unwrap();
+    app.run("layer.groupLayers", json!({"name": "Closed"})).unwrap();
+    let group = crate::layers_panel_nodes::layer_id(app, "Closed");
+    app.session
+        .edit("close", |doc, _| {
+            if let Some(LayerContent::Group(g)) = doc.layer_mut(group).map(|l| &mut l.content) {
+                g.expanded = false;
+            }
+            Ok(())
+        })
+        .unwrap();
     for (filter, by) in [(json!({"by": "selected"}), FilterBy::Selected), (json!({"by": "name", "name": "Smart A"}), FilterBy::Name)] {
-        let (mut h, a, _, _) = panel();
         let app = h.state_mut();
-        app.run("layer.select", json!({"layer": a})).unwrap();
-        app.run("layer.groupLayers", json!({"name": "Closed"})).unwrap();
-        let group = crate::layers_panel_nodes::layer_id(app, "Closed");
-        app.session
-            .edit("close", |doc, _| {
-                if let Some(LayerContent::Group(g)) = doc.layer_mut(group).map(|l| &mut l.content) {
-                    g.expanded = false;
-                }
-                Ok(())
-            })
-            .unwrap();
         app.run("layer.select", json!({"layer": group.0})).unwrap();
         let ctx = h.ctx.clone();
         let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": filter}));
@@ -158,6 +172,7 @@ fn delete_removes_a_filter_row_listed_from_a_closed_group() {
         h.run_steps(4);
         assert_eq!(h.state().ui.layer_filter.by, by, "{filter}: the filter mode is active");
 
+        assert!(!selected(&h, "Gaussian Blur"), "{filter}: selecting the group left no filter row selected");
         let p = at(&h, "Gaussian Blur");
         click_at(&mut h, p);
         let doc = &h.state().session.active().unwrap().doc;
@@ -167,6 +182,8 @@ fn delete_removes_a_filter_row_listed_from_a_closed_group() {
         h.run_steps(4);
         assert!(h.state().session.active().unwrap().doc.layer(LayerId(a)).is_some(), "{filter}: the smart object stays");
         assert_eq!(filters(&h, a), ["filter.other.offset"], "{filter}: the selected Gaussian Blur is gone and Offset remains");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(20);
     }
 }
 

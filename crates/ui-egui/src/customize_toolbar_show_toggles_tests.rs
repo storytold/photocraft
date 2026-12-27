@@ -135,10 +135,11 @@ fn settings_written_before_the_show_flags_load_with_all_four_on() {
 
 #[test]
 fn each_show_flag_hides_its_own_item_and_leaves_the_other_three() {
+    let mut harness = app_harness(doc_app());
     for off in FLAGS {
-        let mut app = doc_app();
-        app.run("edit.toolbar", flag_params(off, false)).unwrap();
-        let harness = app_harness(app);
+        harness.state_mut().run("edit.toolbar", all_flags(true)).unwrap();
+        harness.state_mut().run("edit.toolbar", flag_params(off, false)).unwrap();
+        harness.run_steps(3);
         for flag in FLAGS {
             assert_eq!(shows_item(&harness, flag), flag != off, "{off} off: only its own item goes away");
         }
@@ -147,14 +148,8 @@ fn each_show_flag_hides_its_own_item_and_leaves_the_other_three() {
 
 #[test]
 fn with_every_show_flag_off_the_toolbar_ends_with_its_last_tool_slot() {
-    let all_on = doc_app();
-    let cells_on = cells(&all_on);
-    let harness = app_harness(all_on);
-    for flag in FLAGS {
-        assert!(shows_item(&harness, flag), "{flag} on: {name}", name = item_name(flag));
-    }
-
     let mut off = doc_app();
+    let cells_on = cells(&off);
     off.run("edit.toolbar", all_flags(false)).unwrap();
     assert_eq!(cells(&off), cells_on - 1, "the hidden \"...\" slot gives up its grid cell too");
     let harness = app_harness(off);

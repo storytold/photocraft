@@ -15,11 +15,6 @@ use crate::state::Tool;
 /// A 400 × 300 document with a 100 × 60 red rectangle on its own layer at (100, 100), the Move
 /// tool active, at 100 %.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    harness_tool(Tool::Move)
-}
-
-/// The same document with a chosen tool selected (e.g. Hand, #2302).
-fn harness_tool(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -28,7 +23,7 @@ fn harness_tool(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
     app.ui.extras.rulers = false;
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Move;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
@@ -108,6 +103,7 @@ fn undo_steps_back_through_the_transform_not_the_document() {
     let sets = h.state().session.actions().list.sets().len();
     begin(&mut h);
     let q0 = quad(&h);
+    assert!(h.state().ui.transform.as_ref().unwrap().layers.is_empty(), "one selected layer has its own box");
     assert!(close(q0, [[100.0, 100.0], [200.0, 100.0], [200.0, 160.0], [100.0, 160.0]]), "{q0:?}");
     drag(&mut h, q0[2], [300.0, 220.0]);
     let q1 = quad(&h);
@@ -195,8 +191,10 @@ fn width(h: &Harness<'static, Box<PhotocraftApp>>) -> u32 {
 /// panning or zooming the view or drawing a selection: the open box's tool owns the pointer (#2302, #4799, #2153).
 #[test]
 fn the_sessions_tool_takes_the_drag_under_every_selected_tool() {
+    let mut h = harness();
     for tool in [Tool::Hand, Tool::Zoom, Tool::Lasso] {
-        let mut h = harness_tool(tool);
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
         if tool == Tool::Lasso {
             let outline = json!([[90, 90], [210, 90], [210, 170], [90, 170]]);
             h.state_mut().run("select.lasso", json!({"points": outline})).unwrap();
@@ -214,6 +212,9 @@ fn the_sessions_tool_takes_the_drag_under_every_selected_tool() {
         key(&mut h, Modifiers::NONE, Key::Enter);
         assert!(h.state().ui.transform.is_none(), "{tool:?}: the transform committed");
         assert!(width(&h) > 150, "{tool:?}: the committed resize applied: {}", width(&h));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        // The next press is no double click.
+        h.run_steps(4);
     }
 }
 
@@ -493,21 +494,8 @@ fn cancelling_a_multi_layer_transform_leaves_every_layer() {
     assert_eq!(history(&h), steps);
     assert_eq!(bounds(&h, red), photocraft_geom::Rect::new(100, 100, 200, 160));
     assert_eq!(bounds(&h, blue), photocraft_geom::Rect::new(250, 200, 300, 250));
-}
 
-#[test]
-fn a_single_selected_layer_keeps_its_own_box() {
-    let mut h = harness();
-    begin(&mut h);
-    let t = h.state().ui.transform.clone().expect("transforming");
-    assert!(t.layers.is_empty());
-    assert!(close(t.quad_array(), [[100.0, 100.0], [200.0, 100.0], [200.0, 160.0], [100.0, 160.0]]));
-}
-
-#[test]
-fn a_locked_layer_in_the_selection_refuses_the_box() {
-    let mut h = harness();
-    let (_, blue) = two_selected(&mut h);
+    // A locked layer in the selection refuses the box.
     h.state_mut()
         .session
         .edit("lock", |doc, _| {
@@ -515,6 +503,7 @@ fn a_locked_layer_in_the_selection_refuses_the_box() {
             Ok(())
         })
         .unwrap();
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2, "both layers are still selected");
     let ctx = h.ctx.clone();
     assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
     assert!(h.state().ui.transform.is_none());
@@ -527,20 +516,6 @@ fn set_quad(h: &mut Harness<'static, Box<PhotocraftApp>>, quad: [[f64; 2]; 4]) {
 
 fn shift_x(q: [[f64; 2]; 4], dx: f64) -> [[f64; 2]; 4] {
     q.map(|p| [p[0] + dx, p[1]])
-}
-
-#[test]
-fn several_layers_grey_warp_but_not_rotate_and_flip() {
-    // As in the reference application: Edit › Transform › Warp and its split items are greyed
-    // with two pixel layers selected; Rotate and Flip turn both around the shared box.
-    let mut h = harness();
-    two_selected(&mut h);
-    for id in ["edit.transform.warp", "edit.transform.splitWarpCrosswise", "edit.transform.removeWarpSplit"] {
-        assert!(!crate::menus::is_enabled(h.state(), id), "{id}");
-    }
-    for id in ["edit.transform.flipHorizontal", "edit.transform.flipVertical", "edit.transform.rotate180", "edit.transform.rotate90Cw"] {
-        assert!(crate::menus::is_enabled(h.state(), id), "{id}");
-    }
 }
 
 #[test]
@@ -578,6 +553,13 @@ fn free_transform_a_copy_duplicates_every_selected_layer_and_moves_the_copies() 
 fn flip_and_rotate_menu_items_turn_every_selected_layer_around_the_shared_box() {
     let mut h = harness();
     let (red, blue) = two_selected(&mut h);
+    // As in the reference application, Warp and its split items are greyed with two pixel layers selected.
+    for id in ["edit.transform.warp", "edit.transform.splitWarpCrosswise", "edit.transform.removeWarpSplit"] {
+        assert!(!crate::menus::is_enabled(h.state(), id), "{id}");
+    }
+    for id in ["edit.transform.flipHorizontal", "edit.transform.flipVertical", "edit.transform.rotate180", "edit.transform.rotate90Cw"] {
+        assert!(crate::menus::is_enabled(h.state(), id), "{id}");
+    }
     let steps = history(&h);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.flipHorizontal", json!({})).unwrap();

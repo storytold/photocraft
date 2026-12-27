@@ -91,6 +91,7 @@ fn dialog_open(h: &H, title: &str) -> bool {
     h.query_all_by_role(Role::Dialog).any(|n| n.accesskit_node().label().as_deref() == Some(title))
 }
 
+/// One picker: the menu of a row, Escape, a right-click below the rows, Rename and Delete.
 #[test]
 fn a_right_click_on_a_row_applies_the_preset_and_opens_its_menu_at_the_pointer() {
     let mut h = opened(Tool::Gradient);
@@ -109,46 +110,31 @@ fn a_right_click_on_a_row_applies_the_preset_and_opens_its_menu_at_the_pointer()
         "the menu opens at the pointer: {first:?} vs {at:?}"
     );
     assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
-}
-
-#[test]
-fn convert_to_brush_preset_is_greyed_for_a_preset_without_a_brush() {
-    let mut h = opened(Tool::Gradient);
-    let at = row(&h, "Radial Gradient").center();
-    click(&mut h, at, PointerButton::Secondary);
     let rows = menu_rows(&h);
-    let convert = rows.iter().find(|(label, ..)| label == "Convert to Brush Preset").expect("the Convert row");
-    assert!(!convert.1, "greyed for a Gradient preset: {rows:?}");
-    assert!(rows.iter().filter(|(label, ..)| label != "Convert to Brush Preset").all(|(_, on, _)| *on), "the other rows are live: {rows:?}");
+    assert!(rows.iter().all(|(label, on, _)| *on == (label != "Convert to Brush Preset")), "only Convert is greyed for a Gradient preset: {rows:?}");
 
-    // A preset of the Brush tool converts.
-    let mut h = harness(Tool::Brush);
-    h.state_mut().session.presets_mut().tool_presets = vec![ToolPreset { name: "Row menu brush".into(), tool: "brush".into(), options: json!({}) }];
-    let icon = tool_icon(&h, Tool::Brush);
-    click(&mut h, icon.center(), PointerButton::Primary);
-    let at = row(&h, "Row menu brush").center();
-    click(&mut h, at, PointerButton::Secondary);
-    let rows = menu_rows(&h);
-    assert!(rows.iter().any(|(label, on, _)| label == "Convert to Brush Preset" && *on), "live for a Brush preset: {rows:?}");
-}
-
-#[test]
-fn escape_closes_only_the_menu_and_the_picker_keeps_the_row_selected() {
-    let mut h = opened(Tool::Gradient);
-    let at = row(&h, "Reflected Gradient").center();
-    click(&mut h, at, PointerButton::Secondary);
-    assert!(!menu_rows(&h).is_empty(), "the menu is open");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(menu_rows(&h).is_empty(), "Escape closes the menu");
     assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
     assert_eq!(selected(&h).as_deref(), Some("Reflected Gradient"), "with the row selected");
-}
 
-#[test]
-fn rename_opens_the_tool_preset_name_dialog_over_the_open_picker_and_cancel_leaves_it_unchanged() {
-    let mut h = opened(Tool::Gradient);
-    let at = row(&h, "Reflected Gradient").center();
+    let style = gradient_style(&h);
+    let popover = picker(&h).expect("the picker is open");
+    let check = h
+        .query_all_by_role_and_label(Role::CheckBox, "Current Tool Only")
+        .map(|n| n.rect())
+        .find(|r| popover.contains_rect(*r))
+        .expect("the picker's check box");
+    let last_bottom =
+        h.query_all_by_label_contains("Gradient Tool").map(|n| n.rect()).filter(|r| popover.contains_rect(*r)).map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    let below = Pos2::new(at.x, (last_bottom + check.top()) / 2.0);
+    click(&mut h, below, PointerButton::Secondary);
+    assert!(menu_rows(&h).is_empty(), "no menu opens below the rows");
+    assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
+    assert_eq!(gradient_style(&h), style, "nothing applied");
+    assert_eq!(selected(&h).as_deref(), Some("Reflected Gradient"), "the selection stays");
+
     click(&mut h, at, PointerButton::Secondary);
     let rename = menu_rows(&h).into_iter().find(|(label, ..)| label == "Rename Tool Preset…").expect("the Rename row").2;
     click(&mut h, rename.center(), PointerButton::Primary);
@@ -164,41 +150,25 @@ fn rename_opens_the_tool_preset_name_dialog_over_the_open_picker_and_cancel_leav
     assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker is still open");
     assert_eq!(names(&h), before, "nothing renamed");
     assert_eq!(selected(&h).as_deref(), Some("Reflected Gradient"), "the row stays selected");
-}
 
-#[test]
-fn delete_asks_as_the_tool_presets_panel_does() {
-    let mut h = opened(Tool::Gradient);
-    let at = row(&h, "Reflected Gradient").center();
     click(&mut h, at, PointerButton::Secondary);
     let delete = menu_rows(&h).into_iter().find(|(label, ..)| label == "Delete Tool Preset").expect("the Delete row").2;
-    let count = h.state().session.presets().tool_presets.len();
     click(&mut h, delete.center(), PointerButton::Primary);
     h.run_steps(4);
     assert!(dialog_open(&h, "Delete Tool Preset"), "the panel's confirmation opens");
-    assert_eq!(h.state().session.presets().tool_presets.len(), count, "nothing deleted before the answer");
+    assert_eq!(names(&h), before, "nothing deleted before the answer");
 }
 
 #[test]
-fn a_right_click_below_the_rows_opens_nothing_and_keeps_the_picker_open() {
-    let mut h = opened(Tool::Gradient);
-    let click_row = row(&h, "Reflected Gradient").center();
-    click(&mut h, click_row, PointerButton::Primary);
-    let style = gradient_style(&h);
-    let popover = picker(&h).expect("the picker is open");
-    let check = h
-        .query_all_by_role_and_label(Role::CheckBox, "Current Tool Only")
-        .map(|n| n.rect())
-        .find(|r| popover.contains_rect(*r))
-        .expect("the picker's check box");
-    let last_bottom =
-        h.query_all_by_label_contains("Gradient Tool").map(|n| n.rect()).filter(|r| popover.contains_rect(*r)).map(|r| r.bottom()).fold(f32::MIN, f32::max);
-    let below = Pos2::new(click_row.x, (last_bottom + check.top()) / 2.0);
-    click(&mut h, below, PointerButton::Secondary);
-    assert!(menu_rows(&h).is_empty(), "no menu opens");
-    assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
-    assert_eq!(gradient_style(&h), style, "nothing applied");
-    assert_eq!(selected(&h).as_deref(), Some("Reflected Gradient"), "the selection stays");
+fn convert_to_brush_preset_is_live_for_a_preset_of_the_brush() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().session.presets_mut().tool_presets = vec![ToolPreset { name: "Row menu brush".into(), tool: "brush".into(), options: json!({}) }];
+    let icon = tool_icon(&h, Tool::Brush);
+    click(&mut h, icon.center(), PointerButton::Primary);
+    let at = row(&h, "Row menu brush").center();
+    click(&mut h, at, PointerButton::Secondary);
+    let rows = menu_rows(&h);
+    assert!(rows.iter().any(|(label, on, _)| label == "Convert to Brush Preset" && *on), "live for a Brush preset: {rows:?}");
 }
 
 #[test]

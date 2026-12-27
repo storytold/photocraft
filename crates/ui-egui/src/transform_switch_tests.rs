@@ -175,7 +175,7 @@ fn cancelling_the_placed_fixture_removes_its_layer() {
 /// greyed menu entry is; a script's `{}` is a silent no-op since #14560) leaves the box and the placed layer as they
 /// were.
 #[test]
-fn a_new_layer_command_that_cant_run_leaves_the_box_open() {
+fn a_refused_new_layer_command_or_transform_leaves_the_box_and_the_placed_layer() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let before = history(&h);
@@ -184,18 +184,11 @@ fn a_new_layer_command_that_cant_run_leaves_the_box_open() {
     assert!(h.state().ui.transform.is_some(), "the box stays open");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "the placed layer stays");
     assert_eq!(history(&h), before);
-}
 
-/// A transform the engine refuses (a result far over the pixel budget, #3773) keeps the box open
-/// with the placed layer, and the new layer isn't made: the refusal comes back.
-#[test]
-fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
-    let mut h = placed_app();
-    placed_and_moved(&mut h);
+    // A transform the engine refuses (a result far over the pixel budget, #3773): the new layer isn't made either.
     let t = h.state_mut().ui.transform.as_mut().unwrap();
     t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
     h.run_steps(2);
-    let before = history(&h);
     let r = h.state_mut().run("layer.new.layer", json!({}));
     h.run_steps(2);
     assert!(r.is_err(), "{r:?}");
@@ -208,10 +201,10 @@ fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
 /// applied: the box, the layer and History stay as they were.
 #[test]
 fn new_layer_with_bad_params_leaves_the_box_open() {
+    let mut h = app();
+    transform_and_move(&mut h);
+    let before = history(&h);
     for bad in [json!({"mode": "Bogus"}), json!({"fillNeutral": true}), json!({"position": "x"}), json!([1])] {
-        let mut h = app();
-        transform_and_move(&mut h);
-        let before = history(&h);
         assert!(h.state_mut().run("layer.new.layer", bad.clone()).is_err(), "{bad}");
         h.run_steps(2);
         assert!(h.state().ui.transform.is_some(), "{bad}: the box stays open");
@@ -244,25 +237,27 @@ fn transform_and_scale(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 /// the user did not ask for.
 #[test]
 fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
+    let mut h = app();
+    transform_and_scale(&mut h);
     for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
-        let mut h = app();
-        transform_and_scale(&mut h);
         assert!(!crate::menus::is_enabled(h.state(), id), "{id} is greyed while the box is open");
         h.state_mut().run(id, json!({})).unwrap();
         assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
         assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{id} applies nothing");
         assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
     }
-}
 
-/// A control request sees no greyed menu item: it is refused, not told that something was copied.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_control_request_to_copy_while_the_box_is_open_is_refused() {
-    let mut h = app();
-    transform_and_scale(&mut h);
-    let ctx = h.ctx.clone();
+    // A step inside a running command isn't a key press: it hears that nothing was copied (#27059).
+    h.state_mut().run_depth = 1;
+    let step = h.state_mut().run("edit.copy", json!({}));
+    h.state_mut().run_depth = 0;
+    assert!(step.is_err(), "{step:?}");
+    assert!(h.state().session.clipboard.is_none());
+
+    // A control request sees no greyed menu item: it is refused, not told that something was copied.
+    #[cfg(not(target_arch = "wasm32"))]
     for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let ctx = h.ctx.clone();
         for method in ["engine.execute", "ui.menu.invoke"] {
             let (request, _receiver) = crate::control::ControlRequest::new(method, json!({"command": id}));
             let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
@@ -321,18 +316,6 @@ fn applying_the_box_on_a_new_document_keeps_crops_fill() {
     assert!(h.state().ui.transform.is_none(), "the box closed");
     assert_eq!(h.state().session.active_index(), Some(1), "the new document is active");
     assert_eq!(h.state().ui.tool_options.crop.fill, CropFill::ContentAware, "the new document keeps it");
-}
-
-/// A step inside a running command isn't a key press either: it hears that nothing was copied (#27059).
-#[test]
-fn a_copy_step_of_another_command_is_refused_while_the_box_is_open() {
-    let mut h = app();
-    transform_and_scale(&mut h);
-    h.state_mut().run_depth = 1;
-    let step = h.state_mut().run("edit.copy", json!({}));
-    h.state_mut().run_depth = 0;
-    assert!(step.is_err(), "{step:?}");
-    assert!(h.state().session.clipboard.is_none());
 }
 
 /// While the commit runs in the background the document still has the old pixels: the commands stay

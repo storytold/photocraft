@@ -149,8 +149,10 @@ fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
     assert_eq!(picker(&h), Some(after), "the top left corner does not resize the picker");
 }
 
+/// One picker from its first opening on: its default size under the icon, the edges that do not resize it, the least size,
+/// the window's edge as the most, and the room under the icon in a smaller window.
 #[test]
-fn the_first_time_it_opens_the_picker_fills_its_default_size_under_the_icon() {
+fn the_picker_stays_under_the_icon_between_its_default_size_and_the_window() {
     let mut h = harness(Tool::Gradient);
     let icon = tool_icon(&h, Tool::Gradient);
     click(&mut h, icon.center());
@@ -164,11 +166,7 @@ fn the_first_time_it_opens_the_picker_fills_its_default_size_under_the_icon() {
     let (list_after, area_after) = (list(&h), layer(&h));
     assert!((list_after.height() - list_before.height()).abs() <= 1.0, "more presets make the list no taller: {list_before:?} -> {list_after:?}");
     assert!((area_after.size() - area.size()).length() <= 1.0, "more presets make the picker no larger: {area:?} -> {area_after:?}");
-}
 
-#[test]
-fn the_right_and_bottom_edges_do_not_resize_the_picker() {
-    let mut h = opened(Tool::Gradient);
     let before = picker(&h).expect("the picker is open");
     // Just inside each edge, away from the corner.
     drag(&mut h, before.right_center() - vec2(2.0, 0.0), vec2(80.0, 0.0));
@@ -181,23 +179,45 @@ fn the_right_and_bottom_edges_do_not_resize_the_picker() {
     let by_corner = picker(&h).expect("the picker stays open after the drag");
     assert!(by_corner.width() > before.width() + 40.0, "the corner grip still resizes it: {before:?} -> {by_corner:?}");
     assert!((by_corner.height() - before.height()).abs() <= 1.0, "a sideways drag of the corner changes only the width: {before:?} -> {by_corner:?}");
-}
 
-#[test]
-fn the_picker_never_gets_smaller_than_its_default_size() {
     // The reference application's measured default size, the least the picker resizes to.
     let least = vec2(267.0, 169.0);
-    let mut h = opened(Tool::Gradient);
-    let opened_at = picker(&h).unwrap();
-    drag(&mut h, grip(opened_at), vec2(-150.0, -100.0));
+    let opened_at = by_corner;
+    drag(&mut h, grip(opened_at), vec2(-230.0, -100.0));
     let after = picker(&h).expect("the picker stays open after the drag");
     assert!(after.width() >= least.x - 1.0 && after.height() >= least.y - 1.0, "no smaller than its default: {opened_at:?} -> {after:?}");
+    assert!(after.width() < opened_at.width() - 40.0, "the grip shrank it: {opened_at:?} -> {after:?}");
     drag(&mut h, grip(after), vec2(-60.0, -60.0));
     let again = picker(&h).expect("the picker stays open after the drag");
     assert!(
         (again.width() - after.width()).abs() <= 1.0 && (again.height() - after.height()).abs() <= 1.0,
         "a drag past the least size stops there: {after:?} -> {again:?}"
     );
+
+    let screen = h.ctx.content_rect();
+    // Far past the window's right and bottom edges: wider and taller than the room right of and below the icon.
+    drag(&mut h, grip(again), screen.size() * 2.0);
+    let after = picker(&h).expect("the picker stays open after the drag");
+    assert!(after.width() > again.width() && after.height() > again.height(), "the grip grew it: {again:?} -> {after:?}");
+    assert!(
+        (after.left() - before.left()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
+        "the top left stays under the icon: {before:?} -> {after:?}"
+    );
+    assert!(screen.contains_rect(after), "the picker stays inside the window: {after:?} in {screen:?}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "Escape closes it");
+    h.set_size(vec2(500.0, 400.0));
+    h.run_steps(4);
+    let icon = tool_icon(&h, Tool::Gradient);
+    click(&mut h, icon.center());
+    let reopened = picker(&h).expect("the picker opens again");
+    assert!(
+        (reopened.left() - icon.left()).abs() <= 1.0 && (reopened.top() - icon.bottom()).abs() <= 1.0,
+        "the top left stays under the icon: {icon:?} -> {reopened:?}"
+    );
+    assert!(h.ctx.content_rect().contains_rect(reopened), "the picker stays inside the smaller window: {reopened:?}");
 }
 
 #[test]
@@ -223,43 +243,6 @@ fn the_size_is_kept_on_reopen_and_for_every_tool_and_ui_inspect_reports_it() {
         (reopened.width() - resized.width()).abs() <= 1.0 && (reopened.height() - resized.height()).abs() <= 1.0,
         "another tool's picker opens at the size it was left at: {resized:?} vs {reopened:?}"
     );
-}
-
-#[test]
-fn a_drag_past_the_window_edge_stops_the_picker_there_with_its_top_left_under_the_icon() {
-    let mut h = opened(Tool::Gradient);
-    let before = picker(&h).unwrap();
-    let screen = h.ctx.content_rect();
-    // Far past the window's right and bottom edges: wider and taller than the room right of and below the icon.
-    drag(&mut h, grip(before), screen.size() * 2.0);
-    let after = picker(&h).expect("the picker stays open after the drag");
-    assert!(after.width() > before.width() && after.height() > before.height(), "the grip grew it: {before:?} -> {after:?}");
-    assert!(
-        (after.left() - before.left()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
-        "the top left stays under the icon: {before:?} -> {after:?}"
-    );
-    assert!(screen.contains_rect(after), "the picker stays inside the window: {after:?} in {screen:?}");
-}
-
-#[test]
-fn a_size_kept_in_a_larger_window_reopens_in_the_room_under_the_icon_after_the_window_shrinks() {
-    let mut h = opened(Tool::Gradient);
-    let before = picker(&h).unwrap();
-    let screen = h.ctx.content_rect();
-    drag(&mut h, grip(before), screen.size() * 2.0);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert!(picker(&h).is_none(), "Escape closes it");
-    h.set_size(vec2(500.0, 400.0));
-    h.run_steps(4);
-    let icon = tool_icon(&h, Tool::Gradient);
-    click(&mut h, icon.center());
-    let reopened = picker(&h).expect("the picker opens again");
-    assert!(
-        (reopened.left() - icon.left()).abs() <= 1.0 && (reopened.top() - icon.bottom()).abs() <= 1.0,
-        "the top left stays under the icon: {icon:?} -> {reopened:?}"
-    );
-    assert!(h.ctx.content_rect().contains_rect(reopened), "the picker stays inside the smaller window: {reopened:?}");
 }
 
 #[test]

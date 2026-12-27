@@ -129,6 +129,7 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     assert!(kept_before.0 && kept_before.1 > 0 && kept_before.2, "the window shows its menu bar, its document tab and its status bar");
     assert_eq!(hidden_by_tab(&h), (true, true, true), "the options bar, the tool strip and the dock show too");
     let views = inspect(&mut h)["views"].clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
     let ruler_on = h.state().ui.extras.rulers;
     let canvas = canvas_rect(&mut h);
     let options = slot_rect(&h, "Options");
@@ -168,6 +169,7 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     assert_eq!(inspect(&mut h)["views"], views, "and the same view");
     assert_eq!(canvas_rect(&mut h), canvas, "down to the very canvas rect the layout had before Tab");
     assert_eq!(widget_rect(&h, "Zoom"), zoom, "the restored status control returns to its original position");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "hiding and showing the chrome journals nothing");
 }
 
 #[test]
@@ -227,16 +229,6 @@ fn esc_leaves_only_full_screen_mode_back_to_standard() {
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!("standard"), "Esc in standard mode keeps the mode");
-}
-
-#[test]
-fn the_tab_chrome_toggle_journals_no_history_step() {
-    let mut h = app_window();
-    invoke(&mut h, "view.screenMode.standard");
-    let before = h.state().session.active().unwrap().history.past_len();
-    press_tab(&mut h);
-    press_tab(&mut h);
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), before, "hiding and showing the chrome journals nothing");
 }
 
 #[test]

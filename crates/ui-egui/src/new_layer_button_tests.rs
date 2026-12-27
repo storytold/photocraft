@@ -31,12 +31,6 @@ fn dialog_open(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> bool {
 #[test]
 fn shortcut_asks_first_and_alt_shortcut_makes_a_layer_at_once() {
     let mut h = panel();
-    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, egui::Key::N);
-    h.run_steps(4);
-    assert_eq!(layers(&h), 1, "⇧⌘N asks first");
-    assert!(dialog_open(&h), "the New Layer dialog");
-
-    let mut h = panel();
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT, egui::Key::N);
     h.run_steps(4);
     assert_eq!(layers(&h), 2, "⌥⇧⌘N makes the layer");
@@ -44,6 +38,10 @@ fn shortcut_asks_first_and_alt_shortcut_makes_a_layer_at_once() {
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT, egui::Key::N);
     h.run_steps(4);
     assert_eq!(layers(&h), 3, "once per press");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, egui::Key::N);
+    h.run_steps(4);
+    assert_eq!(layers(&h), 3, "⇧⌘N asks first");
+    assert!(dialog_open(&h), "the New Layer dialog");
 }
 
 fn collapsed_board(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> LayerId {
@@ -83,9 +81,11 @@ fn footer_click(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, mods
 }
 #[test]
 fn collapsed_artboard_menu_and_shortcuts_create_above_the_board() {
+    let mut h = panel();
+    let board = collapsed_board(&mut h);
     for source in ["menu", "immediate shortcut"] {
-        let mut h = panel();
-        let board = collapsed_board(&mut h);
+        h.state_mut().run("layer.select", json!({"layer": board.0})).unwrap();
+        h.run_steps(2);
         let before = h.state().session.active().unwrap().history.past_len();
         match source {
             "menu" => {
@@ -107,6 +107,7 @@ fn collapsed_artboard_menu_and_shortcuts_create_above_the_board() {
         assert_eq!(state.doc.layers[board_index + 1].id, new, "{source}: directly above the board");
         assert_eq!(state.history.past_len(), before + 1);
         assert_eq!(state.history.undo_label(), Some("New Layer"));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
     }
 }
 #[test]
@@ -149,12 +150,13 @@ fn ctrl_alt_footer_keeps_its_earlier_placement_inside_a_collapsed_artboard() {
 
 #[test]
 fn new_layer_dialog_refuses_document_modes_that_cannot_create_a_layer() {
+    let mut h = panel();
     for (mode, reason) in [
         ("indexed", "New Layer is not available in Indexed Color mode"),
         ("bitmap", "New Layer is not available in Bitmap mode"),
         ("multichannel", "New Layer is not available in Multichannel mode"),
     ] {
-        let mut session = photocraft_engine::Session::new();
+        let session = &mut h.state_mut().session;
         let setup_mode = if mode == "bitmap" { "gray" } else { "rgb" };
         session.execute("file.new", json!({"width": 8, "height": 8, "mode": setup_mode, "depth": 8, "background": "white"})).unwrap();
         match mode {
@@ -170,10 +172,6 @@ fn new_layer_dialog_refuses_document_modes_that_cannot_create_a_layer() {
             _ => photocraft_color::ColorMode::Multichannel,
         };
         assert_eq!(session.active().unwrap().doc.mode, expected_mode, "fixture mode");
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
-        });
         h.run_steps(4);
 
         let ctx = h.ctx.clone();
@@ -188,7 +186,8 @@ fn new_layer_dialog_refuses_document_modes_that_cannot_create_a_layer() {
         assert!(!dialog_open(&h), "{mode}: footer-origin dialog must not open");
     }
 
-    let mut h = panel();
+    h.state_mut().run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    h.run_steps(2);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", json!({})).unwrap();
     h.run_steps(2);
