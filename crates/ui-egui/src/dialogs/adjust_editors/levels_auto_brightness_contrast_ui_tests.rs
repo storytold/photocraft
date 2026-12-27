@@ -1,38 +1,25 @@
 //! Levels' Auto in the Properties panel on the low-contrast document #25741 measured in the reference application:
 //! the composite row it sets and the pixels the layer then gives.
-use craft::behavior::dock::Action;
-use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::Adjustment;
 use serde_json::json;
 
-use super::{click, layer};
+use super::{click, layer, panel_over};
 use crate::PhotocraftApp;
 
-/// The app on a 340 x 60 RGB document of `depth` bits and 17 strips, strip i = (40+4i, 50+4i, 30+3i), under a
+/// Properties on a 340 x 60 RGB document of `depth` bits and 17 strips, strip i = (40+4i, 50+4i, 30+3i), under a
 /// Levels layer.
 fn low_contrast_harness(depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut s = photocraft_engine::Session::new();
-        s.edit_prefs(|p| p.general.automatically_check_updates = false);
-        s.execute("file.new", json!({"width": 340, "height": 60, "mode": "rgb", "depth": depth})).unwrap();
-        for i in 0..17 {
-            s.execute("select.rect", json!({"x": 20 * i, "y": 0, "width": 20, "height": 60})).unwrap();
-            s.execute("edit.fill", json!({"color": format!("#{:02x}{:02x}{:02x}", 40 + 4 * i, 50 + 4 * i, 30 + 3 * i)})).unwrap();
-        }
-        s.execute("select.deselect", json!({})).unwrap();
-        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
-        crate::panel_docking::apply(&mut app, vec![Action::resize_group("properties".to_owned(), Some(560.0))]).unwrap();
-        app
-    });
-    let ctx = h.ctx.clone();
-    let (request, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &request);
-    h.run_steps(8);
-    h
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 340, "height": 60, "mode": "rgb", "depth": depth})).unwrap();
+    for i in 0..17 {
+        s.execute("select.rect", json!({"x": 20 * i, "y": 0, "width": 20, "height": 60})).unwrap();
+        s.execute("edit.fill", json!({"color": format!("#{:02x}{:02x}{:02x}", 40 + 4 * i, 50 + 4 * i, 30 + 3 * i)})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    panel_over(s)
 }
 
 /// The composite's 8-bit colour in the middle of strip `i`.
