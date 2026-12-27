@@ -180,6 +180,46 @@ fn enter_that_drops_a_stale_draft_keeps_the_work_path_selected() {
     }
 }
 
+/// ↩ on a draft whose document is no longer the active one commits it to its own document and leaves the active
+/// document's selected Work Path alone.
+#[test]
+fn enter_that_commits_a_draft_to_another_document_keeps_the_work_path_selected() {
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        let mut h = harness(tool);
+        for p in [[20.0, 20.0], [120.0, 20.0]] {
+            click(&mut h, p);
+        }
+        // As after a refused commit of a path that a save had put into the document: a frame in another document
+        // leaves such a draft as it is, and only ↩ retries it.
+        let pen = h.state_mut().ui.pen.as_mut().expect("a path being drawn");
+        pen.commit_failed = true;
+        pen.saved = true;
+        pen.live_path = false;
+        let app = h.state_mut();
+        app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        let path = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
+        app.session.execute("path.set", json!({"name": "work", "path": path})).unwrap();
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_some(), "{tool:?}: the draft waits for ↩");
+        // The switch cleared the selection: select the active document's Work Path again.
+        h.state_mut().ui.selected_path = Some("work".into());
+        h.run_steps(2);
+        let steps = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>();
+        let before = steps(&h);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_none(), "{tool:?}: the draft is finished");
+        let after = steps(&h);
+        let drawn = h.state().session.documents()[0].doc.work_path.as_ref().expect("a work path");
+        let drawn: Vec<[f64; 2]> = drawn.subpaths[0].knots.iter().map(|k| [k.anchor.x.round(), k.anchor.y.round()]).collect();
+        assert_eq!(drawn, [[20.0, 20.0], [120.0, 20.0]], "{tool:?}: it is in the document it was drawn in");
+        assert_eq!(after[1], before[1], "{tool:?}: and nothing went into the active one");
+        assert_eq!(work_anchors(&h), [[[10.0, 90.0], [60.0, 90.0]]], "{tool:?}: the active Work Path is as it was");
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "{tool:?}: still selected");
+        assert!(work_path_shown(h.state()), "{tool:?}: still shown");
+    }
+}
+
 /// #33412: ↩ with the Curvature Pen hides the Work Path as the Pen's does, and the next path replaces it.
 #[test]
 fn enter_with_the_curvature_pen_deselects_the_work_path_and_the_next_path_replaces_it() {
