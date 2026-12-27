@@ -1958,3 +1958,61 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+/// Exercise the real side column with synthetic names, never the user's library.
+#[test]
+fn user_presets_panel_applies_and_removes_edits() {
+    use egui_kittest::kittest::Queryable;
+    let shots = std::env::var_os("PHOTOCRAFT_PRESET_SNAPSHOTS");
+    for (width, height) in [(1380., 840.), (940., 620.)] {
+        let builder = egui_kittest::Harness::builder().with_size(egui::vec2(width, height));
+        let builder = if shots.is_some() { builder.wgpu() } else { builder };
+        let mut h = builder.build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+            app.run("file.new", json!({"width":160,"height":120})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color":"#42787f"})).unwrap();
+            app.background_jobs = false;
+            app
+        });
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "filter.cameraRaw", json!({})).unwrap();
+        let before = shown(h.state());
+        let mut names = vec!["Autumn portrait".to_owned(), "Blue hour in the mountains with a very long preset title".to_owned()];
+        names.extend((3..=88).map(|i| format!("Studio {i}")));
+        hosted_mut(h.state_mut()).unwrap().workspace_mut().set_presets(names, |_, base| {
+            let mut next = base.clone();
+            next.exposure += 0.5;
+            Ok((next, vec!["Temperature".into()]))
+        });
+        h.run_steps(8);
+        if let Some(dir) = &shots {
+            h.render().unwrap().save(std::path::Path::new(dir).join(format!("chooser-{width}.png"))).unwrap();
+        }
+        let _ = h.get_by_label("User Presets (88)");
+        // The existing footer determines the minimum column width. Anchoring to
+        // it catches fill-width rows taking over the photo at either window size.
+        let side_start = h.get_by_label("Save Settings…").rect().left();
+        assert!(side_start > width / 2., "the preview must retain most of the window");
+        let side_end = h.get_by_label("OK").rect().right();
+        let tabs_end = h.get_by_label("Presets").rect().right();
+        assert!((tabs_end - side_end).abs() < 3., "tabs should reach the footer edge: {tabs_end} vs {side_end}");
+        let preset = h.get_by_label("Autumn portrait");
+        assert!(preset.rect().left() >= side_start);
+        assert!((preset.rect().right() - side_end).abs() < 16., "only the scrollbar should separate a row from the edge");
+        preset.click();
+        h.run_steps(5);
+        assert_eq!(shown(h.state()).exposure, before.exposure + 0.5);
+        if let Some(dir) = &shots {
+            h.render().unwrap().save(std::path::Path::new(dir).join(format!("selected-{width}.png"))).unwrap();
+        }
+        let remove = h.get_by_label("Remove preset");
+        assert!((remove.rect().left() - side_start).abs() < 2., "selection must stay aligned with the footer");
+        assert!((h.get_by_label("Presets").rect().right() - side_end).abs() < 3., "selection must preserve the full width");
+        remove.click();
+        h.run_steps(4);
+        assert_eq!(shown(h.state()), before);
+    }
+}

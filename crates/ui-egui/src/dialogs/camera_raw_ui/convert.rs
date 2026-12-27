@@ -3,6 +3,9 @@ use photocraft_engine::color_cmds::ColorExt;
 use rayon::prelude::*;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod user_presets;
+
 use craft::behavior::PixelSize;
 use craft::imaging::ui::raw_develop::{RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawTarget};
 use craft::ui::dialog::HostedWorkspace;
@@ -328,7 +331,10 @@ fn open_session(
             open = open.save_images(formats, inputs);
         }
         // OK is held: a failed filter command keeps the workspace open with its settings.
-        app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
+        let workspace = RawDevelopWorkspace::new(open);
+        #[cfg(not(target_arch = "wasm32"))]
+        let workspace = user_presets::attach(workspace);
+        app.framework.dialogs.open(HostedWorkspace::new(workspace, dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
         document,
