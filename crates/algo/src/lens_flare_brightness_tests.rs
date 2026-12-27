@@ -50,6 +50,31 @@ fn the_other_lenses_are_as_bright_as_measured_between_200_and_300_percent() {
     }
 }
 
+/// The rays of the level at 150 % only measure how the light grows, so they must not come out as dark lines.
+#[test]
+fn no_dark_line_follows_the_150_percent_ray_at_230_percent() {
+    let picture = flare(LensType::Zoom, 230.0);
+    // The 16.41 degree ray of the 150 % level, from the flare at (90, 60) in units of 300 / 800 px.
+    let (sin, cos) = 16.41f32.to_radians().sin_cos();
+    let mut worst = 0.0f32;
+    // From 400 to 445 units out, where the picture around the ray is smooth.
+    for units in (400..445).step_by(3) {
+        let r = units as f32 * 0.375;
+        let (x, y) = (90.0 + r * cos, 60.0 + r * sin);
+        let at = |across: f32| picture[(y - across * cos).floor() as usize * 300 + (x + across * sin).floor() as usize];
+        let (a, b) = (at(3.0), at(-3.0));
+        for k in 0..3 {
+            // The ray is drawn without antialiasing; its pixel may be either side of the point on its line.
+            let on = at(-1.0)[k].min(at(0.0)[k]).min(at(1.0)[k]);
+            // Where a channel is white the line cannot show.
+            if on < 255.0 && a[k] < 255.0 && b[k] < 255.0 {
+                worst = worst.max((a[k] + b[k]) / 2.0 - on);
+            }
+        }
+    }
+    assert!(worst < 4.0, "a dark line {worst} levels below its neighbours");
+}
+
 #[test]
 fn the_measured_levels_stay() {
     for (brightness, want) in [(100.0, 16.81), (130.0, 41.98), (200.0, 184.85), (300.0, 255.0)] {

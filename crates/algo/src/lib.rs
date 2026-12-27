@@ -1349,7 +1349,20 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+    windows
+        .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(lens_flare_bytes(params, area, tile, threads))
+        .max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What Lens Flare holds beyond the float windows: per worker, four RGB light buffers of its output tile
+/// (the light and the three levels it grows from between 200 and 300 %), whatever the surface's channel count.
+fn lens_flare_bytes(params: &FilterParams, area: Rect, tile: u64, threads: u64) -> u64 {
+    if !matches!(params, FilterParams::LensFlare { .. }) {
+        return 0;
+    }
+    let pixels = tile.saturating_mul(tile).min(area.size().area());
+    pixels.saturating_mul(4 * 3 * 4).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur

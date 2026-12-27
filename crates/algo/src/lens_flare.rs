@@ -251,7 +251,10 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
     if let Some((lo, hi, f)) = bracket(levels, brightness.clamp(10.0, 300.0)) {
         match levels {
             [.., before, second, last] if f < 1.0 && !matches!(lens, LensType::MoviePrime) && std::ptr::eq(lo, second) && std::ptr::eq(hi, last) => {
-                let [before, second, last] = [before, second, last].map(|level| {
+                // The level before 200 % only measures how the light grows. The 200 % level of these lenses has no rays, so
+                // the rays of the level before it are left out: they would come out as dark lines `steps` times as strong.
+                let before = Level { brightness: before.brightness, radial: before.radial, streaks: before.streaks, rays: &[] };
+                let [before, second, last] = [&before, second, last].map(|level| {
                     let mut light = vec![[0.0f32; 3]; w * h];
                     add_level(level, 1.0, &g, &mut light);
                     light
