@@ -9,7 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
-use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
+use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, LOAD_PARAGRAPH_STYLES};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -52,7 +52,7 @@ pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -
 }
 
 /// The Paragraph Styles panel menu's rows, in the reference application's groups (#31500). Rename Style (#31499) goes
-/// before Duplicate Style and Load Paragraph Styles… (#31490) after Redefine Style.
+/// before Duplicate Style.
 pub(crate) fn paragraph_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |command: TextStyleCommand| PanelRow::Command(command.into());
     let [load, save] = DEFAULT_TYPE_STYLES.map(paragraph_row);
@@ -63,6 +63,7 @@ pub(crate) fn paragraph_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         command(TextStyleCommand::Duplicate),
         command(TextStyleCommand::Delete),
         command(TextStyleCommand::Redefine),
+        PanelRow::Labelled(tl!("Load Paragraph Styles…").to_string().into(), CommandRef::new(LOAD_PARAGRAPH_STYLES)),
         PanelRow::Separator,
         command(TextStyleCommand::ClearOverride),
         PanelRow::Separator,
@@ -78,11 +79,14 @@ fn paragraph_row(id: &str) -> CommandRef {
     CommandRef::with_params(id, json!({ "panel": "paragraphStyles" }))
 }
 
-/// The states of the [`paragraph_row`]s: enabled when the Type menu's entries are.
+/// The states of the [`paragraph_row`]s, enabled when the Type menu's entries are, and of Load Paragraph Styles…, off
+/// while several paragraph styles are selected too.
 pub(crate) fn paragraph_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let enabled = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
-    derived_states(app, name, &enabled, || {
-        DEFAULT_TYPE_STYLES.into_iter().zip(enabled).map(|(id, on)| (paragraph_row(id), CommandState::new().enabled(on))).collect()
+    let defaults = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
+    let load = app.ui.type_panels.style_selection[1].items.len() <= 1 && crate::menus::is_enabled(app, LOAD_PARAGRAPH_STYLES);
+    derived_states(app, name, &(defaults, load), || {
+        let rows = DEFAULT_TYPE_STYLES.map(paragraph_row).into_iter().zip(defaults);
+        rows.chain([(CommandRef::new(LOAD_PARAGRAPH_STYLES), load)]).map(|(command, on)| (command, CommandState::new().enabled(on))).collect()
     })
 }
 
