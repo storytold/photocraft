@@ -36,7 +36,7 @@ fn mv(app: &mut PhotocraftApp, x: f64, y: f64) {
 }
 
 /// Space goes down (held) or comes up, through the window as the real key does.
-fn space(app: &mut PhotocraftApp, down: bool) {
+pub(super) fn space(app: &mut PhotocraftApp, down: bool) {
     let host = WindowHost::of(app.ctx());
     if down {
         host.inject_key(egui::ViewportId::ROOT, Key::Space, craft::keymap::Mods::default(), true);

@@ -111,6 +111,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if ed.mask {
         type_mask_tint(app, ui, canvas, id, output);
     }
+    super::edit_marks::sync(app, id);
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
@@ -214,6 +215,7 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
                 }
             }
         }
+        _ if super::edit_marks::line_hidden(app) => return,
         _ => {
             let warp = deform(app, id, &l);
             for ln in &l.lines {
@@ -271,8 +273,9 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     };
     let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    super::edit_steps::note_pass(ui.ctx());
     let out = {
-        let mut host = LayerHost::new(app, id);
+        let mut host = LayerHost::for_editor(app, id);
         let mut editor = TextEditor::new(Label::from(&*tl!("Type editor")), &mut host, Bind::bound(&mut selection))
             // A Type Mask commits on Escape whatever "Use ESC to commit" says; the options bar's Cancel still throws it away (#12070).
             .esc_commits(mask || esc_commits)
@@ -293,11 +296,13 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::edit_steps::end_moved_run(app, selection);
     super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).
     if out.selection_changed && !out.changed {
         app.ui.type_insertion_style = None;
+        super::edit_marks::selection_changed(app);
     }
     if out.character_panel {
         let _ = crate::menus::invoke(app, ui.ctx(), "window.panel.character", json!({}));

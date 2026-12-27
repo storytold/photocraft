@@ -146,10 +146,10 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
     });
     // The whole brush too (tip shape, sampled tip, dynamics, smoothing), so the commit and any
     // replay paint with the brush the stroke was pressed with. Stored tips go as references
-    // (`remembered_settings`, as each tool's remembered brush); only with a sampled tip or pattern
+    // (`recorded_settings`, as each tool's remembered brush); only with a sampled tip or pattern
     // too big for that, not yet in the preset store, does the brush go in full. `square` is
     // written out even when off.
-    let mut whole = photocraft_engine::brush_cmds::remembered_settings(brush).or_else(|| serde_json::to_value(brush).ok()).unwrap_or(Value::Null);
+    let mut whole = photocraft_engine::brush_cmds::recorded_settings(brush);
     if let Some(o) = whole.as_object_mut() {
         o.insert("square".into(), json!(brush.square));
         p["brush"] = whole;
@@ -475,7 +475,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     alt_finger_painting(tool, mods.alt, &mut p);
     alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
         p.extend(extra);
     }
@@ -487,6 +487,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);
+    let quick_mask = p["target"].as_str() == Some("quickMask");
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -501,12 +502,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
         // The Art History Brush's source refusals are alerts with OK, for pixel and measured
-        // layer-mask targets (#12638, #18337), and not in the status bar as well; alpha channel
-        // and Quick Mask targets keep the status bar. Erase to History reports a source in the
-        // wrong colour mode the same way.
+        // layer-mask targets (#12638, #18337) and a Quick Mask the source lacks (#32243), and not in
+        // the status bar as well; alpha channel targets and the other Quick Mask refusals keep the
+        // status bar. Erase to History reports a source in the wrong colour mode the same way.
         Err(e)
             if (tool == Tool::ArtHistoryBrush
                 && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (quick_mask && e.ends_with("because the history state lacks a corresponding channel."))
                     || (mask
                         && matches!(
                             e.as_str(),
@@ -752,6 +754,16 @@ fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: b
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
 }
 
+/// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
+/// layer's pixels are filled (#32972).
+pub(crate) fn remove_paint_target(app: &PhotocraftApp) -> Value {
+    let target = crate::canvas::paint_target(app);
+    if crate::brush_refusal::mask_target(&target) && photocraft_engine::channel_cmds::remove_fills_pixels(&app.session, &json!({})) {
+        return json!("pixels");
+    }
+    target
+}
+
 /// Whether the Remove tool's stroke lands on a Smart Object layer, which keeps its own pixels while
 /// the fill goes to a new layer above it (#12555).
 fn remove_on_smart_object(app: &PhotocraftApp) -> bool {
@@ -785,18 +797,22 @@ pub(crate) fn notice_edits_layer(app: &mut PhotocraftApp) {
 }
 
 /// The selection a queued Remove stroke was drawn against. A later selection must not
-/// redirect the queued strokes to a different layer or colour component.
+/// redirect the queued strokes to a different layer or colour component, nor may showing or
+/// hiding the mask move them between the layer's pixels and its mask (#32972).
 #[derive(Clone, PartialEq)]
 pub(crate) struct RemoveTarget {
     doc: photocraft_doc::DocId,
     layer: Option<photocraft_doc::LayerId>,
     channel: photocraft_engine::channel_cmds::ChannelTarget,
     paint: Value,
+    /// What the strokes would fill ([`remove_paint_target`]): it can change while `paint` stays.
+    fill: Value,
 }
 
 fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     let st = app.session.active()?;
-    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
+    let (paint, fill) = (crate::canvas::paint_target(app), remove_paint_target(app));
+    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint, fill })
 }
 
 /// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
@@ -896,13 +912,19 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     let smart_object = remove_on_smart_object(app);
     let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), smart_object);
     p["strokes"] = json!(strokes);
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = remove_paint_target(app);
     app.ui.status.clear();
+    // A paced action playback that waits for these strokes goes on after them: asked before they change the document.
+    let playback = crate::actions::playback::before_removal(app);
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
         // in [`crate::jobs_ui`]'s end, which posts the same notice from the job's result.
-        Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
-        Ok(_) => {}
+        Ok(r) => {
+            crate::actions::playback::after_removal(app, playback, &r);
+            if removal_edits_a_smart_object(&r) {
+                notice_edits_layer(app);
+            }
+        }
         Err(e) => {
             // A refused removal changed nothing: the strokes keep waiting, to be changed or applied again.
             app.remove_pending = strokes;
@@ -997,12 +1019,12 @@ impl PatchPress {
     }
 }
 
-/// Where a Patch drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
+/// Where a Patch or Content-Aware Move drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
 /// instead, so this never sees it) the end is held to the dominant axis from the start, 0 or 90
-/// degrees only (#12129). Other tools, and a drag without ⇧, end at `end`; so does a drag that
+/// degrees only (#12129, #33331). Other tools, and a drag without ⇧, end at `end`; so does a drag that
 /// never moved.
 pub(crate) fn patch_end(press: &PatchPress, end: [f64; 2], shift: bool) -> [f64; 2] {
-    if press.tool != Tool::Patch || !shift {
+    if !matches!(press.tool, Tool::Patch | Tool::ContentAwareMove) || !shift {
         return end;
     }
     let (dx, dy) = (end[0] - press.start[0], end[1] - press.start[1]);
@@ -1143,28 +1165,28 @@ pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
 /// Content-Aware Move Tool: the selection was dragged from `start` to `end`. The engine runs it as
 /// a background job (progress dialog, Esc cancels); the selection follows the content. With
 /// Transform On Drop a transform box comes up on the dropped patch first ([`crate::cam_transform`]).
+/// A group is refused with an alert, and a type layer or Smart Object is asked about first (#12187, #33348).
 pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     let off = patch_offset_for(app, Tool::ContentAwareMove, start, end);
     if off == [0, 0] {
         patch_hint(app);
         return;
     }
-    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+    if crate::canvas::tools::group_alert(app, Tool::ContentAwareMove) || crate::rasterize_prompt::intercept_content_aware_move(app, off) {
         return;
     }
-    apply_content_aware_move(app, off);
+    let _ = apply_content_aware_move(app, off);
 }
 
 /// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
-/// otherwise run `paint.contentAwareMove` directly (#12187).
-pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
+/// otherwise run `paint.contentAwareMove` directly (#12187). `Err` is why the engine refused the move
+/// right away, which the user has been told by then.
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) -> Result<(), String> {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
-        return;
+        return Ok(());
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
-        content_aware_move_failed(app, e);
-    }
+    app.run("paint.contentAwareMove", p).map(|_| ()).inspect_err(|e| content_aware_move_failed(app, e.clone()))
 }
 
 /// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
@@ -1277,7 +1299,7 @@ fn lasso_selects_pixels(points: &[[f64; 2]], canvas: photocraft_geom::Rect, anti
     let (mut y, mut rows) = (window.y0, FIRST_STRIP);
     while y < window.y1 {
         let strip = photocraft_geom::Rect::new(window.x0, y, window.x1, y.saturating_add_unsigned(rows).min(window.y1));
-        if any_at_least(&photocraft_algo::selection::polygon_window(&pts, canvas, strip, anti_alias), least) {
+        if any_at_least(&photocraft_algo::selection::lasso_window(&pts, canvas, strip, anti_alias), least) {
             return true;
         }
         y = strip.y1;
@@ -1436,6 +1458,7 @@ pub fn source_marker_point(app: &PhotocraftApp, at: Option<[f64; 2]>) -> Option<
 }
 
 pub(crate) mod bar;
+pub(crate) mod wait;
 
 #[cfg(test)]
 mod tests;
@@ -1467,6 +1490,10 @@ mod remove_options_bar_labels_tests;
 #[cfg(test)]
 #[path = "remove_pending_undo_tests.rs"]
 mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_menus_tests.rs"]
+mod remove_pending_menus_tests;
 
 #[cfg(test)]
 #[path = "object_selection_finder_off_tests.rs"]
