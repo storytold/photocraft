@@ -920,7 +920,7 @@ pub fn run<T: Send + 'static>(
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
     let _authorization = AuthorizationScope::enter(authorization);
     // The job's document: stored paths it follows are resolved against it on any thread.
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let _document = crate::doc_path::scope(document.as_deref());
     if !s.jobs.threaded() {
         let t = work(&s.jobs.inline.clone().unwrap_or_default())?;
@@ -979,7 +979,7 @@ pub fn run_stepped<T: Send + 'static>(
         return run(s, label, lock_document, move |ctx| drive(work, ctx), apply);
     }
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
     let (label_w, mut work) = (label.to_string(), work);
     // The slices run under the requesting session's authority and document, as a worker would.
@@ -1087,7 +1087,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     // Meant for this edit: held until it lands, or another document's next edit would use it up.
-    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
+    let (sampler_map, symmetry_map, canvas_step) = (s.sampler_map.take(), s.symmetry_map.take(), s.canvas_step.take());
     run(
         s,
         label,
@@ -1100,7 +1100,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
+            (s.sampler_map, s.symmetry_map, s.canvas_step) = (sampler_map, symmetry_map, canvas_step);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1285,6 +1285,9 @@ pub struct PendingPsdPreflight {
     /// command's job on the held source, so it still opens as a smart object, not as File › Open's
     /// document.
     pub smart_object: bool,
+    /// The absolute path of the file Open as Smart Object read: Edit Contents resolves the contents'
+    /// relative links against it (#12239).
+    pub origin: Option<String>,
 }
 
 impl Session {
@@ -1647,6 +1650,7 @@ impl Session {
                         available_ram,
                         confirm_damage,
                         smart_object: false,
+                        origin: None,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -2067,6 +2071,8 @@ impl Session {
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            // Make Selection refuses a mask that does not fit in memory (#29268).
+            || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
@@ -2113,6 +2119,12 @@ impl Session {
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
         }
+        // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
+        // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
+        // leave it for a later call, which may be on another document.
+        if id == crate::vp_cmds::VP {
+            self.vanishing_paste = None;
+        }
         self.sync_mask_overlays();
         result
     }
@@ -2136,7 +2148,7 @@ impl Session {
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
             return started;
         }

@@ -174,13 +174,18 @@ pub(crate) static PANELS: &[PanelEntry] = &[
             |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, false)),
         )
     },
-    panel(
-        "paragraph",
-        || tl!("Paragraph").to_string(),
-        "pilcrow",
-        LEAST,
-        |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, true)),
-    ),
+    PanelEntry {
+        rows: crate::type_tool::paragraph_menu_ui::panel_rows,
+        states: crate::type_tool::paragraph_menu_ui::source_states,
+        closing_rows_only: true,
+        ..panel(
+            "paragraph",
+            || tl!("Paragraph").to_string(),
+            "pilcrow",
+            LEAST,
+            |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, true)),
+        )
+    },
     // The Navigator's preview grows with its group, as in Photoshop (#2726).
     PanelEntry { heights: Some(NAVIGATOR_HEIGHTS), ..panel("navigator", || tl!("Navigator").to_string(), "navigation", LEAST, super::navigator::navigator) },
     PanelEntry {
@@ -267,8 +272,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
-        run: super::type_panels_ui::styles::run_fired,
+        rows: super::type_panels_ui::styles::paragraph_panel_rows,
+        states: super::type_panels_ui::styles::paragraph_source_states,
+        run: super::type_panels_ui::styles::paragraph_run_fired,
         ..floating(
             "paragraphStyles",
             || tl!("Paragraph Styles").to_string(),

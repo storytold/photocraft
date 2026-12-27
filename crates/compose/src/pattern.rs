@@ -667,7 +667,7 @@ impl Tile {
     pub fn sample_area(&self, place: &Placement, x: f64, y: f64) -> [f32; 4] {
         let n = pixel_taps(place.inv_scale);
         if n == 1 {
-            let (u, v) = place.map(x, y);
+            let (u, v) = place.tile_point(x, y, self.w, self.h);
             return self.sample(u, v);
         }
         let minified = self.minified(place.inv_scale);
@@ -860,6 +860,41 @@ pub struct Placement {
     /// Inverse rotation (cos, sin) and inverse scale.
     cs: (f64, f64),
     inv_scale: f64,
+    /// The tile axis a quarter-turned Pattern Fill reads backwards ([`Placement::fill`]).
+    reversed: Option<TileAxis>,
+}
+
+/// An axis of a pattern tile: `U` along its width, `V` along its height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileAxis {
+    U,
+    V,
+}
+
+/// The tile axis a quarter-turned Pattern Fill reads one texel lower ([`lowered_axis`]) in a tile
+/// of `w` x `h` texels, given the axis the turn reads backwards (#26332, measured on the reference
+/// application). Only an axis of even length is affected: the reversed one when the other side is
+/// even too, the forward one when the other side is odd. Every other tile is a plain rotation.
+pub fn quarter_turn_lowered_axis(reversed: Option<TileAxis>, w: usize, h: usize) -> Option<TileAxis> {
+    let reversed = reversed?;
+    let (forward, reversed_len, forward_len) = match reversed {
+        TileAxis::U => (TileAxis::V, w, h),
+        TileAxis::V => (TileAxis::U, h, w),
+    };
+    match (reversed_len % 2 == 0, forward_len % 2 == 0) {
+        (true, true) => Some(reversed),
+        (false, true) => Some(forward),
+        _ => None,
+    }
+}
+
+/// Tile coordinate `t` on an axis of `n` texels that a quarter-turned Pattern Fill reads one texel
+/// lower than the plain rotation does (#26332): every texel but the first reads its lower
+/// neighbour, so a period shows the tile's first texel twice and never its last one.
+#[inline]
+fn lowered_axis(t: f64, n: usize) -> f64 {
+    let texel = (t.floor() as i64).rem_euclid((n as i64).max(1));
+    if texel > 0 { t - 1.0 } else { t }
 }
 
 impl Placement {
@@ -873,6 +908,9 @@ impl Placement {
     /// Pattern Fill placement (#25836). At 100%, unlinked and with no phase, a quarter turn
     /// rotates the pixel grid around the centre of its first pixel. The sampler still reads pixel
     /// centres, so move the origin by the difference between that centre and its rotated point.
+    /// Such a turn reads one tile axis backwards (the width at 90 degrees, the height at -90), and
+    /// by the tile's size one axis follows the measured [`quarter_turn_lowered_axis`] rule instead
+    /// of the plain rotation (#26332).
     /// Other placements keep the existing transform, including all shape and effect patterns.
     pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
         let mut place = Self::new(frame, link, phase, scale, angle);
@@ -880,8 +918,27 @@ impl Placement {
             let sin = f64::from(angle.signum());
             place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);
             place.cs = (0.0, sin);
+            place.reversed = Some(if angle > 0.0 { TileAxis::U } else { TileAxis::V });
         }
         place
+    }
+
+    /// The tile axis this placement's quarter turn reads backwards, for GPU shaders together with
+    /// [`quarter_turn_lowered_axis`]; `None` for every placement that is a plain transform.
+    pub fn reversed(&self) -> Option<TileAxis> {
+        self.reversed
+    }
+
+    /// Tile coordinates of the document point `(x, y)` in a tile of `w` x `h` texels:
+    /// [`Placement::map`], then the quarter-turn rule on the axis it lowers.
+    #[inline]
+    fn tile_point(&self, x: f64, y: f64, w: usize, h: usize) -> (f64, f64) {
+        let (u, v) = self.map(x, y);
+        match quarter_turn_lowered_axis(self.reversed, w, h) {
+            None => (u, v),
+            Some(TileAxis::U) => (lowered_axis(u, w), v),
+            Some(TileAxis::V) => (u, lowered_axis(v, h)),
+        }
     }
 
     /// Like [`Placement::new`], with the linked origin given as a point. Layer effects anchor
@@ -895,7 +952,7 @@ impl Placement {
         // well below 0.1 %. Only 0, negatives and non-finite values fall back to 100 %.
         let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(MIN_PLACEMENT_SCALE) } else { 1.0 };
         let a = f64::from(angle).to_radians();
-        Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+        Placement { origin, cs: (a.cos(), a.sin()), inv_scale, reversed: None }
     }
 
     /// A Pattern Overlay's placement (#14961). Unlinked and unrotated at 100 % and above, it

@@ -176,7 +176,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
-            scope.with_app(|app| state.freeform.work_path_ends(app, host.idx));
+            scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),
@@ -241,11 +241,13 @@ impl CanvasTool for AnchorsPass<'_> {
             if app.ui.transform.is_some() || selection.editing.is_some() || selection.anchors.is_empty() || !crate::direct_select::still_valid(app, selection) {
                 return false;
             }
-            let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
-            if selection.target != Some(PathRef::Saved(index)) {
-                return false;
-            }
-            let Some(name) = app.ui.selected_path.clone() else { return false };
+            let name = match selection.target {
+                // The Work Path goes too, selected in the Paths panel or only shown (#33499).
+                Some(PathRef::Work) => Some("work".to_owned()),
+                Some(PathRef::Saved(target)) if super::selected_saved_path_index(app).is_some_and(|(index, _)| index == target) => app.ui.selected_path.clone(),
+                _ => None,
+            };
+            let Some(name) = name else { return false };
             crate::path_components::deselect_components(app);
             super::path_ops::deselect_loaded_path(app, &name);
             true

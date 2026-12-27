@@ -41,12 +41,40 @@ pub fn takes_path_mask(id: &str) -> bool {
 pub fn selected_document_path(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     let sel = app.ui.selected_path.as_deref()?;
-    let listed = path_rows(&st.doc, st.active_layer).iter().any(|r| match r.kind {
-        PathRow::Work => sel == "work",
-        PathRow::Saved => r.name == sel,
-        PathRow::Layer => false,
-    });
+    // Asked on every frame for the menus, so it copies no path (`path_rows` does).
+    let listed = (sel == "work" && st.doc.work_path.is_some()) || st.doc.paths.iter().any(|p| p.name == sel);
     listed.then(|| sel.to_string())
+}
+
+/// The params with which Layer › Vector Mask › Current Path names its path (#30657): the work or saved path selected
+/// in the Paths panel, else the Work Path the Pen is drawing. `None` greys the entry. A layer's own path is none, also
+/// when a saved path is called "layer" too.
+pub(crate) fn current_path_params(app: &PhotocraftApp) -> Option<Value> {
+    let selected = selected_document_path(app).and_then(|name| match name.as_str() {
+        "layer" => app.ui.selected_path_saved.then(|| json!({"name": name, "saved": true})),
+        _ => Some(json!({ "name": name })),
+    });
+    let drawn = || {
+        let live = app.ui.pen.as_ref().is_some_and(|pen| pen.live_path && pen.owner.as_ref().is_some_and(|owner| owner.valid(app)));
+        (live && app.session.active()?.doc.work_path.is_some()).then(|| json!({"name": "work"}))
+    };
+    selected.or_else(drawn)
+}
+
+/// The `params` of the command `id`: Current Path gets the path of [`current_path_params`], unless the caller names one
+/// or gives a path; every other command keeps its own.
+pub(crate) fn with_current_path(app: &PhotocraftApp, id: &str, params: Value) -> Value {
+    if id != "layer.vectorMask.currentPath" || params.get("path").is_some() || params.get("name").is_some_and(|name| !name.is_null()) {
+        return params;
+    }
+    let Some(Value::Object(named)) = current_path_params(app) else { return params };
+    let mut all = match params {
+        Value::Object(given) => given,
+        Value::Null => serde_json::Map::new(),
+        other => return other,
+    };
+    all.extend(named);
+    Value::Object(all)
 }
 
 /// New fill and adjustment layers take the path selected in the Paths panel as their vector mask,
@@ -99,15 +127,14 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
-/// panel. With the Freeform Pen in an Indexed Color document Photoshop refuses with an alert and
-/// changes nothing (#12840); the Pen and the Curvature Pen there weren't measured.
+/// panel. With a pen in an Indexed Color document it is refused with an alert and changes nothing
+/// (#12840, #12910, #33443).
 pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
-    // #12910 measured: with the Pen in an Indexed Color document the reference application shows this
-    // alert with OK and changes nothing, so return before the draft is touched or any command runs.
-    // The alert names the tool; #12840 measures the Freeform Pen with its own wording. The Curvature
-    // Pen, which shares this button, was not measured and keeps today's behaviour. The engine's
-    // `path.toShape` is left alone, as the issue's alert is the button's.
-    if app.ui.tool == Tool::Pen && indexed_document(app) {
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document the
+    // reference application shows this alert with OK and changes nothing, so return before the draft is
+    // touched or any command runs. The alert says "pen tool" for both; #12840 measures the Freeform Pen
+    // with its own wording. The engine's `path.toShape` is left alone, as the alert is the button's.
+    if matches!(app.ui.tool, Tool::Pen | Tool::CurvaturePen) && indexed_document(app) {
         let message = crate::i18n::fmt(tl!(crate::tools::brush_refusal::INDEXED), &[("tool", tl!("pen tool"))]);
         crate::dialogs::alerts::alert(app, message);
         return Ok(Value::Null);
@@ -137,7 +164,7 @@ pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 /// Whether the active document is Indexed Color: the colour mode the reference application refuses the
-/// Pen for (#12910; the Freeform Pen's own wording is #12840). Bitmap, Duotone and Multichannel were
+/// pens for (#12910, #33443; the Freeform Pen's own wording is #12840). Bitmap, Duotone and Multichannel were
 /// not measured and keep today's behaviour.
 pub(super) fn indexed_document(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
@@ -256,6 +283,60 @@ pub(crate) fn active_shape_path(app: &PhotocraftApp) -> Option<(u64, Path)> {
     }
 }
 
+/// What ⌫ / Delete does with the Curvature Pen's selected anchors when the key reaches the app and not the path
+/// overlay.
+pub(crate) enum CurvatureDelete {
+    /// Remove these anchors `[subpath, knot]` of the path.
+    Anchors(PathRef, Vec<[usize; 2]>),
+    /// Every anchor of a vector mask is selected: the mask's path goes as a whole, with this command.
+    Command(&'static str, Value),
+    /// Every anchor of the Work Path or of the active shape layer's path is selected: the whole path, or that layer by
+    /// its ID, goes in one step. The caller deletes it itself, never through the generic Delete, which could pick a
+    /// pixel selection's Clear, a targeted mask or every selected layer.
+    Whole(PathRef),
+    /// Every anchor is selected on a path that cannot go as a whole (a Type Path, or a shape layer that is not the
+    /// active one): nothing changes, and this is said on the status bar.
+    Refused(&'static str),
+}
+
+/// What ⌫ / Delete does with `anchors` selected on `target` with the Curvature Pen. With every anchor selected the
+/// path goes as a whole: one by one, the last anchor is refused and a one-anchor path stays. A saved path may stay
+/// empty, so its anchors go one by one. The app's key route and the path overlay's own key both ask this.
+pub(crate) fn curvature_delete_of(app: &PhotocraftApp, target: PathRef, anchors: &[[usize; 2]]) -> CurvatureDelete {
+    let mut selected = anchors.to_vec();
+    selected.sort_unstable();
+    selected.dedup();
+    let whole = crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.iter().flat_map(|sp| &sp.knots).count() <= selected.len());
+    if !whole {
+        return CurvatureDelete::Anchors(target, anchors.to_vec());
+    }
+    match target {
+        PathRef::Work => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if active_shape_path(app).is_some_and(|(shape, _)| shape == id) => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => CurvatureDelete::Command("path.delete", json!({"name": "layer", "layer": id})),
+        PathRef::Layer(_) => CurvatureDelete::Refused("Select the shape layer to delete it with all of its anchors"),
+        PathRef::TypePath(_) => CurvatureDelete::Refused("Can't delete every anchor of a Type Path"),
+        PathRef::Saved(_) | PathRef::Pen => CurvatureDelete::Anchors(target, anchors.to_vec()),
+    }
+}
+
+/// What ⌫ / Delete removes when the key reaches the app and not the path overlay: the Curvature Pen's selected
+/// anchors. An anchor a click on a segment just added is selected but does not have the keyboard, so the overlay
+/// never sees the key (#33124). With every anchor of the Work Path or of the active shape layer's path selected the
+/// whole path or layer goes ([`CurvatureDelete::Whole`]).
+pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<CurvatureDelete> {
+    let ds = &app.ui.direct_selection;
+    let usable = app.ui.tool == Tool::CurvaturePen
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && ds.editing.is_none()
+        && !ds.anchors.is_empty()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::direct_select::still_valid(app, ds);
+    let target = ds.target.filter(|target| usable && crate::direct_select::writable(app, target))?;
+    Some(curvature_delete_of(app, target, &ds.anchors))
+}
+
 /// Does ⌫ / Delete delete the work path? With the Pen, Freeform Pen, Curvature Pen or Path
 /// Selection tool, no path being drawn and the work path the one these tools show and edit (no
 /// shape layer or targeted vector mask in front of it), as in Photoshop (#5702, #12695). It was
@@ -269,6 +350,34 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
+/// What ⌫ / Delete does with a shape tool in Path mode and the Work Path selected, as a drag leaves it (#33236): the
+/// shape just drawn goes, and the next press deletes the rest of the path. Only where the key would delete the layer: a
+/// pixel selection, a targeted mask or channel, Quick Mask and a selected smart filter keep their own Delete.
+fn delete_key_after_path_drag(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
+    let usable = super::is_shape_tool(app.ui.tool)
+        && super::options::draws_path(&app.ui.tool_options)
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::panels::listed_filter(app).is_none()
+        && crate::shortcut_dispatch::delete_key_command(app, "edit.clear".into()) == "layer.delete";
+    usable.then_some(())?;
+    let doc = &app.session.active()?.doc;
+    let path = doc.work_path.as_ref()?;
+    // Any other change of the path (an edit, Undo) leaves no shape just drawn on it.
+    let drawn = app.ui.drawn_work_path.as_ref().filter(|(id, left, _)| *id == doc.id.0 && left == path);
+    Some(match drawn {
+        Some(&(.., first)) if first > 0 => {
+            // A custom shape can add more than one component.
+            let heads: Vec<usize> = path.components().iter().map(|c| c.start).filter(|start| *start >= first).collect();
+            ("path.deleteComponents", json!({"name": "work", "subpaths": heads}))
+        }
+        Some(_) => ("path.delete", json!({"name": "work", "historyName": "Delete Selection"})),
+        None => ("path.delete", json!({"name": "work"})),
+    })
+}
+
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
 /// With Direct Selection, Add or Delete Anchor Point (#33040) or Convert Point (#33113), a clicked segment (`[subpath, knot]`
 /// it leaves) and no selected anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
@@ -277,10 +386,14 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. On a shape layer with nothing selected Direct Selection and the anchor tools delete the layer (#13291).
+/// stays. On a shape layer with nothing selected Direct Selection and the anchor tools delete the layer (#13291). A
+/// shape tool in Path mode is [`delete_key_after_path_drag`].
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
+    }
+    if let Some(edit) = delete_key_after_path_drag(app) {
+        return Some(edit);
     }
     if app.ui.tool == Tool::PathSelection
         && app.ui.pen.is_none()
@@ -417,7 +530,7 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection or Add Anchor Point's selected anchors): the path the
+/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection, or the anchors selected with Add or Delete Anchor Point): the path the
 /// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
@@ -426,8 +539,8 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
-/// selection keep today's whole-path transform. The Add Anchor Point tool transforms the anchors it has
-/// selected the same way (#33087); without any, its ⌘T stays on the layer.
+/// selection keep today's whole-path transform. The Add and Delete Anchor Point tools transform the anchors
+/// they have selected the same way (#33087, #33464); without any, their ⌘T stays on the layer.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !free_transform_points(app) {
         return None;
@@ -441,9 +554,10 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
-/// The tools whose selected anchors Free Transform Points transforms: Direct Selection and Add Anchor Point (#33087).
+/// The tools whose selected anchors Free Transform Points transforms: Direct Selection, Add Anchor Point (#33087) and
+/// Delete Anchor Point (#33464).
 fn transforms_points(tool: Tool) -> bool {
-    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint)
+    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
 }
 
 /// Whether ⌘T would open Free Transform Points (#16902): the tool ([`transforms_points`]) has anchors selected that
@@ -703,7 +817,8 @@ pub(crate) fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect
         for knot in &sub.knots {
             add(Rect::from_points(point(knot.anchor), point(knot.anchor)));
         }
-        let segments = if sub.closed { n } else { n.saturating_sub(1) };
+        // As `Subpath::segments`: a lone knot draws no segment, closed or not.
+        let segments = if sub.closed && n >= 2 { n } else { n.saturating_sub(1) };
         for i in 0..segments {
             let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
             add(CubicBez::new(point(a.anchor), point(a.out_ctrl), point(b.in_ctrl), point(b.anchor)).bounding_box());
