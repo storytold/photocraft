@@ -61,7 +61,7 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 
 * Analysis › Set Measurement Scale › Default (`image.analysis.setMeasurementScale.default`): headless: unknown
 
-### Type (18)
+### Type (17)
 
 * Panels › Character Panel (`type.panels.character`): headless: unknown
 * Panels › Paragraph Panel (`type.panels.paragraph`): headless: unknown
