@@ -243,13 +243,45 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
 }
 
-/// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
-fn matching_styled_runs(app: &mut PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+/// The in-app styled copy while `text`, just read from the clipboard, is still that copy; a replaced copy is forgotten.
+fn current_copy<'a>(app: &'a mut PhotocraftApp, text: &str) -> Option<&'a StyledTextClipboard> {
     let clip = app.ui.styled_text_clipboard.as_ref()?;
     if normalised_plain(text) != clip.text || app.services.type_clipboard.as_mut().is_some_and(|clipboard| !clipboard.owns_paste()) {
         app.ui.styled_text_clipboard = None;
-        return None;
     }
+    app.ui.styled_text_clipboard.as_ref()
+}
+
+/// Whether Paste Text Attributes may run: as Paste, the clipboard must hold text, from any application (#28245). A host
+/// without a text probe knows its own styled copy and what the window's clipboard reports.
+pub(crate) fn paste_attributes_enabled(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_some()
+        && crate::menus::is_enabled(app, "edit.paste")
+        && (app.services.clipboard_has_text.is_some()
+            || app.ui.styled_text_clipboard.as_ref().is_some_and(|clip| !clip.text.is_empty())
+            || plain_paste_enabled(app))
+}
+
+/// The style Paste Text Attributes applies: the first one of the styled copy, while that copy is on the clipboard
+/// (#28245). `None` for text from elsewhere, which carries no attributes. A host without a clipboard reader (the web
+/// build) can check a copy only during a paste event, so there the last styled copy counts whatever replaced it.
+pub(crate) fn copied_attributes(app: &mut PhotocraftApp) -> Result<Option<photocraft_doc::text::CharStyle>, String> {
+    if app.ui.styled_text_clipboard.is_none() {
+        return Ok(None);
+    }
+    let clip = match app.services.clipboard_get_text.as_mut() {
+        Some(read) => {
+            let Some(text) = read()? else { return Ok(None) };
+            current_copy(app, &text)
+        }
+        None => app.ui.styled_text_clipboard.as_ref(),
+    };
+    Ok(clip.and_then(|clip| clip.runs.first()).map(|(_, style)| style.clone()))
+}
+
+/// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
+fn matching_styled_runs(app: &mut PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+    let clip = current_copy(app, text)?;
     let mut at = start;
     let mut out = Vec::with_capacity(clip.runs.len());
     for (len, style) in &clip.runs {
@@ -570,6 +602,21 @@ fn set_paste_label(app: &PhotocraftApp, ed: &TextEdit, name: &'static str) {
     app.ctx().data_mut(|data| data.insert_temp(paste_label_key(), label));
 }
 
+/// The open edit's character runs: what Paste Text Attributes changes, so a caller can tell a paste
+/// that changed the formatting from one that only advanced the revision (#28249).
+pub(crate) fn edit_char_runs(app: &PhotocraftApp) -> Option<Vec<photocraft_doc::text::TextRun>> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    Some(text_layer(&st.doc, LayerId(ed.layer))?.char_runs())
+}
+
+/// Edit > Undo's name after Paste Text Attributes changed the open edit (#28249).
+pub(crate) fn name_attributes_paste(app: &PhotocraftApp) {
+    if let Some(ed) = &app.ui.text_edit {
+        set_paste_label(app, ed, "Undo Paste Formatting");
+    }
+}
+
 pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
     use craft::ui::runtime::commands::ClipboardHandle;
     let editing = app.ui.text_edit.is_some();
@@ -629,7 +676,7 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     Ok(reply)
 }
 
-/// Edit > Undo's name right after a paste (with or without formatting) into the open edit.
+/// Edit > Undo's name right after a paste (of text or of its formatting) into the open edit.
 pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     let ed = app.ui.text_edit.as_ref()?;
     let st = app.session.active()?;
@@ -656,3 +703,11 @@ mod missing_glyph_runs_tests;
 #[cfg(test)]
 #[path = "paste_undo_name_tests.rs"]
 mod paste_undo_name_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_undo_name_tests.rs"]
+mod paste_attributes_undo_name_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_clipboard_tests.rs"]
+mod paste_attributes_clipboard_tests;

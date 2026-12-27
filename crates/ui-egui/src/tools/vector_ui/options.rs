@@ -282,10 +282,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if tool == Tool::Pen {
+    if matches!(tool, Tool::Pen | Tool::CurvaturePen) {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
         let _ = path_options_gear(app, ui, &mut open.path_options);
+    }
+    if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
@@ -329,12 +331,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
 
 /// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
 /// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
-/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
-/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
-/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
-/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
-/// keeps its live points in its own outline draft and fits them into a path only when the pass
-/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// into `app.ui.pen`, measured along the curve: a handle that reaches past it does not count. What
+/// a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a path
+/// while the pointer is down: the tool keeps its live points in its own outline draft and fits them
+/// into a path only when the pass ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
 /// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
@@ -345,7 +345,7 @@ fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
         return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
     };
-    photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    super::outline_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |b| (b.width(), b.height()))
 }
 
 /// The box the Freeform Pen's live trace covers, from the points the tool paints between presses
@@ -541,7 +541,36 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
         fw::ShapeChange::StarRatio(f) => plain("star", json!({"starRatio": f})),
         fw::ShapeChange::Weight(w) => plain("weight", json!({"weight": w})),
         fw::ShapeChange::Arrowheads(a) => {
-            plain("arrow", json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}))
+            // Only the field that changed, so the step is named after it, as in the reference application (#31390); a
+            // change of several at once sends them all, as before. A field reports the value it applied as typed again
+            // when it commits: that is no edit. Sent as all five, it is refused on a head scaled past a new size's range.
+            let now = match sh.live.as_ref() {
+                Some(photocraft_doc::vector::LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
+                _ => {
+                    let d = Arrowheads::new();
+                    (d.start, d.end, d.width, d.length, d.concavity)
+                }
+            };
+            let differs = |x: f64, y: f64| (x - y).abs() > f64::EPSILON;
+            let changed: Vec<(&str, Value)> = [
+                ("arrowStart", a.start != now.0, json!(a.start)),
+                ("arrowEnd", a.end != now.1, json!(a.end)),
+                ("arrowWidth", differs(a.width, now.2), json!(a.width)),
+                ("arrowLength", differs(a.length, now.3), json!(a.length)),
+                ("arrowConcavity", differs(a.concavity, now.4), json!(a.concavity)),
+            ]
+            .into_iter()
+            .filter(|(_, changed, _)| *changed)
+            .map(|(key, _, value)| (key, value))
+            .collect();
+            match changed.as_slice() {
+                [] => None,
+                [(key, value)] => plain("arrow", json!({ *key: value })),
+                _ => plain(
+                    "arrow",
+                    json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}),
+                ),
+            }
         }
         _ => None,
     }
@@ -667,6 +696,9 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     }
 }
 
+#[cfg(test)]
+#[path = "arrowhead_panel_history_tests.rs"]
+mod arrowhead_panel_history_tests;
 #[cfg(test)]
 #[path = "line_arrow_concavity_field_tests.rs"]
 mod line_arrow_concavity_field_tests;

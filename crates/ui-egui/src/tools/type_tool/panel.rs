@@ -16,7 +16,7 @@ use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
-use super::editing::edit_home;
+use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -49,13 +49,14 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
+/// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
+/// rows (#32344).
 fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
             let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
-            if crate::menus::is_enabled(app, id) {
+            if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
                 row.disabled(tl!("Proportional Metrics is always on"))
@@ -231,6 +232,7 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         None => apply(app, json!({ "list": list }), None),
     }
+    name_edit_history(app);
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
