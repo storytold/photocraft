@@ -224,6 +224,12 @@ mod open_recent_numbering_tests;
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]

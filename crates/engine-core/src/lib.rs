@@ -77,6 +77,8 @@ use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
+/// What a frontend that goes over the undone states ([`History::rework_undone`]) does with each.
+pub use photocraft_ops::UndoneState;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -483,6 +485,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
 #[cfg(test)]
+mod gallery_step_names_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
@@ -498,6 +502,8 @@ mod image_assets_empty_layer_tests;
 mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
@@ -524,6 +530,8 @@ mod save_selection_name_text_tests;
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
+#[cfg(test)]
+mod surface_blur_script_values_tests;
 #[cfg(test)]
 mod vanishing_point_selection_tests;
 
@@ -564,6 +572,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod color_halftone_script_radius_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
@@ -573,8 +583,12 @@ mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
+mod solarize_lab_tests;
+#[cfg(test)]
 mod vanishing_point_modes_tests;
 
+#[cfg(test)]
+mod place_bitmap_refused_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
 #[cfg(test)]
