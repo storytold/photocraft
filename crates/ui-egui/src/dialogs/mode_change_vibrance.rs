@@ -92,7 +92,8 @@ pub(super) struct Accepted {
 }
 
 /// The control channel's OK or Flatten on the Image › Mode question `id`, whose fields are `fields`. The conversion runs
-/// while the question is still open, so a refused or failed one is the reply's error and can be answered again;
+/// while the question is still open, so one refused before it starts is the reply's error and can be answered again (a
+/// background job that fails later is reported after the question has closed);
 /// `Some(Ok(Some(result)))` converted and leaves the caller to close the question. `Some(Ok(None))` leads to another
 /// question, which the ordinary answer opens. `None` for another dialog, or for Cancel.
 pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Value) -> Option<EngineResult<Option<Value>>> {
@@ -106,7 +107,7 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
             document: change.document,
             revision: change.revision.get(),
             command: change.command.clone(),
-            params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({}) },
+            params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({"flatten": false}) },
             asks_next: change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF),
             remember: None,
         }
@@ -272,6 +273,27 @@ mod tests {
         let reply = control(app, "ui.menu.invoke", json!({"id": command}));
         assert!(reply["result"]["dialog"].is_string(), "{command} asks: {reply}");
         reply["result"]["dialog"].clone()
+    }
+
+    #[test]
+    fn a_control_answer_ok_on_32_bits_keeps_the_layers_below_the_discarded_one() {
+        let mut doc = Document::with_background("Bits", Size::new(12, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.layers.push(Layer::raster("Pixels", photocraft_doc::PixelFormat::RGBA8));
+        let kept: Vec<_> = doc.layers.iter().map(|layer| layer.id).collect();
+        doc.layers.push(Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        ));
+        let mut session = Session::new();
+        session.add_document(doc, None);
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+
+        let question = ask_over_control(&mut app, "image.mode.bits32");
+        let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let doc = &app.session.active().unwrap().doc;
+        assert_eq!(doc.depth, SampleType::F32);
+        assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), kept, "OK discards only the adjustment layer");
     }
 
     #[test]

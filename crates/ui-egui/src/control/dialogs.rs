@@ -690,8 +690,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Yes on the replace question was judged above (`command_of`), so its answer is not judged again as synthetic input.
     let judged_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace;
     super::run_waiting_command(app, wait_param(p), |app| {
-        // An Image › Mode question converts before it closes, so a conversion that fails is the reply's error with the
-        // question still open, and Grayscale's next question is named by the reply.
+        // An Image › Mode question converts before it closes, so a conversion refused before it starts is the reply's error
+        // with the question still open (one that fails inside its background job is reported after the question closed),
+        // and Grayscale's next question is named by the reply.
         let fields = fields_of(app, id);
         if let Some(answered) = crate::dialogs::mode_change_vibrance::control_answer(app, id, &fields) {
             if let Some(result) = answered? {
