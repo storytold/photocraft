@@ -3008,7 +3008,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    // A copy is not Save or Save As: no Content Credentials warning, as on main (#16838).
+    // A copy is not Save or Save As: no Content Credentials warning (#16838).
     let settings = crate::ExportSettings { document_save: false, ..choices.apply(app.save_settings()) };
     let settings = app.with_pdf_choice(&choices, doc, path, settings, false)?;
     write_copy_with(app, doc, path, &settings)

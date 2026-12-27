@@ -329,9 +329,8 @@ fn remember_fit_image(s: &mut Session, p: &Value) {
 
 pub(crate) const SET_CONTENT_CREDENTIALS: &str = "file.setContentCredentials";
 
-/// The document index and setting a `file.setContentCredentials` call names, or why it is refused. `Session::admit` asks
-/// too, so a refused call leaves a floating selection floating.
-pub(crate) fn content_credentials_request(s: &Session, p: &Value) -> Result<(usize, bool)> {
+/// The document index and setting a `file.setContentCredentials` call names, or why it is refused.
+fn content_credentials_request(s: &Session, p: &Value) -> Result<(usize, bool)> {
     let bad = |msg: String| EngineError::BadParams { cmd: SET_CONTENT_CREDENTIALS.into(), msg };
     let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
     let index = match p.get("document") {
@@ -341,8 +340,11 @@ pub(crate) fn content_credentials_request(s: &Session, p: &Value) -> Result<(usi
     let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
     // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
     // command (`independent_of_document`), since it may name another document than the active one.
-    if st.doc.content_credentials != on && s.job_locks(st.doc.id) {
-        return Err(EngineError::Other("a command is still running on this document; wait for it to finish or cancel it (Esc)".into()));
+    if s.job_locks(st.doc.id) {
+        return Err(EngineError::Disabled(
+            SET_CONTENT_CREDENTIALS.into(),
+            "a command is still running on this document; wait for it to finish or cancel it (Esc)".into(),
+        ));
     }
     Ok((index, on))
 }
@@ -355,9 +357,6 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.documents().get(index).ok_or(EngineError::NoDocument)?;
     let (id, before) = (st.doc.id, st.doc.clone());
     let reply = json!({"document": index, "contentCredentials": on});
-    if before.content_credentials == on {
-        return Ok(reply);
-    }
     // States that share a document go on sharing it.
     let mut switched: std::collections::HashMap<*const Document, Arc<Document>> = std::collections::HashMap::new();
     let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
@@ -369,6 +368,10 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
                 Arc::new(new)
             });
         }
+    }
+    // A state can still have the other setting while the document has this one: Revert reloads what the file says.
+    if switched.is_empty() {
+        return Ok(reply);
     }
     let replacement = |doc: &Arc<Document>| switched.get(&Arc::as_ptr(doc)).cloned();
     let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
@@ -382,12 +385,14 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
             snap.doc = new;
         }
     }
-    // A selection floating on an inactive document goes on floating: only the setting changed under it.
-    let floats = crate::float_cmds::floating(st).is_some();
-    st.bump_view_revision(false);
-    let revision = st.revision;
-    if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
-        piece.revision = revision;
+    if before.content_credentials != on {
+        // A floating selection goes on floating: only the setting changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
     }
     crate::action_history::replace_documents(s, id, replacement);
     Ok(reply)

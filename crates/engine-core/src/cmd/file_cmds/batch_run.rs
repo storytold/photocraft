@@ -1588,7 +1588,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     match saved {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
-                            let warnings = save_batch_doc(&doc, out, &encode_format, save.clone(), ctx)?;
+                            let mut warnings = save_batch_doc(&doc, out, &encode_format, save.clone(), ctx)?;
+                            // Save and Close is a document save, so it says what the file could not keep (#27779).
+                            if save_and_close && super::loses_content_credentials(&doc, Some(&encode_format)) {
+                                warnings.push(photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED.into());
+                            }
                             record_export_warnings(scratch, out, export_notice_sources.then_some(source_path.as_str()), warnings);
                             Ok(true)
                         }

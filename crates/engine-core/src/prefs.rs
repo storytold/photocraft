@@ -211,6 +211,7 @@ choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed
 choice!(
     /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
     /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
+    /// Today only File › New reads it, for `all`; `none` and `saved` don't differ yet (#16838).
     CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
 );
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);

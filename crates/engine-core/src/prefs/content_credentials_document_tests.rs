@@ -103,7 +103,7 @@ fn pcraft_keeps_the_flag_and_older_files_open_with_it_off() {
     set(&mut s, "historyLog.contentCredentials.document", json!("all")).unwrap();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     let doc = (*s.active().unwrap().doc).clone();
-    let opts = photocraft_io::ExportOptions::default();
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
     let on = photocraft_io::export(&doc, "on.pcraft", &opts).unwrap();
     assert!(on.warnings.iter().all(|w| w != photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "the native file keeps the flag itself");
     assert!(photocraft_io::import("on.pcraft", &on.bytes).unwrap().document.content_credentials);

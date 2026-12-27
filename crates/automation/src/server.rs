@@ -206,8 +206,8 @@ pub struct NewParams {
 pub struct SaveParams {
     /// Target beneath the configured automation write root: relative (forward slashes) or absolute.
     /// The extension selects the format. Omit to write back to the document's own file, which
-    /// works only for a PSD, PSB or .pcraft file kept in its own format; any other save needs
-    /// `path`, so a flattened or converted copy never replaces the opened file.
+    /// works only for a PSD, PSB or .pcraft file kept in its own format (with Content
+    /// Credentials on, only a .pcraft file); any other save needs `path`, so a flattened or converted copy never replaces the opened file.
     /// A document opened from a different read capability needs an explicit path first.
     #[serde(default)]
     pub path: Option<String>,

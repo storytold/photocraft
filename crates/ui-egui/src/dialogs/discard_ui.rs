@@ -48,7 +48,7 @@ pub struct Prompt {
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
     transform_save: Option<JobId>,
-    /// Whether the save of the document asked about wrote only a copy ([`writes_copy`]), which leaves it unsaved.
+    /// Whether the save of the document asked about wrote only a copy ([`writes`]), which leaves it unsaved.
     copy: bool,
 }
 
@@ -544,11 +544,11 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     }
 }
 
-/// A save of `doc` writes only a copy (a flat file, or a format that can't store its Content Credentials): while the
-/// prompt asks about `doc`, an unconfirmed write of it doesn't count as saving the document.
-pub(crate) fn writes_copy(app: &mut PhotocraftApp, doc: DocId) {
+/// A save of `doc` writes the document, or only a `copy` (a flat file, or a format that can't store its Content
+/// Credentials): while the prompt asks about `doc`, an unconfirmed write of a copy doesn't count as saving it.
+pub(crate) fn writes(app: &mut PhotocraftApp, doc: DocId, copy: bool) {
     if let Some(prompt) = app.discard.as_mut().filter(|prompt| prompt.docs.first() == Some(&doc)) {
-        prompt.copy = true;
+        prompt.copy = copy;
     }
 }
 

@@ -13,13 +13,17 @@ pub(crate) struct DisableFor(DocId);
 
 /// Asks whether to turn Content Credentials off for the open document `doc`.
 pub(crate) fn ask(app: &mut PhotocraftApp, doc: DocId) {
-    let prompt = StandardPrompt::custom(tl!("Turn off Content Credentials for this document?"))
+    let Some(name) = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.name.clone()) else { return };
+    // Named, since the clicked tab's document may not be the one on the canvas.
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Turn off Content Credentials for “{name}”?"), &[("name", &name)]))
         .title(tl!("Content Credentials"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("Yes"))
         .button(PromptChoice::Cancel, tl!("No"))
         .tag(DisableFor(doc));
-    let _ = alerts::open_prompt(app, prompt);
+    if alerts::open_prompt(app, prompt).is_err() {
+        alerts::report_error(app, tl!("Answer the open question first, then turn off Content Credentials again.").to_owned());
+    }
 }
 
 /// The `PROMPTS` entry: Yes turns them off, No and Escape change nothing. `false` for another prompt's answer.

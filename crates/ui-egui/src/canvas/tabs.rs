@@ -322,7 +322,8 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     let count = app.session.documents().len();
     let st = &app.session.documents()[index];
     let (has_path, credentials) = (st.path.is_some(), st.doc.content_credentials);
-    let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, app.ui.transform.is_some());
+    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some();
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, busy);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     let mut separate = false;
     for (row, (label, command, _, enabled)) in items.iter().enumerate() {
@@ -402,18 +403,10 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
 /// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
-/// `credentials` is the clicked document's own Content Credentials state, which the last entry switches (#27779); a free
-/// transform (`transforming`), in whichever document, greys that entry alone.
+/// `credentials` is the clicked document's own Content Credentials state, which the last entry switches (#27779); while
+/// `busy`, a free transform in whichever document or a job running on the clicked one, that entry alone is greyed.
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(
-    doc: DocId,
-    index: usize,
-    count: usize,
-    consolidate: bool,
-    has_path: bool,
-    credentials: bool,
-    transforming: bool,
-) -> [TabMenuItem; 9] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool, credentials: bool, busy: bool) -> [TabMenuItem; 9] {
     let switch = if credentials { "Disable Content Credentials" } else { "Enable Content Credentials" };
     [
         ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
@@ -424,7 +417,7 @@ pub(crate) fn tab_context_items(
         ("New Document…", "file.new", json!({}), true),
         ("Open Document…", "file.open", json!({}), true),
         (crate::menus::reveal_label(), "file.revealInFinder", json!({"document": index}), has_path),
-        (switch, "file.setContentCredentials", json!({"document": index, "enabled": !credentials}), !transforming),
+        (switch, "file.setContentCredentials", json!({"document": index, "enabled": !credentials}), !busy),
     ]
 }
 

@@ -146,6 +146,12 @@ fn disabling_asks_first_and_only_yes_disables() {
 fn a_free_transform_greys_the_entry_alone() {
     let mut h = harness();
     let ctx = h.ctx.clone();
+    open_menu(&mut h, "docC");
+    let states = |h: &H| rows(h).into_iter().map(|(label, enabled, _)| (label, enabled)).collect::<Vec<_>>();
+    let mut greyed = states(&h);
+    greyed.last_mut().unwrap().1 = false;
+    h.key_press(Key::Escape);
+    h.run_steps(4);
     let app = h.state_mut();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color": [1.0, 0.0, 0.0, 1.0]})).unwrap();
@@ -154,9 +160,7 @@ fn a_free_transform_greys_the_entry_alone() {
     assert!(h.state().ui.transform.is_some(), "the box is open");
     for name in ["docC", "docA"] {
         open_menu(&mut h, name);
-        let menu = rows(&h);
-        assert_eq!(menu.last().map(|(label, enabled, _)| (label.as_str(), *enabled)), Some((ENABLE, false)), "{name}");
-        assert!(menu.iter().any(|(label, enabled, _)| label == "Close" && *enabled), "{name}");
+        assert_eq!(states(&h), greyed, "{name}");
         h.key_press(Key::Escape);
         h.run_steps(4);
         if h.state().ui.transform.is_none() {

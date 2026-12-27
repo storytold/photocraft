@@ -549,6 +549,40 @@ fn content_credentials_wait_only_for_a_job_on_the_document_they_name() {
     assert_eq!(flags(&s), [true, true]);
 }
 
+/// Switching Content Credentials leaves a selection floating on the active document, whichever document it names, and
+/// adds no history step (#27779).
+#[test]
+fn content_credentials_keep_a_selection_floating_on_the_active_document() {
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for document in [0, 1] {
+        s.execute("file.setContentCredentials", json!({"document": document, "enabled": true})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some() && st.history.past_len() == steps, "document {document}");
+    }
+    assert_eq!(s.execute("select.drop", json!({})).unwrap()["offset"], json!([1, 0]), "the pending move is kept");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.content_credentials);
+}
+
+/// A state with the other setting (Revert reloads what the file says) is switched too, so Undo can't bring it back.
+#[test]
+fn content_credentials_switch_a_state_that_differs_from_the_document() {
+    let mut s = session(8, 8);
+    s.execute("file.setContentCredentials", json!({"enabled": true})).unwrap();
+    s.edit("Revert", |doc, _| {
+        doc.content_credentials = false;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.content_credentials);
+}
+
 /// Switching Content Credentials on an inactive document leaves the selection floating there (#27779).
 #[test]
 fn content_credentials_keep_a_selection_floating_on_an_inactive_document() {

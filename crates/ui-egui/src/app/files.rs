@@ -364,7 +364,9 @@ impl PhotocraftApp {
                 }
                 let from = app.session.journal.len();
                 let r = app.save_picked(path.clone(), choices)?;
-                if plain_save && own.as_deref() == Some(path.as_str()) {
+                // A copy over the own file stays a Save As: a replayed Save refuses it (`replay_save_file`).
+                let copied = app.session.active().is_some_and(|st| loses_content_credentials(&st.doc, &path));
+                if plain_save && own.as_deref() == Some(path.as_str()) && !copied {
                     app.journal_as_plain_save(&path, from);
                 }
                 Ok(r)
@@ -787,9 +789,11 @@ impl PhotocraftApp {
         // changed since (#16838).
         let copy = copy || mockup_export_loses_editability(&state.doc, &path) || loses_content_credentials(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
-        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
-            crate::dialogs::save_all::writes_copy(self, doc);
-            crate::discard_ui::writes_copy(self, doc);
+        if let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            if copy {
+                crate::dialogs::save_all::writes_copy(self, doc);
+            }
+            crate::discard_ui::writes(self, doc, copy);
         }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
