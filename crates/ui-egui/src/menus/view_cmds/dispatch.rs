@@ -74,7 +74,7 @@ pub fn handles(id: &str) -> bool {
         return FontPreview::parse(k).is_some();
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k) || k == "middleEasternAndSouthAsianComposer";
+        return LANGUAGE.contains(&k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
@@ -363,11 +363,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return if k == "middleEasternAndSouthAsianComposer" {
-            Some(o.middle_eastern_composer)
-        } else {
-            LANGUAGE.contains(&k).then(|| o.language_features == k)
-        };
+        return LANGUAGE.contains(&k).then(|| o.language_features == k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.")
         && let Some(on) = layout_checked(app, k)
@@ -875,10 +871,6 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        if k == "middleEasternAndSouthAsianComposer" {
-            o.middle_eastern_composer = flag_param(p, o.middle_eastern_composer);
-            return Ok(json!(o.middle_eastern_composer));
-        }
         o.language_features = k.to_string();
         return Ok(json!(k));
     }
@@ -906,8 +898,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             Ok(json!(o.flip_horizontal))
         }
         "view.pixelAspectRatioCorrection" => {
-            o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);
-            Ok(json!(o.pixel_aspect_correction))
+            let was = o.pixel_aspect_correction;
+            let on = flag_param(p, was);
+            o.pixel_aspect_correction = on;
+            if on && !was {
+                crate::view_pixel_aspect_correction_note::turned_on(app);
+            }
+            Ok(json!(on))
         }
         "view.patternPreview" => {
             let was = o.pattern_preview;
