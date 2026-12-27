@@ -361,15 +361,16 @@ pub(crate) fn run_image(src: &crate::Image, out: Rect, ctx: &crate::Ctx, p: &Hdr
 mod tests {
     use super::*;
 
-    /// Uniform ten-megapixel scenes retain their exposure regardless of the reduction length.
+    /// A uniform one-megapixel scene keeps the exposure of a single pixel; the mean of a 32-bit running sum as white would drift.
     #[test]
     fn megapixel_scene_exposure_matches_single_pixel_reference() {
-        let p = HdrToning { radius: 1., detail: 0., saturation: 0., ..Default::default() };
+        // Exposure below 0, so that a drift to either side shows instead of ending at white.
+        let p = HdrToning { radius: 1., detail: 0., saturation: 0., exposure: -1., ..Default::default() };
         let sample = [0.18, 0.18, 0.18, 1.];
         let mut reference = [sample];
         process_with(&mut reference, 1, 1, &p, &Interrupt::NONE).unwrap();
-        let mut pixels = vec![sample; 4000 * 2500];
-        process_with(&mut pixels, 4000, 2500, &p, &Interrupt::NONE).unwrap();
+        let mut pixels = vec![sample; 4000 * 250];
+        process_with(&mut pixels, 4000, 250, &p, &Interrupt::NONE).unwrap();
         for pixel in pixels {
             for (value, expected) in pixel.into_iter().zip(reference[0]) {
                 assert!((value - expected).abs() < 2e-6, "{value} versus {expected}");

@@ -258,11 +258,14 @@ mod tests {
     /// A long, thin diagonal hole goes tile by tile; every cell is filled, the rest is untouched.
     #[test]
     fn a_long_thin_hole_is_filled_in_tiles() {
-        let (w, h, ch) = (900, 700, 1);
+        // Just past the two tiles (512 px) up to which `remove_with` fills a hole in one go; the assertion below copies that limit.
+        let (w, h, ch) = (760, 600, 1);
         let img: Vec<f32> = (0..w * h).map(|i| 0.3 + 0.4 * (((i % w) / 7 + (i / w) / 5) % 2) as f32).collect();
-        let hole = grid(w, h, |x, y| (x as f32 - y as f32 * 1.2 - 20.0).abs() < 3.0 && (40..680).contains(&y));
+        let hole = grid(w, h, |x, y| (x as f32 - y as f32 * 1.2 - 20.0).abs() < 3.0 && (30..570).contains(&y));
         let mut holed = img.clone();
         hole.iter().enumerate().filter(|(_, m)| **m).for_each(|(i, _)| holed[i] = 1.0);
+        let rows = hole.iter().enumerate().filter(|(_, m)| **m).map(|(i, _)| i / w);
+        assert!(rows.clone().max().unwrap() - rows.min().unwrap() > 2 * MIN_TILE, "the hole is filled in one go");
         let out = remove_with(w, h, ch, &holed, &hole, 3, &Interrupt::NONE).unwrap();
         for (i, m) in hole.iter().enumerate() {
             if *m {
