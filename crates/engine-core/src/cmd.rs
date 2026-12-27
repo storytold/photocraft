@@ -87,6 +87,7 @@ mod gradient_fill_convert_empty_tests;
 #[cfg(test)]
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
+pub mod haze_cmds;
 #[cfg(test)]
 mod grow_group_active_tests;
 #[cfg(test)]
