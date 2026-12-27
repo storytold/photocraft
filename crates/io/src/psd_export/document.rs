@@ -285,7 +285,8 @@ fn export_supported_document(
     let preserved = ex.smart.finish(crate::annotations_map::export_blocks(doc, patterns)?);
     // The type layers' `Txt2` is regenerated (the auto-kern modes live there, and a preserved
     // block goes stale as text is edited): one object per `TextIndex`, at the slot each layer's
-    // `TySh` names (unused slots stay empty; see `photocraft_text::psd::build_txt2`). The block
+    // `TySh` names (an unused slot of a block of our own holds an empty text, up to a bound, past which the export warns; see
+    // `photocraft_text::psd::build_txt2`). The block
     // it replaces is handed over so a kept object keeps everything the file held beyond its text
     // and style runs (Photoshop's `/21 /1` glyph pen positions, …).
     let text_layers: Vec<(i32, &photocraft_doc::TextLayer)> = doc
@@ -300,8 +301,8 @@ fn export_supported_document(
     // A fresh document of ordinary (Metrics) text with no Txt2-only OpenType settings has nothing
     // to put in `Txt2`, and Photoshop never writes its empty `<< /0 << >> >>` stub — readers such
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
-    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
-    // Txt2-only features (#10308).
+    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets, a kinsoku
+    // set (#31542) or other Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
     // was, with the hyphenation settings brought up to date, and the export says so.
     // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
@@ -311,19 +312,46 @@ fn export_supported_document(
             "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
         )
     };
+    // A custom set whose name a PSD reads as no set or a built-in set (or not at all) cannot come back as itself, whatever the
+    // block holds; a command refuses such a name, but a project file or a sampled paragraph can carry one.
+    let unreadable_sets = text_layers.iter().filter(|(_, layer)| photocraft_text::psd::has_unreadable_set_name(layer)).count();
+    if unreadable_sets > 0 {
+        ex.warnings.push(format!(
+            "the kinsoku or mojikumi of {unreadable_sets} type layer(s) name a custom set that a PSD reads back as another set or none: it is not kept on reopen"
+        ));
+    }
+    // A paragraph run too large to split between paragraphs of different kinsoku or mojikumi, or past what a save may copy,
+    // keeps no set in the block: Photoshop reads them from the block when the file has one.
+    let sets_warning = |lost: usize| {
+        format!(
+            "the kinsoku or mojikumi of {lost} type layer(s) were not written to the file's text block (a paragraph run is too large or too many to split between paragraphs with different choices): Photoshop may open those paragraphs without them"
+        )
+    };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
-        match photocraft_text::psd::build_txt2_counting(&text_layers, previous.as_deref(), ex.dpi) {
-            Ok((block, refused)) => {
-                if refused > 0 {
-                    ex.warnings.push(hyphenation_warning(refused));
+        match photocraft_text::psd::build_txt2_full(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok((block, counts)) => {
+                if counts.refused > 0 {
+                    ex.warnings.push(hyphenation_warning(counts.refused));
+                }
+                if counts.sets_lost > 0 {
+                    ex.warnings.push(sets_warning(counts.sets_lost));
+                }
+                if counts.unfilled > 0 {
+                    let unfilled = counts.unfilled;
+                    ex.warnings.push(format!(
+                        "the file's text block has {unfilled} empty place(s) (the text layers are numbered far apart): Photoshop may refuse to open the file"
+                    ));
                 }
                 block
             }
             Err(e) => {
                 ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-                let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
-                if refused > 0 {
-                    ex.warnings.push(hyphenation_warning(refused));
+                let (block, counts) = photocraft_text::psd::keep_txt2_full(&text_layers, previous.as_deref());
+                if counts.refused > 0 {
+                    ex.warnings.push(hyphenation_warning(counts.refused));
+                }
+                if counts.sets_lost > 0 {
+                    ex.warnings.push(sets_warning(counts.sets_lost));
                 }
                 block
             }
