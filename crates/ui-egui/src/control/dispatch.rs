@@ -211,8 +211,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && params.as_object().is_some_and(|fields| fields.len() == 1 && fields.get("ui").is_some_and(Value::is_object))
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
-    if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        if crate::retouch_ui::wait::blocks(app, id) {
+    // Deleting the selected snapshot moves the document as a click on the snapshot above does, so it is gated as one
+    // (#30344); the command itself still runs as `id`.
+    let gate_id = crate::panels::history::waits_as(app, id, &params);
+    if !continuation && !crate::menus::allows(app, &CommandRef::new(gate_id)) {
+        if crate::retouch_ui::wait::blocks(app, gate_id) {
             return control_error(EngineError::Automation {
                 code: AutomationErrorCode::CommandDisabled,
                 message: crate::retouch_ui::wait::ANSWER_FIRST.into(),

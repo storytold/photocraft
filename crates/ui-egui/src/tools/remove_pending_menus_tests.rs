@@ -167,8 +167,8 @@ fn waiting_strokes_hold_the_history() {
 }
 
 /// Deleting the selected snapshot returns the document to the snapshot above it (#30344), so waiting strokes hold it as
-/// they hold a click on that snapshot: the panel's trash, a drag onto the trash and the panel menu's Delete. Deleting a
-/// snapshot that isn't selected moves nothing and still runs.
+/// they hold a click on that snapshot: the panel's trash, a drag onto the trash, the panel menu's Delete and the control
+/// channel's `engine.execute`. Deleting a snapshot that isn't selected moves nothing and still runs.
 #[test]
 fn waiting_strokes_hold_deleting_the_selected_snapshot() {
     use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
@@ -196,6 +196,12 @@ fn waiting_strokes_hold_deleting_the_selected_snapshot() {
     assert!(!delete_on(&app), "the panel menu's Delete is grey");
     crate::panels::history::apply(&mut app, HistoryEvent::Delete(None));
     crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(selected))));
+    // The control channel's `engine.execute` holds it too.
+    let ctx = app.ctx().clone();
+    let request =
+        crate::control::ControlRequest::new("engine.execute", json!({"command": "history.deleteSnapshot", "params": {"snapshot": selected, "selected": true}}));
+    let crate::control::Reply::Done(refused) = crate::control::handle(&mut app, &ctx, &request.0) else { panic!("expected an immediate reply") };
+    assert_eq!((refused["ok"].clone(), refused["errorCode"].clone()), (json!(false), json!("command_disabled")), "{refused}");
     assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
     assert_eq!(state(&app), held, "the history and the strokes stay");
     assert_eq!(app.session.active().unwrap().history.current_id(), current, "the document stays at its state");
