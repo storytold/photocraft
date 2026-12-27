@@ -290,18 +290,17 @@ fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     }
 }
 
-/// The original Anno block survives additions and deletions. Once positions in the
-/// list no longer correspond, use only identities unique on both sides. Include
-/// non-Lab records in the index so a similar RGB note cannot be mistaken for a Lab one.
+/// Deleting a note and adding another can shift positions without changing the count.
+/// Only match across positions for identities unique on both sides, counting non-Lab
+/// records too so a similar RGB note cannot be mistaken for a Lab one.
 fn legacy_note_matches(notes: &[photocraft_doc::Note], texts: &[craft_psd::annotations::Text<'_>]) -> Vec<Option<usize>> {
     use std::collections::HashMap;
 
-    if notes.len() == texts.len() {
-        return (0..notes.len()).map(Some).collect();
-    }
+    // PSD coordinates are integers. A native -0.0 compares equal to 0.0 in the restore check.
+    let bits = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
     let mut by_note = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
-        let key = (n.position.map(f64::to_bits), n.popup.map(f64::to_bits), n.author.as_str(), n.modified.as_str(), n.text.as_str());
+        let key = (n.position.map(bits), n.popup.map(bits), n.author.as_str(), n.modified.as_str(), n.text.as_str());
         by_note.entry(key).and_modify(|v| *v = None).or_insert(Some(i));
     }
     let mut matches = vec![None; notes.len()];
@@ -320,6 +319,14 @@ fn legacy_note_matches(notes: &[photocraft_doc::Note], texts: &[craft_psd::annot
             seen[i] = true;
         }
     }
+    // A shifted unique match makes the original slots unreliable for duplicates.
+    // Otherwise keep positional candidates subject to the full restore check.
+    let shifted = matches.iter().enumerate().any(|(i, index)| index.is_some_and(|j| j != i));
+    if notes.len() == texts.len() && !shifted {
+        for (i, index) in matches.iter_mut().enumerate() {
+            index.get_or_insert(i);
+        }
+    }
     matches
 }
 
@@ -331,6 +338,9 @@ fn restore_legacy_lab_notes(doc: &mut Document) {
     let Some((_, _, raw)) = doc.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"Anno") else { return };
     let Ok(records) = craft_psd::annotations::read(raw, Default::default()) else { return };
     let Ok(texts) = records.iter().filter_map(|r| r.text().transpose()).collect::<craft_psd::Result<Vec<_>>>() else { return };
+    if !texts.iter().any(|t| t.color_space == 7) {
+        return;
+    }
     let matches = legacy_note_matches(&doc.notes, &texts);
     let unit = |v: u16| f32::from(v) / 65535.0;
     for (note, index) in doc.notes.iter_mut().zip(matches) {
@@ -928,9 +938,6 @@ impl Loader<'_> {
             slices,
             from_artboard: Vec::new(),
         };
-        if !m.lab_note_colors && !doc.notes.is_empty() {
-            restore_legacy_lab_notes(&mut doc);
-        }
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
@@ -939,6 +946,9 @@ impl Loader<'_> {
             let pixels = doc.layer(layer)?.surface()?.clone();
             Some(ColorIndices { layer, pixels, indices: self.surface(&c.indices).ok()? })
         });
+        if !m.lab_note_colors && !doc.notes.is_empty() {
+            restore_legacy_lab_notes(&mut doc);
+        }
         Ok(doc)
     }
 

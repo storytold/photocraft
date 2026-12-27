@@ -1557,8 +1557,11 @@ fn legacy_lab_note_colors_recover_once() {
     let opts = LoadOptions::default();
     let mut json: serde_json::Value = serde_json::from_slice(&src.get(MANIFEST, opts.max_manifest_bytes).unwrap()).unwrap();
     json["document"].as_object_mut().unwrap().remove("lab_note_colors");
-    let legacy = read_manifest_bytes(&serde_json::to_vec(&json).unwrap(), &opts).unwrap();
-    let (mut loaded, _) = load_manifest(&src, &opts, &legacy).unwrap();
+    let load_legacy = |manifest: &serde_json::Value| {
+        let m = read_manifest_bytes(&serde_json::to_vec(manifest).unwrap(), &opts).unwrap();
+        load_manifest(&src, &opts, &m).unwrap().0
+    };
+    let mut loaded = load_legacy(&json);
     assert!(loaded.notes[0].color.to_rgb().iter().all(|&v| v > 0.99), "Lab white was read as dark red");
     assert_eq!(loaded.notes[1].color, loaded.notes[0].color, "match the text as imported from UTF-16BE");
     assert_eq!(loaded.notes[2..], doc.notes[2..], "keep RGB, a one-step colour edit and replacement notes");
@@ -1568,16 +1571,34 @@ fn legacy_lab_note_colors_recover_once() {
     // note shifts to slot zero. The other "note" could be either a Lab or an RGB record.
     let mut fewer = json.clone();
     fewer["document"]["notes"].as_array_mut().unwrap().remove(0);
-    let deleted = read_manifest_bytes(&serde_json::to_vec(&fewer).unwrap(), &opts).unwrap();
-    let (after_delete, _) = load_manifest(&src, &opts, &deleted).unwrap();
+    let after_delete = load_legacy(&fewer);
     assert_eq!(after_delete.notes, loaded.notes[1..]);
     assert_eq!(after_delete.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
+
+    // Deleting one note and appending a different one restores the count, not the order.
+    let mut replaced = fewer.clone();
+    let added_note = Note { text: "appended".into(), ..doc.notes[0].clone() };
+    replaced["document"]["notes"].as_array_mut().unwrap().push(serde_json::to_value(&added_note).unwrap());
+    let after_replace = load_legacy(&replaced);
+    assert_eq!(after_replace.notes[..5], loaded.notes[1..], "restore the surviving note at its new position");
+    assert_eq!(after_replace.notes[5], added_note, "leave the new note alone");
+
+    // The signed zero stored by a move still denotes the PSD icon's original coordinate.
+    fewer["document"]["notes"][0]["position"][0] = serde_json::json!(-0.0);
+    let after_move = load_legacy(&fewer);
+    assert_eq!(after_move.notes, loaded.notes[1..], "match both signs of zero");
+
+    // The UTF-16 note proves the order changed. An RGB note can now occupy a Lab
+    // slot with exactly the same text, metadata and legacy fallback colour.
+    replaced["document"]["notes"].as_array_mut().unwrap().swap(1, 3);
+    let reordered = load_legacy(&replaced);
+    assert_eq!(reordered.notes[0], loaded.notes[1]);
+    assert_eq!(reordered.notes[3], doc.notes[2], "do not recolour an ambiguous RGB note after a shift");
 
     // A newly added note with the same identity makes the match ambiguous.
     let mut more = json;
     more["document"]["notes"].as_array_mut().unwrap().push(serde_json::to_value(&doc.notes[1]).unwrap());
-    let added = read_manifest_bytes(&serde_json::to_vec(&more).unwrap(), &opts).unwrap();
-    let (after_add, _) = load_manifest(&src, &opts, &added).unwrap();
+    let after_add = load_legacy(&more);
     assert_eq!(after_add.notes[..6], doc.notes);
     assert_eq!(after_add.notes[6], doc.notes[1]);
 
