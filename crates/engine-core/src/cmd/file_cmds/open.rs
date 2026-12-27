@@ -152,6 +152,12 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // They are the channels that were saved, so the Channels panel and the History states know them again.
+    if let Some(st) = s.active()
+        && st.saved_channels.len() == fresh.channels.len()
+    {
+        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
@@ -168,6 +174,7 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
+    st.saved_channels = st.doc.channel_ids();
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 

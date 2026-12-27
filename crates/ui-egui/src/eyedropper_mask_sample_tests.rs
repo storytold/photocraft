@@ -144,8 +144,9 @@ fn vector_alpha_and_quick_mask_targets_keep_their_source() {
             assert_eq!(app.session.tools.foreground, gray(want), "alpha channel, {mode} at {at}");
         }
     }
+    // The spot channel is above the alpha channel.
     app.run("channel.newSpot", json!({})).unwrap();
-    app.run("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, red_gray, "a spot channel stores ink, not a grey to pick");
 
