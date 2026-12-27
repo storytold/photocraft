@@ -55,6 +55,8 @@ fn the_copies_are_named_after_the_document_without_its_extension() {
         // Not extensions.
         ("Scan 1.5", vec![0], vec!["Scan 1.5 copy"]),
         ("Dr. Who", vec![0], vec!["Dr. Who copy"]),
+        ("Scan.v2", vec![0], vec!["Scan.v2 copy"]),
+        ("Report.draft", vec![0], vec!["Report.draft copy"]),
         // Not measured: a document that is a copy itself.
         ("scan copy 2", vec![0], vec!["scan copy 2 copy"]),
     ] {
