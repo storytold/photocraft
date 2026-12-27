@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
-use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
@@ -126,6 +126,11 @@ impl SelectionTools {
         [self.lasso.phase(), self.polygon.phase(), self.magnetic.phase()].iter().any(|p| matches!(p, SelectPhase::Outline { .. }))
     }
 
+    /// A Lasso outline is open: its button is held, or Alt keeps it open between straight segments.
+    pub(crate) fn lasso_open(&self) -> bool {
+        matches!(self.lasso.phase(), SelectPhase::Outline { .. })
+    }
+
     /// A Polygonal or Magnetic Lasso outline being drawn hides the selection it replaces.
     pub(crate) fn replaces_selection(&self) -> bool {
         self.polygon.replaces_selection() || self.magnetic.replaces_selection()
@@ -158,7 +163,7 @@ impl SelectionTools {
     pub(super) fn creating(&self, tool: Tool, mods: Mods) -> bool {
         match which(tool) {
             Which::Marquee => matches!(self.marquee.phase(), SelectPhase::Marquee { .. }),
-            Which::Lasso => matches!(self.lasso.phase(), SelectPhase::Outline { .. }),
+            Which::Lasso => self.lasso_open(),
             Which::Magnetic => matches!(self.magnetic.phase(), SelectPhase::Outline { .. }),
             Which::Polygon => mods.alt && matches!(self.polygon.phase(), SelectPhase::Outline { .. }),
             Which::Wand => false,
@@ -420,6 +425,8 @@ pub(crate) struct PcSelection {
 /// A floating piece: where it is shown and the outline of its pixels.
 struct Piece {
     offset: (i32, i32),
+    /// It has moved at least once, so its drop makes the outline the selection.
+    moved: bool,
     outline: Option<photocraft_raster::Surface>,
 }
 
@@ -431,7 +438,8 @@ impl PcSelection {
             let b = st.doc.bounds();
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
-        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
+        let piece =
+            st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, moved: f.moved, outline: f.parts.outline().cloned() });
         let selection = st.and_then(|st| st.doc.selection.clone());
         let shifted = false;
         let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
@@ -487,9 +495,14 @@ impl SelectionProbe for PcSelection {
         self.selection.as_ref().is_some_and(|sel| covers(sel, at, i32::from(self.shifted)))
     }
 
+    /// The bounds a drag of the outline snaps: with a floating piece, those the selection has once the piece drops
+    /// (`float_cmds::selection_after_drop`).
     fn bounds(&self) -> Option<Rect> {
-        let b = self.selection.as_ref()?.content_bounds();
-        (!b.is_empty()).then(|| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
+        let piece = self.piece.as_ref().filter(|piece| piece.moved);
+        let b = piece.and_then(|piece| piece.outline.as_ref()).or(self.selection.as_ref())?.content_bounds();
+        let (dx, dy) = piece.map_or((0, 0), |piece| piece.offset);
+        let shown = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+        (!b.is_empty()).then(|| shown + Vec2::new(f64::from(dx), f64::from(dy)))
     }
 
     fn floating(&self) -> bool {
@@ -626,7 +639,7 @@ impl SelectionPass<'_> {
             Which::Lasso => f(&mut s.lasso.pass(&self.probe)),
             Which::Polygon => f(&mut s.polygon.pass(&self.probe)),
             Which::Magnetic => f(&mut s.magnetic.pass(&self.probe)),
-            Which::Wand => f(&mut WandPass { state: &mut s.wand, probe: &self.probe, bar: self.bar }),
+            Which::Wand => f(&mut WandPass { state: &mut s.wand, probe: &self.probe, bar: self.bar, refused: self.refused_wand() }),
         }
     }
 }
@@ -656,13 +669,20 @@ fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &
     }
 }
 
+impl SelectionPass<'_> {
+    /// Is a click of this tool one the document refuses, which leaves a floating piece as it is (#27202)?
+    fn refused_wand(&self) -> bool {
+        self.which == Which::Wand && self.scope.with_app(|app| photocraft_engine::selection_cmds::wand_refuses_bitmap(&app.session))
+    }
+}
+
 impl CanvasTool for SelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.with(|t| t.each_pass(cx));
     }
 
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
-    /// taken again, so the tool sees the document without the piece.
+    /// taken again, so the tool sees the document without the piece. A Magic Wand click the document refuses keeps it.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let kind = self.state.borrow().marquee.marquee_kind();
         self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
@@ -675,7 +695,9 @@ impl CanvasTool for SelectionPass<'_> {
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
-            && !matches!(drag_kind(&self.probe, at, pointer.mods, self.bar, PressRule::Drags), Some(DragKind::Pixels { .. }))
+            && let drag = drag_kind(&self.probe, at, pointer.mods, self.bar, PressRule::Drags)
+            && !matches!(drag, Some(DragKind::Pixels { .. }))
+            && !(!pointer.mods.cmd && self.refused_wand())
         {
             self.probe = self.scope.with_app(|app| {
                 run(app, "select.drop", json!({}));
@@ -740,7 +762,8 @@ impl CanvasTool for SelectionPass<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if self.which == Which::Wand {
             let mut guard = self.state.borrow_mut();
-            return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar }.wand_cursor(cx);
+            let refused = self.refused_wand();
+            return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar, refused }.wand_cursor(cx);
         }
         move_selection_cursor(self.with(|t| t.cursor(cx)))
     }
@@ -792,13 +815,16 @@ struct WandPass<'a> {
     state: &'a mut WandState,
     probe: &'a PcSelection,
     bar: SelectionOperation,
+    /// Does the document refuse the wand's click (a Bitmap document)? A plain press on a floating piece then keeps the piece.
+    refused: bool,
 }
 
 impl WandPass<'_> {
-    /// What a press at `at` drags. A floating piece is dragged only with Cmd: a plain press there samples (the piece
-    /// is dropped first).
+    /// What the cursor says a press at `at` drags. A floating piece is dragged only with Cmd: a plain press there samples (the piece
+    /// is dropped first), unless the document refuses the wand: the piece then stays and the press drags the outline, as
+    /// `press` decides.
     fn drag_kind(&self, pointer: &ToolPointer, at: Point) -> Option<DragKind> {
-        if self.probe.floating() && !pointer.mods.cmd {
+        if self.probe.floating() && !pointer.mods.cmd && !self.refused {
             return None;
         }
         drag_kind(self.probe, at, pointer.mods, self.bar, PressRule::Drags)
@@ -833,7 +859,9 @@ impl CanvasTool for WandPass<'_> {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos)) else { return ToolAction::Ignored };
-        if self.drag_kind(pointer, at).is_some() {
+        // A piece still floats here where the document refuses the click: a press on it can become the outline's drag, which
+        // drops the piece at its first move (`drop_piece_under_outline`); a click is refused at its release.
+        if drag_kind(self.probe, at, pointer.mods, self.bar, PressRule::Drags).is_some() {
             return self.state.drag.press(self.probe, pointer, cx);
         }
         if pointer.mods.cmd {
@@ -1140,15 +1168,28 @@ fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: Select
             (_, shape) => run_commit(app, tool, shape, operation),
         },
         SelectEvent::Deselect => deselect(app),
-        SelectEvent::DragSelection(edit) => drag_event(app, prompted, edit),
+        SelectEvent::DragSelection(edit) => drag_event(app, prompted, tool, edit),
         _ => {}
     }
+}
+
+/// A Bitmap document refuses every Magic Wand click, also one beside the canvas or inside the selection, which would
+/// deselect: shows the alert and says whether it did (#27202).
+fn wand_bitmap_alert(app: &mut PhotocraftApp) -> bool {
+    let refused = photocraft_engine::selection_cmds::wand_refuses_bitmap(&app.session);
+    if refused {
+        let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_BITMAP_ERROR));
+    }
+    refused
 }
 
 /// A Magic Wand click: a New click off the document deselects ("Deselect", #11782), any other samples. With nothing
 /// selected that click records its "Deselect" step too (#12572); the Deselect command is unavailable then, so the wand's
 /// own command does it, at a point no document has.
 fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
+    if wand_bitmap_alert(app) {
+        return;
+    }
     let (x, y) = (click.at.x.floor(), click.at.y.floor());
     let on_canvas = app.session.active().is_some_and(|st| st.doc.bounds().contains(x as i32, y as i32));
     if click.operation == SelectionOperation::New && !on_canvas {
@@ -1188,16 +1229,19 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
 /// The "Don't show again" key of the Magic Wand's "No pixels are selected." alert.
 pub(crate) const WAND_NO_PIXELS_PREF: &str = "magicWand.noPixelsSelected";
 
-fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<SelectionDrag>) {
+fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, edit: EditEvent<SelectionDrag>) {
     match edit {
         EditEvent::Begin { before: Mixed::Same(drag), .. } => {
             *prompted = false;
             begin_drag(app, drag.kind);
         }
-        EditEvent::Update { value, .. } => refuse_pixel_drag(app, prompted, value),
+        EditEvent::Update { value, .. } => {
+            drop_piece_under_outline(app, value);
+            refuse_pixel_drag(app, prompted, value);
+        }
         EditEvent::Commit { after, .. } => {
             *prompted = false;
-            finish_drag(app, after);
+            finish_drag(app, tool, after);
         }
         EditEvent::Cancel { .. } => {
             *prompted = false;
@@ -1233,6 +1277,14 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     run(app, "select.float", params);
 }
 
+/// An outline's drag that started on a floating piece drops the piece before the outline moves: only a Magic Wand press
+/// in a Bitmap document leaves it floating until then, as a click there is refused (#27202).
+fn drop_piece_under_outline(app: &mut PhotocraftApp, drag: SelectionDrag) {
+    if matches!(drag.kind, DragKind::Outline) && drag.delta != [0, 0] && piece_offset(app).is_some() {
+        run(app, "select.drop", json!({}));
+    }
+}
+
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
 fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
@@ -1243,8 +1295,8 @@ fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: Selecti
 }
 
 /// The release of a selection drag: the outline moves (`Move Selection`) or the piece does. A click deselects; a
-/// click on a piece that never moved puts it back.
-fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
+/// click on a piece that never moved puts it back. A Magic Wand click in a Bitmap document is refused instead (#27202).
+fn finish_drag(app: &mut PhotocraftApp, tool: Tool, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
     let [dx, dy] = drag.delta;
     let offset = piece_offset(app);
@@ -1253,6 +1305,7 @@ fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
             run(app, "select.drop", json!({}));
         }
         (true, true) => {}
+        (false, true) if tool == Tool::MagicWand && wand_bitmap_alert(app) => {}
         (false, true) => deselect(app),
         // The cut was refused: nothing floats and nothing moves.
         (true, false) if offset.is_none() => {}
@@ -1260,6 +1313,7 @@ fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
             run(app, "select.float", json!({"dx": dx, "dy": dy}));
         }
         (false, false) => {
+            drop_piece_under_outline(app, drag);
             run(app, "select.transformSelection", json!({"dx": dx, "dy": dy, "stepName": "Move Selection"}));
         }
     }

@@ -1550,9 +1550,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
-    // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
-    // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
-    // shape the commit gives. The box `begin` framed stays the session's outside Warp.
+    // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
+    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
+    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
     let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();

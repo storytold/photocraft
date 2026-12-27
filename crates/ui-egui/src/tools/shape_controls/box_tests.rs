@@ -162,6 +162,39 @@ fn hidden_paths_hide_the_box_and_its_handles_take_no_press() {
     }
 }
 
+#[test]
+fn a_shape_tool_draws_over_the_handles_of_a_hidden_or_locked_shape() {
+    // The box's bottom-right corner, a line's end, and the bottom-right radius widget of a rectangle with radii 20.
+    for (tool, kind, from, command, params) in [
+        (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.hideLayers", json!({})),
+        (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.hideLayers", json!({})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Rectangle, "roundedRect", [580.0, 380.0], "layer.hideLayers", json!({})),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        let shape = match tool {
+            Tool::Line => json!({"kind": kind, "from": [400, 300], "to": [600, 400], "weight": 4}),
+            _ => json!({"kind": kind, "rect": [400, 300, 200, 100], "radii": 20}),
+        };
+        app.run("shape.create", shape).unwrap();
+        let old = app.session.active().unwrap().active_layer.unwrap();
+        app.run(command, params).unwrap();
+        app.ui.tool = tool;
+        app.run("view.actualPixels", json!({})).unwrap();
+        testing::frame(&mut app);
+        let before = app.session.active().unwrap().doc.layer(old).unwrap().content.clone();
+        drag(&mut app, from, [from[0] + 100.0, from[1] + 50.0]);
+        let st = app.session.active().unwrap();
+        let new = st.active_layer.unwrap();
+        assert_ne!(new, old, "{kind}, {command}: a new layer");
+        near(bounds(&app, new.0), [from[0], from[1], from[0] + 100.0, from[1] + 50.0]);
+        assert!(st.doc.layer(old).unwrap().content == before, "{kind}, {command}: the old shape stays");
+        assert!(!app.ui.status_error, "{kind}, {command}: {}", app.ui.status);
+    }
+}
+
 /// Nothing scaled: both shapes as measured and no history step past `steps`.
 fn assert_unscaled(app: &PhotocraftApp, a: u64, b: u64, steps: usize, why: &str) {
     near(bounds(app, a), [100.0, 98.0, 403.0, 301.0]);

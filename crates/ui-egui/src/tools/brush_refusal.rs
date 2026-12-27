@@ -438,6 +438,8 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
         // #33526: measured with two pixel layers only; the order and the mask target follow the Brush.
         Tool::Dodge => tl!("dodge tool"),
         Tool::Brush => tl!("brush tool"),
+        // #33407: measured with two pixel layers; the order and the layer mask follow the Brush.
+        Tool::Blur => tl!("blur tool"),
         Tool::Eraser => tl!("eraser"),
         Tool::BackgroundEraser => tl!("background eraser"),
         Tool::CloneStamp => tl!("clone stamp tool"),
