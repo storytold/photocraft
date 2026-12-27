@@ -42,6 +42,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
 
+#[cfg(test)]
+thread_local! {
+    /// Count the samples read to find a stroke's end, without timing the UI thread.
+    pub(crate) static STROKE_POINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One stylus reading. Tilt is in degrees (-90..90, W3C Pointer Events convention), rotation in
 /// degrees 0..360.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -440,6 +446,8 @@ impl Stylus {
 
     /// One recorded point for both the live renderer and the command it commits.
     pub(crate) fn stroke_point(&self, i: usize, p: &[f64; 3]) -> photocraft_paint::StrokePoint {
+        #[cfg(test)]
+        STROKE_POINT_READS.set(STROKE_POINT_READS.get() + 1);
         let mut sp = photocraft_paint::StrokePoint::new(p[0], p[1], p[2] as f32);
         sp.pressure_present = self.pressure_present.get(i).or(self.pressure_present.last()).copied().unwrap_or(true);
         // Unknown platform availability is not a confirmed sample. Keep its numeric pose for
