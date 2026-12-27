@@ -307,9 +307,13 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
 /// (⇧ 10 px) through `select.transformSelection`, a run of presses being one history step
 /// (`nudge_bundle`); the pixels stay put. A floating piece (⌘-dragged pixels) moves instead, like
 /// a plain drag on it. Not while a polygon or a Magnetic Lasso border is open (`outline_open`).
+/// Content-Aware Move's arrows do the same (#33336), except while its Transform On Drop box is up:
+/// they are the box's then, and a nudge of the selection behind it would discard the box.
 /// Returns true when a key was used.
 fn selection_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods, time: f64, outline_open: bool) -> bool {
-    if !crate::canvas::tool_feedback::is_selection_tool(app.ui.tool) || outline_open || mods.cmd || mods.ctrl {
+    let tool = app.ui.tool;
+    let nudges = crate::canvas::tool_feedback::is_selection_tool(tool) || (tool == Tool::ContentAwareMove && !crate::cam_transform::active(app));
+    if !nudges || outline_open || mods.cmd || mods.ctrl {
         return false;
     }
     let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());

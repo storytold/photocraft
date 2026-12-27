@@ -106,8 +106,8 @@ pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<()
 /// The Freeform history override applies to document paths and new shape layers only.
 fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freeform: bool) -> bool {
     let shape_mode = app.ui.tool_options.vector_mode == VectorMode::Shape;
-    // One anchor is no path, in either mode.
-    if pen.draft.knots.len() < 2 {
+    // One anchor is no path, in either mode, unless it is what is left of a path a save put into the document.
+    if pen.draft.knots.len() < 2 && !pen.saved {
         return true;
     }
     let path = path_json(&pen_path(pen));
@@ -388,13 +388,14 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
         return pen.live_layer.then(|| Err("Pen draft target is stale; no path was changed".to_string()));
     };
     let layer = st.doc.layer(photocraft_doc::LayerId(id))?;
+    // Finishing a live draft open leaves its layer as it is: no step when the anchors are in it (#12909), nor when a
+    // save put them there (#33131).
+    if (pen.live_layer || pen.saved) && !closed && in_document(app, pen) {
+        return Some(Ok(Value::Null));
+    }
     let LayerContent::Shape(sh) = &layer.content else {
         return Some(app.run("layer.vectorMask.edit", json!({"layer": id, "path": p})));
     };
-    // Finishing a live draft open leaves its layer as it is: no step when the anchors are in it (#12909).
-    if pen.live_layer && !closed && live_subpath(&st.doc, pen).zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b)) {
-        return Some(Ok(Value::Null));
-    }
     let mut params = json!({"layer": id, "path": p});
     // Closing a shape made of open paths gives it the options bar's fill and stroke, as drawing it closed would have.
     // A Pen shape has its fill from the first anchor (#12909), so besides one with no fill this counts one whose fill
@@ -432,11 +433,16 @@ fn starts_live_shape(app: &PhotocraftApp, pen: &PenPath) -> bool {
 /// draft comes back as it was; callers rebind it. The anchors picked on the draft stay picked across the write: it is
 /// the live path's own, not an edit of the document that ends their selection.
 fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    beside_draft(app, |app| app.run(id, params))
+}
+
+/// Run `f`, which writes the draft into the document, with the draft set aside ([`run_beside_draft`]).
+fn beside_draft<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let pen = app.ui.pen.take();
     let ds = &app.ui.direct_selection;
     let picked = (ds.target == Some(crate::direct_select::PathRef::Pen) && crate::direct_select::still_valid(app, ds))
         .then(|| std::mem::take(&mut app.ui.direct_selection));
-    let r = app.run(id, params);
+    let r = f(app);
     app.ui.pen = pen;
     if let Some(picked) = picked {
         crate::direct_select::keep_after_command(app, picked);
@@ -486,6 +492,86 @@ fn same_subpath(a: &photocraft_doc::vector::Subpath, b: &photocraft_doc::vector:
 fn live_subpath<'a>(doc: &'a Document, pen: &PenPath) -> Option<&'a photocraft_doc::vector::Subpath> {
     let r = pen.resumes.as_ref()?;
     resumed_path(doc, r)?.subpaths.get(r.index)
+}
+
+/// Does the path `pen` carries on have exactly the draft's anchors and closing?
+pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
+    let sub = app.session.active().and_then(|st| live_subpath(&st.doc, pen));
+    sub.zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b))
+}
+
+/// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
+/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft whose anchors are in the
+/// document already is skipped like any draft that is; one with anchors the document has not taken (a refused or unnamed
+/// edit) goes in like any other, and its refusal stops the save. One anchor is no path yet, and a refused draft whose
+/// document moved on waits for the user as before. When the document refuses the path the draft stays as it was and
+/// the save must not go ahead without it: the refusal is returned.
+pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
+    // A deferred save (Save As) refocuses its own document while another tab's draft is open: that drawing is not the
+    // save's to commit or cancel.
+    let elsewhere = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).is_some_and(|o| app.session.active().is_none_or(|st| st.doc.id != o.document));
+    if elsewhere {
+        return Ok(());
+    }
+    cancel_stale_pen(app);
+    let Some(pen) = app.ui.pen.clone() else { return Ok(()) };
+    let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
+    let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
+    if !here || too_short || in_document(app, &pen) {
+        return Ok(());
+    }
+    let before = super::pen_resume::current_doc(app);
+    let steps = app.session.active().map(|st| st.history.past_len());
+    beside_draft(app, |app| commit_path(app, &pen, pen.draft.closed))?;
+    let stepped = app.session.active().map(|st| st.history.past_len()) != steps;
+    super::pen_resume::remember_finish(app, super::pen_resume::draft_before_finish(&pen), &before);
+    let ended = pen.freeform_origin || (pen.commit_failed && pen.draft.closed);
+    let place = if ended { None } else { written_at(app, &pen) };
+    let Some(place) = place else {
+        // Nothing to carry on from: the path stays finished.
+        super::host::drop_draft(app);
+        return Ok(());
+    };
+    let layer = place.layer;
+    let mut pen = PenPath { resumes: Some(place), saved: true, commit_failed: false, ..pen };
+    super::pen_resume::rebind_owner(app, &mut pen);
+    if let (Some(owner), Some(id)) = (pen.owner.as_mut(), layer) {
+        // Finishing the path leaves the layer that has it active, not the one drawing began above.
+        owner.layer = Some(photocraft_doc::LayerId(id));
+    }
+    app.ui.pen = Some(pen);
+    if stepped && app.ui.pen.as_ref().is_some_and(|p| p.live_path) {
+        // The save's step is the live Work Path's own work too: Redo back to it must not read as another command's.
+        record_live_step(app);
+    }
+    Ok(())
+}
+
+/// Will [`save_draft`] add a shape layer to the document?
+pub(crate) fn draft_adds_layer(app: &PhotocraftApp) -> bool {
+    app.ui.pen.as_ref().is_some_and(|p| {
+        p.resumes.is_none() && p.draft.knots.len() >= 2 && p.owner.as_ref().is_some_and(|o| o.valid(app) && matches!(o.target, super::PenTarget::Shape { .. }))
+    })
+}
+
+/// Where the commit that just ran put `pen`'s draft: the last subpath with its anchors in the path it went into.
+fn written_at(app: &PhotocraftApp, pen: &PenPath) -> Option<Resumed> {
+    let st = app.session.active()?;
+    let (path, layer) = match &pen.owner.as_ref()?.target {
+        super::PenTarget::VectorMask(id) => ("layer".to_string(), Some(*id)),
+        super::PenTarget::Shape { .. } => ("layer".to_string(), Some(st.active_layer?.0)),
+        super::PenTarget::Path { .. } => (app.ui.selected_path.clone()?, None),
+    };
+    let drawn = pen_path(pen);
+    let mut place = Resumed { doc: st.doc.id.0, path, layer, index: 0, was: drawn.subpaths.first()?.clone() };
+    let subpaths = &resumed_path(&st.doc, &place)?.subpaths;
+    // A commit that carried a subpath on wrote it where it was; one that added a subpath wrote the last one.
+    let carried = pen.resumes.as_ref().filter(|r| r.doc == place.doc && r.path == place.path && r.layer == place.layer).map(|r| r.index);
+    place.index = carried
+        .filter(|&i| subpaths.get(i).is_some_and(|s| same_subpath(s, &place.was)))
+        .or_else(|| subpaths.iter().rposition(|s| same_subpath(s, &place.was)))?;
+    place.was = subpaths.get(place.index)?.clone();
+    Some(place)
 }
 
 /// The live draft has taken in the document the last command made: the subpath it carries and its owner are that
@@ -799,8 +885,12 @@ enum LiveFinish {
     Rest,
 }
 
-/// [`LiveFinish`] for `pen`'s draft, or `None` while it is not a live Work Path draft.
+/// [`LiveFinish`] for `pen`'s draft, or `None` while it is not a live Work Path draft. One whose anchors a save put into
+/// the document owes nothing either while they are unchanged (#33131).
 fn live_finish(app: &PhotocraftApp, pen: &PenPath) -> Option<LiveFinish> {
+    if pen.saved && in_document(app, pen) {
+        return Some(LiveFinish::Skip);
+    }
     if !pen.live_path {
         return None;
     }
@@ -948,8 +1038,15 @@ pub(crate) fn freeform_finish_owned(app: &mut PhotocraftApp, points: &[[f64; 3]]
     freeform_finish_continued(app, points, straight, owner, None);
 }
 
-/// Fits a trace started at the final anchor of a selected, open Work Path subpath.
-pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64; 3]], straight: &[usize], owner: PenOwner, continuation: Option<usize>) {
+/// Fits a trace started at an end of an open Work Path subpath: `continuation` is the subpath and its first or last knot.
+/// From the first knot the subpath is turned round, so the trace is always its new end.
+pub(super) fn freeform_finish_continued(
+    app: &mut PhotocraftApp,
+    points: &[[f64; 3]],
+    straight: &[usize],
+    owner: PenOwner,
+    continuation: Option<(usize, usize)>,
+) {
     if !owner.valid(app) {
         return;
     }
@@ -970,13 +1067,13 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
     } else {
         fit_with_straight_segments(&trace, straight, fit, closed)
     };
-    if let Some(subpath) = continuation
+    if let Some((subpath, knot)) = continuation
         && !closed
-        && let Some((_, _, path)) = resume_target(app)
-        && let Some(sub) = path.subpaths.get(subpath)
-        && let Some(first) = sub.knots.first()
-        && !near_start(&[first.anchor.x, first.anchor.y], last, reach)
-        && let Some(mut joined) = resume_end(app, subpath, sub.knots.len() - 1)
+        // A trace back at the end it started from, however short, is not a continuation: it adds its own subpath.
+        && !near_start(first, last, reach)
+        && let Some(mut joined) = resume_end(app, subpath, knot)
+        && let Some(far) = joined.draft.knots.first()
+        && !near_start(&[far.anchor.x, far.anchor.y], last, reach)
         && let Some(join) = joined.draft.knots.last_mut()
     {
         // The recorded shared anchor is a corner; its incoming handle stays as it was.
@@ -1089,25 +1186,31 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
         _ => None,
     };
     app.session.set_active_layer(owner.layer);
-    let inks = app.session.tools.cmyk_roles[0];
-    let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
-    let background = std::mem::replace(&mut app.session.tools.background, owner.background);
-    set_role_inks(app, owner.inks);
-    let channel = app.session.active().map(|st| st.channel_view.target);
+    let channel = app.session.active().map(|st| (st.channel_view.target, st.channel_view.all_inks));
     if let Some(st) = app.session.active_mut() {
+        st.channel_view.all_inks = false;
         st.channel_view.target = if matches!(owner.target, super::PenTarget::VectorMask(_)) {
             photocraft_engine::channel_cmds::ChannelTarget::VectorMask
         } else {
             photocraft_engine::channel_cmds::ChannelTarget::Composite
         };
     }
+    // A targeted channel shows its own pair (#28469): switch to the owner's target's first, so the colours
+    // are borrowed from and given back to the same pair.
+    app.session.sync_tools_quick_mask();
+    let inks = app.session.tools.cmyk_roles[0];
+    let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
+    let background = std::mem::replace(&mut app.session.tools.background, owner.background);
+    set_role_inks(app, owner.inks);
     let result = f(app);
-    if let (Some(st), Some(channel)) = (app.session.active_mut(), channel) {
-        st.channel_view.target = channel;
-    }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
     app.session.tools.cmyk_roles[0] = inks;
+    if let (Some(st), Some((target, all_inks))) = (app.session.active_mut(), channel) {
+        st.channel_view.target = target;
+        st.channel_view.all_inks = all_inks;
+    }
+    app.session.sync_tools_quick_mask();
     *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
