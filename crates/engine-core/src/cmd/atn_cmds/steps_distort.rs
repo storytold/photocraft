@@ -297,7 +297,7 @@ fn shear_curve(points: &[[f64; 2]]) -> bool {
         && points.windows(2).all(|p| p[1][0] as f32 - p[0][0] as f32 >= 1e-6)
 }
 
-/// Recorded grid coordinates become native top-to-bottom positions and half-width offsets.
+/// Recorded grid coordinates become native top-to-bottom positions and offsets in half-heights.
 fn shear_normalized(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|p| [(p[1] - 1.0) / 127.0, p[0] / 64.0]).collect()
 }

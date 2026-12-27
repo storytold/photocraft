@@ -2063,8 +2063,9 @@ The Distort events below map to PhotoCraft's `filter.distort.*` commands for the
 - `shearPoints` is a list of curve points; keep their order and count.
 
 Supported for complete curves: import clamps finite grid coordinates to the measured ranges below,
-maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and half-width offset `Hrzn / 64`,
-and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
+maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and the offset `Hrzn / 64`, a share of half
+the height of the image or of the selection's box (of half the width before #31925, so an action played on a
+wide or tall image then moved it further or less far), and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
 Only `ShrS` 0 and `ShrE` equal to the last point's index map; an omitted `ShrE` still defaults to 1.
 The adapter accepts 2..4096 points as an execution safety budget, not a measured Photoshop format
 maximum. This bounds point-vector allocation and the renderer's linear per-row curve search while
