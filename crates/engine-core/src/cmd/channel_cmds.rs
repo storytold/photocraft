@@ -93,9 +93,10 @@ pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result:
     }
 }
 /// A Merge Channels call that names its `documents` is judged by them, in the command (#32099): the
-/// active document need not be one of them, as before. Without them the precondition is [`can_merge`].
+/// active document need not be one of them, as before. Without them (absent, or not a list, as the command reads them) the
+/// precondition is [`can_merge`].
 pub(crate) fn merge_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
-    (id == "channel.merge" && params.get("documents").is_some()).then(|| has_doc(s))
+    (id == "channel.merge" && params.get("documents").is_some_and(Value::is_array)).then(|| has_doc(s))
 }
 /// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
 /// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
@@ -144,7 +145,11 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
         return Err(format!("the active document {why}"));
     }
     let (fewest, words) = if active.doc.depth == photocraft_color::SampleType::F32 { (3, "three") } else { (spot::MULTICHANNEL_FEWEST, "two") };
-    if mergeable(s).len() >= fewest { Ok(()) } else { Err(format!("Merge Channels needs at least {words} open grayscale documents of the same size")) }
+    if mergeable(s).len() >= fewest {
+        Ok(())
+    } else {
+        Err(format!("Merge Channels needs at least {words} open flat grayscale documents of the same size and bit depth"))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
