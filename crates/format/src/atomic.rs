@@ -540,7 +540,10 @@ fn publish_with<T>(
             Err(error) => return Err(error),
         }
     }
-    if validate.is_none() && fs.is_readonly(&target) {
+    // A link that is replaced rather than followed is not the file it points at, so that file's
+    // read-only flag doesn't concern the write.
+    let replaces_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+    if validate.is_none() && !replaces_link && fs.is_readonly(&target) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cannot save {}: the file is read-only; {UNCHANGED}", path.display())));
     }
 
@@ -573,7 +576,8 @@ fn publish_with<T>(
     // file the user ends up with never passes through a more permissive state.
     let replacing = validate.is_none() && target.exists();
     // A link that is replaced rather than followed has nothing to carry over: reading the target's
-    // attributes would open whatever it points at (a FIFO with no writer blocks there).
+    // attributes would open whatever it points at (a FIFO with no writer blocks there). Checked
+    // again here, right before the copy, as the path may have changed while the file was written.
     if replacing {
         let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
         if !replaced_link {

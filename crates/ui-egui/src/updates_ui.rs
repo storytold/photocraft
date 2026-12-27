@@ -15,6 +15,9 @@ pub(crate) struct Runtime {
     /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
     #[cfg(not(target_arch = "wasm32"))]
     outcome_announced: bool,
+    /// A check found that an update did not take effect ([`check_skipping_a_failed_install`]); the result window says so once.
+    #[cfg(not(target_arch = "wasm32"))]
+    install_missed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Runtime {
@@ -38,17 +41,96 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
 
 impl Default for Runtime {
     fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let install_missed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let missed = install_missed.clone();
+        // When this launch started: an install recorded after it still awaits a restart.
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = craft::update::now();
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(crate::os_window::selected_identity(), || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                    .with_source(std::sync::Arc::new(move || check_skipping_a_failed_install(started, &missed)))
             }),
             #[cfg(not(target_arch = "wasm32"))]
             result_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
             outcome_announced: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            install_missed,
         }
     }
+}
+
+/// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
+/// still is not ([`recorded_install`]), so that offering it again would only loop (update, restart,
+/// the same prompt). The check says why instead (#10477): a restart finishes an install recorded
+/// since this process `started`; after one recorded before, the install did not take effect here,
+/// and the check also sets `missed`, since the updater keeps the error of the check at start to
+/// itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_skipping_a_failed_install(started: i64, missed: &std::sync::atomic::AtomicBool) -> Result<Option<craft::update::Release>, craft::update::CheckError> {
+    let app = &crate::UPDATE_APP;
+    let running = photocraft_engine::build_info::VERSION;
+    let http = craft::update::Http::new(&format!("{}/Update", app.name))?;
+    let Some(release) = craft::update::check_for_update(app, &http, running)? else { return Ok(None) };
+    let Some(record) = craft::update::Paths::for_app(app).ok().and_then(|paths| recorded_install(&paths, &release.tag, started)) else {
+        return Ok(Some(release));
+    };
+    let version = release.tag.trim_start_matches(['v', 'V']);
+    Err(match record {
+        RecordedInstall::AwaitsRestart => crate::i18n::fmt(
+            crate::i18n::t("PhotoCraft {version} is installed. Restart PhotoCraft to finish the update."),
+            &[("version", version)],
+        ),
+        RecordedInstall::DidNotTake => {
+            missed.store(true, std::sync::atomic::Ordering::SeqCst);
+            crate::i18n::fmt(
+                crate::i18n::t(
+                    "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.",
+                ),
+                &[("version", version), ("running", running)],
+            )
+        }
+    }
+    .into())
+}
+
+/// What became of an install this copy recorded, as seen by the running process.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq)]
+enum RecordedInstall {
+    /// Recorded since this process started: it has not been restarted yet.
+    AwaitsRestart,
+    /// Recorded before this process started, which still runs the old version.
+    DidNotTake,
+}
+
+/// The record of installing the release tagged `tag` ([`installed_in`]), against the time this
+/// process `started`. macOS and Linux write it before the files are swapped, so it can be there
+/// while the old copy still runs.
+#[cfg(not(target_arch = "wasm32"))]
+fn recorded_install(paths: &craft::update::Paths, tag: &str, started: i64) -> Option<RecordedInstall> {
+    if !installed_in(paths, tag) {
+        return None;
+    }
+    // The second line of craft-update's record is when it was written.
+    let text = std::fs::read_to_string(paths.data.join("self-update.txt")).ok()?;
+    let at: i64 = text.lines().nth(1)?.parse().ok()?;
+    Some(if at > started { RecordedInstall::AwaitsRestart } else { RecordedInstall::DidNotTake })
+}
+
+/// Whether the release tagged `tag` is the one this copy installed itself within the last day. The
+/// marker holds the tag as GitHub published it, and releases may be tagged with or without the
+/// `v` (docs/releasing.md), so `tag` matches in either form.
+#[cfg(not(target_arch = "wasm32"))]
+fn installed_in(paths: &craft::update::Paths, tag: &str) -> bool {
+    let bare = tag.trim_start_matches(['v', 'V']);
+    [bare.to_owned(), format!("v{bare}"), format!("V{bare}")]
+        .into_iter()
+        .any(|tag| craft::update::self_update::just_updated_to(paths, &craft::update::Release { tag, ..Default::default() }))
 }
 
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
@@ -144,6 +226,13 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
     if !app.updates_rt.outcome_announced && matches!(updater.status(), Status::Updated(_) | Status::InstallFailed(_)) {
         app.updates_rt.outcome_announced = true;
         app.ui.updates_open = true;
+    }
+    // The check at start shows no error, so a requested one says why the update is offered no more. Once per launch,
+    // and not over a window that already shows it.
+    if !app.updates_rt.outcome_announced && !app.ui.updates_open && app.updates_rt.install_missed.load(std::sync::atomic::Ordering::SeqCst) {
+        app.updates_rt.outcome_announced = true;
+        app.ui.updates_open = true;
+        updater.check_now();
     }
 }
 
@@ -379,6 +468,37 @@ mod tests {
         assert_eq!(found["release"], serde_json::json!({"version": "99.0.0", "url": "https://example.invalid/release"}));
     }
 
+    /// #28499 review: the updater keeps the error of the check at start to itself, so an update that did not take effect
+    /// opens the result window with the reason, once.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn an_update_that_did_not_take_effect_says_so_after_the_check_at_start() {
+        let mut app = app();
+        let missed = app.updates_rt.install_missed.clone();
+        let source: craft::update::updater::CheckSource = Arc::new(move || {
+            missed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err("the installer did not replace it".into())
+        });
+        let pins = tempfile::tempdir().unwrap();
+        app.updates_rt.updater = Some(
+            craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                .with_source(source)
+                .with_pins_path(pins.path().join("pins.json")),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while status_of(&app)["result"]["status"] != "failed" {
+            assert!(std::time::Instant::now() < deadline, "{}", status_of(&app));
+            tick(&mut app);
+            let ctx = app.ctx().clone();
+            app.updates_rt.updater.as_mut().unwrap().tick(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.ui.updates_open);
+        app.ui.updates_open = false;
+        tick(&mut app);
+        assert!(!app.ui.updates_open, "closing it keeps it closed");
+    }
+
     #[test]
     fn updates_status_takes_no_parameters_and_without_a_checker_is_unsupported() {
         let mut app = app();
@@ -476,6 +596,76 @@ mod tests {
         assert!(app.ui.updates_open);
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": false}))["ok"], true);
         assert!(!app.ui.updates_open);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn paths() -> (tempfile::TempDir, craft::update::Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = craft::update::Paths::under(dir.path());
+        (dir, paths)
+    }
+
+    /// #10477: a release this copy installed a moment ago is recognised, so the check explains the
+    /// failed install instead of offering the same release again.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_release_installed_a_moment_ago_is_recognised_only_for_that_tag() {
+        let (_dir, paths) = paths();
+        assert!(!installed_in(&paths, "v0.18.0"), "no record");
+        let marker = paths.data.join("self-update.txt");
+        std::fs::create_dir_all(&paths.data).unwrap();
+        let now = craft::update::now();
+        std::fs::write(
+            &marker,
+            format!(
+                "v0.18.0
+{now}
+"
+            ),
+        )
+        .unwrap();
+        assert!(installed_in(&paths, "v0.18.0"));
+        assert!(!installed_in(&paths, "v0.19.0"), "another release is still on offer");
+        // Recorded since this process started, it only awaits a restart; recorded before, it did not take.
+        assert_eq!(recorded_install(&paths, "v0.18.0", now - 60), Some(RecordedInstall::AwaitsRestart));
+        assert_eq!(recorded_install(&paths, "v0.18.0", now), Some(RecordedInstall::DidNotTake), "restarted within the second");
+        assert_eq!(recorded_install(&paths, "v0.18.0", now + 60), Some(RecordedInstall::DidNotTake));
+        assert_eq!(recorded_install(&paths, "v0.19.0", now - 60), None, "another release is still on offer");
+        std::fs::write(
+            &marker,
+            format!(
+                "v0.18.0
+{}
+",
+                now - 2 * 24 * 3600
+            ),
+        )
+        .unwrap();
+        assert!(!installed_in(&paths, "v0.18.0"), "a day later the record no longer blocks an install");
+        std::fs::write(&marker, "garbage").unwrap();
+        assert!(!installed_in(&paths, "v0.18.0"));
+    }
+
+    /// docs/releasing.md allows tags without the `v`; the marker then holds `0.18.0` while the
+    /// release found is `v0.18.0`, and the loop must still be caught.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_release_with_a_bare_tag_is_recognised_whichever_way_it_is_asked_for() {
+        let (_dir, paths) = paths();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        std::fs::write(
+            paths.data.join("self-update.txt"),
+            format!(
+                "0.18.0
+{}
+",
+                craft::update::now()
+            ),
+        )
+        .unwrap();
+        assert!(installed_in(&paths, "v0.18.0"));
+        assert!(installed_in(&paths, "0.18.0"));
+        assert!(!installed_in(&paths, "v0.19.0"));
     }
 }
 

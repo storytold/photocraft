@@ -210,11 +210,11 @@ impl B {
             BevelPaint::Both if g.pillow => 3.0,
             BevelPaint::Both => 2.0,
         };
-        let outer_chisel = g.paint == BevelPaint::Outer && bv.technique != BevelTechnique::Smooth;
+        let outer_reach = g.paint == BevelPaint::Outer;
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
             let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
-            s.p3 = [flag(outer_chisel), 0.0, 0.0, 0.0];
+            s.p3 = [flag(outer_reach), 0.0, 0.0, 0.0];
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);

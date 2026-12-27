@@ -339,7 +339,13 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
         "gradientMap" => AdjustValue::GradientMap { value: read_gradient_map(&v) },
         "selectiveColor" => {
             let ranges = std::array::from_fn(|i| numbers(&v, photocraft_engine::adjust_cmds::RANGES[i], [0.0; 4]));
-            let method = if v.get("method").and_then(Value::as_str) == Some("absolute") { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
+            // `method` wins over the legacy `relative` flag, as the engine reads them.
+            let method = match v.get("method").and_then(Value::as_str) {
+                Some("absolute") => SelectiveMethod::Absolute,
+                Some("relative") => SelectiveMethod::Relative,
+                _ if v.get("relative").and_then(Value::as_bool) == Some(false) => SelectiveMethod::Absolute,
+                _ => SelectiveMethod::Relative,
+            };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
         "light" => AdjustValue::Light { values: LIGHT_KEYS.iter().map(|key| number(&v, key, 0.0)).collect() },

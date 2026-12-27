@@ -682,8 +682,37 @@ fn run_omits_only_the_generic_notice_for_deliberate_jpeg_output() {
         assert!(std::fs::read(path).unwrap().starts_with(&[0xff, 0xd8]));
     }
 
-    let output = ok(bin().arg("run").arg(&source).arg("--out").arg(d.join("actually-webp.jpg")).args(["--format", "webp", "--quality", "80"]));
-    assert!(output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn run_omits_only_the_generic_notice_for_deliberate_webp_output() {
+    use photocraft_codecs::{WebpEncoding, webp_encoding};
+
+    let d = tmp("run-webp-notice");
+    let source = d.join("source.png");
+    write_png(&source, 8, 8, 1);
+
+    for (name, format, quality) in [("chosen.WEBP", None, Some("80")), ("actually-webp.jpg", Some("webp"), Some("80")), ("lossless.webp", None, None)] {
+        let path = d.join(name);
+        let mut cmd = bin();
+        cmd.arg("run").arg(&source).args(["--cmd", "layer.new.layer", "--out"]).arg(&path);
+        if let Some(format) = format {
+            cmd.args(["--format", format]);
+        }
+        if let Some(quality) = quality {
+            cmd.args(["--quality", quality]);
+        }
+        let output = ok(&mut cmd);
+        assert!(output.stderr.contains("layer(s) flattened"), "{}", output.stderr);
+        assert!(!output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+        let encoding = webp_encoding(&std::fs::read(path).unwrap());
+        if quality.is_some() {
+            assert!(matches!(encoding, Some(WebpEncoding::Lossy { .. })), "{name}: {encoding:?}");
+        } else {
+            assert_eq!(encoding, Some(WebpEncoding::Lossless));
+        }
+    }
     std::fs::remove_dir_all(d).unwrap();
 }
 

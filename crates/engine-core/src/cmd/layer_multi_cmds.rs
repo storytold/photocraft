@@ -37,11 +37,11 @@ pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
 pub(crate) use structure::can_merge_down;
 pub use structure::layers_top_down;
-pub(crate) use structure::rename_name_index;
 pub(crate) use structure::{can_group_layers, can_group_named_layer, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
+pub(crate) use structure::{parse_locks, rename_name_index};
 
 // ---------- enabled predicates ----------
 

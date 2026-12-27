@@ -142,9 +142,7 @@ pub(crate) fn document_to_psd(
         warnings.push("document exceeds 30000 px; written as PSB".into());
     }
     let header = Header::new(version, doc.size.width, doc.size.height, channels.len().max(1) as u16, psd_depth(sample), PsdMode::Multichannel);
-    let image_data = ImageData::encode(Compression::Rle, &planes, &header)
-        .or_else(|_| ImageData::encode(Compression::Raw, &planes, &header))
-        .unwrap_or(ImageData::new(Compression::Raw, planes));
+    let image_data = crate::psd_export::merged_image_data(crate::psd_export::merged_compression(sample, Compression::Rle), planes, &header);
     let mut resources = vec![
         ImageResource::new(ids::RESOLUTION_INFO, ResolutionInfo::from_dpi(f64::from(doc.resolution_dpi)).to_bytes()),
         ImageResource::new(ids::GLOBAL_ANGLE, (doc.global_light.angle.round() as i32).to_be_bytes().to_vec()),
@@ -189,7 +187,10 @@ pub(crate) fn layerless_file(
         resources.push(ImageResource::new(ids::XMP, photocraft_codecs::export_xmp(x, ppi).as_bytes().to_vec()));
     }
     if let Some(e) = &doc.metadata.exif {
-        resources.push(ImageResource::new(ids::EXIF, photocraft_codecs::export_exif(e, ppi).into_owned()));
+        resources.push(ImageResource::new(
+            ids::EXIF,
+            craft_metadata::edit::exif_with_pixel_size(&photocraft_codecs::export_exif(e, ppi), (doc.size.width, doc.size.height)).into_owned(),
+        ));
     }
     // The timeline: the preserved resource while it still reads as the document's, else
     // regenerated (a deleted timeline is written with `hasMotion` cleared), as in the layered export.

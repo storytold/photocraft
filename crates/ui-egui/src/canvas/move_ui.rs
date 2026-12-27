@@ -312,8 +312,10 @@ fn snapshot_document(doc: &Document, moving: &[LayerId]) -> Document {
     for id in holders {
         if let Some(l) = only.layer_mut(id)
             && let photocraft_doc::LayerContent::Group(g) = &mut l.content
+            && g.artboard.take().is_some()
         {
-            g.artboard = None;
+            // Its layers still frame their effects as on the board (`Document::in_artboard`).
+            only.from_artboard.push(id);
         }
     }
     only

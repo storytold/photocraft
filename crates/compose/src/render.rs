@@ -280,6 +280,7 @@ fn found_haze<'a, A: BufferAlloc>(
         transfer: cx.transfer,
         curve_levels: cx.curve_levels,
         doc: cx.doc.map(|_| doc),
+        board_doc: cx.board_doc.map(|_| doc),
         proxy_group_stroke_frame: stroke_frame,
         ..Ctx::for_doc(doc, patterns)
     };
@@ -919,6 +920,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
             doc: None,
+            board_doc: None,
             proxy_group_stroke_frame: None,
             layer_keys: Default::default(),
             haze: Default::default(),
@@ -941,7 +943,8 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
         return Buffer::transparent(Rect::EMPTY);
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    // A lone layer: a deep knockout reveals transparency, not the document's Background.
+    // A lone layer: a deep knockout reveals transparency, not the document's Background. `board_doc`
+    // stays, so a layer on an artboard keeps its gradient frames.
     let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;

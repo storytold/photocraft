@@ -516,7 +516,8 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
             .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
     } else {
         let Some(sample) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
-        photocraft_engine::adjust_params::adjustment_eyedropper(&kind, &base, eyedropper, sample, mode)
+        let depth = app.session.active().map_or(photocraft_doc::SampleType::U8, |d| d.doc.depth);
+        photocraft_engine::adjust_params::adjustment_eyedropper_at_depth(&kind, &base, eyedropper, sample, mode, depth)
     };
     let adjustment = match adjustment {
         Ok(adjustment) => adjustment,
@@ -794,6 +795,11 @@ fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize
         }
         if kind == "gradientMap" && supplied.get("source").is_some_and(Value::is_object) {
             p.remove("stops");
+        }
+        // A legacy-only `relative` flag must not lose to the seeded default `method`:
+        // `method` wins only when the caller actually supplied it.
+        if kind == "selectiveColor" && supplied.get("relative").is_some_and(|v| !v.is_null()) && supplied.get("method").is_none_or(Value::is_null) {
+            p.remove("method");
         }
         params.extend(p);
     }

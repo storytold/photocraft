@@ -117,6 +117,43 @@ fn a_screen_layer_previews_as_the_commit_draws_it() {
     }
 }
 
+/// An inside stroke that blends over the layer's own pixels (Overprint) or with what is under the layer (Multiply
+/// without it) reads the layers under a Normal layer too: the box shows its band as the commit draws it.
+#[test]
+fn an_inside_stroke_with_overprint_previews_as_the_commit_draws_it() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, StrokeFx, StrokePosition};
+    for (blend, opacity, overprint) in [(BlendMode::Normal, 0.5, true), (BlendMode::Multiply, 1.0, false), (BlendMode::Multiply, 1.0, true)] {
+        let mut app = app(BlendMode::Normal);
+        let id = active(&app);
+        let stroke = Effect::Stroke(StrokeFx {
+            common: FxCommon::new(blend, opacity),
+            size: 6.0,
+            position: StrokePosition::Inside,
+            paint: FxPaint::Color(photocraft_color::Color::rgb(0.0, 1.0, 1.0)),
+            overprint,
+            fill: Default::default(),
+        });
+        app.session
+            .edit("stroke", move |doc, _| {
+                doc.layer_mut(id).unwrap().effects.items = vec![stroke];
+                Ok(())
+            })
+            .unwrap();
+        begin(&mut app);
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [(90.0, 60.0), (130.0, 60.0), (130.0, 80.0), (90.0, 80.0)].map(Into::into));
+        let c = crate::transform_tool::styled_composite(&app, 1.0).expect("the stroked layer is composited");
+        // The band over the moved black and red, the pixels inside it, and where the block was.
+        let points = [(100, 62), (120, 62), (100, 70), (120, 70), (70, 70)];
+        let preview = points.map(|(x, y)| shown(&app, &c, x, y));
+        crate::transform_tool::commit(&mut app);
+        assert!(app.ui.transform.is_none(), "committed");
+        for (&(x, y), p) in points.iter().zip(&preview) {
+            let committed = rendered(&app, x, y);
+            assert!(near(*p, committed), "({x}, {y}), {blend:?}, Overprint {overprint}: preview {p:?}, committed {committed:?}");
+        }
+    }
+}
+
 /// A blend mode set while the box is open is previewed from then on, as when the box opens on it.
 #[test]
 fn a_blend_mode_set_under_the_box_is_previewed() {

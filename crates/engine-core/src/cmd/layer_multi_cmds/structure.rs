@@ -60,6 +60,22 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"linked": linked}))
 }
 
+/// The locks `layer.lockLayers` was given. A named lock must be a boolean, as in
+/// `link_layers` above: dropping a wrong-typed value would leave the list empty and
+/// toggle lock-all instead. Checked in `validate_params`, before the dispatch hooks,
+/// so a refused request leaves a floating selection floating (#13169).
+pub(crate) fn parse_locks(p: &Value) -> Result<Vec<(&'static str, bool)>> {
+    let mut given: Vec<(&str, bool)> = Vec::new();
+    for k in ["transparency", "pixels", "position", "artboard", "all"] {
+        match p.get(k) {
+            None => {}
+            Some(Value::Bool(v)) => given.push((k, *v)),
+            Some(v) => return Err(bad("layer.lockLayers", format!("`{k}` must be true or false, got {v}"))),
+        }
+    }
+    Ok(given)
+}
+
 /// The link group of the linked layers in `groups`, when they are all in the same one.
 fn only_group(groups: &[Option<u64>]) -> Option<u64> {
     let mut linked = groups.iter().flatten();
@@ -74,8 +90,7 @@ fn holds_several(doc: &Document, group: u64) -> bool {
 
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = selected(s);
-    let keys = ["transparency", "pixels", "position", "artboard", "all"];
-    let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, p.get(*k)?.as_bool()?))).collect();
+    let given = parse_locks(p)?;
     s.edit("Lock Layers", |doc, _| {
         // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
         let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));

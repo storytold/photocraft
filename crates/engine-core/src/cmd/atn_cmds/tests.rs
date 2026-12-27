@@ -43,6 +43,24 @@ fn blend_modes_accept_photoshop_string_ids_and_export_canonical_ids() {
     }
 }
 
+#[test]
+fn smart_filter_blending_refuses_to_drop_a_visibility_change() {
+    let id = "layer.smartFilter.blendingOptions";
+    let show = ActionStep::new(id, json!({"index": 0, "opacity": 0.75, "showFilter": true}));
+    let blend = ActionStep::new(id, json!({"index": 1, "blend": "Darken", "showFilter": false}));
+    let action = Action::new("Blend", vec![show, blend]);
+    let error = export("S", &[&action], &[], false).unwrap_err();
+    assert!(error.contains(id) && error.contains("skipUnsupported"), "{error}");
+
+    let (bytes, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Blend".into(), step: 0, id: id.into() }]);
+    let imported = import(&bytes).unwrap();
+    let steps = &imported.actions[0].steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].command, id);
+    assert_eq!(steps[0].params, json!({"index": 1, "blend": "Darken"}));
+}
+
 /// #8454: a Set and a Make layer step whose blend mode is stored as a Photoshop stringID import
 /// with that mode (a Set was unsupported, a Make silently fell back to Normal).
 #[test]
@@ -420,6 +438,21 @@ fn batch_cs6_plural_naming_item_class_imports_and_saves() {
     assert_eq!(rules.get("fileNamingComponents"), Some(&cs6_items("fileNamingComponent")));
     // Any other item class still keeps the whole step.
     assert_eq!(load(&with_items("fileNamingRule")).actions[0].steps[0].command, PHOTOSHOP_STEP);
+}
+
+/// Starting Serial # 0 is a valid Batch setting, so its step is written and read as a native one.
+#[test]
+fn batch_starting_serial_zero_round_trips() {
+    let mut p = batch_case();
+    p.as_object_mut().unwrap().remove("__atnBatch");
+    p["startingSerial"] = json!(0);
+    let a = Action::new("Driver", vec![ActionStep::new("file.automate.batch", p)]);
+    let (bytes, skipped) = export("S", &[&a], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let loaded = import(&bytes).unwrap();
+    assert!(loaded.unsupported.is_empty());
+    assert_eq!(loaded.actions[0].steps[0].command, "file.automate.batch");
+    assert_eq!(loaded.actions[0].steps[0].params["startingSerial"], 0);
 }
 
 /// Batch's Open binding round-trips, but richer Open descriptors must remain whole.

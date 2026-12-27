@@ -228,6 +228,30 @@ fn batch_rejects_too_many_steps() {
 }
 
 #[test]
+fn batch_step_with_both_command_and_method_runs_neither() {
+    let h = session();
+    let mut g = h.lock().unwrap();
+    g.handle("doc.new", json!({"width": 16, "height": 16})).unwrap();
+    let before = g.session_list();
+    // Both keys: previously the command ran, the method was silently dropped, and the
+    // step reported ok — success for a close that never happened.
+    for (step, needle) in [
+        (json!({"command": "layer.new.layer", "method": "doc.close", "params": {"index": 0}}), "only one of `command` or `method`"),
+        (json!({"command": 123, "method": "doc.inspect"}), "only one of `command` or `method`"),
+        (json!({"command": 123}), "`command` must be a string"),
+        (json!({"method": 123}), "`method` must be a string"),
+    ] {
+        let r = g.handle("batch", json!({"steps": [step]})).unwrap();
+        assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(0), json!(1)), "{r}");
+        assert!(r["results"][0]["error"].as_str().unwrap().contains(needle), "{r}");
+        assert_eq!(g.session_list(), before, "ambiguous step changed the session: {r}");
+    }
+    // A null other key is absent, as elsewhere in this protocol.
+    let r = g.handle("batch", json!({"steps": [{"command": null, "method": "doc.inspect"}, {"command": "command.list", "method": null}]})).unwrap();
+    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(2), json!(0)), "{r}");
+}
+
+#[test]
 fn render_rejects_malformed_requests_and_keeps_missing_or_null_path_behavior() {
     let h = session();
     let mut g = h.lock().unwrap();
@@ -375,8 +399,8 @@ fn doc_save_rejects_a_bad_quality_instead_of_ignoring_or_clamping_it() {
     }
     h.handle("doc.save", json!({"path": path.to_string_lossy(), "quality": 85})).unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    // The lossy chunk; an extended WebP (one carrying a colour profile) puts `VP8X` first.
-    assert!(bytes.windows(4).any(|c| c == b"VP8 ") && !bytes.windows(4).any(|c| c == b"VP8L"), "a WebP saved with a quality is lossy");
+    // An embedded ICC profile adds a VP8X container header before the actual image chunk.
+    assert!(matches!(photocraft_codecs::webp_encoding(&bytes), Some(photocraft_codecs::WebpEncoding::Lossy { .. })), "a WebP saved with a quality is lossy");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

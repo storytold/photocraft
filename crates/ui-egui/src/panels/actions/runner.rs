@@ -249,7 +249,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         object.remove("shape");
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
-    let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
+    let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| {
+        if id == crate::filter_dialog::SHADOWS_HIGHLIGHTS {
+            // Insert Menu Item has no recorded settings and still uses the ordinary opening.
+            crate::filter_dialog::open_recorded_shadows(app)
+        } else {
+            open_step_editor(app, id, &values)
+        }
+    })?;
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
@@ -1095,6 +1102,8 @@ pub(crate) fn suspended_guard(app: &PhotocraftApp, id: &str) -> Result<(), Strin
         id,
         "actions.record"
             | "actions.delete"
+            | "actions.deleteSet"
+            | "actions.renameSet"
             | "actions.move"
             | "actions.duplicate"
             | "actions.recordAgain"

@@ -73,9 +73,6 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
-    /// The frame a gradient stroke with Align with Layer off spans: the layer's effects frame as
-    /// the CPU lays it out (`photocraft_compose::effects_frame`, the canvas for a reveal-all group).
-    unaligned: Rect,
     /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
     gb: Rect,
     anchor: (f64, f64),
@@ -1470,7 +1467,6 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
-            unaligned: photocraft_compose::effects_frame(layer, canvas),
             gb,
             anchor,
             outline,
@@ -1491,7 +1487,7 @@ impl<'a> Planner<'a> {
             self.effect_paints(&mut work);
             self.effect_vector_stroke(&mut work);
         }
-        self.effect_inside_strokes(&mut work);
+        self.effect_inside_strokes(&mut work)?;
         self.effect_inner_bevel(&mut work);
         self.effect_alpha(&mut work);
         self.effect_outside_strokes(&mut work);
@@ -1653,7 +1649,11 @@ impl<'a> Planner<'a> {
                     common.opacity,
                     F_GATE,
                     clip,
-                    photocraft_compose::gradient_overlay_box(gradient, (sb, work.gb)),
+                    photocraft_compose::gradient_overlay_box(
+                        gradient,
+                        work.gb,
+                        photocraft_compose::unaligned_gradient_frame(Some(self.cx.doc), work.layer, self.cx.canvas),
+                    ),
                 );
             }
         }
@@ -1739,15 +1739,18 @@ impl<'a> Planner<'a> {
     }
 
     /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
-    /// effects frame, as the CPU compositor lays them out.
+    /// canvas (the effects frame on artboards), as the CPU compositor lays them out.
     fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
-        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
-            return work.unaligned;
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align)
+            && let Some(frame) = photocraft_compose::unaligned_gradient_frame(Some(self.cx.doc), work.layer, self.cx.canvas)
+        {
+            return frame;
         }
         self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
     }
 
-    fn effect_inside_strokes(&mut self, work: &mut EffectState<'a>) {
+    fn effect_inside_strokes(&mut self, work: &mut EffectState<'a>) -> Result<(), Unsupported> {
+        let layer = work.layer;
         let rev = work.rev.clone();
         let fx = work.fx;
         let content = work.content;
@@ -1759,37 +1762,51 @@ impl<'a> Planner<'a> {
         for &(i, e) in &rev {
             if let Effect::Stroke(st) = e {
                 let (in_w, _) = stroke_widths(st);
-                if in_w > 0.0 {
-                    let paint = self.stroke_paint(st, anchor);
-                    let frame = self.stroke_frame(work, st);
-                    if st.common.blend == BlendMode::Normal && work.premerge {
-                        if !matches!(paint, Paint::None) {
-                            let mut p = self.fx_pass(l, content, &paint, st.common.blend, st.common.opacity, F_GATE | F_REPLACE | F_PREMERGE, clip, frame);
-                            self.release(l);
-                            p.adjust_kind = 0;
-                            p.map = Some(map(i, 1));
-                            p.params[2][3] = (in_w + 0.5).clamp(0.0, 1.0);
-                            p.extra[3] = 1.0;
-                            p.c = Some(self.retain(work.w));
-                            l = self.emit(p);
-                        }
-                    } else {
-                        l = self.paint(
-                            l,
-                            content,
-                            Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
-                            &paint,
-                            st.common.blend,
-                            st.common.opacity,
-                            if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
-                            clip,
-                            frame,
-                        );
+                if in_w <= 0.0 {
+                    continue;
+                }
+                // #15000: with Overprint off the band replaces the layer's own pixels and the
+                // stroke's own mode blends with what lies UNDER the layer; with Overprint on it
+                // blends over the layer's own pixels. `fs_fxpaint` blends into one chain, and the
+                // shader has no coverage-driven knockout of the layer chain, so the plan cannot
+                // split the band by pixel opacity the way the CPU does: every configuration where
+                // the flag has an effect composites on the CPU, as the Stroke Emboss guard above
+                // does, and both paths agree. What stays here paints exactly as before the flag
+                // was read (Overprint off with a Normal mode, and the unmeasured configurations).
+                if photocraft_compose::effects::stroke_overprint_shown(layer, st, self.cx.mode) {
+                    let why = if st.overprint { "Overprint on" } else { "Overprint off in a blend mode" };
+                    return Err(Unsupported(format!("inside stroke {why} on `{}` (composited on the CPU)", layer.name)));
+                }
+                let paint = self.stroke_paint(st, anchor);
+                let frame = self.stroke_frame(work, st);
+                if st.common.blend == BlendMode::Normal && work.premerge {
+                    if !matches!(paint, Paint::None) {
+                        let mut p = self.fx_pass(l, content, &paint, st.common.blend, st.common.opacity, F_GATE | F_REPLACE | F_PREMERGE, clip, frame);
+                        self.release(l);
+                        p.adjust_kind = 0;
+                        p.map = Some(map(i, 1));
+                        p.params[2][3] = (in_w + 0.5).clamp(0.0, 1.0);
+                        p.extra[3] = 1.0;
+                        p.c = Some(self.retain(work.w));
+                        l = self.emit(p);
                     }
+                } else {
+                    l = self.paint(
+                        l,
+                        content,
+                        Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
+                        &paint,
+                        st.common.blend,
+                        st.common.opacity,
+                        if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
+                        clip,
+                        frame,
+                    );
                 }
             }
         }
         work.l = l;
+        Ok(())
     }
 
     fn effect_inner_bevel(&mut self, work: &mut EffectState<'a>) {

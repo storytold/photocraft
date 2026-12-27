@@ -109,9 +109,14 @@ fn tmp(name: &str) -> String {
     d.to_string_lossy().replace('\\', "/")
 }
 
+/// Untagged sources exercise DeviceRGB/DeviceGray; profile-handling tests opt in separately.
 fn session(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 300, "height": 150, "mode": mode, "depth": depth, "name": "Print Me.psd", "background": "#3366cc"})).unwrap();
+    s.execute(
+        "file.new",
+        json!({"width": 300, "height": 150, "mode": mode, "depth": depth, "name": "Print Me.psd", "background": "#3366cc", "profile": "none"}),
+    )
+    .unwrap();
     s
 }
 
@@ -364,6 +369,15 @@ fn native_rgb_route_preserves_pdf_only_color_and_page_content() {
     assert!(native_rgb_compatible(&page, "printerManages"));
     page.image.icc = Some(vec![1, 2, 3]);
     assert!(!native_rgb_compatible(&page, "printerManages"), "preserve embedded source ICC in the PDF route");
+    // A new document's tag, its mode's default profile, prints directly like an untagged page; another space does not.
+    page.image.icc = Some(crate::color_cmds::working_profile(ColorMode::Rgb).to_bytes().to_vec());
+    assert!(native_rgb_compatible(&page, "printerManages"));
+    page.image.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec());
+    assert!(!native_rgb_compatible(&page, "printerManages"));
+    let mut gray = page_of(1, vec![0; 2], false);
+    gray.image.icc = Some(crate::color_cmds::working_profile(ColorMode::Grayscale).to_bytes().to_vec());
+    assert!(native_rgb_compatible(&gray, "printerManages"));
+    page.image.icc = Some(vec![1, 2, 3]);
     assert!(native_rgb_compatible(&page, "photocraftManages"));
     assert!(native_rgb_compatible(&page, "photoshopManages"));
     assert!(!native_rgb_compatible(&page_of(4, vec![0; 8], false), "photocraftManages"));
@@ -1970,4 +1984,18 @@ fn package_source_check_keeps_the_package_params() {
 #[test]
 fn postscript_comment_text_cannot_end_its_line() {
     assert_eq!(ps_comment_text("a\nshowpage\r%x"), "a showpage %x");
+}
+
+/// #28499 review: a new document is tagged with its working space. While that is the mode's default it still prints
+/// directly, as an untagged one does.
+#[test]
+fn a_page_in_the_default_profile_takes_the_native_route() {
+    for (channels, mode) in [(3, ColorMode::Rgb), (1, ColorMode::Grayscale)] {
+        let mut page = page_of(channels, vec![0; 2 * channels], false);
+        page.image.icc = Some(crate::color_cmds::working_profile(mode).to_bytes().to_vec());
+        assert!(native_rgb_compatible(&page, "printerManages"), "{mode:?}");
+    }
+    let mut page = page_of(3, vec![0; 6], false);
+    page.image.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec());
+    assert!(!native_rgb_compatible(&page, "printerManages"), "another space keeps its tag");
 }

@@ -13,7 +13,8 @@
 //! A layer whose own blend mode reaches the layers under it (#11588: black on a Screen layer used to
 //! preview black) is composited over those layers: the preview document, or only its group's own
 //! layers inside a Normal group. The box then draws only what the layer changes there, since the
-//! canvas shows those layers already. Otherwise the composite is drawn over transparency with
+//! canvas shows those layers already. A Normal layer with an inside stroke that takes the
+//! compositor's Overprint rule goes the same way: the rule reads what is under the layer. Otherwise the composite is drawn over transparency with
 //! Normal blending, like the mesh it replaces.
 //!
 //! A layer with an unlinked mask goes the same way, with or without a style (#4560): its mask stays
@@ -90,7 +91,7 @@ pub struct LayerStyleSource<'a> {
     layer: &'a Layer,
     /// Changes whenever the document or the layer's opacity, fill or blend mode does.
     revision: u64,
-    /// The layers under the moving one when its blend mode reaches them ([`blends_with_backdrop`]).
+    /// The layers under the moving one when its blend mode or its stroke reaches them ([`blends_with_backdrop`]).
     under: Option<Under<'a>>,
     /// The document columns the commit keeps ([`committed_columns`](crate::transform_tool::committed_columns)).
     columns: Option<(f64, f64)>,
@@ -291,6 +292,17 @@ impl PlacedMask {
     }
 }
 
+/// Whether an inside stroke of `l` takes the compositor's Overprint rule
+/// ([`effects::stroke_overprint_shown`]), which holds only over an opaque backdrop: over transparency
+/// the band previews in other colours than the commit gives it.
+fn stroke_reads_backdrop(l: &Layer, mode: photocraft_color::ColorMode) -> bool {
+    effects::has_effects(l)
+        && l.effects
+            .items
+            .iter()
+            .any(|e| matches!(e, Effect::Stroke(st) if e.enabled() && effects::stroke_widths(st).0 > 0.0 && effects::stroke_overprint_shown(l, st, mode)))
+}
+
 /// Whether layer `id` blends with the layers under it in a way the box must show ([`blend_scope`]).
 pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
     blend_scope(doc, id).is_some()
@@ -302,7 +314,8 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// group then joins what is under it as plain pixels (see [`joins_plainly`]), so what the box adds
 /// over the canvas is the same as over the group's own layers.
 ///
-/// `None` for a mode that is Normal or Dissolve (which doesn't mix with what is under it), for a layer with controls the compositor applies around the
+/// `None` for a mode that is Normal (unless a stroke reads what is under the layer, see
+/// [`stroke_reads_backdrop`]) or Dissolve (which doesn't mix with what is under it), for a layer with controls the compositor applies around the
 /// blend and the composite here does not (channels left out, Blend If, a knockout), in a group that doesn't join what is under it plainly (a
 /// Pass Through one the compositor renders apart, below 100% Fill say, or mixes back with the
 /// layers under it, below 100% Opacity or through a mask), and for layers whose pixels the canvas
@@ -312,7 +325,7 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// stack with the layer in its place instead (`transform_tool::in_place`, #27067).
 fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
     let blends_alone = |l: &Layer| {
-        !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve)
+        (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve) || stroke_reads_backdrop(l, doc.mode))
             && l.excluded_channels == 0
             && !fill_split_by_masks(l)
             && !photocraft_compose::blend_if_active(l, doc.mode)
@@ -566,6 +579,14 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// The frame of `layer`'s gradients not aligned with it, in the preview's pixels (`scale` × document pixels), as the
+/// document render has it ([`photocraft_compose::unaligned_gradient_frame`]).
+fn unaligned_frame(doc: &Document, layer: &Layer, scale: f64) -> Option<Rect> {
+    let c = photocraft_compose::unaligned_gradient_frame(Some(doc), layer, doc.bounds())?;
+    let at = |v: i32| (f64::from(v) * scale).round() as i32;
+    Some(Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1)))
+}
+
 /// Document edges in work pixels, rounded out to cover the same area.
 pub(crate) fn scaled_rect(r: Rect, scale: f64) -> Rect {
     let low = |v: i32| (f64::from(v) * scale).floor() as i32;
@@ -623,7 +644,15 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
             if fill_blend {
                 blend_fill(work, &layer, &mut over);
             } else {
-                effects::composite_with_effects(work, &layer, &mut over, &maps, bounds, &doc.patterns, quantum);
+                effects::composite_with_effects(
+                    work,
+                    &layer,
+                    &mut over,
+                    &maps,
+                    (bounds, unaligned_frame(doc, work, plan.scale)),
+                    &doc.patterns,
+                    (quantum, doc.mode),
+                );
             }
         };
         // The blend over the layers under the box takes the document's blend flags, as its
@@ -884,6 +913,37 @@ mod tests {
         }
     }
 
+    /// #15000 review round 2: composited over transparency, where the box can't use the layers
+    /// under it ([`blend_scope`]), the "opaque backdrop under the layer" condition the issue
+    /// measured never holds: an Inside stroke at 50 % opacity with Overprint on previews today's
+    /// replace path (the band pixel carries the stroke's own alpha over nothing), and the flag
+    /// moves nothing. Over the layers under it, the preview matches the document
+    /// (`an_inside_stroke_with_overprint_previews_as_the_commit_draws_it`).
+    #[test]
+    fn an_inside_stroke_with_overprint_previews_today_s_rule_on_transparency() {
+        let inside = |overprint: bool| {
+            Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 0.5),
+                size: 4.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+                overprint,
+                fill: Default::default(),
+            })
+        };
+        let quad = rect_quad([60.0, 60.0, 140.0, 140.0]);
+        let (off, plan) = composite(&styled(vec![inside(false)]), 20, 20, quad, 1.0);
+        let (on, _) = composite(&styled(vec![inside(true)]), 20, 20, quad, 1.0);
+        assert_eq!(off.pixels, on.pixels, "the preview composites over transparency: the flag must not move it");
+        // In the document this band (2 px inside a 4 px inside stroke) is 127.0.127.5 over the
+        // blue layer; the preview keeps today's rule: the stroke over nothing - measured at this
+        // head: the band pixel is 128.0.0 with the stroke's own 50 % alpha.
+        let p = at(&on, &plan, 62.0, 100.0);
+        assert!(p.r() == 128 && p.g() == 0 && p.b() == 0 && (p.a() as i32 - 128).abs() <= 2, "band pixel {p:?}");
+        // Past the band the block's own colour is untouched.
+        assert!(is(at(&on, &plan, 100.0, 100.0), FILL));
+    }
+
     /// The style is laid on in parallel bands: the result is the one a single pass gives.
     #[test]
     fn bands_join_without_a_seam() {
@@ -909,9 +969,9 @@ mod tests {
             &crop(&content, shown),
             &mut whole,
             &maps,
-            bounds,
+            (bounds, unaligned_frame(&doc, &work, plan.scale)),
             &doc.patterns,
-            photocraft_compose::adjustment_quantum(doc.depth),
+            (photocraft_compose::adjustment_quantum(doc.depth), doc.mode),
         );
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));

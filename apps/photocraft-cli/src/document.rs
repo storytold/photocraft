@@ -240,9 +240,10 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         warn_all(err, &failed_diags);
         let r = saved?;
         let mut ws: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap_or_default();
-        // Choosing JPEG already implies lossy compression. Keep specific export losses.
+        // Choosing JPEG or explicitly setting WebP quality implies lossy compression.
+        // Keep specific export losses.
         let selected = format.or_else(|| o.extension().and_then(|ext| ext.to_str())).and_then(from_extension);
-        if selected == Some(Format::Jpeg) {
+        if selected == Some(Format::Jpeg) || (selected == Some(Format::WebP) && a.export.quality.is_some()) {
             let notice = FidelityWarning::LossyCompression.to_string();
             ws.retain(|w| w != &notice);
         }

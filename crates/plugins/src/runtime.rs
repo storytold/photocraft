@@ -312,6 +312,11 @@ impl Plugin {
         let outside = || Error::Abi("pc_alloc returned a block outside memory".into());
         let end = ptr.checked_add(bytes).ok_or_else(outside)?;
         let pend = pptr.checked_add(params.len()).ok_or_else(outside)?;
+        // Both blocks are live at once (nothing is freed), so they must not overlap: writing the
+        // parameters over the first pixels would hand the filter corrupted input instead of an error.
+        if ptr < pend && pptr < end {
+            return Err(Error::Abi("pc_alloc returned overlapping blocks for the pixels and the parameters".into()));
+        }
         {
             let mem = live.memory.data_mut(&mut live.store);
             let dst = mem.get_mut(ptr..end).ok_or_else(outside)?;

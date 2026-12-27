@@ -416,38 +416,10 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
             let drawn = if px(reach) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX {
                 // Too large to render whole: render it only where the box meets its reach (its gradients still laid
                 // out in the document's frame, a feather blurred over its reach around there) and take that part
-                // when it draws something there. A box that large too counts as meeting it, unrendered.
+                // when it draws something there. For a paint that may draw, a box whose probe or total blur work
+                // exceeds the cap counts as meeting it, unrendered; transparent shapes stay excluded.
                 let probe = shown(reach).intersect(&r);
-                let draws = px(probe) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX || {
-                    // A feather blurred over more than its working budget renders hard-edged, so the probe goes in
-                    // tiles whose blur fits it, until one draws. Drawn means alpha the document stores: a colour
-                    // under alpha that rounds to zero draws nothing, and paints that faint skip the render.
-                    let sigma = photocraft_vector::feather::feather_sigma(part.feather);
-                    let fits = |side: u32| {
-                        let g = photocraft_vector::feather::grow(Rect::from_xywh(0, 0, side, side), sigma);
-                        photocraft_vector::fits_feather_budget(g.width() as usize, g.height() as usize)
-                    };
-                    let mut side = probe.width().max(probe.height());
-                    while side > 1 && !fits(side) {
-                        side /= 2;
-                    }
-                    let step = i32::try_from(side).unwrap_or(i32::MAX);
-                    let mut tiles = (probe.y0..probe.y1).step_by(side as usize).flat_map(|y| {
-                        (probe.x0..probe.x1)
-                            .step_by(side as usize)
-                            .map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
-                    });
-                    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
-                    let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
-                    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| patterned(&s.paint));
-                    (with_pattern || photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample))
-                        && tiles.any(|tile| {
-                            let coverage = photocraft_vector::feather::grow(tile, sigma);
-                            let shape = paints.compile(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage);
-                            !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
-                        })
-                };
-                draws.then_some(probe)
+                probe_large_shape_draws(&part, probe, &paints, doc.pixel_format()).then_some(probe)
             } else {
                 crate::layer_multi_cmds::shape_pixel_bounds_with(&part, &paints, doc.pixel_format().sample)
             };
@@ -464,6 +436,65 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         }
     }
     out
+}
+
+/// Total blurred-plane pixels a single large-shape marquee probe may rasterize across its tiles
+/// before falling back to the shape's reach. Large enough for ordinary multi-tile probes (up to
+/// four full-budget feather planes) while capping wide-feather grids that would otherwise blur
+/// billions of pixels.
+const PROBE_BLUR_MAX_PX: u64 = crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX * 4;
+
+/// Whether `part` (whose full reach exceeds `SHAPE_BOUNDS_MAX_PX`) draws inside `probe`.
+///
+/// Renders `probe` in tiles whose feather blur fits the working budget, but if the combined blurred
+/// planes across all tiles would exceed `PROBE_BLUR_MAX_PX` (for example, a wide feather splitting
+/// a large probe into dozens or hundreds of overlapping planes), falls back to the reach (`true`)
+/// without rasterizing. Paints that cannot produce non-zero alpha in `format` always return `false`,
+/// even when `probe` exceeds `SHAPE_BOUNDS_MAX_PX`.
+fn probe_large_shape_draws(
+    part: &photocraft_doc::ShapeLayer,
+    probe: Rect,
+    paints: &photocraft_compose::shape_paint::ShapePaints,
+    format: photocraft_doc::PixelFormat,
+) -> bool {
+    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one the document holds is always probed.
+    // A stroke without width or opacity draws nothing, whatever it is painted with.
+    let with_pattern = part.fill.as_ref().is_some_and(|f| paints.paints_pattern(f))
+        || part.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0 && paints.paints_pattern(&s.paint));
+    if !(with_pattern || photocraft_vector::shape_may_draw(part, format.sample)) {
+        return false;
+    }
+    let px = |r: Rect| u64::from(r.width()) * u64::from(r.height());
+    if px(probe) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX {
+        return true;
+    }
+    let sigma = photocraft_vector::feather::feather_sigma(part.feather);
+    let fits = |side: u32| {
+        let g = photocraft_vector::feather::grow(Rect::from_xywh(0, 0, side, side), sigma);
+        photocraft_vector::fits_feather_budget(g.width() as usize, g.height() as usize)
+    };
+    let mut side = probe.width().max(probe.height());
+    while side > 1 && !fits(side) {
+        side /= 2;
+    }
+    let step = i32::try_from(side).unwrap_or(i32::MAX);
+    let tiles = || {
+        (probe.y0..probe.y1).step_by(side as usize).flat_map(move |y| {
+            (probe.x0..probe.x1).step_by(side as usize).map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
+        })
+    };
+    let mut total_blur_px = 0u64;
+    for tile in tiles() {
+        total_blur_px = total_blur_px.saturating_add(px(photocraft_vector::feather::grow(tile, sigma)));
+        if total_blur_px > PROBE_BLUR_MAX_PX {
+            return true;
+        }
+    }
+    tiles().any(|tile| {
+        let coverage = photocraft_vector::feather::grow(tile, sigma);
+        let shape = paints.compile(part, photocraft_vector::DEFAULT_TOLERANCE, coverage);
+        !shape.render(format, tile).covered_bounds().is_empty()
+    })
 }
 
 /// `layer.selectInRect`: the Move tool's marquee with Auto-Select, dragged from an empty spot.
@@ -980,6 +1011,71 @@ mod tests {
         .unwrap();
         let tall = s.execute("layer.selectInRect", json!({"x": -38, "y": 0, "width": 2, "height": 8192})).unwrap()["layers"].clone();
         assert_eq!(tall, json!([wide]), "a tall marquee on a wide feather");
+        // #23853: a large marquee over an empty corner of a widely feathered ellipse's reach would
+        // otherwise split into dozens of overlapping full-budget blur planes; capping total blur
+        // work at PROBE_BLUR_MAX_PX falls back to the reach without rasterizing, while a cheap
+        // two-tile probe in the same empty corner still rasterizes and excludes the shape, and a
+        // transparent shape stays excluded even when the probe itself exceeds SHAPE_BOUNDS_MAX_PX.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
+        // Ellipse in [-34000..-10000]^2 (center (-22000, -22000), radius 12000). With feather 1000
+        // (3*sigma + 2 = 3002), its reach covers [-37003..-6997]^2, while the top-left corner
+        // [-37000..-33000]^2 lies > 3500 px outside the ellipse and draws zero alpha everywhere.
+        let max_feathered = s.execute("shape.create", json!({"kind": "ellipse", "rect": [-34000, -34000, 24000, 24000], "fill": "#00ff00"})).unwrap()["layer"]
+            .as_u64()
+            .unwrap();
+        s.edit("max feather", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(max_feathered)).map(|l| &mut l.content) {
+                sh.feather = 1000.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Cheap 2-tile probe (~78M total blur px <= PROBE_BLUR_MAX_PX) over the empty corner still
+        // rasterizes and excludes the ellipse.
+        let cheap_empty = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 1000, "height": 1})).unwrap()["layers"].clone();
+        assert_eq!(cheap_empty, json!([]), "cheap multi-tile probe over empty reach still excludes the shape");
+        // 4000x4000 probe (16M px < SHAPE_BOUNDS_MAX_PX) in the same empty corner needs 64 tiles
+        // (~2.7B total blur px > PROBE_BLUR_MAX_PX) and falls back to the reach without rasterizing.
+        let wide_empty = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
+        assert_eq!(wide_empty, json!([max_feathered]), "wide-feather marquee above total blur budget falls back to reach");
+        let clear = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "opacityStops": [[0, 0], [1, 0]]}});
+        let clear_id =
+            s.execute("shape.create", json!({"kind": "ellipse", "rect": [-34000, -34000, 24000, 24000], "fill": clear})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("max feather clear", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(clear_id)).map(|l| &mut l.content) {
+                sh.feather = 1000.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Even with a probe above SHAPE_BOUNDS_MAX_PX (10000x10000 = 100M px), the transparent
+        // shape is excluded by shape_may_draw.
+        let over_cap_both = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 10000, "height": 10000})).unwrap()["layers"].clone();
+        assert_eq!(over_cap_both, json!([max_feathered]), "transparent shape stays excluded even when probe exceeds SHAPE_BOUNDS_MAX_PX");
+        // A patterned stroke that is switched off doesn't make that transparent shape one to probe.
+        s.edit("unseen pattern stroke", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(clear_id)).map(|l| &mut l.content) {
+                let paint = photocraft_doc::Fill::Pattern { name: "none".into(), id: String::new(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                sh.stroke = Some(photocraft_doc::ShapeStroke { paint, opacity: 0.0, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let unseen_stroke = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
+        assert_eq!(unseen_stroke, json!([max_feathered]), "an invisible patterned stroke triggers no reach fallback");
+        // Nor does an opaque stroke whose pattern the document doesn't hold: it paints nothing.
+        s.edit("missing pattern stroke", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(clear_id)).map(|l| &mut l.content)
+                && let Some(stroke) = &mut sh.stroke
+            {
+                stroke.opacity = 1.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let missing_pattern = s.execute("layer.selectInRect", json!({"x": -37000, "y": -37000, "width": 4000, "height": 4000})).unwrap()["layers"].clone();
+        assert_eq!(missing_pattern, json!([max_feathered]), "a stroke with a missing pattern triggers no reach fallback");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through

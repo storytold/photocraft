@@ -768,7 +768,11 @@ impl BezierMesh {
     pub fn ny(&self) -> usize {
         3usize.saturating_mul(self.vs.len().saturating_sub(1)).saturating_add(1)
     }
+    /// Control point `(i, j)` of the grid; `[0.0, 0.0]` outside it.
     pub fn point(&self, i: usize, j: usize) -> [f64; 2] {
+        if i >= self.nx() || j >= self.ny() {
+            return [0.0; 2];
+        }
         self.points.get(j.saturating_mul(self.nx()).saturating_add(i)).copied().unwrap_or([0.0; 2])
     }
 

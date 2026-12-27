@@ -1257,12 +1257,13 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     };
     if !has_sel && several {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
-        return crate::layer_multi_cmds::duplicate_selected(s, true, label);
+        return crate::layer_multi_cmds::duplicate_selected(s, false, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
     let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
     if !cut && (!has_sel || whole_shape) {
         let label = if whole_shape { "Shape Layer Via Copy" } else { label };
+        let mut shift = (0, 0);
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
@@ -1271,9 +1272,12 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
             let nid = doc.insert_above(Some(id), dup);
             // A lone copy joins its original's link group, as in the reference application (#11217).
             crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
+            // An artboard's copy goes beside it, as Duplicate Layer's does (#11347).
+            shift = crate::artboard_cmds::place_copy(doc, nid)?;
             *active = Some(nid);
             Ok(nid)
         })?;
+        crate::artboard_cmds::follow_shift(s, shift);
         return Ok(json!({"layer": nid.0}));
     }
     // Copying a selection checks only the layer's own Lock All, not a parent group's lock.

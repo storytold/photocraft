@@ -97,9 +97,12 @@ impl Timeline {
         self.current = moved.min(self.duration.saturating_sub(1));
     }
 
-    /// Playhead time in seconds.
+    /// Playhead time in seconds. A stored frame rate `clamp` would replace (zero, negative or
+    /// non-finite, as a hand-edited native file can hold) reads as the 30 fps default here too,
+    /// so a readout taken before any mutating command clamps the timeline agrees with the one
+    /// after; the floor keeps a tiny positive rate from overflowing the quotient.
     pub fn time(&self) -> f32 {
-        self.current as f32 / self.fps.max(1e-3)
+        self.current as f32 / valid_fps(self.fps).max(1e-3)
     }
 }
 
@@ -182,6 +185,27 @@ mod tests {
             assert_eq!(t.fps, 30.0);
             assert!(t.current < t.duration);
         }
+    }
+
+    /// A timeline loaded with a frame rate `clamp` would replace (a hand-edited native file's
+    /// manifest is cloned in unchecked) still reports the playhead time at the 30 fps default,
+    /// not frame 300 at the old 1e-3 floor (300,000 s) or at an infinite rate (0 s).
+    #[test]
+    fn time_uses_the_default_rate_for_an_invalid_stored_fps() {
+        for fps in [0.0, -30.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = Timeline { fps, duration: 301, current: 300, work_start: 0, work_end: 301 };
+            assert_eq!(t.time(), 10.0, "fps {fps}");
+            let mut clamped = t.clone();
+            clamped.clamp();
+            assert_eq!(t.time(), clamped.time(), "fps {fps}: readout agrees before and after clamp");
+        }
+        // The stored form itself: a manifest timeline deserializes with the rate as written.
+        let stored: Timeline = serde_json::from_str(r#"{"fps":-30.0,"duration":301,"current":300,"work_start":0,"work_end":301}"#).unwrap();
+        assert_eq!(stored.fps, -30.0);
+        assert_eq!(stored.time(), 10.0);
+        // A tiny positive rate is one `clamp` keeps, so the quotient floor still applies to it.
+        let t = Timeline { fps: 1e-6, duration: 301, current: 300, work_start: 0, work_end: 301 };
+        assert_eq!(t.time(), 300_000.0);
     }
 
     #[test]

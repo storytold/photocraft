@@ -547,9 +547,9 @@ fn gradient_stroke_spans_the_strokes_extent() {
 }
 
 /// Align with Layer off (#16766): the stroke's gradient leaves the stroke's extent and spans the
-/// layer's effects frame instead, as an unaligned Gradient Overlay does.
+/// canvas instead, as an unaligned Gradient Overlay does.
 #[test]
-fn unaligned_gradient_stroke_spans_the_layer_frame() {
+fn unaligned_gradient_stroke_spans_the_canvas_not_the_layer() {
     let mut d = doc(40, 40);
     let mut l = Layer::raster("sq", PixelFormat::RGBA8);
     l.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
@@ -565,11 +565,23 @@ fn unaligned_gradient_stroke_spans_the_layer_frame() {
         let (a, s, o) = crate::fill_layout::gradient_layout(GradientStyle::Linear, 90.0, 1.0, (0.0, 0.0), frame);
         effects::gradient_t(GradientStyle::Linear, a, s, false, o, frame, x as f32 + 0.5, y as f32 + 0.5)
     };
-    let layer_frame = Rect::new(10, 10, 30, 30);
+    let canvas = Rect::new(0, 0, 40, 40);
     for (p, y) in unaligned.iter().zip([7, 9, 31, 32]) {
-        assert!((p[0] - t_in(layer_frame, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
+        assert!((p[0] - t_in(canvas, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
     }
     assert!((unaligned[1][0] - px(&aligned, 20, 9)[0]).abs() > 0.05, "turning Align with Layer on moves the gradient");
+}
+
+#[test]
+fn an_unaligned_gradient_stroke_layout_spans_the_canvas() {
+    let mut d = doc(40, 40);
+    let mut l = Layer::raster("sq", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    let g = Gradient { align: false, ..Gradient::default() };
+    l.effects.items = vec![stroke(4.0, StrokePosition::Outside, FxPaint::Gradient(g))];
+    d.layers.push(l);
+    let layout = crate::gradient_stroke_layout(&d, &d.layers[1]).unwrap();
+    assert_eq!(layout.frames, vec![Some(d.bounds())]);
 }
 
 #[test]

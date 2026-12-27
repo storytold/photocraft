@@ -14,7 +14,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Light…",
             r##"{"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0} (exposure in stops; all but exposure, blacks and a negative whites follow the image below the layer; 8 and 16-bit RGB: in 32-bit RGB, Grayscale, CMYK and Lab a Brightness/Contrast layer with this contrast is made; an adjustment layer only, no Image > Adjustments command)"##,
         ),
-        ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
+        (
+            "brightnessContrast",
+            "Brightness/Contrast…",
+            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100. Recorded Action steps below -50 require an engine that supports this extended range. Older engines reject those steps during playback. Direct edits to 8-bit RGB layer pixels in RGB documents pivot at the adjusted pixels' mean luma, with a threshold at 100 and a flat fill at -100. Other targets retain the fixed pivot.)"##,
+        ),
         (
             "grain",
             "Grain…",
@@ -333,6 +337,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: match kind {
                 "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "colorBalance" => crate::adjust_cmds::color_balance_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "posterize" => crate::adjust_cmds::posterize_enabled,
@@ -346,27 +351,7 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
-                if kind == "blackWhite" {
-                    crate::adjust_cmds::black_white_refusal(s, p)?;
-                }
-                if kind == "brightnessContrast" {
-                    crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
-                }
-                if kind == "posterize" {
-                    crate::adjust_cmds::posterize_empty_refusal(s, p)?;
-                }
-                if kind == "channelMixer" {
-                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
-                }
-                if kind == "hueSaturation" {
-                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
-                }
-                if kind == "selectiveColor" {
-                    crate::adjust_cmds::selective_color_refusal(s, p)?;
-                }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
-                }
+                destructive_refusal(s, p, &kind)?;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -505,6 +490,21 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     });
     v
+}
+
+/// What the Image > Adjustments command `kind` refuses about its params and target before it edits anything.
+fn destructive_refusal(s: &crate::Session, p: &Value, kind: &str) -> crate::Result<()> {
+    match kind {
+        "blackWhite" => crate::adjust_cmds::black_white_refusal(s, p),
+        "brightnessContrast" => crate::adjust_cmds::brightness_contrast_empty_refusal(s, p),
+        "colorBalance" => crate::adjust_cmds::color_balance_refusal(s, p),
+        "posterize" => crate::adjust_cmds::posterize_empty_refusal(s, p),
+        "channelMixer" => crate::adjust_cmds::channel_mixer_refusal(s, p),
+        "hueSaturation" => crate::adjust_cmds::hue_saturation_refusal(s, p),
+        "selectiveColor" => crate::adjust_cmds::selective_color_refusal(s, p),
+        "threshold" => crate::adjust_cmds::threshold_refusal(s, p),
+        _ => Ok(()),
+    }
 }
 
 /// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies

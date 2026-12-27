@@ -13,6 +13,9 @@ use serde_json::json;
 use crate::app::framework::BuildApp as _;
 use crate::{PhotocraftApp, Services};
 
+#[path = "scale_effects_field_tests.rs"]
+mod field;
+
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 const GAUSSIAN_BLUR: &str = "filter.blur.gaussianBlur";
 
@@ -30,6 +33,7 @@ fn dialog(command: &str) -> AppHarness {
 
 /// Shows the open dialog through the app's dialog runner.
 fn open_dialog(mut app: Box<PhotocraftApp>, command: &str) -> (AppHarness, DialogId) {
+    app.use_en_us_number_region_in_raw_ui();
     let id = super::filter_dialog::open(&mut app, command).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
@@ -82,6 +86,32 @@ fn the_popup_slider_runs_linearly_over_1_to_1000_and_sets_the_field() {
     let value = scale(&h);
     assert!((450.0..=550.0).contains(&value), "the middle of a linear 1..1000 slider is about 500, got {value}");
     assert_eq!(value.fract(), 0.0, "whole percents");
+}
+
+#[test]
+fn typed_out_of_range_scale_clamps_and_opens_a_titled_integer_alert() {
+    for (typed, closest) in [("0", 1.0), ("-5", 1.0), ("1001", 1000.0)] {
+        let mut h = dialog(SCALE_EFFECTS);
+        h.get_by_role_and_label(Role::SpinButton, "Scale").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        let alert = h.get_by_role_and_label(Role::AlertDialog, "Scale Layer Effects");
+        let dialogs = h.state().framework.dialogs.open_dialogs();
+        assert!(dialogs.iter().any(|dialog| {
+            dialog
+                .fields
+                .as_ref()
+                .and_then(|fields| fields["message"].as_str())
+                .is_some_and(|message| message.starts_with("An integer between 1 and ") && message.contains("Closest value inserted"))
+        }));
+        alert.get_by_label("OK").click();
+        h.run();
+        assert_eq!(scale(&h), closest, "{typed} clamps to its nearest limit");
+    }
 }
 
 #[test]

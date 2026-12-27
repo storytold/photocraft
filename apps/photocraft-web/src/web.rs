@@ -656,26 +656,37 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
         file_dialog: Some(Box::new(|request, _parent, reply| match request {
             // The browser's file picker hands over the files' contents, not paths. File › Open
             // asks for several files (`multiple`), each opened in its own tab.
-            FileDialogRequest::Open { multiple, extensions, .. } => wasm_bindgen_futures::spawn_local(async move {
+            FileDialogRequest::Open { multiple, extensions, max, .. } => wasm_bindgen_futures::spawn_local(async move {
                 let dialog = if let Some(exts) = extensions {
                     rfd::AsyncFileDialog::new().add_filter("Supported Files", &exts)
                 } else {
                     rfd::AsyncFileDialog::new().add_filter("All Formats", OPEN_EXTS).add_filter("SVG", SVG_EXTS)
                 };
+                // A caller that reads only up to `max` bytes (presets) gets a larger file refused
+                // by its size, before its contents are read into memory (#26449).
+                let too_large = |file: &rfd::FileHandle| {
+                    max.filter(|max| file.inner().size() > *max as f64).map(|max| photocraft_ui_egui::file_dialog::too_large(&file.file_name(), max))
+                };
                 let answer = if multiple {
                     match dialog.pick_files().await {
-                        Some(picked) if !picked.is_empty() => {
-                            let mut files = Vec::with_capacity(picked.len());
-                            for file in picked {
-                                files.push((file.file_name(), file.read().await));
+                        Some(picked) if !picked.is_empty() => match picked.iter().find_map(too_large) {
+                            Some(why) => Some(FileDialogAnswer::Unavailable(why)),
+                            None => {
+                                let mut files = Vec::with_capacity(picked.len());
+                                for file in picked {
+                                    files.push((file.file_name(), file.read().await));
+                                }
+                                Some(FileDialogAnswer::ContentsMany(files))
                             }
-                            Some(FileDialogAnswer::ContentsMany(files))
-                        }
+                        },
                         _ => None,
                     }
                 } else {
                     match dialog.pick_file().await {
-                        Some(file) => Some(FileDialogAnswer::Contents(file.file_name(), file.read().await)),
+                        Some(file) => match too_large(&file) {
+                            Some(why) => Some(FileDialogAnswer::Unavailable(why)),
+                            None => Some(FileDialogAnswer::Contents(file.file_name(), file.read().await)),
+                        },
                         None => None,
                     }
                 };

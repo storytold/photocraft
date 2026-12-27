@@ -357,7 +357,14 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
     let (held, wanted) = (crate::color_cmds::widened_gray_record(copies), crate::color_cmds::widened_gray_record(dest));
     let other_gray = held.is_some() && wanted.is_some() && held != wanted;
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) || other_gray {
-        crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
+        // With a gray record on either side the colours may be in another gray than the pixels: those always convert.
+        let plain = held.is_none() && wanted.is_none() && copies.mode == dest.mode;
+        let source = crate::color_cmds::embedded_profile(copies).unwrap_or_else(|| color.untagged.clone());
+        if plain && crate::color_cmds::same_pixels(copies.mode, &source, &color.dest) {
+            copies.icc_profile = dest.icc_profile.clone();
+        } else {
+            crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
+        }
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {

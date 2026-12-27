@@ -210,10 +210,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
+        // A step that changed the colour mode moved the channel view, which Undo brings back: the action keeps a state
+        // for it also when a later step converted back to the very same pixels (#29067).
+        let mode_step = group.mode_steps.contains(&before.id) && st.channel_view != before.channel_view;
         // A sampler replaced by a new one at the same place is a change too.
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !mode_step && !samplers_changed {
             // Equal content can still have had its canvas turned (a blank one), which the before image follows.
             let canvas_state = st.doc.canvas_state;
             let mut doc = before.doc.clone();

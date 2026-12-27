@@ -297,7 +297,7 @@ pub(crate) struct BatchArgs {
     #[arg(long, value_name = "TEMPLATE")]
     pub(crate) naming: Option<String>,
     /// First serial number used by --naming
-    #[arg(long, value_name = "1-4294967295", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, value_name = "0-4294967295")]
     pub(crate) start_serial: Option<u32>,
     /// Stop after the first failed input
     #[arg(long)]
