@@ -54,6 +54,9 @@ mod data_points_submenu_tests;
 mod scale_submenu_tests;
 
 #[cfg(test)]
+mod log_delete_confirm_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -365,6 +368,70 @@ fn no_data_points_alert(app: &mut PhotocraftApp, error: &str) {
         .escape(PromptChoice::Proceed)
         .tag(NoDataPoints);
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The "Don't show again" choice of the delete question, kept with the other dialog preferences.
+pub(crate) const DELETE_MEASUREMENTS_PREF: &str = "measurementLog.delete.confirmation";
+
+/// The tag of the question the Measurement Log's trash button asks, with the rows it would delete.
+pub(crate) struct DeleteMeasurements(Vec<u64>);
+
+fn log_delete_skipped(app: &PhotocraftApp) -> bool {
+    app.session.prefs().dialogs.get(DELETE_MEASUREMENTS_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Deletes `rows` of the log and leaves nothing selected.
+fn delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) -> Result<(), String> {
+    app.run("measurementLog.delete", json!({"rows": rows}))?;
+    app.ui.analysis.log_selected = Selection::default();
+    Ok(())
+}
+
+/// The trash button: asks whether to delete the selected measurements, as the reference does, since a delete cannot
+/// be undone. Yes deletes them; No and Escape change nothing. "Don't show again" makes the next delete go at once.
+/// `measurementLog.delete` through automation never asks.
+pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
+    if rows.is_empty() {
+        return;
+    }
+    if log_delete_skipped(app) {
+        if let Err(e) = delete_measurements(app, rows) {
+            app.ui.status = e;
+        }
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!("Delete the selected measurements?"))
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("This cannot be undone."))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("Yes"))
+        .button(PromptChoice::Cancel, tl!("No"))
+        .escape(PromptChoice::Cancel)
+        .dont_show_again()
+        .tag(DeleteMeasurements(rows));
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that question: Yes deletes the rows that were selected when it was asked (those still in
+/// the log) and keeps "Don't show again".
+pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteMeasurements(rows)) = answer.take_tag::<DeleteMeasurements>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if let Err(e) = delete_measurements(app, rows) {
+        app.ui.status = e;
+    }
+    if answer.skip {
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(DELETE_MEASUREMENTS_PREF.into(), json!({"skip": true}));
+        });
+        if let Err(error) = crate::prefs_ui::save_preferences(app) {
+            app.ui.status = crate::i18n::fmt(tl!("Measurements deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
+            app.ui.status_error = true;
+        }
+    }
+    true
 }
 
 /// The `PROMPTS` entry of that alert: Set Data Points… opens Select Data Points, whose OK only stores the set.
