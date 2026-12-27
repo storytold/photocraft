@@ -179,7 +179,7 @@ fn paths_context_menu_uses_the_clicked_row_and_dispatches_commands() {
     assert!(app.session.active().unwrap().doc.selection.is_some());
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("path.toSelection"));
 
-    app.run("path.set", json!({"name": "First copy 1", "path": path})).unwrap();
+    app.run("path.set", json!({"name": "First copy", "path": path})).unwrap();
     let (id, duplicate) = command_params(&app, PathsCommands::DuplicatePath, &PathRef::Saved(0)).expect("Duplicate applies to a saved path");
     assert_eq!(id, "path.set");
     assert_eq!(duplicate["name"], "First copy 2", "duplicate must not overwrite an existing path");
