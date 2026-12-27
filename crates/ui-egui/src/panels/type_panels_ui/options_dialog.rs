@@ -329,12 +329,14 @@ impl StackDialog for CharacterStyleOptions {
             }
             "attrs" => {
                 let Value::Object(mut attrs) = value else { return Err(FieldRefusal::Rejects(&value).message(field)) };
-                let Err(refused) = edit(&self.styles, &mut self.pending, json!({ "attrs": attrs, "replace": true })) else { return Ok(()) };
+                if edit(&self.styles, &mut self.pending, json!({ "attrs": attrs, "replace": true })).is_ok() {
+                    return Ok(());
+                }
                 // This build may not know an attribute a newer file's style has: one sent back as it was read is kept as it is.
                 let kept: StyleAttrs =
                     self.pending.attrs.iter().filter(|(key, value)| attrs.get(*key) == Some(value)).map(|(k, v)| (k.clone(), v.clone())).collect();
                 attrs.retain(|key, _| !kept.contains_key(key));
-                edit(&self.styles, &mut self.pending, json!({ "attrs": attrs, "replace": true })).map_err(|_| refused)?;
+                edit(&self.styles, &mut self.pending, json!({ "attrs": attrs, "replace": true }))?;
                 for (key, value) in kept {
                     self.pending.attrs.entry(key).or_insert(value);
                 }
@@ -377,7 +379,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         return Err("close the current dialog before opening the options of a character style".into());
     }
     // Without the file's own style records: the dialog resolves a style on every pass and never reads them.
-    let styles = TextStyles { psd_raw: None, ..st.doc.text_styles.clone() };
+    let styles = {
+        let TextStyles { character, paragraph, basic, psd_raw: _ } = &st.doc.text_styles;
+        TextStyles { character: character.clone(), paragraph: paragraph.clone(), basic: basic.clone(), psd_raw: None }
+    };
     let dialog = CharacterStyleOptions {
         document,
         styles,

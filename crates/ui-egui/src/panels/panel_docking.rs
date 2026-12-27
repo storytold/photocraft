@@ -1118,7 +1118,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // with its panel. Nor may one in the options dialog of a character style: its panel or Properties may be the flyout.
     let of_flyout = |panel: &str| app.ui.flyout.as_deref() == Some(panel);
     let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| of_flyout(target.kind.panel()))
-        || crate::type_panels_ui::options_dialog::current(app).is_some();
+        || ((of_flyout("characterStyles") || of_flyout("properties")) && crate::type_panels_ui::options_dialog::current(app).is_some());
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {

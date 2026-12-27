@@ -179,7 +179,7 @@ fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
 /// A newer file's style can hold an attribute this build cannot read: `attrs` sent back as it was read keeps it.
 #[test]
 fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
-    let (mut h, _, style) = window(false);
+    let (mut h, layer, style) = window(false);
     let add = |doc: &mut photocraft_doc::Document| doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
     h.state_mut()
         .session
@@ -200,11 +200,25 @@ fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
     attrs["fromTheFuture"] = json!(7);
     attrs["size"] = json!(50);
     set(&mut h, "attrs", attrs).unwrap();
+    let active = h.state().session.active_index().unwrap();
+    let (shown, _) = color_picker::display_doc(h.state_mut(), active).expect("the canvas shows the pending style");
+    let LayerContent::Text(text) = &shown.layer(LayerId(layer)).unwrap().content else { panic!("a type layer") };
+    assert_eq!(text.char_runs()[0].style.size_pt, 50.0, "the canvas");
     click(&mut h, "OK");
     h.run_steps(SETTLE);
     let styles = h.state().session.active().unwrap().doc.text_styles.clone();
     let attrs = &styles.char_style(style).unwrap().attrs;
     assert_eq!((&attrs["size_pt"], &attrs["fromTheFuture"]), (&json!(50.0), &json!(7)), "OK applies the one and keeps the other");
+}
+
+/// A set by the command's own key beside the stored one as it was read gives the new value.
+#[test]
+fn a_new_size_counts_beside_the_size_read_before() {
+    let (mut h, _, _) = opened();
+    let mut attrs = fields(&h)["attrs"].clone();
+    attrs["size"] = json!(44);
+    set(&mut h, "attrs", attrs).unwrap();
+    assert_eq!(fields(&h)["attrs"]["size_pt"], json!(44.0));
 }
 
 /// A style panel's reveal that follows the dialog's opening can be refused: the dialog opened for that call then closes
