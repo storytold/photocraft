@@ -1031,7 +1031,9 @@ fn main() -> eframe::Result {
             // application only exists once winit created it (#759). The poll keeps the readers until the app drops.
             let wintab = app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab;
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
-            app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
+            let wayland = pen.wayland_reader_started();
+            let poll: photocraft_ui_egui::TabletPollFn = Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input));
+            app.services.tablet_poll = Some(if wayland { photocraft_ui_egui::stylus::wayland_tablet_poll(poll) } else { poll });
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_barrel = tablet::pen_barrel_service(&app.stylus.feed);
             app.services.pen_end = tablet::pen_end_service();
