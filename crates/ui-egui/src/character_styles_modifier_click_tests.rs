@@ -14,11 +14,11 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// The selected type layer "Hello World" in the style "Loud" with a size of its own, the styles "Loud" and "Quiet" of
 /// `panel`, and `panel` in a window of its own.
-fn harness(panel: &str) -> (AppHarness, u64) {
+pub(crate) fn harness(panel: &str) -> (AppHarness, u64) {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
@@ -41,24 +41,24 @@ fn harness(panel: &str) -> (AppHarness, u64) {
     (h, layer)
 }
 
-fn text(h: &AppHarness, layer: u64) -> TextLayer {
+pub(crate) fn text(h: &AppHarness, layer: u64) -> TextLayer {
     match &h.state().session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
         LayerContent::Text(t) => t.clone(),
         other => panic!("not type: {other:?}"),
     }
 }
 
-fn history(h: &AppHarness) -> usize {
+pub(crate) fn history(h: &AppHarness) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
 
 /// The styles panel the harness opened.
-fn panel(h: &AppHarness) -> Node<'_> {
+pub(crate) fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
 /// Clicks the row `name` with `mods` held, too late to be the second click of a double click.
-fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
+pub(crate) fn click_row(h: &mut AppHarness, name: &str, mods: Modifiers) {
     h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
     h.step();
     h.input_mut().time = None;
@@ -155,15 +155,11 @@ fn another_kind_of_active_layer_keeps_the_clicks_as_they_were() {
 }
 
 #[test]
-fn only_the_paragraph_rows_describe_alt_click_and_alt_click_still_applies_there() {
+fn the_rows_of_neither_panel_describe_alt_click() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    for (name, says) in [("characterStyles", false), ("paragraphStyles", true)] {
-        let (mut h, layer) = harness(name);
+    for name in ["characterStyles", "paragraphStyles"] {
+        let (h, _) = harness(name);
         let tip = panel(&h).get_by_role_and_label(Role::ListItem, "Quiet").accesskit_node().description().unwrap_or_default();
-        assert!(tip.contains("Style Options"), "{name}: {tip}");
-        assert_eq!(tip.contains("overrides"), says, "{name}: {tip}");
-        let before = text(&h, layer);
-        click_row(&mut h, "Quiet", Modifiers::ALT);
-        assert_eq!(text(&h, layer) != before, says, "{name}");
+        assert!(tip.contains("Style Options") && !tip.contains("overrides"), "{name}: {tip}");
     }
 }
