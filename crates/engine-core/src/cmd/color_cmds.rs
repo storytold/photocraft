@@ -1438,7 +1438,9 @@ pub(crate) fn recorded_gray_profile(before: &photocraft_doc::GrayBeforeLinear) -
 ///   through 32 bits. The record ends here: the document no longer holds gray colours for it to
 ///   describe. `dst` being linear is not measured: the pixels' transform converts them, as before.
 /// - `dst_colours` is the gray the colours of a widened Grayscale destination are in, when `dst` is
-///   its linear tag (copied layers landing in it): they land in that gray, not in the tag.
+///   its linear tag (copied layers landing in it): they land in that gray, not in the tag. Copies
+///   from a widened RGB document come from the encoded variant of its tag, as its colours are
+///   encoded at every depth.
 ///
 /// `src` is the profile the pixels convert from. The record is dropped only once the transform is
 /// made, so a failure leaves the document as it was. `None` (the pixels' transform converts the
@@ -1456,9 +1458,15 @@ fn widened_gray_colour_transform(
     }
     let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
     let from_record = widened_gray_record(doc).filter(|_| dst_colours.is_some() || !linear_dst).map(recorded_gray_profile);
+    // Copies of a widened RGB document: its colours stay encoded at every depth while its pixels
+    // are linear, so they land from the encoded variant of its tag, not from the tag.
+    let from_record = from_record.map(|p| (*p).clone()).or_else(|| {
+        let encoded = dst_colours.is_some() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
+        encoded.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
+    });
     let transform = match (from_record, dst_colours) {
         (None, None) => None,
-        (from, to) => Some(Transform::new(from.as_deref().unwrap_or(src), to.unwrap_or(dst), intent, bpc).map_err(cms_err)?),
+        (from, to) => Some(Transform::new(from.as_ref().unwrap_or(src), to.unwrap_or(dst), intent, bpc).map_err(cms_err)?),
     };
     doc.gray_before_linear = None;
     Ok(transform)

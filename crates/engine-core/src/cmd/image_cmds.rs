@@ -2143,7 +2143,13 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, w
 /// so they leave through the profile's encoded variant, not the linear one the samples use: a
 /// built-in's own curve when the colorants are its (ProPhoto's gamma 1.8), else the sRGB curve.
 fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) -> Option<craft_cms::Transform> {
-    use craft_cms::{Builtin, ColorSpace, Curve, Intent, Profile, Transform};
+    craft_cms::Transform::new(&encoded_colour_profile(icc)?, working, craft_cms::Intent::RelativeColorimetric, false).ok()
+}
+
+/// The profile the model colours of a linear RGB document `icc` are in: its encoded variant
+/// ([`encoded_colour_transform`]). `None` for no profile, or one that is not RGB.
+pub(crate) fn encoded_colour_profile(icc: Option<&[u8]>) -> Option<craft_cms::Profile> {
+    use craft_cms::{Builtin, ColorSpace, Curve, Profile};
     let linear = Profile::parse(icc?).ok().filter(|p| p.color_space == ColorSpace::Rgb)?;
     let identity = |p: &Profile| p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity));
     let known = Builtin::ALL.into_iter().map(Builtin::profile).filter(|b| b.color_space == ColorSpace::Rgb && b.is_matrix_shaper() && !identity(b)).find(|b| {
@@ -2151,13 +2157,12 @@ fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) ->
         l.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
         l.same_colors(&linear)
     });
-    let encoded = known.cloned().unwrap_or_else(|| {
+    Some(known.cloned().unwrap_or_else(|| {
         let c = craft_cms::curve::srgb_trc();
         let mut q = linear.clone();
         q.trc = Some([c.clone(), c.clone(), c]);
         q
-    });
-    Transform::new(&encoded, working, Intent::RelativeColorimetric, false).ok()
+    }))
 }
 
 /// Fill, text, shape and effect colours of a linear gray document narrowing to `target`: they
