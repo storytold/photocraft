@@ -162,3 +162,22 @@ fn an_unfinished_pen_path_does_not_take_undo_from_an_open_warp() {
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!((pins(&h), anchors(&h)), (0, 3), "Undo takes back the pin, not an anchor");
 }
+
+#[test]
+fn toggle_last_state_and_history_steps_are_refused_while_a_warp_is_open() {
+    const MOVES: [&str; 5] = ["edit.toggleLastState", "history.stepBackward", "history.stepForward", "history.selectState", "history.selectSnapshot"];
+    for command in ["edit.puppetWarp", "edit.perspectiveWarp"] {
+        let mut h = harness();
+        ui_call(&mut h, command, json!({}));
+        let before = history(&h);
+        for id in MOVES {
+            assert!(!enabled(&h, id), "{id} is off while {command} is open");
+            let error = h.state_mut().run(id, json!({"state": 0})).unwrap_err();
+            assert!(error.to_string().contains("Commit or cancel the warp first"), "{id}: {error}");
+        }
+        assert_eq!(history(&h), before, "the document never moved under {command}");
+
+        ui_call(&mut h, command, json!({"ui": {"cancel": true}}));
+        assert!(enabled(&h, "history.stepBackward"), "History steps work again after {command} is cancelled");
+    }
+}
