@@ -51,7 +51,7 @@ fn cell_text(value: Option<&Value>) -> String {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log)
+    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
         .into_iter()
         .filter(|c| *c != "histogram")
         .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))

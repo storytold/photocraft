@@ -1626,12 +1626,17 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log)}))
+    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log, &s.analysis.data_points)}))
 }
 
-/// Columns any row has, in Photoshop's order.
-pub fn log_columns(rows: &[LogRow]) -> Vec<&'static str> {
-    COLUMNS.iter().map(|c| c.0).filter(|k| rows.iter().any(|r| r.values.contains_key(*k))).collect()
+/// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
+/// selection row also has Length and Angle (their cells empty), plus any column a row has a value for (a data point
+/// switched off after recording keeps its column). A log with no rows has no columns.
+pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
 }
 
 fn ids_param(p: &Value) -> Option<Vec<u64>> {
@@ -1676,9 +1681,9 @@ fn csv_field(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// The log (or the given rows) as CSV with Photoshop's column headers.
-pub fn log_csv(rows: &[LogRow]) -> String {
-    let cols = log_columns(rows);
+/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
+pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
+    let cols = log_columns(rows, points);
     let mut out = String::new();
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
@@ -1694,7 +1699,7 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
         None => s.analysis.log.clone(),
     };
-    let csv = log_csv(&rows);
+    let csv = log_csv(&rows, &s.analysis.data_points);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             crate::file_cmds::write_file(path, csv.as_bytes())?;
