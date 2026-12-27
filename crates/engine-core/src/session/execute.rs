@@ -116,6 +116,9 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why.into()));
         }
+        if difference_clouds_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -256,6 +259,12 @@ impl Session {
         solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
+    /// Whether Difference Clouds (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode,
+    /// which `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_difference_clouds(&self, id: &str, params: &Value) -> bool {
+        difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -303,6 +312,10 @@ impl Session {
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
         if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        // Likewise ahead of the colour-channel check (#30233).
+        if difference_clouds_refused(self, spec.id, params) {
+            return Err("not available in Lab mode".into());
         }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
@@ -848,6 +861,22 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted
+/// mask, alpha channel or Quick Mask keeps taking it: the reference was not measured there.
+fn difference_clouds_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DIFFERENCE_CLOUDS: &str = "filter.render.differenceClouds";
+    if !matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter") || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab) {
+        return false;
+    }
+    if id == DIFFERENCE_CLOUDS {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does: a shown filter mask
+    // is followed by Difference Clouds but not by Last Filter.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == DIFFERENCE_CLOUDS && channel_cmds::gray_target(&channel_cmds::inject_target(s, DIFFERENCE_CLOUDS, p)).is_none())
 }
 
 /// The documents the reference application does not offer `filter` for: the colour modes, and the bit depths of RGB
