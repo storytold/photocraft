@@ -87,7 +87,19 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
             _ => doc.quick_mask.as_ref().map(|c| &c.surface),
         }
     }
-    let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+    let mut channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+    // Auto Tone and Auto Contrast on the composite of a Multichannel image made of inks change the inks, not the
+    // Background. Fade follows the one ink that changed; it cannot blend several, so it is off then.
+    if matches!(id, "image.autoTone" | "image.autoContrast") && crate::channel_cmds::target_of(&run) == Target::Pixels && st.doc.is_multichannel_inks_only() {
+        let mut changed = (0..st.doc.channels.len())
+            .map(FadeTarget::Channel)
+            .filter(|target| prev.is_some_and(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+        channel = changed.next().filter(|_| changed.next().is_none());
+        if channel.is_none() {
+            s.edit_state.fade = None;
+            return;
+        }
+    }
     if let Some(target) = channel {
         s.edit_state.fade = Some(FadeSource {
             doc: st.doc.id,
