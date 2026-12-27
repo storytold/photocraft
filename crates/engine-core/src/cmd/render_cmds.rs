@@ -175,7 +175,31 @@ fn selected_area(s: &Session) -> Result<Rect> {
     Ok(doc.selection.as_ref().map_or(doc.bounds(), |sel| doc.bounds().intersect(&sel.content_bounds())))
 }
 
+/// Tree refuses a smart object unless `newLayer: true` asks for a new layer (#32299). A targeted
+/// layer mask was not measured and keeps today's behaviour.
+fn smart_object_refusal(s: &Session, p: &Value) -> Result<()> {
+    if p.get("newLayer").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(());
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let explicit = p.get("layer").map(|_| crate::commands::layer_param(s, p)).transpose()?;
+    if explicit.is_none()
+        && (matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Mask)
+            || st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask)
+    {
+        return Ok(());
+    }
+    if explicit.or(st.active_layer).and_then(|i| st.doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return Err(EngineError::Automation {
+            code: crate::error::AutomationErrorCode::CommandDisabled,
+            message: "Tree isn't available on a Smart Object.".into(),
+        });
+    }
+    Ok(())
+}
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
+    smart_object_refusal(s, p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
     if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
@@ -378,6 +402,34 @@ mod tests {
             let e = s.execute(id, p.clone()).expect_err(&format!("{id} {p}"));
             assert!(e.to_string().contains("invalid parameters"), "{id} {p}: {e}");
         }
+    }
+
+    #[test]
+    fn tree_refuses_smart_object_without_new_layer_and_allows_new_layer() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let layers_before = s.active().unwrap().doc.layer_count();
+        let history_before = s.active().unwrap().history.past_len();
+
+        let err = s.execute("filter.render.tree", json!({"baseTreeType": 1})).unwrap_err();
+        assert!(err.to_string().to_ascii_lowercase().contains("smart object"), "unexpected error: {err}");
+        assert_eq!(s.active().unwrap().doc.layer_count(), layers_before, "no new layer added");
+        assert_eq!(s.active().unwrap().history.past_len(), history_before, "no history step added");
+
+        // Targeted layer mask on a smart object (not measured) keeps today's behaviour.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+        let mask_r = s.execute("filter.render.tree", json!({"baseTreeType": 1})).unwrap();
+        assert_eq!(mask_r["newLayer"], json!(true));
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+
+        // Explicit newLayer: true still draws on a new layer above the smart object.
+        let r = s.execute("filter.render.tree", json!({"newLayer": true, "baseTreeType": 1})).unwrap();
+        assert_eq!(r["newLayer"], json!(true));
+        assert_eq!(s.active().unwrap().doc.layer_count(), layers_before + 1);
+        assert!(opaque(&s) > 50, "drew visible tree pixels on the new layer");
     }
 
     /// `cargo test --release -p photocraft-engine render_cmds::tests::bench_24mp -- --ignored --nocapture`
