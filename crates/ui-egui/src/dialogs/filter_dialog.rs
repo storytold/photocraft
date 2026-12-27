@@ -455,12 +455,14 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let hidden: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.frame.convert" => &["layer"],
+        _ => &[],
+    };
+    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -473,9 +475,17 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
-/// OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
+/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+const STICKY_RUNS: &[&str] = &[
+    "edit.autoBlendLayers",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    super::stroke_ui::COMMAND,
+];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -596,8 +606,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
-            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
+            // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
                 && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
             {
@@ -1001,6 +1011,26 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274): the
+/// last confirmed ones, or those of the smart filter.
+const RESETS_TO_OPENING: &[&str] = &[
+    "filter.blur.gaussianBlur",
+    "filter.distort.polarCoordinates",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.noise.median",
+    "filter.noise.reduceNoise",
+    "filter.other.highPass",
+    "filter.other.hsbHsl",
+    "filter.other.maximum",
+    "filter.other.minimum",
+    "filter.other.offset",
+    "filter.pixelate.mezzotint",
+    "filter.stylize.traceContour",
+];
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1237,6 +1267,8 @@ fn builder(
     let reset = if command == "filter.render.fibers" { DialogFields::new() } else { reset };
     let key = command.to_owned();
     let preview = preview && !global_light_without_document(app, command);
+    // A key that Reset has no value for goes back to its opening value.
+    let reset = if RESETS_TO_OPENING.contains(&command) { DialogFields::new() } else { reset };
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.

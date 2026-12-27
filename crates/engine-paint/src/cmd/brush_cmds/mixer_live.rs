@@ -31,7 +31,7 @@ const MAX_FOOTPRINT: u64 = 4_194_304;
 /// Whether `dab` is over [`MAX_FOOTPRINT`]. It is measured upright: the box of a turned or soft tip
 /// grows by more than its stretch, and a tip that paints upright must still paint when the pen leans.
 fn over_footprint(ctx: &BrushContext, dab: &Dab) -> bool {
-    let rect = ctx.dab_rect(&Dab { height: 1.0, ..*dab }, false);
+    let rect = ctx.dab_rect(&Dab { height: 1.0, proj_scale: dab.proj_scale.min(1.0), ..*dab }, false);
     u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > MAX_FOOTPRINT
 }
 
@@ -202,7 +202,7 @@ impl LiveMixer {
         live.core.generator.finish(&mut dabs, &mut dual);
         let rects = dabs.iter().map(|dab| live.core.ctx.dab_rect(dab, false)).filter(|r| !r.is_empty());
         let tiles: BTreeSet<_> = rects.flat_map(tiles_of).collect();
-        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0) && tiles.len() > MAX_TILES)
+        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0 || dab.proj_scale > 1.0) && tiles.len() > MAX_TILES)
     }
 
     /// Validate the params and capture the document and paint load, without rendering a dab.
@@ -502,7 +502,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
                     v = -v;
                 }
                 let (mut dx, mut up) = (u * cos + v * sin, u * sin - v * cos);
-                if dab.proj_scale < 0.999 {
+                if !(0.999..=1.0).contains(&dab.proj_scale) {
                     let (sin, cos) = dab.proj_angle.sin_cos();
                     let along = (dx * cos + up * sin) * (dab.proj_scale.max(0.05) - 1.0);
                     dx += along * cos;
