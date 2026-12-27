@@ -119,6 +119,10 @@ impl Session {
         if difference_clouds_refused(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
         }
+        // Likewise for the filters of RGB 32-bit documents: rasterizing a type layer cannot make them available.
+        if rgb_32_bit_filter_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in 32-bit documents".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -330,6 +334,11 @@ impl Session {
         if difference_clouds_refused(self, spec.id, params) {
             return Err("not available in Lab mode".into());
         }
+        // And the 32-bit refusals of Sharpen Edges, Reduce Noise, Despeckle, Find Edges and Solarize (Last Filter repeating
+        // one too): a type layer is not asked to be rasterized for a filter that stays refused.
+        if rgb_32_bit_filter_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
@@ -418,16 +427,6 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
-        // A repeat uses the current target too. Keep grayscale targets and rendering
-        // of previously stored smart filters independent of the RGB restriction (#30194).
-        const DESPECKLE: &str = "filter.noise.despeckle";
-        if matches!(spec.id, DESPECKLE | "filter.lastFilter")
-            && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
-            && channel_cmds::gray_target(params).is_none()
-            && (spec.id == DESPECKLE || crate::filters::last_filter(self).is_some_and(|(id, _)| id == DESPECKLE))
-        {
-            return Err("not available in 32-bit documents".into());
-        }
         if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -436,12 +435,6 @@ impl Session {
         }
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
-        }
-        if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
-            return Err("not available in 32-bit documents".into());
-        }
-        if stylize_32_bit_refused(self, spec.id, params) {
-            return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -955,6 +948,26 @@ fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'stati
     let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
     let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
     (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
+}
+
+/// Despeckle, or a Last Filter that would repeat it, on the RGB pixels of a 32-bit document. A repeat uses the current
+/// target too. Grayscale targets and rendering of previously stored smart filters stay independent of the RGB restriction
+/// (#30194).
+fn despeckle_32_bit_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DESPECKLE: &str = "filter.noise.despeckle";
+    matches!(id, DESPECKLE | "filter.lastFilter")
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+        && channel_cmds::gray_target(params).is_none()
+        && (id == DESPECKLE || crate::filters::last_filter(s).is_some_and(|(last, _)| last == DESPECKLE))
+}
+
+/// The filters refused on the RGB pixels of a 32-bit document, asked before the colour-channel refusal so that the reason
+/// given is the one that rasterizing cannot fix.
+fn rgb_32_bit_filter_refused(s: &Session, id: &str, params: &Value) -> bool {
+    sharpen_edges_refused(s, id, params)
+        || reduce_noise_refused(s, id, params)
+        || despeckle_32_bit_refused(s, id, params)
+        || stylize_32_bit_refused(s, id, params)
 }
 
 /// Find Edges and Solarize (or Last Filter repeating one) on the RGB pixels of a 32-bit document (#30263); Facet,

@@ -52,3 +52,27 @@ fn the_32_bit_check_looks_at_the_resolved_target() {
         assert!(!s.is_enabled_with(id, &json!({"target": "pixels"})), "{id} on pixels");
     }
 }
+
+/// A type layer with a colour channel targeted: the reason names the 32-bit document, not a layer to rasterize first,
+/// which would not make the filter available. Nothing changes, also for Last Filter and with `rasterize`.
+#[test]
+fn a_type_layer_in_rgb_32_bit_is_refused_for_the_depth_not_the_layer() {
+    for filter in FILTERS {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 16, "background": "white"})).unwrap();
+        s.execute(filter, json!({})).unwrap();
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+        let (doc, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        for id in [filter, LAST] {
+            for params in [json!({}), json!({"target": {"color": 0}}), json!({"rasterize": true})] {
+                let why = s.disabled_reason_with(id, &params).expect("greyed");
+                assert!(why.contains("32-bit"), "{id} {params} after {filter}: {why}");
+                let err = s.execute(id, params.clone()).expect_err("refused").to_string();
+                assert!(err.contains("32-bit"), "{id} {params} after {filter}: {err}");
+                assert!(s.active().unwrap().doc == doc, "{id} {params} after {filter}: the document is unchanged");
+                assert_eq!(s.active().unwrap().history.past_len(), past, "{id} {params} after {filter}: no history state");
+            }
+        }
+    }
+}
