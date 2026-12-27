@@ -522,7 +522,9 @@ pub struct TextLayer {
     /// `every_line_composer` for it (saved before the setting existed), so its value is the
     /// default, not what the file's kept PSD data holds. Opening the document replaces it from
     /// that data and clears this. A layer with text and no paragraph runs is marked `[true]`
-    /// for the implied run. Never saved.
+    /// for the implied run, but only when it keeps PSD data. The marks are saved as a paragraph
+    /// written without its `every_line_composer` member, so that the next load sees it as
+    /// unstored again: the mark survives a save made without opening the document in a session.
     pub composer_unstored: Vec<bool>,
     /// Point or paragraph (box) text.
     pub shape: text::TextShape,

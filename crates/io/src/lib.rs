@@ -78,6 +78,7 @@ pub mod photoshop_raw;
 pub mod pixels;
 pub mod psd_budget;
 mod psd_export;
+pub use psd_export::resolve_unstored_composers;
 mod psd_gate;
 mod psd_import;
 pub use psd_budget::{DEFAULT_PSD_IMPORT_PIXEL_BYTES, PsdMemoryEstimate, estimate as estimate_psd_memory};
@@ -1230,6 +1231,7 @@ fn import_stages(
     match selected {
         Route::Pcraft => {
             let mut document = photocraft_format::load_from_bytes(bytes)?;
+            resolve_unstored_composers(&mut document.layers);
             // The file's own name, as every other format gives it: a renamed or copied bundle
             // still carries the name it was saved under (#13412).
             if let Some(file) = opened_file_name(name) {
