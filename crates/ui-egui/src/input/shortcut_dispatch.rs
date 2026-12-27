@@ -459,8 +459,7 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
 fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
     let prefs = app.session.prefs();
     let is_key = |text: &str| binding(text).as_ref() == Some(key);
-    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
-        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    let assigned = user_keys(prefs).any(|(id, text)| id != own && is_key(text));
     assigned
         || rows.filter(|row| row.command.id != own).any(|row| {
             let id = row.command.id.as_str();
@@ -739,7 +738,7 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         prefs.shortcuts.get(id).is_some_and(|k| chord(k) == key) || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| chord(k) == key))
     };
     // Every key the user assigned: the table never takes one of them from its command.
-    let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
+    let user: Vec<Chord> = user_keys(prefs).filter_map(|(_, key)| chord(key)).collect();
     let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
     for id in ids.filter(|id| replaced_by_legacy_channel_keys(id)) {
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
@@ -798,11 +797,19 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
+/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
+const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
+
+/// The saved keys (main and alternate) as (command id, key), without those of [`REMOVED_COMMANDS`].
+fn user_keys(prefs: &photocraft_engine::prefs::Preferences) -> impl Iterator<Item = (&str, &str)> {
+    let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
+    let alternates = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id.as_str(), key.as_str())));
+    main.chain(alternates).filter(|(id, _)| !REMOVED_COMMANDS.contains(id))
+}
+
 /// The chords the user bound in Keyboard Shortcuts (main and alternate keys) to any command but `id`.
 fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -> Vec<Chord> {
-    let main = prefs.shortcuts.iter().filter(|(other, _)| other.as_str() != id).map(|(_, key)| key.as_str());
-    let alternates = prefs.alternate_shortcuts.iter().filter(|(other, _)| other.as_str() != id).flat_map(|(_, keys)| keys.iter().map(String::as_str));
-    main.chain(alternates).filter(|key| !key.is_empty()).filter_map(|key| Chord::parse(key).ok()).collect()
+    user_keys(prefs).filter(|(other, _)| *other != id).filter_map(|(_, key)| Chord::parse(key).ok()).collect()
 }
 
 fn held_by_action(taken: &[Chord], key: &str) -> bool {
