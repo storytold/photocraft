@@ -3,6 +3,7 @@
 
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::tree::LayerRowKey;
+use craft::menu::Node;
 use photocraft_engine::Session;
 use serde_json::json;
 
@@ -19,12 +20,15 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
-/// Whether the Layer Mask entry opens: one of its rows is enabled.
+/// Whether the Layer Mask entry itself is enabled in the menu bar, so that it opens.
 fn opens(app: &PhotocraftApp) -> bool {
-    let rows = crate::menus::menu_rows(app);
-    let mut entries = rows.iter().filter(|row| row.path == ["Layer", "Layer Mask"]).peekable();
-    assert!(entries.peek().is_some(), "the submenu is listed");
-    entries.any(|row| row.enabled)
+    let bar = crate::menus::fresh_bar(app);
+    let layer = bar.menus.iter().find(|menu| menu.title == "Layer").expect("the Layer menu");
+    let entry = layer.children.iter().find_map(|node| match node {
+        Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == "Layer Mask" => Some(*enabled),
+        _ => None,
+    });
+    entry.expect("the submenu is listed")
 }
 
 #[test]
