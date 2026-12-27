@@ -6,6 +6,7 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
+use crate::canvas::testing::{ToolEvent, tool_event};
 
 const LTR: &str = "type.languageOptions.ltrArabicDigits";
 const HINDI: &str = "type.languageOptions.hindiDigits";
@@ -59,6 +60,21 @@ fn digits_set_the_next_type_or_every_selected_layer() {
     pick(&mut app, LTR);
     assert_eq!(ids.map(|id| style(&app, id).digits), [Digits::Western; 2]);
     assert_eq!([LTR, HINDI, FARSI].map(|id| marks(&app, id).1), [true, false, false]);
+}
+
+/// The next type's digit style reaches the text a Type tool click creates, not only the menu's check.
+#[test]
+fn the_next_types_digits_reach_a_type_tool_click() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    app.sync_views();
+    pick(&mut app, FARSI);
+    app.ui.tool = crate::state::Tool::Type;
+    let (x, y) = (60.0, 60.0);
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x, y }, egui::Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().expect("an open type session").layer);
+    assert_eq!(style(&app, id).digits, Digits::Persian, "the new text takes the picked digit style");
 }
 
 /// While text is edited a digit style sets the selected characters only and keeps the edit open; the check follows the
