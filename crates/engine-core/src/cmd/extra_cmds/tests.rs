@@ -1020,8 +1020,10 @@ fn layer_utilities() {
     assert_eq!(s.execute("layer.delete.hiddenLayers", json!({})).unwrap()["deleted"], 1);
     s.execute("layer.new.layer", json!({})).unwrap();
     let n = doc(&s).layer_count();
-    assert_eq!(s.execute("file.scripts.deleteAllEmptyLayers", json!({})).unwrap()["deleted"], 1);
-    assert_eq!(doc(&s).layer_count(), n - 1);
+    // The new layer and the empty layer that carries the layer mask and drop shadow set above
+    // (neither is content, #30021).
+    assert_eq!(s.execute("file.scripts.deleteAllEmptyLayers", json!({})).unwrap()["deleted"], 2);
+    assert_eq!(doc(&s).layer_count(), n - 2);
 }
 
 #[test]
