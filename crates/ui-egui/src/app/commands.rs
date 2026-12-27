@@ -931,6 +931,7 @@ impl PhotocraftApp {
             // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
             // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
+            self.end_mask_targets_after_jump(id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
