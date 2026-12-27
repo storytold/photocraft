@@ -1,6 +1,7 @@
 use super::history::{fix_selection, visibility_changes};
 use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, channel_cmds, commands, hidden_target, jobs, smart_cmds};
 use crate::color_channels;
+use photocraft_color::{ColorMode, SampleType};
 
 impl Session {
     /// Run a command by id with JSON params. Returns a JSON result.
@@ -115,6 +116,9 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why.into()));
         }
+        if difference_clouds_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -182,6 +186,14 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::type_extra_cmds::orientation_lock_refusal(self, id, &run_params)?;
+        }
+        // Load Default Type Styles refused for its answers, a locked layer, text too large to draw or no free style id likewise (#28285).
+        if id == "type.loadDefaultTypeStyles" && crate::float_cmds::drops_for(self, id) {
+            crate::type_extra_cmds::load_defaults_refusal(self, &run_params)?;
+        }
         // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
         // floating selection: dropping it would change pixels and the selection and add a Move step.
         if matches!(id, "file.placeEmbedded" | "file.placeLinked")
@@ -193,6 +205,10 @@ impl Session {
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
+        }
+        // Clipping a filter layer likewise (#32524).
+        if id == "layer.setProps" && crate::float_cmds::drops_for(self, id) {
+            crate::cmd::table::model::layer_menu::clipping_refusal(self, &run_params)?;
         }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
@@ -243,6 +259,12 @@ impl Session {
         solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
+    /// Whether Difference Clouds (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode,
+    /// which `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_difference_clouds(&self, id: &str, params: &Value) -> bool {
+        difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -291,6 +313,10 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        // Likewise ahead of the colour-channel check (#30233).
+        if difference_clouds_refused(self, spec.id, params) {
+            return Err("not available in Lab mode".into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
@@ -328,7 +354,8 @@ impl Session {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
-            return smart_cmds::smart_layer_active(self);
+            // Needs only a smart object, but one with a filter mask and Lock All is refused, as the run refuses it.
+            return smart_cmds::delete_mask_if_present_enabled(self, params);
         }
         // Older files can still have off-canvas pixels on a lone Background (#7086).
         // Keep explicit Reveal All calls working without scanning pixels to build the menu.
@@ -392,6 +419,9 @@ impl Session {
             return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
+        if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if sharpen_edges_refused(self, spec.id, params) {
@@ -474,16 +504,23 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
+        // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
+        if spec.id == "layer.delete" {
+            return commands::delete_refusal(self, params);
+        }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
             .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
-            .unwrap_or_else(|| (spec.enabled)(self))
+            .unwrap_or_else(|| (spec.enabled)(self))?;
+        // After the command's own check, so a layer without pixels keeps its reason (#29608).
+        commands::needs_selection_refusal(self, spec.id, params).map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
@@ -828,6 +865,59 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted
+/// mask, alpha channel or Quick Mask keeps taking it: the reference was not measured there.
+fn difference_clouds_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DIFFERENCE_CLOUDS: &str = "filter.render.differenceClouds";
+    if !matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter") || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab) {
+        return false;
+    }
+    if id == DIFFERENCE_CLOUDS {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does: a shown filter mask
+    // is followed by Difference Clouds but not by Last Filter.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == DIFFERENCE_CLOUDS && channel_cmds::gray_target(&channel_cmds::inject_target(s, DIFFERENCE_CLOUDS, p)).is_none())
+}
+
+/// The documents the reference application does not offer `filter` for: the colour modes, and the bit depths of RGB
+/// documents. A mode or depth that was not measured is not listed, and the filter runs there as before. Indexed Color takes
+/// no filter at all ([`indexed_filter_refusal`]).
+fn modes_without(filter: &str) -> (&'static [ColorMode], &'static [SampleType]) {
+    use ColorMode::{Cmyk, Grayscale, Lab};
+    match filter {
+        "filter.noise.dustAndScratches" | "filter.noise.median" => (&[], &[SampleType::F32]),
+        "filter.other.hsbHsl" => (&[Grayscale, Cmyk, Lab], &[SampleType::F32]),
+        "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => (&[Grayscale, Cmyk, Lab], &[]),
+        "filter.stylize.extrude" => (&[Lab], &[SampleType::U16, SampleType::F32]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Refuses a filter on a layer's pixels in the documents of [`modes_without`], also when Last Filter would repeat it. A
+/// targeted mask, alpha channel or Quick Mask still takes it, and a smart filter such a document has already still renders.
+fn filter_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let repeated = crate::filters::repeat_last_filter(s, id, params);
+    let (id, params) = repeated.as_ref().map_or((id, params), |(id, params)| (id.as_str(), params));
+    let (modes, depths) = modes_without(id);
+    if modes.is_empty() && depths.is_empty() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let why = match doc.mode {
+        ColorMode::Rgb if !depths.contains(&doc.depth) => return None,
+        ColorMode::Rgb if doc.depth == SampleType::F32 => "not available in 32-bit documents",
+        ColorMode::Rgb => "not available in 16-bit documents",
+        mode if !modes.contains(&mode) => return None,
+        ColorMode::Grayscale => "not available in Grayscale mode",
+        ColorMode::Cmyk => "not available in CMYK mode",
+        _ => "not available in Lab mode",
+    };
+    let target = channel_cmds::target_of(&channel_cmds::inject_target(s, id, params.clone()));
+    (target == channel_cmds::Target::Pixels).then_some(why)
 }
 
 /// Solarize on a Lab document's colour channels, and Last Filter about to repeat it there: refused as in the reference

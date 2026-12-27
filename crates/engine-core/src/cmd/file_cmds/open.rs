@@ -11,6 +11,10 @@ mod place_locked_frame_tests;
 #[path = "place_into_frame_tests.rs"]
 mod place_into_frame_tests;
 
+#[cfg(test)]
+#[path = "place_linked_into_frame_tests.rs"]
+mod place_linked_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -307,7 +311,7 @@ const OPEN_AS_EXTRA: &[&str] =
     &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
-fn is_open_as_format(ext: &str) -> bool {
+pub(crate) fn is_open_as_format(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = ext.as_str();
     OPEN_AS_EXTRA.contains(&ext)
@@ -786,7 +790,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     } else {
         label
     };
-    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
+    // The frame is named after the file and the new content is active for a linked placement too (#31357).
+    let frame_name = frame.filter(|_| matches!(&content, LayerContent::Smart(_))).map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {

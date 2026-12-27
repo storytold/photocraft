@@ -139,6 +139,8 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::cam_transform::is_enabled(app, "edit.undo").is_some()
+        || crate::distort_ui::session_history(app).is_some()
         || crate::caf_ui::owns_history_shortcuts(app)
         || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
     {
@@ -202,11 +204,12 @@ fn last_type_convert(app: &PhotocraftApp) -> Option<bool> {
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id()).get(&document).copied())
 }
 
-/// The Type rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
-/// Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
+/// The rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
+/// Paste Text Attributes as its right-click row (#29697), Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
 fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
+        crate::canvas_tool_menu::PASTE_TEXT_ATTRIBUTES => Some(crate::canvas_tool_menu::paste_text_attributes_enabled(app)),
         "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
         crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
         // The reference greys Type > OpenType > Justification Alternates in every state measured, also with the
@@ -250,6 +253,15 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(false);
     }
     None
+}
+
+/// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
+/// answers for `id`, else `None`.
+fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    crate::transform_tool::is_enabled(app, id)
+        .or_else(|| crate::distort_ui::is_enabled(app, id))
+        .or_else(|| crate::crop_ui::is_enabled(app, id))
+        .or_else(|| crate::cam_transform::is_enabled(app, id))
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
@@ -344,10 +356,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::plugin_ui::is_enabled(app, id) {
         return e;
     }
-    if let Some(e) = crate::transform_tool::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::crop_ui::is_enabled(app, id) {
+    if let Some(e) = open_box_enabled(app, id) {
         return e;
     }
     if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
@@ -506,6 +515,10 @@ fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
+    // Plugins › Plugins Panel opens and closes its panel without a check mark, unlike the Window menu's panels (#30805).
+    if id == super::plugin_ui::PANEL_COMMAND {
+        return None;
+    }
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
     }
