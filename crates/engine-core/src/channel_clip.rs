@@ -198,6 +198,9 @@ pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
 pub(crate) fn cut_target(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, r) = lift_channel(s, p).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
     let bg = s.tools.background;
+    // On an ink of a Multichannel document the background paints its working grey, as Clear does.
+    let ink = s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
+    let bg = if ink { crate::channel_cmds::multichannel_grey(s, bg) } else { bg };
     // A spot channel or ink stores ink: `clear_channel` turns the background into it.
     s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_channel(doc, p, bg))?;
     *s.clipboard = Some(clip);
