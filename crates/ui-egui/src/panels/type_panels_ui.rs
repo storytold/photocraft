@@ -39,7 +39,7 @@ pub struct TypePanelsUi {
     /// its document id, not its source.
     #[serde(skip)]
     pub(crate) style_selection_document: Option<u64>,
-    /// The frame that document changed in: a name field left open closes in it, for style ids repeat across documents.
+    /// The frame of the root window that document changed in: a name field left open closes in it, for style ids repeat across documents.
     #[serde(skip)]
     pub(crate) character_styles_switched: u64,
     /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.

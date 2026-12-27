@@ -7,6 +7,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
+use photocraft_doc::LayerContent;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -202,6 +203,29 @@ fn escape_keeps_the_old_name_and_a_click_on_another_row_commits_the_typed_one() 
         }
         assert_eq!(field(&h), None, "the field closed, Escape: {escape}");
         assert_eq!(names(&h), expected, "Escape: {escape}");
+    }
+}
+
+#[test]
+fn during_a_text_edit_the_typed_name_and_its_keys_stay_out_of_the_text() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for (key, expected) in [(Key::Escape, ["Loud", "Quiet"]), (Key::Enter, ["Soft", "Quiet"])] {
+        let mut h = harness("characterStyles", true);
+        let app = h.state_mut();
+        let ctx = app.ctx().clone();
+        crate::type_tool::edit_active(app, &ctx).unwrap();
+        h.run_steps(4);
+        rename(&mut h);
+        assert!(field(&h).is_some(), "the field opens during the edit");
+        h.event(Event::Text("Soft".to_owned()));
+        h.run_steps(2);
+        h.key_press(key);
+        h.run_steps(6);
+        assert_eq!(names(&h), expected, "{key:?}");
+        assert!(h.state().ui.text_edit.is_some(), "{key:?} doesn't end the edit");
+        let doc = h.state().session.active().unwrap();
+        let Some(LayerContent::Text(text)) = doc.doc.layer(doc.active_layer.unwrap()).map(|layer| &layer.content) else { panic!("a type layer") };
+        assert_eq!(text.text, "Hello World", "{key:?}");
     }
 }
 

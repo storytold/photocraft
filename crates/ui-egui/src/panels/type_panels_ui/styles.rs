@@ -193,7 +193,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
     // in the document they were made in (#27582).
     let document = app.session.active_tracked().map(|st| st.source()).filter(|_| !paragraph);
-    // The root's count is the one clock the windows share a panel can move between.
+    // Each window counts its own frames, and the panel can move to another window: the root's count is common to all.
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     if !paragraph && app.ui.type_panels.style_selection_document != document {
         app.ui.type_panels.style_selection_document = document;
