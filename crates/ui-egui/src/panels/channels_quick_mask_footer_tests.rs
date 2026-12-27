@@ -95,3 +95,30 @@ fn exit_quick_mask_in_the_row_menu_warns_that_no_pixels_are_selected() {
     assert!(!quick_mask_on(&h), "Exit Quick Mask left Quick Mask");
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "the alert, as with the Quick Mask button");
 }
+
+/// #28412: the trash is greyed for the only channel of a Multichannel document, and the Quick Mask row is not a second one.
+#[test]
+fn the_trash_is_greyed_for_the_only_channel_of_a_multichannel_document() {
+    let mut h = harness();
+    h.state_mut().run("image.mode.multichannel", json!({})).unwrap();
+    h.state_mut().run("channel.delete", json!({"channel": "Yellow"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Cyan"})).unwrap();
+    h.run_steps(4);
+    assert!(enabled(&h, DELETE), "two inks are left");
+    h.state_mut().run("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Cyan"})).unwrap();
+    h.run_steps(4);
+    assert!(!enabled(&h, DELETE), "Cyan is the only channel");
+
+    h.state_mut().run(QUICK_MASK, json!({})).unwrap();
+    h.run_steps(4);
+    assert!(quick_mask_on(&h) && enabled(&h, DELETE), "the Quick Mask row is active");
+    h.state_mut().run("channel.target", json!({"channel": "Cyan"})).unwrap();
+    h.run_steps(4);
+    assert!(quick_mask_on(&h) && !enabled(&h, DELETE), "the only ink is active in Quick Mask");
+
+    h.state_mut().run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Cyan"})).unwrap();
+    h.run_steps(4);
+    assert!(enabled(&h, DELETE), "an alpha channel is a second channel");
+}

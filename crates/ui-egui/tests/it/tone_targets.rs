@@ -676,10 +676,12 @@ fn invalid_grayscale_sample_and_cancel_preserve_the_document() {
     h.run_steps(2);
     let before = params(&h);
     let original = h.state().session.active().unwrap().doc.clone();
+    let status = h.state().ui.status.clone();
     // JSON carries no NaN, so the points are the ones outside the plane.
     for (x, y) in [(-1.0, 8.0), (99.0, 8.0), (8.0, -1.0)] {
         sample_at(&mut h, x, y);
         assert_eq!(params(&h), before, "({x}, {y})");
+        assert_eq!(h.state().ui.status, status, "({x}, {y}): a click off the image reports nothing");
         assert!(picker_armed(&h), "an invalid sample does not disarm the picker");
     }
     let id = top(&h);
@@ -1347,4 +1349,61 @@ fn record_again_uses_recorded_alpha_settings_and_matches_its_preview() {
             assert_eq!(recorded_params(&h)["target"], json!({"channel": 0}));
         }
     }
+}
+
+/// Levels has its point pickers in CMYK (all three) and Lab (no gray point) documents, and a canvas click sets the
+/// colour ink rows or the Lightness row from the document's own channel values, leaving the black ink row and the a
+/// and b rows (#25748, measured). Curves keeps its pickers off there.
+#[test]
+fn levels_point_pickers_sample_the_ink_and_lab_rows() {
+    let colour = |mode| {
+        let mut session = fixture_session(mode, SampleType::U8, ChannelTarget::Alpha(0));
+        session.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+        app_of(session)
+    };
+    let disabled = |h: &Harness<'static, Box<PhotocraftApp>>, picker: &str| h.get_by_label(picker).accesskit_node().is_disabled();
+    for (mode, gray_point, row, stored, kept) in
+        [(ColorMode::Cmyk, true, "yellow", 0.3, vec!["black"]), (ColorMode::Lab, false, "lightness", 0.5, vec!["a", "b"])]
+    {
+        let mut h = open_on_canvas(colour(mode), "levels");
+        assert!(!disabled(&h, "Set Black Point") && !disabled(&h, "Set White Point"), "{mode:?}");
+        assert_eq!(disabled(&h, "Set Neutral Gray Point"), !gray_point, "{mode:?}");
+        let before = params(&h);
+        h.get_by_label("Set White Point").click();
+        h.run_steps(2);
+        assert!(picker_armed(&h), "{mode:?}");
+        sample_at(&mut h, 4.0, 4.0);
+        // The fixture's yellow ink is 30 % (brightness 70 %) and its stored Lightness is 50 %.
+        let expected = if mode == ColorMode::Cmyk { 1.0 - stored } else { stored } * 255.0;
+        let got = params(&h)[row]["inWhite"].as_f64().unwrap();
+        assert!((got - expected).abs() < 1.5, "{mode:?}: the {row} row's input white {got} is the sampled channel's {expected}");
+        for row in kept {
+            assert_eq!(params(&h)[row], before[row], "{mode:?}: the {row} row stays");
+        }
+
+        let h = open_on_canvas(colour(mode), "curves");
+        for picker in ["Set Black Point", "Set Neutral Gray Point", "Set White Point"] {
+            assert!(disabled(&h, picker), "Curves {mode:?}: {picker}");
+        }
+    }
+}
+
+/// A Levels pick on a Lab colour set keeps the set's combined record, which is apart from Lightness (#25748).
+#[test]
+fn levels_pick_on_a_lab_colour_set_keeps_the_combined_record() {
+    let mut session = fixture_session(ColorMode::Lab, SampleType::U8, ChannelTarget::Alpha(0));
+    session.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+    session.execute("channel.target", json!({"colors": [0, 2]})).unwrap();
+    let mut h = open_on_canvas(app_of(session), "levels");
+    let id = top(&h);
+    set(&mut h, id, "gamma", json!(2.0));
+    let combined = params(&h)["gamma"].clone();
+    assert!((combined.as_f64().unwrap() - 2.0).abs() < 0.01, "{}", params(&h));
+    let before = params(&h)["lightness"].clone();
+    h.get_by_label("Set White Point").click();
+    h.run_steps(2);
+    sample_at(&mut h, 4.0, 4.0);
+    let after = params(&h);
+    assert_ne!(after["lightness"], before, "the pick moves the Lightness row: {after}");
+    assert_eq!(after["gamma"], combined, "the combined gamma stays: {after}");
 }
