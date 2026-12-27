@@ -55,6 +55,9 @@ mod toggle_colors_tests;
 #[cfg(test)]
 mod spot_options_history_tests;
 
+#[cfg(test)]
+mod spot_mode_gates_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -64,6 +67,11 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
     if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
+}
+/// New Spot Channel, unlike New Channel, is not available in 32-bit documents either (#32128).
+fn can_new_spot(s: &Session) -> std::result::Result<(), String> {
+    can_new_channel(s)?;
+    if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) { Err("not available in 32-bit documents".into()) } else { Ok(()) }
 }
 /// The key was not measured in Multichannel, whose inks are its image: there is no composite under them to show.
 fn can_toggle_colors(s: &Session) -> std::result::Result<(), String> {
@@ -86,8 +94,13 @@ fn can_delete_channel(s: &Session) -> std::result::Result<(), String> {
     has_channels(s)?;
     refuse_last_channel(s)
 }
-fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
+/// Merge Spot Channel has a spot channel to merge and colours to print its ink in: Grayscale has none (#32128).
+fn has_spot_to_merge(s: &Session) -> std::result::Result<(), String> {
     has_spot(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Grayscale) { Err("not available in Grayscale mode".into()) } else { Ok(()) }
+}
+fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
+    has_spot_to_merge(s)?;
     refuse_last_channel(s)
 }
 /// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule
@@ -95,7 +108,7 @@ fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
     match id {
         "channel.delete" => Some(has_channels(s)),
-        "channel.mergeSpot" => Some(has_spot(s)),
+        "channel.mergeSpot" => Some(has_spot_to_merge(s)),
         _ => None,
     }
 }
@@ -344,7 +357,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            limit::active_has_room,
+            can_new_spot,
             new_spot
         ),
         spec!(
