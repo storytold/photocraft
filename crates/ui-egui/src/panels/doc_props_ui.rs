@@ -248,12 +248,12 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
-#[path = "document_tooltips_tests.rs"]
-mod document_tooltips_tests;
-
-#[cfg(test)]
 #[path = "document_position_fields_tests.rs"]
 mod document_position_fields_tests;
+
+#[cfg(test)]
+#[path = "document_tooltips_tests.rs"]
+mod document_tooltips_tests;
 
 #[cfg(test)]
 mod tests {
