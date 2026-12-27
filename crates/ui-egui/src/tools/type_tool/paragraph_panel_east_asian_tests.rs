@@ -63,7 +63,8 @@ fn the_lists_show_with_east_asian_features_and_set_the_targeted_paragraphs() {
     assert_eq!(sets(&h), [(Kinsoku::JisMaximum, Mojikumi::None)]);
     assert_eq!(steps(&h), before + 1);
     assert!(note(&h) && shown(&h, "Kinsoku") != none && shown(&h, "Mojikumi") == none);
-    // Of the paragraph with the caret alone.
+    // Of the paragraph with the caret alone. Another tool would end the edit.
+    h.state_mut().ui.tool = Tool::Type;
     h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
         layer: id.0,
         document: None,
