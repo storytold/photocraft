@@ -156,7 +156,16 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
-            s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
+            // Refused in these documents (#30255 and the like); `filter_document_modes_tests` checks where.
+            let refused = match id {
+                "filter.stylize.extrude" => depth > 8,
+                "filter.other.hsbHsl" => mode != "rgb" || depth == 32,
+                "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => mode != "rgb",
+                _ => false,
+            };
+            if !refused {
+                s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
+            }
         }
     }
 }

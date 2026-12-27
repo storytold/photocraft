@@ -450,6 +450,10 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
                 if depth == 8 && default == 0.0 {
+                    // #15980: a tile inside the canvas is shared with the selection, not converted through a plane the
+                    // size of the canvas, which took a second on a large document.
+                    let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(doc(&s).selection.as_ref().unwrap())), "{command}");
                     // Mutating the new channel must not change the selection it was made from.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
@@ -806,6 +810,8 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
 
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    // One ink has its own colour pair (#28469).
+    s.tools.background = [replacement, replacement, replacement, 1.0];
     s.execute("edit.clear", json!({})).unwrap();
     assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
 }

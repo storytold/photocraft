@@ -39,6 +39,7 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
@@ -72,6 +73,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -85,6 +88,8 @@ mod gradient_fill_convert_empty_tests;
 #[cfg(test)]
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod grow_group_active_tests;
 #[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
@@ -127,6 +132,8 @@ mod layer_mask_delete_no_mask_tests;
 #[cfg(test)]
 mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
+#[cfg(test)]
+mod layer_mask_toggle_history_tests;
 pub mod layer_menu_cmds;
 #[cfg(test)]
 mod layer_merge_clipping_mask_tests;
@@ -144,6 +151,8 @@ pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
+#[cfg(test)]
+mod new_document_unsaved_tests;
 mod ops;
 mod params;
 pub mod pattern_cmds;
@@ -156,6 +165,8 @@ mod perspective_crop_refuse_tests;
 #[cfg(test)]
 mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
+#[cfg(test)]
+mod picture_frame_history_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -175,6 +186,8 @@ mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
+#[cfg(test)]
+mod tree_history_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 
@@ -208,6 +221,8 @@ mod transform_preset_history_name_tests;
 mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
+#[cfg(test)]
+mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
@@ -219,9 +234,12 @@ mod type_indexed_mode_tests;
 pub mod type_match_font_cmds;
 #[cfg(test)]
 mod type_match_font_dialog_tests;
+pub mod type_restyle;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
@@ -243,6 +261,8 @@ pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
 pub use enabled::is_mask_target;
+pub use enabled::needs_selection;
+pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
 pub use layer_params::explicit_layer;

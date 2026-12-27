@@ -142,7 +142,7 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect)> {
 
 /// Whether the layer selection lets Create mask from selection be live, on top of the command's own state: at most one
 /// layer selected, with no Lock all of its own or of a group around it, which the command would refuse (#29093). The
-/// Layer menu's row keeps its own rule, live while any selected layer can take a mask.
+/// Layer menu's row has its own rule, which does not look at a lock held by a group.
 fn one_unlocked_layer(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.selected_layers().len() < 2 && !st.active_layer.is_some_and(|l| st.doc.effective_locks(l).all))
 }
