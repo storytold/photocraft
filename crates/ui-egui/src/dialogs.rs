@@ -1118,6 +1118,8 @@ fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
     }
 }
 
+#[cfg(test)]
+mod add_noise_distribution_tests;
 pub mod adjust_dialog;
 pub mod adjust_editors;
 pub mod adjust_preview;
