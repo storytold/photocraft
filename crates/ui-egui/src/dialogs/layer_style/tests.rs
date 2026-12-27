@@ -311,6 +311,20 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     assert_eq!(rgba.len(), 32 * 32 * 4);
 }
 
+/// The preview swatch of a draft without effects is the grey sample tile and follows Fill, unlike the
+/// Styles panel's "none" picture for a saved style.
+#[test]
+fn the_swatch_of_a_draft_without_effects_follows_fill() {
+    let mut s = session();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let full = preview_swatch_image(&library, &drafted(&s));
+    let middle = full.pixels[(32 * 64 + 32) as usize];
+    assert_eq!((middle.r(), middle.g(), middle.b()), (219, 219, 219), "the grey sample tile at Fill 100");
+    s.execute("layer.layerStyle.blendingOptions", json!({"fillOpacity": 30})).unwrap();
+    let faded = preview_swatch_image(&library, &drafted(&s));
+    assert_ne!(full.pixels, faded.pixels, "a lower Fill draws a different swatch");
+}
+
 /// A stroke whose pattern only the document holds still shows in the swatch beside the other
 /// effects: the swatch's scratch session has the library's patterns, not the document's.
 #[test]
