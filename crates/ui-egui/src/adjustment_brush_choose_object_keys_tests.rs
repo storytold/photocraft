@@ -251,29 +251,42 @@ fn a_new_document_and_its_opening_keep_the_button_on() {
     assert!(app.ui.tool_options.adjustment_brush_choose_object, "nor is closing one");
 }
 
-// --- guards for what the issue does not measure ------------------------------------------------
+// --- the button off (#31615), and guards for what the issue does not measure --------------------
 
 #[test]
-fn with_the_button_off_an_alt_press_strokes_like_a_plain_press() {
-    // "With the button off, today's brush behaviour is unchanged": ⌥ is the stroke's, not the
-    // Eyedropper's, and it changes the colours no more than a plain stroke does.
+fn with_the_button_off_an_alt_press_samples_and_paints_nothing() {
+    // #31615: as with the Brush, on the image and on a targeted mask, by a click and by a drag.
     let mut app = app();
+    let want = crate::canvas::sampling::eyedropper_color(&mut app, [100.0, 80.0]).expect("the disc under the pointer");
+    let before = (layers(&app), steps(&app));
+    click(&mut app, [100.0, 80.0], ALT);
+    assert_eq!(app.session.tools.foreground, [want[0], want[1], want[2], 1.0], "the image's colour with no mask targeted");
+    assert_eq!((layers(&app), steps(&app)), before, "and no layer, no history state");
+
+    app.session.tools.brush.size = 20.0;
     stroke(&mut app, [10.0, 140.0], [60.0, 140.0], Modifiers::NONE);
-    let painted = app.session.tools.foreground;
-    let (n, past) = (layers(&app), steps(&app));
+    assert!(app.ui.mask_target, "a stroke targets the new layer's mask");
+    assert_eq!((mask_at(&app, 40, 140), mask_at(&app, 40, 20)), (255.0, 0.0), "painted below, untouched above");
+    let doc = app.session.active().unwrap().doc.clone();
+    let past = steps(&app);
+    for (at, value) in [([40.0, 20.0], 0.0), ([40.0, 140.0], 1.0)] {
+        app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+        click(&mut app, at, ALT);
+        assert_eq!(app.session.tools.foreground, [value, value, value, 1.0], "the mask's value at {at:?}");
+    }
     stroke(&mut app, [10.0, 20.0], [60.0, 20.0], ALT);
-    assert_eq!((layers(&app), steps(&app)), (n, past + 1), "the ⌥ press strokes into the same mask");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Adjustment Brush"));
-    assert_eq!(app.session.tools.foreground, painted, "and samples nothing");
+    assert!(*doc == *app.session.active().unwrap().doc, "no mask pixel changed");
+    assert_eq!(steps(&app), past, "no history state");
 }
 
 #[test]
-fn with_the_button_off_no_key_gives_the_eyedropper_or_hides_the_tip() {
-    // The ⌥ stand-in and the tint rule belong to the button being on: with it off, ⌥ keeps the
-    // tool's own pointer, as today, and the finder never runs for this tool at all.
+fn with_the_button_off_alt_shows_the_eyedropper_and_the_finder_stays_off() {
+    let eyedropper = pointer(&mut stage(Tool::Brush), ALT);
     let mut h = stage(Tool::AdjustmentBrush);
     let tip = pointer(&mut h, Modifiers::NONE);
-    assert_eq!(pointer(&mut h, ALT), tip, "off: ⌥ keeps the tool's own pointer");
+    assert_eq!(pointer(&mut h, ALT), eyedropper, "off: ⌥ is the same Eyedropper as the Brush's (#31615)");
+    assert_ne!(tip, eyedropper, "in place of the brush tip");
+    assert_eq!(pointer(&mut h, Modifiers::NONE), tip, "which comes back after ⌥");
     let mut app = app();
     assert!(hover(&mut app, [100.0, 80.0]).shown.is_none(), "off: the finder does not run at all");
 }

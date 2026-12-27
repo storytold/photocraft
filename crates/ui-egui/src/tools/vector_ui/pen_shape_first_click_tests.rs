@@ -11,6 +11,8 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -122,6 +124,27 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     assert_eq!(app.session.tools.picked_role_cmyk(0), None);
     app.session.tools.foreground = rgb;
     assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
+}
+
+/// A commit for a path begun on the layer borrows from the pixel pair and gives every pair back as it was, also
+/// when a targeted channel shows its own pair by then (#28469).
+#[test]
+fn a_commit_with_a_channel_targeted_leaves_the_colour_pairs_alone() {
+    let mut app = app();
+    let pair = |app: &PhotocraftApp| [app.session.tools.foreground, app.session.tools.background];
+    let (pixels, single) = ([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]], [[0.25, 0.25, 0.25, 1.0], [0.75, 0.75, 0.75, 1.0]]);
+    app.run("tools.setColors", json!({"foreground": pixels[0], "background": pixels[1]})).unwrap();
+    let owner = capture_pen_owner(&app).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#000000", "solidity": 0})).unwrap();
+    app.run("channel.target", json!({"channel": "Ink"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": single[0], "background": single[1]})).unwrap();
+    as_owner(&mut app, &owner, |app| {
+        app.run("layer.new.layer", json!({})).unwrap();
+        assert_eq!(pair(app), pixels);
+    });
+    assert_eq!(pair(&app), single);
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(pair(&app), pixels);
 }
 
 #[test]

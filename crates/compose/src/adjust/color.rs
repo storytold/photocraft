@@ -174,6 +174,32 @@ pub fn bayer4(x: i32, y: i32) -> f32 {
     (M[((y & 3) * 4 + (x & 3)) as usize] + 0.5) / 16.0 - 0.5
 }
 
+/// Deterministic per-pixel dither value in -0.69..0.69 for Gradient Map at document pixel (x, y).
+pub fn gradient_dither(x: i32, y: i32) -> (f32, f32) {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ 0x9e37_79b9;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    let a = (h & 0xffff) as f32 / 65536.0 - 0.5;
+    let b = ((h >> 16) & 0xffff) as f32 / 65536.0 - 0.5;
+    (a + 0.38 * b, 0.0)
+}
+
+/// Gradient Map dither amplitude, in 8-bit levels, for a gradient whose steepest channel changes
+/// `slope` levels per input level. Piecewise linear through fitted knots and flat past the last,
+/// so neighbouring pixels on either side of a knot get the same grain (#14700).
+pub fn gradient_dither_amp(slope: f32) -> f32 {
+    const KNOTS: [(f32, f32); 8] = [(0.0, 0.50), (0.50, 1.425), (1.00, 2.12), (1.45, 2.39), (1.75, 3.60), (2.20, 3.70), (2.454, 3.70), (4.05, 8.29)];
+    let s = slope.max(0.0);
+    for w in KNOTS.windows(2) {
+        let ((s0, a0), (s1, a1)) = (w[0], w[1]);
+        if s < s1 {
+            return a0 + (a1 - a0) * (s - s0) / (s1 - s0);
+        }
+    }
+    KNOTS[KNOTS.len() - 1].1
+}
+
 /// Samples a 3D LUT (`n`³ RGB triplets, red fastest) at `c`, trilinear or tetrahedral.
 pub fn lut3d_sample(lut: &[f32], n: usize, c: [f32; 3], tetrahedral: bool) -> [f32; 3] {
     // A degenerate or short table can't be sampled: leave the colour alone.
@@ -484,6 +510,31 @@ pub(super) fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
                 }
             }
             stops[stops.len() - 1].1
+        }
+    }
+}
+
+/// [`gradient`] at three positions in one scan of the stops: each result is exactly what
+/// `gradient(stops, ts[i])` returns, but the stops are walked once, not three times.
+pub(super) fn gradient3(stops: &[(f32, [f32; 3])], ts: [f32; 3]) -> [[f32; 3]; 3] {
+    match stops {
+        [] => ts.map(|t| [t; 3]),
+        [s] => [s.1; 3],
+        _ => {
+            let mut out: [Option<[f32; 3]>; 3] = ts.map(|t| (t <= stops[0].0).then_some(stops[0].1));
+            for w in stops.windows(2) {
+                if out.iter().all(Option::is_some) {
+                    break;
+                }
+                for (o, &t) in out.iter_mut().zip(&ts) {
+                    if o.is_none() && t <= w[1].0 {
+                        let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 0.0 };
+                        *o = Some(std::array::from_fn(|i| w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k));
+                    }
+                }
+            }
+            let last = stops[stops.len() - 1].1;
+            out.map(|o| o.unwrap_or(last))
         }
     }
 }

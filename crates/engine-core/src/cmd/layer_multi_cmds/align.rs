@@ -216,9 +216,25 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Distribute", |doc, _| {
+    let name = match kind.as_str() {
+        "topEdges" => "Distribute Top Edges",
+        "verticalCenters" => "Distribute Vertical Centers",
+        "bottomEdges" => "Distribute Bottom Edges",
+        "leftEdges" => "Distribute Left Edges",
+        "horizontalCenters" => "Distribute Horizontal Centers",
+        "rightEdges" => "Distribute Right Edges",
+        "horizontally" => "Distribute Horizontally",
+        "vertically" => "Distribute Vertically",
+        _ => "Distribute",
+    };
+    let moved = s.edit(name, |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
+            // Two bounded endpoints have nothing to move. A third independent layer
+            // still counts for the history step, but a selected descendant does not.
+            if items.len() == 2 && top_level(doc, &sel).len() >= 3 {
+                return Ok(0);
+            }
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
         let n = items.len();
@@ -229,7 +245,8 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let v = kind == "vertically";
                 let lo = |r: &Rect| if v { r.y0 } else { r.x0 } as i64;
                 let hi = |r: &Rect| if v { r.y1 } else { r.x1 } as i64;
-                items.sort_by_key(|(_, r)| (lo(r) + hi(r), lo(r)));
+                // Keep bottom-to-top stack order when leading edges coincide.
+                items.sort_by_key(|(_, r)| lo(r));
                 let span = hi(&items[n - 1].1) - lo(&items[0].1);
                 let total: i64 = items.iter().map(|(_, r)| hi(r) - lo(r)).sum();
                 let gap = (span - total) as f64 / (n - 1) as f64;
@@ -247,7 +264,9 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let (first, last) = (edge.value2(&items[0].1) as f64, edge.value2(&items[n - 1].1) as f64);
                 for (i, (id, r)) in items.iter().enumerate() {
                     let want2 = first + (last - first) * i as f64 / (n - 1) as f64;
-                    let d = ((want2 - edge.value2(r) as f64) / 2.0).round() as i32;
+                    // Half pixels go right or down even for a negative move (#30486).
+                    let delta = (want2 - edge.value2(r) as f64) / 2.0;
+                    let d = (delta + 0.5).floor() as i32;
                     let (dx, dy) = edge.delta(d);
                     moves.push((*id, dx, dy));
                 }
@@ -270,6 +289,10 @@ mod align_group_own_child_tests;
 mod align_history_names_tests;
 
 #[cfg(test)]
+#[path = "distribute_spacing_order_tests.rs"]
+mod distribute_spacing_order_tests;
+
+#[cfg(test)]
 #[path = "align_group_locked_child_tests.rs"]
 mod align_group_locked_child_tests;
 
@@ -278,9 +301,17 @@ mod align_group_locked_child_tests;
 mod align_half_pixel_tests;
 
 #[cfg(test)]
+#[path = "distribute_empty_layer_tests.rs"]
+mod distribute_empty_layer_tests;
+
+#[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
 mod align_position_lock_enabled_tests;
 
 #[cfg(test)]
 #[path = "align_linked_layers_tests.rs"]
 mod align_linked_layers_tests;
+
+#[cfg(test)]
+#[path = "distribute_half_pixel_tests.rs"]
+mod distribute_half_pixel_tests;

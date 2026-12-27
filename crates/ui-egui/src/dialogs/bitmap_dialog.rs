@@ -1,16 +1,17 @@
 //! Image › Mode › Bitmap… (#5559), laid out like Photoshop's dialog: Resolution (Input, read-only,
 //! and Output, in pixels/inch or pixels/centimeter), Method (Use: 50% Threshold, Pattern Dither,
-//! Diffusion Dither, Halftone Screen, Custom Pattern) with the Custom Pattern picker, shown only
-//! for Custom Pattern. The Halftone Screen settings (Frequency in lines/inch or lines/centimeter,
-//! Angle, Shape), which Photoshop asks for in a second dialog after OK, show only while
-//! Halftone Screen is the method.
+//! Diffusion Dither, Halftone Screen, Custom Pattern) with the Custom Pattern picker over the
+//! pattern library, live only for Custom Pattern and greyed otherwise (#29013). The Halftone Screen
+//! settings (Frequency in lines/inch or lines/centimeter, Angle, Shape), which Photoshop asks for
+//! in a second dialog after OK, show only while Halftone Screen is the method.
 //!
 //! It is the filter dialog of `image.mode.bitmap` with its own rows ([`params`]): the fields are
 //! the command's params (`resolution` in pixels/inch, `frequency` in lines/inch), so OK, the live
 //! preview, `ui.dialog.set` and `ui.dialog.confirm` work as for every filter dialog.
 
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 
 use crate::PhotocraftApp;
 
@@ -51,6 +52,37 @@ pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
     };
 }
 
+/// Set while [`opening_recorded_step`] opens an editor.
+fn recorded_step_flag() -> egui::Id {
+    egui::Id::unique("bitmap recorded step")
+}
+
+/// Runs `open` as the opening of a recorded step's editor: a Bitmap dialog opened in it keeps no method on close, as its
+/// method is the step's and not a choice made from the menu.
+pub(crate) fn opening_recorded_step<T>(app: &mut PhotocraftApp, open: impl FnOnce(&mut PhotocraftApp) -> T) -> T {
+    let ctx = app.ctx().clone();
+    ctx.data_mut(|data| data.insert_temp(recorded_step_flag(), true));
+    let opened = open(app);
+    ctx.data_mut(|data| data.remove::<bool>(recorded_step_flag()));
+    opened
+}
+
+/// Keeps the chosen method for the next opening however the dialog closes (#28997), except in the editor of a recorded
+/// step (see [`opening_recorded_step`]). Only the method: the other values are remembered at OK alone, so it goes into
+/// the dialog's saved values beside them.
+pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialog) -> HostedParamDialog {
+    if ctx.data(|data| data.get_temp::<bool>(recorded_step_flag())).unwrap_or(false) {
+        return dialog;
+    }
+    dialog.on_close_values(|ctx, fields, _| {
+        let Some(method) = fields.text("method") else { return };
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+        let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+        saved.set("method", FieldValue::Text(method.to_owned()));
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    })
+}
+
 /// The dialog's rows. The filter dialog's opener gives the dialog the Custom Pattern rows.
 pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
     let input = input_resolution(app);
@@ -75,7 +107,9 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
         .bounds(Some(RESOLUTION.0), Some(RESOLUTION.1)),
         Param::section(tl!("Method")),
         Param::new("method", tl!("Use:"), ParamKind::choice(choice(&METHODS), Some("diffusion".to_string()))),
-        Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(None)).visible_when("method", "customPattern"),
+        // Always in the dialog, as in the reference application: live only for Custom Pattern, greyed for the other methods
+        // (#29013).
+        Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(None)).enabled_when_in("method", ["customPattern"]),
         Param::number_with_units(
             "frequency",
             tl!("Frequency:"),
@@ -95,4 +129,9 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
 }
 
 #[cfg(test)]
+mod cancel_memory_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pattern_picker_tests;
