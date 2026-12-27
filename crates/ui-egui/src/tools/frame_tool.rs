@@ -212,13 +212,30 @@ pub(crate) struct FrameTool {
     image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
+    /// The document point the press that draws a frame went down on, until the pointer has moved [`MIN_DRAG`] from it:
+    /// so long the gesture is a click that slipped.
+    slip: Option<KPoint>,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1) }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), slip: None }
     }
 }
+
+/// The shortest drag that makes a frame, in screen (device) pixels along either screen axis. The pointer's way counts,
+/// not the box: the shape drag has rounded that to document pixels, which are large in a magnified view.
+const MIN_DRAG: f32 = 4.0;
+
 impl FrameTool {
+    /// Takes the pointer at `pos` in `view`, on a screen of `ppp` device pixels per point. A view that scrolls under a
+    /// still pointer draws too.
+    fn moved_to(&mut self, pos: Pos2, view: &craft::behavior::CanvasView, ppp: f32) {
+        // A way of 4 pixels may come out a hair shorter in points.
+        if self.slip.is_some_and(|press| (pos - view.to_screen(press)).abs().max_elem() * ppp >= MIN_DRAG - 0.01) {
+            self.slip = None;
+        }
+    }
+
     #[cfg(test)]
     /// Whether a gesture of the tool runs.
     pub(crate) fn busy(&self) -> bool {
@@ -851,6 +868,7 @@ impl CanvasTool for FramePass<'_> {
         match scope.with_app(|app| press_rule(app, at, clicks, reach, &style, mods)) {
             Pressed::Draw => {
                 if self.scope.with_app(|app| app.session.is_enabled("layer.new.frame")) {
+                    self.state.slip = Some(at);
                     self.state.draw.press(pointer, cx)
                 } else {
                     // Bitmap and Indexed Color documents make no frame (#13886): no drag, preview or
@@ -883,7 +901,7 @@ impl CanvasTool for FramePass<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (scope, time) = (self.scope, cx.time);
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.as_mut() {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
@@ -900,13 +918,14 @@ impl CanvasTool for FramePass<'_> {
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
         } else {
+            self.state.moved_to(pointer.pos, &view, ppp);
             self.state.draw.drag(pointer, cx);
         }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let scope = self.scope;
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
@@ -934,7 +953,12 @@ impl CanvasTool for FramePass<'_> {
                 }
             });
         } else {
-            self.state.draw.release(pointer, cx);
+            self.state.moved_to(pointer.pos, &view, ppp);
+            if self.state.slip.take().is_some() {
+                self.state.draw.cancel(CancelReason::Dismissed, cx);
+            } else {
+                self.state.draw.release(pointer, cx);
+            }
         }
     }
 
@@ -944,8 +968,9 @@ impl CanvasTool for FramePass<'_> {
         self.state.moving = None;
         self.state.image = None;
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
-        // inside the click distance has no shape and makes nothing.
-        let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
+        // inside the click distance makes nothing.
+        let slipped = self.state.slip.take().is_some();
+        let drawn = (reason == CancelReason::Escape && !slipped).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
         scope.with_app(|app| {
             app.frame_preview = None;
             app.ui.frame_tool.moving = None;

@@ -176,7 +176,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
-            scope.with_app(|app| state.freeform.work_path_ends(app, host.idx));
+            scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),

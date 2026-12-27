@@ -150,10 +150,8 @@ pub struct ViewOptions {
     /// filtered, so zoomed out a black and white picture (a Threshold preview) stays black and white (#9831). View only:
     /// document, export and sampled pixels are unchanged; the Navigator stays filtered.
     pub pixel_art_preview: bool,
-    /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
-    /// and the Middle Eastern & South Asian composer.
+    /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures".
     pub language_features: String,
-    pub middle_eastern_composer: bool,
     /// Parameters from the last successfully applied New Guide Layout dialog, restored at launch
     /// from `Preferences::dialogs` (`guide_layout_ui::restore`).
     pub guide_layout: Value,
@@ -185,7 +183,6 @@ impl Default for ViewOptions {
             pixel_art_preview: false,
 
             language_features: "defaultFeatures".into(),
-            middle_eastern_composer: false,
             guide_layout: default_guide_layout(),
             tile_grid: false,
         }
@@ -367,11 +364,11 @@ mod screen_mode_names {
 /// deleted entry keeps its look.
 pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("square", 1.0),
-    ("d1DvNtsc", 0.91),
-    ("d1DvPal", 1.09),
-    ("d1DvNtscWidescreen", 1.21),
-    ("hdv1080", 1.33),
-    ("d1DvPalWidescreen", 1.46),
+    ("d1DvNtsc", 0.9091),
+    ("d1DvPal", 1.094),
+    ("d1DvNtscWidescreen", 1.2121),
+    ("hdv1080", 1.333),
+    ("d1DvPalWidescreen", 1.4587),
     ("anamorphic2To1", 2.0),
     ("dvcproHd1080", 1.5),
 ];

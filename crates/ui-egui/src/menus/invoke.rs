@@ -795,6 +795,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
             st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
+            // The name field is in the Layers panel, which the Home screen does not show.
+            if app.home_screen_up() {
+                return Err(EngineError::Other(tl!("Leave the Home screen to rename a layer.").into()));
+            }
+            crate::panel_docking::show_over_hidden(app, "layers").map_err(EngineError::Other)?;
             app.layers_rename = Some(id);
             // The name field needs the layer's row: its closed groups open and the row scrolls into view (#28448).
             app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
@@ -936,6 +941,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "view.newGuidesFromShape" {
         return crate::canvas::rulers::run_adding_guides(app, id, params);
     }
+    // Current Path from the menu names the path selected in the Paths panel or being drawn with the Pen (#30657);
+    // without a name the command reads the Work Path, as scripts and actions rely on.
+    let params = crate::vector_ui::with_current_path(app, id, params);
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);
     }
@@ -1530,8 +1538,8 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902), else the work path
-    // selected in the Paths panel (#29734).
+    // Edit › Transform Points' Rotate and Flip turn only the anchors selected with Direct Selection (#16902), Add or
+    // Delete Anchor Point, else the work path selected in the Paths panel (#29734).
     if params.as_object().is_none_or(|object| object.is_empty())
         && let Some(r) = crate::transform_tool::points_preset(app, id).or_else(|| crate::transform_tool::work_path_preset(app, id))
     {
