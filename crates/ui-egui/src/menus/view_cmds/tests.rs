@@ -695,7 +695,8 @@ fn submenu_enabled_in(bar: &craft::menu::MenuBar) -> Option<bool> {
 #[test]
 fn numerals_checkmark_follows_the_selection() {
     let (mut app, ctx) = app_with(1);
-    let id = "type.openType.numerals.tabularLining";
+    // The default font has tabular figures, but no lining ones.
+    let id = "type.openType.numerals.tabular";
     assert!(!crate::menus::is_enabled(&app, id));
     assert_eq!(checked(&app, id), None, "no type layer");
     app.run("type.create", json!({"x": 10, "y": 50, "text": "Type", "size": 24})).unwrap();
