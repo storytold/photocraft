@@ -3,17 +3,18 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
-use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::kurbo::{Point, Rect as DocRect};
+use craft::behavior::{CancelReason, Cursor, EditEvent};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
 };
 use craft::theme::Srgba;
-use craft::ui::canvas::ToolHostResponse;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
+use craft::ui::primitives::Draw;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
@@ -44,6 +45,34 @@ pub struct SliceUi {
     /// The open Divide Slice dialog and the slice it is for.
     #[serde(skip)]
     pub divide: Option<(DialogId, SliceTarget)>,
+    /// The Slice tool's gesture as the pointer made it, from its press until [`drain`] takes its release.
+    #[serde(skip)]
+    pub pointer: Option<SlicePointer>,
+}
+
+/// The Slice tool's own gesture in document pixels before snapping. The shared tool snaps every point, so that the
+/// slice it draws lands on a guide or another slice's edge; whether the gesture was a click, and which slice the click
+/// is on, is the pointer's own business (#26602), until the shared tool keeps the unsnapped points itself
+/// (storytold/craft-libs#12236).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlicePointer {
+    /// Where the button went down.
+    press: [f64; 2],
+    /// Whether the pointer went past the click slop since.
+    moved: bool,
+    /// Where the button came up, and the press count of the click run (2 for a double click).
+    release: Option<([f64; 2], u32)>,
+}
+
+/// How far a press may drift and still be a click, in document pixels: the shared Slice tool's own slop.
+const CLICK_SLOP: f64 = 2.0;
+
+impl SlicePointer {
+    /// Follows the pointer to `at`, on whole pixels as the drawn slice is.
+    fn follow(&mut self, at: [f64; 2]) {
+        let far = |axis: usize| (at[axis].round() - self.press[axis].round()).abs() > CLICK_SLOP;
+        self.moved |= far(0) || far(1);
+    }
 }
 
 /// What a dialog's command addresses: a stored slice by id, or an auto slice by its number (the
@@ -167,14 +196,116 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
     });
-    Box::new(state)
+    Box::new(SlicePass { scope, state })
 }
 
-/// Takes the events the tool reported in the pass.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
-    for event in state.take_events() {
-        apply(app, event);
+/// The framework's `SliceTool` for one pass. It notes the gesture's unsnapped points for [`drain`] and leaves
+/// everything else to the tool.
+struct SlicePass<'a> {
+    scope: &'a ToolScope<'a>,
+    state: &'a mut SliceTool,
+}
+
+impl SlicePass<'_> {
+    /// The document point under `pointer`, not snapped.
+    fn at(pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<[f64; 2]> {
+        let Point { x, y } = cx.space()?.view.to_doc(pointer.pos);
+        Some([x, y])
     }
+
+    /// Follows the gesture to `pointer`; `released` with the button up.
+    fn follow(&self, pointer: &ToolPointer, cx: &ToolContext<'_>, released: bool) {
+        let Some(at) = Self::at(pointer, cx) else { return };
+        self.scope.with_app(|app| {
+            if let Some(gesture) = app.ui.slices.pointer.as_mut() {
+                gesture.follow(at);
+                gesture.release = released.then_some((at, pointer.clicks));
+            }
+        });
+    }
+}
+
+impl CanvasTool for SlicePass<'_> {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let action = self.state.press(pointer, cx);
+        // Only the Slice tool's drawing claims the press.
+        let press = Self::at(pointer, cx).filter(|_| action == ToolAction::Claimed);
+        self.scope.with_app(|app| app.ui.slices.pointer = press.map(|press| SlicePointer { press, moved: false, release: None }));
+        action
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.follow(pointer, cx, false);
+        self.state.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.follow(pointer, cx, true);
+        self.state.release(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.scope.with_app(|app| app.ui.slices.pointer = None);
+        self.state.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.state.claims()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.state.key(key, cx)
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.state.paint(draw, cx);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.state.cursor(cx)
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.state.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.state.command_form()
+    }
+}
+
+/// Takes the events the tool reported in the pass. The tool decides from its snapped points whether a release was a
+/// click and which slice it selects, so a click beside a snap target would pick the slice the target lies on, or draw
+/// a sliver. A finished gesture of the Slice tool is judged by the pointer's own points instead: a press that stayed
+/// within the click slop selects the slice under the pointer (and a double click opens its options), and a selection
+/// after a longer drag is that slice too. Fixed Size draws by a click, so its click stays a drawn slice.
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
+    let events = state.take_events();
+    let Some((moved, at, clicks)) = app.ui.slices.pointer.and_then(|p| p.release.map(|(at, clicks)| (p.moved, at, clicks))) else {
+        events.into_iter().for_each(|event| apply(app, event));
+        return;
+    };
+    app.ui.slices.pointer = None;
+    let clicked = !moved && !matches!(settings(app).style, Constraint::Size(..));
+    for event in events {
+        match event {
+            SliceEvent::Select { .. } if !clicked => select_at(app, at),
+            // The click's own selection follows the other events.
+            SliceEvent::Select { .. } | SliceEvent::Draw(EditEvent::Commit { .. }) | SliceEvent::Command(SliceCommand::Options) if clicked => {}
+            event => apply(app, event),
+        }
+    }
+    if clicked {
+        select_at(app, at);
+        if clicks == 2 && app.ui.slices.selected.is_some() {
+            run_command(app, SliceCommand::Options);
+        }
+    }
+}
+
+/// Selects the slice under the document point `at`, or none.
+fn select_at(app: &mut PhotocraftApp, at: [f64; 2]) {
+    app.ui.slices.selected = slice_at(app, at).and_then(|number| usize::try_from(number).ok());
 }
 
 // ---------- the overlay ----------
@@ -674,3 +805,6 @@ mod options_unchanged_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+mod snap_tests;
