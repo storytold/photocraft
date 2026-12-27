@@ -117,7 +117,10 @@ impl Lattice {
                 let cells = n.unsigned_abs().saturating_mul(1 << o).min(period / FINEST_CELL).max(1);
                 (i32::try_from(cells).ok(), cells as f32 / period as f32)
             }
-            None => (wrap_cells(p, scale, o), base * (1u32 << o) as f32),
+            // An unfitted side that holds just one cell of a finer octave (32 or 64 px under
+            // coarser cells that don't fit) can't tile anyway: that octave doesn't wrap rather
+            // than wrapping to one cell, which would leave it flat along the side.
+            None => (wrap_cells(p, scale, o).filter(|n| *n >= 2), base * (1u32 << o) as f32),
         };
         let both = |o: usize| (axis(fit.0, period.0, o as u32), axis(fit.1, period.1, o as u32));
         let wraps = std::array::from_fn(|o| {
@@ -608,7 +611,22 @@ mod clouds_tests {
     /// octave flat along it), and no octave's cell along a fitted axis drops below [`FINEST_CELL`].
     #[test]
     fn no_octave_is_flat_or_finer_than_the_finest_cell() {
-        for (w, h) in [(256, 512), (256, 1024), (128, 256), (128, 511), (128, 512), (128, 2048), (64, 128), (128, 64), (640, 2047), (256, 256), (384, 256)] {
+        for (w, h) in [
+            (256, 512),
+            (256, 1024),
+            (128, 256),
+            (128, 511),
+            (128, 512),
+            (128, 2048),
+            (64, 128),
+            (128, 64),
+            (64, 256),
+            (256, 64),
+            (32, 256),
+            (640, 2047),
+            (256, 256),
+            (384, 256),
+        ] {
             let scale = cloud_scale(w, h);
             let lattice = Lattice::new(scale, (tile_period(w), tile_period(h)));
             for o in 0..lattice.octaves as usize {
