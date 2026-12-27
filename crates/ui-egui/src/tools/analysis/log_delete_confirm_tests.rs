@@ -1,6 +1,7 @@
 //! #30811: the Measurement Log's trash button asks before it deletes: Yes (Enter) deletes the selected rows and leaves
 //! nothing selected, No (Escape) changes nothing, and "Don't show again" makes the next delete go at once. The
-//! `measurementLog.delete` command does not ask, and Delete and Backspace are not handled by the panel.
+//! `measurementLog.delete` command does not ask, and Delete and Backspace are not handled by the panel. The choice is
+//! kept where the Note tool's is, and Reset All Warning Dialogs brings the question back.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -8,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use super::DeleteMeasurements;
+use super::{DELETE_MEASUREMENTS_PREF, DeleteMeasurements};
 use crate::app::framework::BuildApp;
 use crate::theme::AppTheme;
 use crate::tools::analysis::log_panel;
@@ -147,4 +148,59 @@ fn the_delete_and_backspace_keys_keep_todays_behaviour() {
         assert!(question(&h).is_none(), "{key:?} asks nothing");
         assert_eq!(ids(h.state()), all, "{key:?} deletes nothing");
     }
+}
+
+/// The preference the Note tool's delete question keeps its "Don't show again" in.
+const NOTE_PREF: &str = "notes.delete.confirmation";
+
+/// Ticks "Don't show again" with a click on its box, then answers Yes.
+fn tick_and_answer_yes(h: &mut H) {
+    h.get_by_role_and_label(Role::CheckBox, "Don't show again").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
+
+#[test]
+fn a_click_on_dont_show_again_and_yes_stop_the_question_and_keep_the_choice_with_the_notes() {
+    let mut h = panel(app());
+    let all = ids(h.state());
+    click_trash(&mut h);
+    tick_and_answer_yes(&mut h);
+    assert_eq!(ids(h.state()), vec![all[2]]);
+    let dialogs = &h.state().session.prefs().dialogs;
+    assert_eq!(dialogs.get(DELETE_MEASUREMENTS_PREF), Some(&json!({"skip": true})));
+    // The same place and shape as the Note tool's.
+    assert_eq!(DELETE_MEASUREMENTS_PREF, "measurementLog.delete.confirmation");
+    assert!(photocraft_engine::prefs::WARNING_DIALOG_KEYS.contains(&NOTE_PREF));
+    assert!(photocraft_engine::prefs::WARNING_DIALOG_KEYS.contains(&DELETE_MEASUREMENTS_PREF), "the reset knows it");
+    assert!(crate::dialogs::alerts::dismissed(h.state(), DELETE_MEASUREMENTS_PREF));
+    // The second trash click deletes at once.
+    let rest = ids(h.state());
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(rest.clone(), rest.last().copied(), rest.first().copied());
+    h.run_steps(2);
+    click_trash(&mut h);
+    assert!(question(&h).is_none());
+    assert!(ids(h.state()).is_empty());
+}
+
+#[test]
+fn reset_all_warning_dialogs_brings_the_question_back() {
+    let mut h = panel(app());
+    click_trash(&mut h);
+    tick_and_answer_yes(&mut h);
+    assert!(crate::dialogs::alerts::dismissed(h.state(), DELETE_MEASUREMENTS_PREF));
+    h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(!crate::dialogs::alerts::dismissed(h.state(), DELETE_MEASUREMENTS_PREF), "no longer silenced");
+    // Three more rows to delete: the question is asked again.
+    let ctx = h.ctx.clone();
+    for _ in 0..2 {
+        crate::menus::invoke(h.state_mut(), &ctx, RECORD, json!({})).unwrap();
+    }
+    let rows = ids(h.state());
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(rows.clone(), rows.last().copied(), rows.first().copied());
+    h.run_steps(2);
+    click_trash(&mut h);
+    assert!(question(&h).is_some(), "asked again");
+    assert_eq!(ids(h.state()), rows, "nothing deleted before the answer");
 }
