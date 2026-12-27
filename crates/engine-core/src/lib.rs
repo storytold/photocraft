@@ -304,6 +304,9 @@ pub struct Session {
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
+    /// The layer of the active document whose text is open for editing. Like [`Self::type_mask_layer`], the UI sets it
+    /// before each command it runs; no command, action, script or automation request does.
+    pub edited_text_layer: Option<LayerId>,
     /// The new layer a Type tool is deleting because it keeps nothing of it (nothing typed, or a Type Mask cancelled).
     /// Set by the app only around that `layer.delete`, which no Lock All, the layer's own or a group's, then stops (#30489). No command, action, script or automation
     /// request sets it.
@@ -486,6 +489,8 @@ mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod compare_before_image_tests;
 #[cfg(test)]
+mod deinterlace_modes_tests;
+#[cfg(test)]
 mod difference_clouds_lab_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
@@ -617,6 +622,8 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod high_pass_lab16_channel_target_tests;
 #[cfg(test)]
 mod solarize_lab_tests;
 #[cfg(test)]

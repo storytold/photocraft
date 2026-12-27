@@ -337,7 +337,7 @@ fn loading_a_path_after_hiding_extras_restores_outline() {
     assert!(!h.state().ui.view.extras);
     press(&mut h, Key::Enter, command());
     assert_eq!(selection(&h), Some([10, 10, 50, 40]));
-    assert!(crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some());
+    assert!(crate::canvas::document_display::ants_shown(h.state(), crate::canvas::document_display::CanvasHost::main(0)).is_some());
     assert!(!h.state().ui.view.extras);
 }
 

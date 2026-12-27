@@ -976,6 +976,14 @@ impl PhotocraftApp {
         }
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
+        if (copy || !arm)
+            && let Some(st) = self.session.document_mut(doc).filter(|st| st.revision == revision)
+        {
+            // Over the document's own file, Revert goes back to the canvas that was written. The live canvas is that one
+            // unless an edit came since: then none is known.
+            let written = st.doc.canvas_state;
+            st.copied_to(path, written);
+        }
         if !copy {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
@@ -999,15 +1007,12 @@ impl PhotocraftApp {
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
-                } else if !arm {
-                    // A flat automation save is a copy of the document: over the document's own file, Revert goes back
-                    // to the canvas that was written, unless an edit came since (then none is known).
-                    if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
-                        let written = st.doc.canvas_state;
-                        st.copied_to(path, written);
-                    }
                 }
-                // "Save Document" script events and File › Generate › Image Assets.
+                // "Save Document" script events and File › Generate › Image Assets. Their scripts may edit the document, so
+                // a comparison with the opened image of it ends first.
+                if hooks {
+                    crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
+                }
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;
@@ -1039,15 +1044,6 @@ impl PhotocraftApp {
             }
         } else {
             self.restamp_own_file(doc, path);
-            // Over the document's own file, Revert goes back to the canvas that was written. The job locked the document,
-            // so the live canvas is the written one unless an edit came since: then none is known.
-            let _ = self.with_document(doc, |app| {
-                if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
-                    let written = st.doc.canvas_state;
-                    st.copied_to(path, written);
-                }
-                Ok(())
-            });
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -1133,6 +1129,14 @@ impl PhotocraftApp {
     pub(crate) fn changed_on_disk(&self, doc: photocraft_doc::DocId, path: &str) -> bool {
         let Some((own, then)) = self.disk_stamps.get(&doc) else { return false };
         own == path && self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)).is_some_and(|now| now != *then)
+    }
+
+    /// The active document's own file is not the one it was opened from or last saved to: another app changed it, or it
+    /// is gone. A file never stamped counts as unchanged.
+    pub(crate) fn own_file_moved_on(&self) -> bool {
+        let Some((st, path)) = self.session.active().and_then(|st| Some((st, st.path.as_deref()?))) else { return false };
+        let Some((own, then)) = self.disk_stamps.get(&st.doc.id) else { return false };
+        own == path && self.services.file_stamp.as_ref().is_some_and(|stamp| stamp(path) != Some(*then))
     }
 
     /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.
