@@ -305,7 +305,7 @@ const OPEN_AS_EXTRA: &[&str] =
     &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
-fn is_open_as_format(ext: &str) -> bool {
+pub(crate) fn is_open_as_format(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = ext.as_str();
     OPEN_AS_EXTRA.contains(&ext)

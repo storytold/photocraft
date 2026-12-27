@@ -1818,12 +1818,26 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// Whether `ext` names a file format the app opens, so a document opened from it carries it in its name: the formats of
+/// the registry, the ones Open As reads (codecs, camera raws, Affinity, Krita, GIMP...) and `.tx` textures.
+fn is_file_extension(ext: &str) -> bool {
+    photocraft_formats::from_extension(ext).is_some() || crate::file_cmds::is_open_as_format(ext) || ext.eq_ignore_ascii_case("tx")
+}
+
 /// The name of the `n`th copy, counted from 1 (#29948): the document's name without the extension of a file format the app
-/// knows and " copy", from the second one on with the number.
+/// opens (`.xcf.gz` included) and " copy", from the second one on with the number.
 fn copy_name(name: &str, n: usize) -> String {
-    let stem = match name.rsplit_once('.') {
+    // `.xcf.gz` is two suffixes; the last one alone would leave `.xcf` in the name.
+    let gimp = name
+        .len()
+        .checked_sub(".xcf.gz".len())
+        .and_then(|at| name.get(..at).zip(name.get(at..)))
+        .filter(|(_, tail)| tail.eq_ignore_ascii_case(".xcf.gz"))
+        .map(|(stem, _)| stem);
+    let stem = match (gimp, name.rsplit_once('.')) {
+        (Some(stem), _) if !stem.is_empty() => stem,
         // `Scan 1.5`, `Scan.v2` and `Report.draft` have no extension: their tails name no file format.
-        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && photocraft_formats::from_extension(ext).is_some() => stem,
+        (_, Some((stem, ext))) if !stem.is_empty() && !ext.is_empty() && is_file_extension(ext) => stem,
         _ => name,
     };
     if n < 2 { format!("{stem} copy") } else { format!("{stem} copy {n}") }

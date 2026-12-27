@@ -52,6 +52,13 @@ fn the_copies_are_named_after_the_document_without_its_extension() {
         ("oracle", vec![0, 1, 2], vec!["oracle copy", "oracle copy 2", "oracle copy 3"]),
         ("scan.psd", vec![0, 1], vec!["scan copy", "scan copy 2"]),
         ("scan.jpg", vec![0], vec!["scan copy"]),
+        // Formats the app opens that the format registry does not list, and GIMP's two-part extension.
+        ("scan.jp2", vec![0], vec!["scan copy"]),
+        ("scan.krz", vec![0], vec!["scan copy"]),
+        ("wall.tx", vec![0], vec!["wall copy"]),
+        ("page.xcf.gz", vec![0, 1], vec!["page copy", "page copy 2"]),
+        ("page.XCF.GZ", vec![0], vec!["page copy"]),
+        ("page.xcfgz", vec![0], vec!["page copy"]),
         // Not extensions.
         ("Scan 1.5", vec![0], vec!["Scan 1.5 copy"]),
         ("Dr. Who", vec![0], vec!["Dr. Who copy"]),
