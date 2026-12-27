@@ -1,6 +1,7 @@
 //! #30411: while a type layer is being edited, the Image menu is greyed, all but Canvas Size, as in the reference
 //! application, and its rows run nothing from the menu. After the edit, the entries are enabled as before. A shortcut and
-//! an automation call keep today's behaviour (not measured).
+//! an automation call keep today's behaviour (not measured), on macOS too: the greyed rows lose their key equivalents in
+//! the menu bar for as long as the edit lasts.
 #![cfg(not(target_arch = "wasm32"))]
 
 use serde_json::json;
@@ -74,4 +75,23 @@ fn a_greyed_image_row_runs_nothing_from_the_menu_and_automation_keeps_running() 
     // An automation call to the engine command keeps today's behaviour.
     app.run("image.imageRotation.90cw", json!({})).expect("the engine command still runs");
     assert_ne!(app.session.active().unwrap().doc.size, size);
+}
+
+#[test]
+fn on_macos_the_greyed_rows_keep_no_key_equivalent_while_type_is_edited() {
+    let (mut h, _transport) = crate::lifecycle_tests::app_harness(crate::Services::default(), 1);
+    let app = h.state_mut();
+    app.ui.tool = crate::state::Tool::Type;
+    let layer = app.run("type.create", json!({"text": "Hello", "size": 24, "x": 10, "y": 60})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = h.ctx.clone();
+    let keys = |app: &mut PhotocraftApp| {
+        let bar = crate::menus::native_menu::laid_out(app, &ctx).bar;
+        let has = |id: &str| bar.items().into_iter().find(|item| item.command.id == id).unwrap_or_else(|| panic!("{id}'s row")).shortcut.is_some();
+        (has("image.imageSize"), has("image.canvasSize"))
+    };
+    assert_eq!(keys(h.state_mut()), (true, true), "both rows carry their shortcut before the edit");
+    h.state_mut().ui.text_edit = Some(editing(layer));
+    assert_eq!(keys(h.state_mut()), (false, true), "Image Size's press reaches the app; Canvas Size keeps its key");
+    h.state_mut().ui.text_edit = None;
+    assert_eq!(keys(h.state_mut()), (true, true), "the shortcut is back after the edit");
 }

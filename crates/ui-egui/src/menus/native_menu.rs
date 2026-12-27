@@ -44,7 +44,8 @@ fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
 
 /// The rows laid out without a key equivalent, so their press reaches egui: Pixel Aspect Ratio Correction
 /// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244), and
-/// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512).
+/// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512), and the Image rows
+/// greyed while type is being edited, whose shortcuts still run (#30411).
 fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     use crate::shortcuts::{TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key};
     let rows = [
@@ -52,7 +53,11 @@ fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
         (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app)),
         (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
     ];
-    rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect()
+    let mut keyless: Vec<&'static str> = rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect();
+    if app.ui.text_edit.is_some() {
+        keyless.extend(crate::menu_catalog::CATALOG.iter().map(|row| row.3).filter(|id| crate::menus::image_menu_greyed_by_type_edit(app, id)));
+    }
+    keyless
 }
 
 fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, keyless: &[&str]) -> Layout {
