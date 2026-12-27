@@ -13,10 +13,11 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use craft_cms::{Builtin, Intent, Profile, Transform};
+use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType};
 pub use photocraft_raw::Demosaic;
 use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, RawFormat, Reference, Sensor, WhiteBalance};
-pub use photocraft_raw::{EXTENSIONS, Tone, retone};
+pub use photocraft_raw::{EXTENSIONS, Tone, retone, retone_with_gains};
 
 use crate::flat::image_to_document;
 use crate::{ImportResult, IoError};
@@ -210,8 +211,9 @@ fn crop_developed(dev: &mut photocraft_raw::Developed, crop: crate::camera_raw_x
 }
 
 /// The tone curve `bytes` develop with by default: the fitted look's for a file without colour
-/// calibration (see [`import_raw_with`]), else the camera profile's (empty: none, or not a raw
-/// this crate decodes). For previews of the open-time raw-stage sliders
+/// calibration (see [`import_raw_with`]), else the file's own: a DNG's stored curve, the default
+/// curve of a DNG that states none, or the camera profile's (empty: none, or not a raw this
+/// crate decodes). For previews of the open-time raw-stage sliders
 /// ([`photocraft_raw::retone`]), in linear-light knots.
 pub fn tone_curve(bytes: &[u8]) -> Vec<[f32; 2]> {
     RawDecode::new(bytes).map(|d| d.tone_curve).unwrap_or_default()
@@ -272,9 +274,73 @@ impl RawDecode {
         &self.tone_curve
     }
 
+    /// What a preview of the raw-stage sliders needs of this raw.
+    pub fn raw_stage(&self) -> RawStage {
+        RawStage { curve: self.tone_curve.clone(), white_balance: self.sensor.camera_wb }
+    }
+
     /// `true` if this was decoded from `bytes`.
     fn is_of(&self, bytes: &[u8]) -> bool {
         self.fingerprint == Fingerprint::of(bytes)
+    }
+}
+
+/// How the open-time dialog's preview shows, on the developed picture, the settings Open applies while developing
+/// ([`RawTuning`]): in linear light, under the tone curve the picture was developed with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RawStage {
+    /// The curve of a default develop ([`RawDecode::tone_curve`]).
+    pub curve: Vec<[f32; 2]>,
+    /// The file's as-shot white balance multipliers, which Open applies Temperature and Tint to while developing.
+    pub white_balance: Option<[f64; 3]>,
+}
+
+/// The settings of a preview that [`RawStage`] applies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawStageSettings {
+    /// White balance and Exposure, as a factor for each channel.
+    pub gains: [f32; 3],
+    pub tone: Tone,
+}
+
+impl RawStageSettings {
+    pub fn is_neutral(&self) -> bool {
+        self.gains == [1.0; 3] && self.tone.is_neutral()
+    }
+}
+
+impl RawStage {
+    /// What of `p` acts before the curve.
+    pub fn settings(&self, p: &CameraRaw) -> RawStageSettings {
+        let exposure = if p.exposure.is_finite() { p.exposure.clamp(-10.0, 10.0).exp2() } else { 1.0 };
+        let wb = self.white_balance.map_or([1.0; 3], |m| {
+            let g = wb_gains(p.temperature, p.tint);
+            // A develop scales its multipliers so that the smallest is 1.
+            let least = |m: [f64; 3]| m.into_iter().fold(f64::INFINITY, f64::min);
+            let scale = least(m) / least([m[0] * g[0], m[1] * g[1], m[2] * g[2]]);
+            g.map(|g| if scale.is_finite() { g * scale } else { g })
+        });
+        RawStageSettings {
+            gains: wb.map(|g| g as f32 * exposure),
+            tone: Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze },
+        }
+    }
+
+    /// `p` without what [`settings`](Self::settings) took: the rest is applied to the developed picture, by Open too.
+    pub fn rest(&self, p: &CameraRaw) -> CameraRaw {
+        let mut rest = p.clone();
+        (rest.exposure, rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        if self.white_balance.is_some() {
+            (rest.temperature, rest.tint) = (0.0, 0.0);
+        }
+        rest
+    }
+
+    /// Applies `settings` to `px`, a `w` × `h` part of the developed picture: every pixel of that slice changes (unless
+    /// the settings are neutral altogether), and neutral tone sliders only skip the maps of the picture
+    /// ([`retone_with_gains`]).
+    pub fn apply(&self, px: &mut [[f32; 4]], w: usize, h: usize, settings: RawStageSettings) {
+        retone_with_gains(px, w, h, &self.curve, settings.gains, settings.tone);
     }
 }
 
@@ -342,24 +408,31 @@ fn take_kept(want: Fingerprint) -> Option<Arc<RawDecode>> {
     Some(kept.remove(at))
 }
 
-/// The tone curves of the last raws opened for their dialog: a filmstrip raw whose decode is no longer
-/// kept still previews with its curve (2 KB, the sensor data is up to 90 MB) without decoding the file.
-static KEPT_CURVES: Mutex<Vec<(Fingerprint, Vec<[f32; 2]>)>> = Mutex::new(Vec::new());
+/// The raw-stage preview of the decode a default open of exactly `bytes` kept for its dialog, if it
+/// is still there. Unlike [`take_kept_decode`] it leaves the decode in place for that dialog.
+pub fn kept_raw_stage(bytes: &[u8]) -> Option<RawStage> {
+    let want = Fingerprint::of(bytes);
+    kept().iter().find(|d| d.fingerprint == want).map(|d| d.raw_stage())
+}
+
+/// The raw stages (tone curve and white balance) of the last raws opened for their dialog: a filmstrip raw whose
+/// decode is no longer kept still previews with its stage (2 KB, the sensor data is up to 90 MB) without decoding the file.
+static KEPT_CURVES: Mutex<Vec<(Fingerprint, RawStage)>> = Mutex::new(Vec::new());
 
 const KEPT_CURVES_MAX: usize = 256;
 
-fn kept_curves() -> std::sync::MutexGuard<'static, Vec<(Fingerprint, Vec<[f32; 2]>)>> {
+fn kept_curves() -> std::sync::MutexGuard<'static, Vec<(Fingerprint, RawStage)>> {
     KEPT_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn kept_curve(want: Fingerprint) -> Option<Vec<[f32; 2]>> {
-    kept_curves().iter().find(|(of, _)| *of == want).map(|(_, curve)| curve.clone())
+fn kept_curve(want: Fingerprint) -> Option<RawStage> {
+    kept_curves().iter().find(|(of, _)| *of == want).map(|(_, stage)| stage.clone())
 }
 
 /// What [`preview_decode`] found for a file.
 pub struct PreviewDecode {
-    /// The file's tone curve ([`RawDecode::tone_curve`]).
-    pub tone_curve: Vec<[f32; 2]>,
+    /// The file's tone curve and white balance ([`RawDecode::raw_stage`]).
+    pub stage: RawStage,
     /// The decode for Open's re-develop, if the open kept it or it was made now.
     pub decoded: Option<Arc<RawDecode>>,
 }
@@ -372,11 +445,11 @@ pub fn preview_decode(bytes: &[u8]) -> Result<PreviewDecode, IoError> {
     let decode = match take_kept(want) {
         Some(decode) => decode,
         None => match kept_curve(want) {
-            Some(tone_curve) => return Ok(PreviewDecode { tone_curve, decoded: None }),
+            Some(stage) => return Ok(PreviewDecode { stage, decoded: None }),
             None => Arc::new(RawDecode::fingerprinted(bytes, want, false)?),
         },
     };
-    Ok(PreviewDecode { tone_curve: decode.tone_curve.clone(), decoded: Some(decode) })
+    Ok(PreviewDecode { stage: decode.raw_stage(), decoded: Some(decode) })
 }
 
 /// A fitted look's tone curve as knots for [`photocraft_raw::retone`] (which reads them
@@ -641,7 +714,7 @@ fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: 
                 if curves.len() == KEPT_CURVES_MAX {
                     curves.remove(0);
                 }
-                curves.push((decode.fingerprint, decode.tone_curve.clone()));
+                curves.push((decode.fingerprint, decode.raw_stage()));
                 drop(curves);
                 let mut kept = kept();
                 if kept.len() == KEPT_MAX {
@@ -733,6 +806,59 @@ mod tests {
         assert!(import_raw_with("a.dng", &bytes, &DevelopOptions::default()).is_ok());
         let tight = DevelopOptions { limits: Limits { max_width: 8, max_height: 8, max_pixels: 64, max_alloc: 1 << 20 }, ..DevelopOptions::default() };
         assert!(matches!(import_raw_with("a.dng", &bytes, &tight), Err(IoError::Raw(RawError::LimitExceeded(_)))));
+    }
+
+    /// Open and the dialog's decode both take the default curve of a DNG that states none (#28599).
+    #[test]
+    fn a_dng_without_a_tone_curve_opens_with_the_default_one() {
+        use photocraft_raw::testgen::DngSpec;
+        let grey = |tone_curve| {
+            let spec = DngSpec { tone_curve, ..DngSpec::monochrome(16, 16, vec![(0.18 * 65535.0) as u16; 256]) };
+            let bytes = spec.build();
+            let opened = import_raw("a.dng", &bytes).unwrap();
+            let value = opened.document.layers[0].surface().unwrap().rgba(8, 8)[1];
+            (value, RawDecode::new(&bytes).unwrap().tone_curve().last().copied())
+        };
+        let (plain, end) = grey(Some(vec![0.0, 0.0, 1.0, 1.0]));
+        // 16-bit ProPhoto RGB, a 1.8 power: 0.18 as it is, and the measured 166 of 255.
+        assert!((plain - 0.18f32.powf(1.0 / 1.8)).abs() < 0.005, "{plain}");
+        assert_eq!(end, Some([1.0, 1.0]));
+        let (lifted, end) = grey(None);
+        let measured = photocraft_color::convert::srgb_to_linear(166.0 / 255.0).powf(1.0 / 1.8);
+        assert!((lifted - measured).abs() < 0.005, "{lifted}, not {measured}");
+        assert!(end.is_some_and(|end| end[0] > 7.9), "the curve goes on above diffuse white: {end:?}");
+    }
+
+    /// The preview of Temperature, Tint and Exposure on the default develop is as bright as Open's develop with them, which
+    /// scales the file's white balance so that no channel is darkened (#28599).
+    #[test]
+    fn a_preview_of_the_raw_stage_is_as_bright_as_the_develop() {
+        use photocraft_raw::testgen::{DngSpec, mosaic};
+        let (w, h) = (24, 16);
+        let mut spec = DngSpec::cfa(w, h, mosaic(&vec![[0.05, 0.1, 0.07]; w * h], w, [0, 1, 1, 2], 0, 65535));
+        spec.as_shot_neutral = Some([0.5, 1.0, 0.7]);
+        spec.tone_curve = None;
+        let bytes = spec.build();
+        let mut decode = RawDecode::new(&bytes).unwrap();
+        decode.sensor.camera_wb = Some([2.0, 1.0, 1.0 / 0.7]);
+        let open = |tuning: &RawTuning| {
+            let (opened, white_balance) = import_raw_tuned_from("a.dng", &bytes, tuning, &decode).unwrap();
+            assert!(white_balance, "Open applies Temperature and Tint while developing");
+            opened.document.layers[0].surface().unwrap().rgba(12, 8)
+        };
+        let stage = decode.raw_stage();
+        // Compared by brightness: the preview balances in the picture's colour space, the develop in the camera's.
+        for (temperature, tint, exposure) in [(0.0, 0.0, 1.0), (0.0, 100.0, 0.0), (0.0, -100.0, 0.0), (-60.0, 0.0, -0.5), (60.0, 30.0, 0.0)] {
+            let mut params = CameraRaw::default();
+            (params.temperature, params.tint, params.exposure) = (temperature, tint, exposure);
+            let mut px = [open(&RawTuning::default())];
+            stage.apply(&mut px, 1, 1, stage.settings(&params));
+            let opened = open(&RawTuning { temperature, tint, exposure, ..Default::default() });
+            let rest = stage.rest(&params);
+            assert_eq!((rest.temperature, rest.tint, rest.exposure), (0.0, 0.0, 0.0), "nothing is left to apply again");
+            let mean = |p: [f32; 4]| (p[0] + p[1] + p[2]) / 3.0;
+            assert!((mean(px[0]) - mean(opened)).abs() < 0.012, "{temperature} {tint} {exposure}: {:?} is not {opened:?}", px[0]);
+        }
     }
 
     #[test]
