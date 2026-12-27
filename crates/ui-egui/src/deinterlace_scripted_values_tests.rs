@@ -49,13 +49,12 @@ fn a_background_run_is_what_the_dialog_opens_with() {
     let ctx = app.ctx().clone();
     app.background_jobs = true;
     let reply = app.run(COMMAND, json!({"eliminate": "evenFields", "createBy": "duplication"})).unwrap();
-    if reply["pending"] == json!(true) {
-        let started = std::time::Instant::now();
-        while app.session.has_jobs() {
-            crate::jobs_ui::tick(&mut app, &ctx);
-            assert!(started.elapsed() < std::time::Duration::from_secs(60), "De-Interlace did not end");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+    assert_eq!(reply["pending"], json!(true), "{reply}");
+    let started = std::time::Instant::now();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "De-Interlace did not end");
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let f = shown(&mut app);
     assert_eq!((&f["eliminate"], &f["createBy"]), (&json!("evenFields"), &json!("duplication")), "{f}");
