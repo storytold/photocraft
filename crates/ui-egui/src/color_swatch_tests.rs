@@ -137,3 +137,20 @@ fn a_count_colour_stays_on_its_document() {
     assert!(h.state().session.active().unwrap().doc.measurement.count_groups.is_empty());
     assert!(h.state().ui.status_error);
 }
+
+/// A picker opened with no group is for the first one: a group made on the same document meanwhile is not recoloured.
+#[test]
+fn a_first_group_colour_does_not_recolour_a_group_made_meanwhile() {
+    let mut h = harness(|app| app.ui.tool = Tool::Count);
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("count.newGroup", json!({})).unwrap();
+    let before = h.state().session.active().unwrap().doc.measurement.count_groups[0].color;
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    let groups = &h.state().session.active().unwrap().doc.measurement.count_groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].color, before, "the new group keeps its colour");
+    assert!(h.state().ui.status_error);
+}
