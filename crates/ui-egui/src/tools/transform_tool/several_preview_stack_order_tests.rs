@@ -66,23 +66,23 @@ pub(super) fn move_box(app: &mut PhotocraftApp, dx: f64, dy: f64) {
 }
 
 /// Premultiplied `c` drawn over premultiplied `under`.
-fn over(c: [f32; 4], under: [f32; 4]) -> [f32; 4] {
+pub(super) fn over(c: [f32; 4], under: [f32; 4]) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| c[i] + under[i] * (1.0 - c[3]))
 }
 
 /// `c` as premultiplied floats.
-fn premultiplied(c: egui::Color32) -> [f32; 4] {
+pub(super) fn premultiplied(c: egui::Color32) -> [f32; 4] {
     c.to_array().map(|v| f32::from(v) / 255.0)
 }
 
 /// The document's straight `[r, g, b, a]` at `(x, y)`, premultiplied.
-fn rendered(doc: &Document, x: i32, y: i32) -> [f32; 4] {
+pub(super) fn rendered(doc: &Document, x: i32, y: i32) -> [f32; 4] {
     let p = photocraft_compose::render(doc, Rect::new(x, y, x + 1, y + 1)).px[0];
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
 
 /// `c` (premultiplied) as straight 8-bit RGBA.
-fn straight(c: [f32; 4]) -> [u8; 4] {
+pub(super) fn straight(c: [f32; 4]) -> [u8; 4] {
     let a = c[3].clamp(0.0, 1.0);
     let channel = |v: f32| if a > 0.0 { ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
     [channel(c[0]), channel(c[1]), channel(c[2]), (a * 255.0).round() as u8]
@@ -122,7 +122,9 @@ fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::ima
         }
     };
     if let Some(m) = moving {
-        c = over(premultiplied(m), c);
+        // The canvas tints the bare texture with the layer's opacity and fill; a composite has them.
+        let tint = if composite.is_some() { 1.0 } else { pv.opacity };
+        c = over(premultiplied(m).map(|v| v * tint), c);
     }
     if let Some((image, r)) = pv.above.as_ref().and_then(|a| a.shown.as_ref())
         && r.contains(x, y)

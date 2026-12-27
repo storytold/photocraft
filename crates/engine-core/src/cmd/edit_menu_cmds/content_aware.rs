@@ -305,7 +305,7 @@ fn fill_legacy_coverage(cover: &mut [f32], hole: &[bool]) {
 fn lasso_incoming(points: &[[f64; 2]], canvas: Rect, er: Rect, size: (usize, usize), feather: f32, anti_alias: bool) -> Vec<f32> {
     use photocraft_algo::selection;
     let points: Vec<(f32, f32)> = points.iter().map(|[x, y]| (*x as f32, *y as f32)).collect();
-    let incoming = selection::polygon_window(&points, canvas, er, anti_alias);
+    let incoming = selection::lasso_window(&points, canvas, er, anti_alias);
     if feather > 0.0 { selection::feather(&incoming, size.0, size.1, feather) } else { incoming }
 }
 
