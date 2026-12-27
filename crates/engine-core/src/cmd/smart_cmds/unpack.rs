@@ -29,7 +29,10 @@ use crate::{EngineError, Result, Session};
 fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
-    decode_source(&name, &bytes)
+    let mut contents = decode_source(&name, &bytes)?;
+    // The layers go into the open document without passing through opening one.
+    crate::session::resolve_unstored_composers(&mut contents.layers);
+    Ok(contents)
 }
 
 /// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in
@@ -51,6 +54,9 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     if src.depth != doc.depth {
         crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
     }
+    // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
+    // their pixels, as a copy between documents does, so the type keeps its size when laid out again.
+    crate::canvas_geom::retarget_type_resolution(&mut src, doc.resolution_dpi);
     let background_id = src.background().map(|l| l.id);
     let mut layers = std::mem::take(&mut *src.layers);
     for l in &mut layers {
@@ -469,3 +475,7 @@ mod convert_to_layers_transforms_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_group_name_tests.rs"]
 mod convert_to_layers_group_name_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_type_resolution_tests.rs"]
+mod convert_to_layers_type_resolution_tests;

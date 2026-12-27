@@ -415,11 +415,9 @@ fn a_planned_break_at_an_en_space_keeps_the_plan() {
     assert_eq!(plain, en);
 }
 
-/// A paragraph loaded from a native file that stored no composer for it (saved before the setting
-/// existed) takes the one its layer's kept PSD data holds when the document is opened and when it
-/// is reverted: the next edit would otherwise lay it out, and write it back, as single-line.
-#[test]
-fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
+/// A native file with one type layer whose paragraph stores no composer (saved before the setting
+/// existed), while the PSD data it keeps says every-line.
+fn older_file() -> (tempfile::TempDir, std::path::PathBuf, LayerId) {
     use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
     use photocraft_doc::{Document, Layer};
     let file = TextLayer {
@@ -438,6 +436,15 @@ fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("older.pcraft");
     std::fs::write(&path, photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap();
+    (dir, path, id)
+}
+
+/// A paragraph loaded from a native file that stored no composer for it (saved before the setting
+/// existed) takes the one its layer's kept PSD data holds when the document is opened and when it
+/// is reverted: the next edit would otherwise lay it out, and write it back, as single-line.
+#[test]
+fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
+    let (_dir, path, id) = older_file();
     let mut s = Session::new();
     s.execute("file.openAs", json!({"path": path.to_str().unwrap()})).unwrap();
     for opened in ["opened", "reverted"] {
@@ -488,4 +495,75 @@ fn text_without_paragraph_runs_and_kept_data_opens_as_single_line() {
     let t = text_layer(&s, id);
     assert!(t.paragraph_runs().iter().all(|p| !p.style.every_line_composer), "a layer without paragraph runs did not open as single-line");
     assert!(t.composer_unstored.is_empty());
+}
+
+/// #31541: such a file's paragraph has its kept composer too when it reaches the document as the
+/// contents of a smart object that is converted to layers.
+#[test]
+fn contents_converted_to_layers_take_the_kept_psd_composer() {
+    let (_dir, path, _) = older_file();
+    let mut s = session();
+    s.execute("file.placeEmbedded", json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+    let mut layers: Vec<&photocraft_doc::Layer> = s.active().unwrap().doc.layers.iter().collect();
+    let mut found = None;
+    while let Some(l) = layers.pop() {
+        match &l.content {
+            LayerContent::Text(t) => found = Some(t.clone()),
+            LayerContent::Group(g) => layers.extend(g.children.iter()),
+            _ => {}
+        }
+    }
+    let t = found.expect("the type layer is in the document");
+    assert!(t.paragraph_runs().iter().all(|p| p.style.every_line_composer), "the kept data's composer was not taken");
+}
+
+/// The layout of the layer with the single-line composer, then with the every-line one: each
+/// line's text range and width.
+fn both_composers(s: &mut Session, id: LayerId) -> [Vec<(std::ops::Range<usize>, f32)>; 2] {
+    [false, true].map(|every| {
+        set_composer(s, id, every);
+        let l = photocraft_text::TextEngine::new().layout(&text_layer(s, id), 72.0);
+        l.lines.iter().map(|l| (l.range.clone(), l.x1 - l.x0)).collect()
+    })
+}
+
+/// Vertical text keeps filling each line (not measured in the reference, #31541).
+#[test]
+fn vertical_paragraph_text_fills_each_line() {
+    let mut s = session();
+    let made = s
+        .execute("type.create", json!({"box": [8, 8, 380, 260], "text": TEXT, "size": 14, "font": "Inter", "orientation": "vertical", "rotateRoman": true}))
+        .unwrap();
+    let [single, every] = both_composers(&mut s, LayerId(made["layer"].as_u64().unwrap()));
+    assert!(single.len() > 2, "{single:?}");
+    assert_eq!(single, every);
+}
+
+/// Text the composer can't plan (a right-to-left word in it) keeps its word spaces too, also where
+/// wide kerning takes a line past the box.
+#[test]
+fn text_that_is_not_planned_keeps_its_word_spaces() {
+    let mut s = session();
+    let id = new_box_text(&mut s, "one two three \u{5D0}\u{5D1}\u{5D2} four five six seven", 120.0);
+    s.execute("type.setStyle", json!({"layer": id.0, "direction": "ltr"})).unwrap();
+    s.execute("type.setStyle", json!({"layer": id.0, "range": [1, 2], "kerning": 3000})).unwrap();
+    let [single, every] = both_composers(&mut s, id);
+    assert!(single.iter().any(|(_, w)| *w > 121.0), "no line runs past the box: {single:?}");
+    assert_eq!(single, every);
+}
+
+/// The spaces after a leading no-break space don't tighten, so they are no reason to keep a word on
+/// a line it doesn't fit.
+#[test]
+fn spaces_after_a_leading_no_break_space_are_no_room() {
+    let text = "\u{A0}        letters";
+    let mut s = session();
+    let probe = new_box_text(&mut s, text, 300.0);
+    let probe = text_layer(&s, probe);
+    let space = measured(&probe, "a b") - measured(&probe, "ab");
+    let width = measured(&probe, text) - space;
+    let id = box_text(&mut s, text, width);
+    let widths = line_widths(&text_layer(&s, id));
+    assert!(widths.iter().all(|w| *w <= width + 0.1), "a line runs past the {width} px box: {widths:?}");
 }

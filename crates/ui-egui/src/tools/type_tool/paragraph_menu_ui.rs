@@ -125,15 +125,20 @@ pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Optio
         _ => return None,
     };
     if !params.is_null() && params.as_object().is_none_or(|given| !given.is_empty()) {
-        return Some(Err("takes no parameters: it sets the selected type layers; use type.setStyle for a layer or a range".into()));
+        return Some(Err(tl!("This menu entry takes no parameters: it sets the selected type layers. Use type.setStyle for a layer or a range.").to_owned()));
     }
     let (enabled, shown) = composer(app);
     if !enabled {
-        return Some(Err("select type layers that are not locked, and end the text edit first".into()));
+        return Some(Err(tl!("Select type layers that are not locked, and end the text edit first.").to_owned()));
     }
     // The checked row again changes nothing, so it adds no history state.
     if shown != Some(every) {
         return Some(super::defaults::apply_to_target(app, serde_json::json!({ "everyLineComposer": every })).map(|()| Value::Null));
+    }
+    // It succeeds like any other command, so an error shown before it goes.
+    if app.ui.status_error {
+        app.ui.status.clear();
+        app.ui.status_error = false;
     }
     Some(Ok(Value::Null))
 }

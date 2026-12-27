@@ -158,7 +158,10 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     assert_eq!(rows(&h), [(true, true), (true, false)]);
 
     let after = states(&h).len();
+    h.state_mut().ui.status = "an earlier error".into();
+    h.state_mut().ui.status_error = true;
     crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
+    assert!(!h.state().ui.status_error, "the checked row again succeeds, so an earlier error goes");
     crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({"range": [0, 1]})).unwrap_err();
     assert_eq!(states(&h).len(), after, "neither the checked row again nor a row with parameters changes anything");
 

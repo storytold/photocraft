@@ -18,7 +18,7 @@
 //! greedy breaking when a word is wider than the line (which then breaks inside the word), when
 //! its best plan needs more lines than greedy breaking does, or when planning it would take too
 //! long; the other hard lines of the paragraph are still planned, within one allowance of search steps
-//! for the whole paragraph, after which the rest break greedily. The whole paragraph keeps
+//! for the whole layer, after which the rest break greedily. The whole paragraph keeps
 //! greedy breaking for right-to-left text, for text in a script that breaks between characters
 //! without spaces (CJK ideographs, kana, Bopomofo and Yi with their punctuation and full-width
 //! forms, Thai, Lao, Khmer and Myanmar), and when the replayed breaks don't come out as planned.
@@ -37,7 +37,7 @@ const FIT_SLACK: f32 = 0.05;
 /// The most candidate lines one hard line may have: each takes room in the search's table.
 const PLAN_LINE_LIMIT: usize = PLAN_STEP_LIMIT / 10;
 
-/// The most candidate pairs the search weighs for a whole paragraph (all its hard lines together);
+/// The most candidate pairs the search weighs for a whole layer (all hard lines of its paragraphs together);
 /// a hard line that would take it past this, with so many words per line or after the hard lines
 /// before it spent it, is broken greedily instead.
 const PLAN_STEP_LIMIT: usize = 10_000_000;
@@ -83,6 +83,15 @@ struct HardLine {
     content_end_spaces: Vec<f64>,
 }
 
+/// What [`break_every_line`] sets a paragraph's lines in; its docs say what each field does.
+pub(super) struct Room {
+    pub(super) avail: f32,
+    pub(super) indent: f32,
+    pub(super) shrink: f64,
+    pub(super) prefix: usize,
+    pub(super) lead: usize,
+}
+
 /// One planned line: where it starts, its width with the indent (content only), and the advance of
 /// the first space after it.
 struct PlannedLine {
@@ -95,8 +104,11 @@ struct PlannedLine {
 /// `indent` px shorter, as parley indents it; a line may run past by `shrink` of its word spaces'
 /// width, see [`SPACE_SHRINK`]; the spaces before byte `lead` of `text`, those of a list marker,
 /// are not counted, as they don't tighten), choosing the breaks for each hard line together
-/// (see the module docs). Falls back to greedy breaking where the plan can't apply.
-pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail: f32, indent: f32, shrink: f64, prefix: usize, lead: usize) {
+/// (see the module docs). `steps` counts the search's steps over the whole layer. Falls back to
+/// greedy breaking where the plan can't apply; says for each line whether it was planned.
+#[allow_args]
+pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, room: Room, steps: &mut usize) -> Vec<bool> {
+    let Room { avail, indent, shrink, prefix, lead } = room;
     // Breaking at no width at all gives a line per break opportunity: parley breaks before a
     // cluster at a regular opportunity (inside a word, only at an emergency one), and after a
     // space it hangs.
@@ -105,16 +117,16 @@ pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail:
     layout.break_all_lines(None);
     let Some(hard) = hard_lines(layout, text, &opportunities, prefix, lead) else {
         layout.break_all_lines(Some(avail));
-        return;
+        return Vec::new();
     };
-    // One allowance for the whole paragraph: what planning one hard line spends leaves less for
-    // the next, which breaks greedily once it is gone.
-    let mut steps = 0usize;
+    // One allowance for the whole layer: what planning one hard line spends leaves less for the
+    // next, in this paragraph or a later one, which breaks greedily once it is gone.
     let plans: Vec<Option<Vec<PlannedLine>>> =
-        hard.iter().enumerate().map(|(n, h)| plan(h, avail.into(), if n == 0 { indent.into() } else { 0.0 }, shrink, &mut steps)).collect();
+        hard.iter().enumerate().map(|(n, h)| plan(h, avail.into(), if n == 0 { indent.into() } else { 0.0 }, shrink, steps)).collect();
     replay(layout, avail, &plans);
     // In text order, so each hard line finds its own by search.
     let line_starts: Vec<usize> = layout.lines().map(|l| l.text_range().start).collect();
+    let mut planned = vec![false; line_starts.len()];
     let ok = hard.iter().zip(&plans).all(|(h, plan)| {
         let Some(plan) = plan else { return true };
         let want = plan.iter().map(|l| skip_spaces(text, l.start, h.end));
@@ -123,11 +135,16 @@ pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail:
         let from = line_starts.partition_point(|&s| s < h.starts[0]);
         let to = line_starts.partition_point(|&s| s < h.end || (h.starts[0] == h.end && s == h.end));
         let got = line_starts.get(from..to).unwrap_or_default().iter().map(|&s| skip_spaces(text, s, h.end));
+        if let Some(lines) = planned.get_mut(from..to) {
+            lines.fill(true);
+        }
         want.eq(got)
     });
     if !ok {
         layout.break_all_lines(Some(avail));
+        return Vec::new();
     }
+    planned
 }
 
 /// Where `at` is once the spaces from it on are skipped (no further than `end`): a line that
@@ -201,9 +218,13 @@ fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize], pr
                 }
                 let advance = f64::from(c.advance());
                 x += advance;
+                // A no-break space draws nothing: placement doesn't count it as ink either.
+                let ink = !space && !hard_break && ch != '\u{A0}';
+                if ink {
+                    content_spaces = spaces;
+                }
                 if !space && !hard_break {
                     content_x = x;
-                    content_spaces = spaces;
                     trail = 0.0;
                     seen_content = true;
                 } else if space && !after_space {
@@ -212,7 +233,7 @@ fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize], pr
                 // Placement tightens the spaces between the line's first and last ink, the
                 // direction mark (before `prefix`) not ink, and leaves those of the list marker
                 // (before `lead`) alone: only those spaces are room.
-                if !space && !hard_break && start >= prefix {
+                if ink && start >= prefix {
                     seen_ink = true;
                 }
                 if space && seen_ink && start >= lead {
@@ -261,7 +282,7 @@ fn breaks_without_space(c: char) -> bool {
 /// much as its word spaces can tighten (that fraction of their width, `shrink_by`); the overrun
 /// costs [`OVERRUN_WEIGHT`] times as much as the same space left, on the last line too. `None`
 /// (greedy breaking) when a word is wider than the line, when the best plan takes more lines than
-/// greedy breaking does, or when the search would take too long (`steps`, the paragraph's count of
+/// greedy breaking does, or when the search would take too long (`steps`, the layer's count of
 /// candidate pairs weighed so far, passes [`PLAN_STEP_LIMIT`]).
 fn plan(h: &HardLine, avail: f64, first_indent: f64, shrink_by: f64, steps: &mut usize) -> Option<Vec<PlannedLine>> {
     let n = h.starts.len();
@@ -510,10 +531,10 @@ mod tests {
         assert_eq!(plan(&few, 250.0, 0.0, SPACE_SHRINK, &mut 0).map(|lines| lines.len()), Some(2));
     }
 
-    /// The search budget is one for the whole paragraph: hard lines planned before a hard line
+    /// The search budget is one for the whole layer: hard lines planned before a hard line
     /// leave it less, and once it is spent the hard line breaks greedily.
     #[test]
-    fn the_search_budget_is_shared_by_the_hard_lines_of_a_paragraph() {
+    fn the_search_budget_is_shared_by_the_hard_lines() {
         let few = HardLine {
             starts: vec![0, 1, 2],
             end: 3,
@@ -525,7 +546,7 @@ mod tests {
         };
         let mut spent = 0;
         assert!(plan(&few, 250.0, 0.0, SPACE_SHRINK, &mut spent).is_some());
-        assert!(spent > 0, "planning a hard line spent nothing of the paragraph's budget");
+        assert!(spent > 0, "planning a hard line spent nothing of the budget");
         let first = spent;
         assert!(plan(&few, 250.0, 0.0, SPACE_SHRINK, &mut spent).is_some(), "a hard line within what was left was refused");
         assert_eq!(spent, 2 * first, "the second hard line did not add to the count");

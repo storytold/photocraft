@@ -145,3 +145,43 @@ fn a_layer_without_paragraphs_takes_the_limits_of_its_kept_data() {
     let style = &text_of(&old).paragraph_runs()[0].style;
     assert_eq!(*style, ParagraphStyle { hyphenate: false, ..wanted[0].1.clone() });
 }
+
+/// #31541: a layer with no paragraphs of its own is split where the kept limits change, and each part still takes the line
+/// composer its kept data holds; a part over two kept paragraphs with different composers is split between them.
+#[test]
+fn paragraphs_split_for_their_limits_take_their_own_kept_composer() {
+    let mut doc = document();
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { unreachable!() };
+    let lines = [("One\n", 9, true), ("Two\n", 7, true), ("Three\n", 7, false), ("Four", 7, true)];
+    t.text = lines.iter().map(|l| l.0).collect();
+    t.runs[0].len = t.text.len();
+    t.paragraphs = lines
+        .iter()
+        .map(|&(text, hyphenate_word_size, every_line_composer)| ParagraphRun {
+            len: text.len(),
+            style: ParagraphStyle { hyphenate_word_size, every_line_composer, ..Default::default() },
+        })
+        .collect();
+    let mut file = through_psd(&doc);
+    let LayerContent::Text(t) = &mut file.layers[0].content else { unreachable!() };
+    t.paragraphs.clear();
+    let old = photocraft_format::load_from_bytes(&saved_before_the_limits(&file)).unwrap();
+    // Saved again without being opened in a session, it still has no composer of its own.
+    let resaved = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(&old, &Default::default()).unwrap()).unwrap();
+    for (mut opened, case) in [(old, "opened"), (resaved, "resaved, then opened")] {
+        photocraft_io::resolve_unstored_composers(&mut opened.layers);
+        let t = text_of(&opened);
+        let mut start = 0;
+        for (text, word_size, every) in lines {
+            let mut at = 0;
+            let run = t.paragraph_runs().into_iter().find(|r| {
+                at += r.len;
+                at > start
+            });
+            let style = run.unwrap().style;
+            assert_eq!((style.hyphenate_word_size, style.every_line_composer), (word_size, every), "{case}: {text:?}");
+            start += text.len();
+        }
+        assert_eq!(t.paragraphs.iter().map(|p| p.len).sum::<usize>(), t.text.len(), "{case}: the paragraphs cover the text");
+    }
+}

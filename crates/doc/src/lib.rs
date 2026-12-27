@@ -1232,10 +1232,26 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
+    /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
+    pub content_credentials: bool,
     /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
+    pub canvas_state: CanvasState,
+}
+
+/// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
+/// they were. Not saved, and not content: documents that differ only here are equal.
+#[derive(Clone, Copy, Debug, Default, craft_ui_macros::PlainData)]
+pub struct CanvasState(pub u32);
+
+impl PartialEq for CanvasState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1314,7 +1330,9 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            content_credentials: false,
             from_artboard: Vec::new(),
+            canvas_state: CanvasState::default(),
         }
     }
 
@@ -1651,9 +1669,9 @@ impl Document {
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
     /// the names of every layer and group in the document, at any depth (#17366, #19650,
-    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
-    /// large for u64 is not counted.
+    /// #22446), or 1. Layer > New > Layer, its dialog and New Video Layer from File use this;
+    /// other callers keep [`Self::next_layer_name`]. Names must have the exact "Layer " prefix,
+    /// and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
         fn highest(layers: &[Layer]) -> Option<u64> {
             layers

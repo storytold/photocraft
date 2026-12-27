@@ -25,7 +25,8 @@ pub(crate) fn parse_txt2(data: &[u8]) -> Option<E> {
 
 /// Gives `layer` the limits its `psd_raw` and `txt2` hold, as far as they still describe its
 /// text. The Hyphenate switch the layer has stays. A layer without paragraphs (the default
-/// paragraph) is given them when a limit is not the default.
+/// paragraph) is given them when a limit is not the default. A paragraph that is split passes its
+/// `composer_unstored` mark to its parts.
 pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
     let Some(raw) = layer.psd_raw.clone() else { return };
     let Some(tysh) = parse_tysh(&raw) else { return };
@@ -33,6 +34,7 @@ pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
     if was_empty {
         layer.paragraphs = layer.paragraph_runs();
     }
+    let before: Vec<usize> = layer.paragraphs.iter().map(|r| r.len).collect();
     if let Some(D::RawData(data)) = tysh.text.get("EngineData")
         && let Ok(engine) = ed::parse(data)
     {
@@ -57,7 +59,28 @@ pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
     }
     if was_empty && layer.paragraphs.iter().all(|r| r.style == ParagraphStyle::default()) {
         layer.paragraphs.clear();
+        return;
     }
+    if layer.composer_unstored.contains(&true) {
+        layer.composer_unstored = split_marks(&layer.composer_unstored, &before, &layer.paragraphs);
+    }
+}
+
+/// The marks of the runs `after`, which split runs `before` long: each takes the mark of the run
+/// it starts in.
+fn split_marks(marks: &[bool], before: &[usize], after: &[ParagraphRun]) -> Vec<bool> {
+    let ends = running_ends(before.iter().copied());
+    let starts = std::iter::once(0).chain(running_ends(after.iter().map(|r| r.len)));
+    starts.take(after.len()).map(|start| marks.get(ends.partition_point(|&end| end <= start)).copied().unwrap_or(false)).collect()
+}
+
+/// The end of each run, from the runs' lengths.
+fn running_ends(lens: impl Iterator<Item = usize>) -> Vec<usize> {
+    lens.scan(0usize, |at, len| {
+        *at = at.saturating_add(len);
+        Some(*at)
+    })
+    .collect()
 }
 
 fn count(v: &E) -> Option<u32> {

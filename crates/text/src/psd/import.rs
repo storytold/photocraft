@@ -387,34 +387,71 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
 /// `EveryLineComposer` of their own (they kept a PSD's), so a paragraph whose kept data has no such key (in its own properties or
 /// the sheets it inherits from), or a layer with no usable kept data, gets the single-line
 /// composer: its stored line breaks stay as drawn. A paragraph the kept data doesn't cover keeps
-/// the model's value. A marked layer with text and no paragraph runs gets the runs of its kept
-/// data, or one over its text.
+/// the model's value. A marked run over several kept paragraphs is split at them, so each has its
+/// own composer; a marked layer with text and no paragraph runs counts as one run over its text.
 pub fn resolve_unstored_composers(layer: &mut TextLayer) {
     let mut unstored = std::mem::take(&mut layer.composer_unstored);
     if !unstored.contains(&true) {
         return;
     }
-    let kept = layer.psd_raw.as_deref().and_then(|raw| tysh_layer(raw, 72.0));
     if layer.paragraphs.is_empty() && !layer.text.is_empty() {
-        // No paragraph runs stored: the kept data's paragraphs, or one over the whole text.
-        let lens: Vec<usize> = kept.iter().filter(|(k, _)| k.text == layer.text).flat_map(|(k, _)| k.paragraphs.iter().map(|p| p.len)).collect();
-        let lens = if lens.is_empty() { vec![layer.text.len()] } else { lens };
-        unstored = vec![true; lens.len()];
-        layer.paragraphs = lens.into_iter().map(|len| ParagraphRun { len, style: Default::default() }).collect();
+        layer.paragraphs = vec![ParagraphRun { len: layer.text.len(), style: Default::default() }];
+        unstored = vec![true];
     }
-    for (i, run) in layer.paragraphs.iter_mut().enumerate() {
-        if !unstored.get(i).copied().unwrap_or(false) {
+    let marked = |i: usize| unstored.get(i).copied().unwrap_or(false);
+    let Some((kept, stored)) = layer.psd_raw.as_deref().and_then(|raw| tysh_layer(raw, 72.0)) else {
+        for (_, run) in layer.paragraphs.iter_mut().enumerate().filter(|(i, _)| marked(*i)) {
+            run.style.every_line_composer = false;
+        }
+        return;
+    };
+    // The composer of each kept paragraph.
+    let composers: Vec<bool> =
+        kept.paragraphs.iter().enumerate().map(|(i, p)| stored.get(i).copied().unwrap_or(false) && p.style.every_line_composer).collect();
+    if kept.text != layer.text {
+        // No offsets to go by: paragraph by paragraph.
+        for (i, run) in layer.paragraphs.iter_mut().enumerate().filter(|(i, _)| marked(*i)) {
+            if let Some(&every) = composers.get(i) {
+                run.style.every_line_composer = every;
+            }
+        }
+        return;
+    }
+    // The runs need not be the kept paragraphs one for one: restoring a legacy file's hyphenation
+    // limits splits and joins them. Matched by where they lie in the text.
+    let kept_ends: Vec<usize> = kept
+        .paragraphs
+        .iter()
+        .scan(0usize, |at, p| {
+            *at = at.saturating_add(p.len);
+            Some(*at)
+        })
+        .collect();
+    let mut runs = Vec::with_capacity(layer.paragraphs.len());
+    let mut at = 0usize;
+    for (i, run) in std::mem::take(&mut layer.paragraphs).into_iter().enumerate() {
+        let end = at.saturating_add(run.len);
+        if !marked(i) {
+            runs.push(run);
+            at = end;
             continue;
         }
-        match &kept {
-            None => run.style.every_line_composer = false,
-            Some((kept, stored)) => {
-                if let Some(p) = kept.paragraphs.get(i) {
-                    run.style.every_line_composer = stored.get(i).copied().unwrap_or(false) && p.style.every_line_composer;
-                }
+        loop {
+            let k = kept_ends.partition_point(|&e| e <= at);
+            let piece_end = kept_ends.get(k).map_or(end, |&e| e.min(end));
+            let mut style = run.style.clone();
+            // An empty last paragraph starts where the kept text ends.
+            if let Some(&every) = composers.get(k).or(composers.last()) {
+                style.every_line_composer = every;
+            }
+            runs.push(ParagraphRun { len: piece_end - at, style });
+            at = piece_end;
+            if at >= end {
+                break;
             }
         }
     }
+    layer.paragraphs = runs;
 }
 
 /// Builds a [`TextLayer`] (model, text and transform; no cache, no `psd_raw`) from `TySh` data.
@@ -927,7 +964,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
     let default = ParagraphStyle::default();
-    ParagraphStyle {
+    let mut style = ParagraphStyle {
         align: match num("Justification").map(|v| v as i64) {
             Some(1) => TextAlign::Right,
             Some(2) => TextAlign::Center,
@@ -952,7 +989,9 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         // Not scaled with the resolution, unlike the lengths above.
         hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
         ..default
-    }
+    };
+    super::spacing::read_engine(&mut style, |key| lookup(d, base, key));
+    style
 }
 
 // ---------- writing ----------
