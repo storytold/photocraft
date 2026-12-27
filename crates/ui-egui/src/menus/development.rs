@@ -5,7 +5,7 @@
 use craft::host::PickRequest;
 use craft::menu::Row;
 use craft::ui::dialog::HostedAlert;
-use photocraft_engine::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, RecordKind, STOP};
+use photocraft_engine::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, RecordKind, STOP, Steps};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -40,8 +40,6 @@ pub(crate) fn developer_mode(app: &PhotocraftApp) -> bool {
 /// Before a frame runs commands: whether its input is an automation client's, which a recording leaves out.
 pub(crate) fn frame_starts(app: &mut PhotocraftApp) {
     app.session.development.client = app.automation_input;
-    // The step a paused action confirms in its dialog is the action's, whose Play is recorded.
-    app.session.development.skip_steps = crate::panels::actions::playback::at_dialog(app);
     let mode = developer_mode(app);
     app.development.mode = Some(mode);
 }
@@ -79,9 +77,18 @@ pub(crate) fn alert_opened(app: &mut PhotocraftApp, once: bool, title: Option<&s
 
 /// Runs `run` on another command's behalf: a recording doesn't get its steps.
 pub(crate) fn without_steps<R>(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
-    let skipped = std::mem::replace(&mut app.session.development.skip_steps, true);
+    with_steps(app, Steps::Hidden, run)
+}
+
+/// Runs the step a paused action confirms in its dialog: it is the action's, whose Play is recorded.
+pub(crate) fn as_played_step<R>(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    with_steps(app, Steps::Played, run)
+}
+
+fn with_steps<R>(app: &mut PhotocraftApp, steps: Steps, run: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    let outer = std::mem::replace(&mut app.session.development.steps_are, steps);
     let done = run(app);
-    app.session.development.skip_steps = skipped;
+    app.session.development.steps_are = outer;
     done
 }
 
@@ -116,6 +123,10 @@ pub(super) fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         && let Some(row) = rows.iter_mut().find(|row| row.command.id == id)
     {
         row.label = "Stop Recording".into();
+        // A key of its own shows before the start command's, which stops too.
+        if let Some(chord) = super::items::shortcut_of(app, STOP, None) {
+            *row = row.clone().shortcut(chord);
+        }
     }
 }
 

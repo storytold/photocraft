@@ -637,8 +637,8 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
-    /// The Plugins › Development recording a person started it in, which gets its step once it is applied.
-    recorded_for_development: Option<u64>,
+    /// The Plugins › Development recording a person started it in, and what that gets of it once it is applied.
+    recorded_for_development: Option<crate::development_record_cmds::Admitted>,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1716,7 +1716,10 @@ impl Session {
     fn start_registered(&mut self, command: &str, params: Value, spawn: bool, register: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Started> {
         let prev_spawn = self.jobs.spawn;
         self.jobs.spawn = spawn;
+        self.begin_recorded_run();
+        let recorded = self.development.admitted();
         let r = register(self);
+        self.end_recorded_command(command);
         self.jobs.spawn = prev_spawn;
         let pending = self.jobs.pending.take();
         match (r, pending) {
@@ -1729,6 +1732,7 @@ impl Session {
                 job.command = command.to_string();
                 job.params = params;
                 job.journal = false;
+                job.recorded_for_development = recorded;
                 let id = job.id;
                 self.jobs.running.push(job);
                 Ok(Started::Job(id))

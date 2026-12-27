@@ -129,6 +129,7 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     }
     let (command, params) = trash_action(picked);
     deselect(&mut app.smart_filter_picks, doc);
+    app.session.record_command_event(&command);
     if let Err(e) = app.run(&command, params) {
         app.ui.status = e;
         app.ui.status_error = true;

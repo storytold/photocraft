@@ -1209,7 +1209,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             }
             done = app.run("edit.keyboardShortcuts", json!({"set": set, "removeConflicts": false})).map(|_| ());
             if let Some(message) = refused {
-                crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
+                crate::dialogs::alerts::show_titled(app, Alert::new(tl!(TITLE), message), Some(tl!(TITLE)), None);
             }
         }
         // Written now, so a crash right after Done loses neither the layout nor the letters (nor the layout alone when

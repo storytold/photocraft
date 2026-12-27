@@ -1388,7 +1388,7 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
     prepare_history(app, token)?;
     app.session.authorize = gate;
-    let result = app.run(command, params);
+    let result = crate::menus::development::as_played_step(app, |app| app.run(command, params));
     app.session.authorize = saved;
     result
 }

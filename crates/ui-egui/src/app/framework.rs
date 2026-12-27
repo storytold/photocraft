@@ -183,6 +183,8 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// Whether the pass that ran them had an automation client's input.
+    pub(crate) delivered_to_client: bool,
     /// The windows PhotoCraft's parts show in, for the screen mode commands a floating one is sent.
     pub(crate) windows: crate::shortcut_dispatch::WindowInstances,
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
@@ -504,6 +506,7 @@ impl Framework {
             declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            delivered_to_client: false,
             windows: Default::default(),
             brush_step_held: None,
             suite: SuiteClient::memory(),
@@ -968,10 +971,11 @@ impl PhotocraftApp {
         let root = themed_root(&self.ui.theme, crate::prefs_ui::shown_highlight(self));
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
-            crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
+            crate::shortcut_dispatch::record_chrome_toggles(&mut self.session, ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
             self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
+            self.framework.delivered_to_client = self.session.development.client;
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });

@@ -190,7 +190,7 @@ pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
 
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
-fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
+pub(super) fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
     // Quick Mask has a key binding without a hint in the Select menu.
     if id == crate::panels::QUICK_MASK {
         return None;

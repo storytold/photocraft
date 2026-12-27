@@ -457,7 +457,8 @@ mod blur_filter_kernel_tests;
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod development_record_commands_tests;
 #[cfg(test)]
 mod displace_map_depth_tests;

@@ -84,8 +84,28 @@ impl Drop for Recording {
     }
 }
 
-/// Where a document's history stands: the document, its current state's row id and how many states are before it.
-type Spot = (DocId, Option<u64>, usize);
+/// Where a document's history stands: the document, its current state's id and every state that is there or can come back.
+type Spot = (DocId, Option<u64>, Vec<u64>);
+
+/// Whose the replayable steps are that run now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Steps {
+    /// The person's own, each a line of the recording.
+    #[default]
+    Own,
+    /// What the shell runs on another command's behalf: only its history changes are written.
+    Hidden,
+    /// The step a paused action confirms in its dialog: the recorded Play stands for it, and moves the history.
+    Played,
+}
+
+/// What a recording takes of a person's outermost command; a job it starts keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Admitted {
+    /// The recording it goes into.
+    serial: u64,
+    steps: Steps,
+}
 
 /// The session's recording to a JSON file, idle until one starts.
 #[derive(Default)]
@@ -97,17 +117,19 @@ pub struct DevelopmentRecorder {
     pub client: bool,
     /// Whether the shell reports the menu commands itself ([`Session::record_command_event`]), so the dispatcher doesn't.
     pub shell_reports_commands: bool,
-    /// Whether what runs now is no replayable step of its own: the step a paused action confirms in its dialog, which the
-    /// recorded Play stands for, or a command the shell runs on another's behalf. The shell sets it.
-    pub skip_steps: bool,
+    /// Whose steps run now. The shell sets it.
+    pub steps_are: Steps,
     /// Whether the gate installed now is only the one an action keeps that automation wrote: a person plays it.
     pub kept_gate: bool,
     /// How many recordings were started.
     started: u64,
     /// How many commands are on the stack.
     depth: usize,
-    /// Whether the outermost command is a person's and is being recorded.
-    by_person: bool,
+    /// What is recorded of the outermost command, when a person runs it.
+    admitted: Option<Admitted>,
+    /// The event of a command that is about to be offered to the shell's command sources: written before the first line
+    /// it causes, or once a source has run it.
+    offered: Option<Value>,
     /// Every open document's place before the outermost command.
     before: Vec<Spot>,
     /// The replayable commands of the outermost command, each with the journal's length when it finished; written once
@@ -136,13 +158,16 @@ impl DevelopmentRecorder {
         self.recording.as_ref().map(|recording| recording.serial)
     }
 
-    /// The recording the running command goes into: the one a job it starts belongs to.
-    pub(crate) fn admitted(&self) -> Option<u64> {
-        self.serial().filter(|_| self.by_person)
+    /// What a job the running command starts is recorded as.
+    pub(crate) fn admitted(&self) -> Option<Admitted> {
+        self.admitted.filter(|admitted| Some(admitted.serial) == self.serial())
     }
 
     /// Appends `line`. A failed write ends the recording and is kept for [`Self::take_failure`].
     fn write(&mut self, line: &Value) {
+        if let Some(offered) = self.offered.take() {
+            self.write(&offered);
+        }
         if let Some(recording) = &mut self.recording
             && let Err(error) = recording.write(line)
         {
@@ -159,22 +184,46 @@ impl DevelopmentRecorder {
 }
 
 fn spots(s: &Session) -> Vec<Spot> {
-    let spot = |history: &photocraft_ops::History| (history.row_id(history.past_len()), history.past_len());
-    let place = |(id, (row, past)): (DocId, (Option<u64>, usize))| (id, row, past);
-    s.documents().iter().map(|st| place((st.doc.id, spot(&st.history)))).collect()
+    let current = |history: &photocraft_ops::History| history.row_id(history.past_len());
+    s.documents().iter().map(|st| (st.doc.id, current(&st.history), st.history.kept_ids().collect())).collect()
 }
 
 impl Session {
     fn person_runs(&self) -> bool {
         let gated = self.authorize.is_some() && !self.development.kept_gate;
-        self.development.recording.is_some() && !self.development.client && !gated && self.recording.playing == 0
+        let nested = self.recording.playing > 0 || self.recording.script_depth > 0;
+        self.development.recording.is_some() && !self.development.client && !gated && !nested
+    }
+
+    /// What a recording takes of a command that starts now: nothing unless a person runs it.
+    fn admit_recorded(&self) -> Option<Admitted> {
+        let steps = self.development.steps_are;
+        self.development.serial().filter(|_| self.person_runs()).map(|serial| Admitted { serial, steps })
     }
 
     /// Reports the menu command or shortcut `id` a person chose, before it runs.
     pub fn record_command_event(&mut self, id: &str) {
+        // A command source that hands the command on: the one that runs is reported.
+        self.development.offered = None;
         // The stop command writes its own event, as the last one.
         if self.person_runs() && id != STOP {
             self.development.event(&json!({"event": "command", "command": id}));
+        }
+    }
+
+    /// [`Self::record_command_event`] for a command it is not known yet whether a command source runs: the event is
+    /// written before what the command causes, or by [`Self::settle_command_event`].
+    pub fn offer_command_event(&mut self, id: &str) {
+        let recorded = self.person_runs() && self.development.kind() == Some(RecordKind::Events);
+        self.development.offered = recorded.then(|| json!({"event": "command", "command": id}));
+    }
+
+    /// Whether a command source `ran` the command offered last; one that nobody took is reported where it runs.
+    pub fn settle_command_event(&mut self, ran: bool) {
+        if let Some(offered) = self.development.offered.take()
+            && ran
+        {
+            self.development.write(&offered);
         }
     }
 
@@ -197,26 +246,27 @@ impl Session {
         if self.development.depth == 0 && !self.development.shell_reports_commands {
             self.record_command_event(id);
         }
-        let by_person = self.person_runs();
-        self.begin_recorded(by_person);
+        self.begin_recorded_run();
     }
 
-    /// The job a command started in recording `admitted` is applied.
-    pub(crate) fn begin_recorded_job(&mut self, admitted: Option<u64>) {
-        self.begin_recorded(admitted.is_some() && admitted == self.development.serial());
+    /// The job a command started is applied: `admitted` is what was recorded of the command.
+    pub(crate) fn begin_recorded_job(&mut self, admitted: Option<Admitted>) {
+        let admitted = admitted.filter(|admitted| Some(admitted.serial) == self.development.serial());
+        self.begin_recorded(admitted);
     }
 
-    /// An action starts playing. Its steps are not the person's, so the recording gets the one Play and its history changes.
-    pub(crate) fn begin_recorded_playback(&mut self) {
-        let by_person = self.person_runs();
-        self.begin_recorded(by_person);
+    /// Something that changes documents outside a command of its own starts: an action's playback, whose steps are not
+    /// the person's, a file the shell opens, a batch that goes on. It gets its history changes.
+    pub(crate) fn begin_recorded_run(&mut self) {
+        let admitted = self.admit_recorded();
+        self.begin_recorded(admitted);
     }
 
-    fn begin_recorded(&mut self, by_person: bool) {
+    fn begin_recorded(&mut self, admitted: Option<Admitted>) {
         if self.development.depth == 0 {
             self.development.steps.clear();
-            self.development.by_person = by_person;
-            self.development.before = if by_person { spots(self) } else { Vec::new() };
+            self.development.admitted = admitted;
+            self.development.before = if admitted.is_some() { spots(self) } else { Vec::new() };
         }
         self.development.depth += 1;
     }
@@ -236,9 +286,8 @@ impl Session {
         }
         let steps = std::mem::take(&mut self.development.steps);
         let before = std::mem::take(&mut self.development.before);
-        if !std::mem::take(&mut self.development.by_person) {
-            return;
-        }
+        let Some(admitted) = self.development.admitted.take().filter(|admitted| Some(admitted.serial) == self.development.serial()) else { return };
+        let id = if admitted.steps == Steps::Played { "actions.play" } else { id };
         if self.development.kind() == Some(RecordKind::Events) {
             for line in self.history_events(id, &before) {
                 self.development.write(&line);
@@ -249,25 +298,22 @@ impl Session {
         }
     }
 
-    /// The states the documents moved to since `before`: each one a command added, else the one it went to.
+    /// The states the documents moved to since `before`: each one the command added, and the one it went to.
     fn history_events(&self, id: &str, before: &[Spot]) -> Vec<Value> {
         let mut lines = Vec::new();
-        for (st, now) in self.documents().iter().zip(spots(self)) {
-            let (document, row, past) = now;
+        for st in self.documents() {
+            let (document, history) = (st.doc.id, &st.history);
+            let past = history.past_len();
             let was = before.iter().find(|was| was.0 == document);
-            if was == Some(&now) {
+            if was.is_some_and(|(_, at, _)| *at == history.row_id(past)) {
                 continue;
             }
-            // A step through the history adds no state, however far it goes.
-            let steps = HISTORY_STEPS.contains(&id) || id.starts_with("history.");
-            let first = match was {
-                Some((_, was_at, was_past)) if !steps && past > *was_past && st.history.row_id(*was_past) == *was_at => was_past + 1,
-                _ => past,
-            };
-            let names = st.history.entries();
-            for index in first..=past {
-                let state = if index == past { row } else { st.history.row_id(index) };
-                lines.push(json!({"event": "history", "id": state, "name": names.get(index), "index": index, "document": document.0, "command": id}));
+            // By id, not by place: old states drop off the list, and a non-linear history keeps the later ones in it.
+            let added = |state: &u64| was.is_none_or(|(_, _, kept)| !kept.contains(state));
+            for (index, (name, state)) in history.entries().iter().zip(history.row_ids()).enumerate() {
+                if index == past || added(&state) {
+                    lines.push(json!({"event": "history", "id": state, "name": name, "index": index, "document": document.0, "command": id}));
+                }
             }
         }
         lines
@@ -277,7 +323,8 @@ impl Session {
     /// are each written, as they happen.
     pub(crate) fn note_recorded_step(&mut self, id: &str, params: &Value) {
         let played = self.recording.playing > 0 || self.recording.script_depth > 0;
-        if self.development.by_person && !played && !self.development.skip_steps && !HISTORY_STEPS.contains(&id) {
+        let own = self.development.admitted.is_some_and(|admitted| admitted.steps == Steps::Own);
+        if own && !played && !HISTORY_STEPS.contains(&id) {
             self.development.steps.push((self.journal.len(), json!({"command": id, "params": params})));
         }
     }
@@ -286,7 +333,7 @@ impl Session {
     pub fn record_shell_step(&mut self, id: &str, params: &Value) {
         if self.development.depth > 0 {
             self.note_recorded_step(id, params);
-        } else if self.person_runs() && !self.development.skip_steps {
+        } else if self.person_runs() && self.development.steps_are == Steps::Own {
             self.development.write(&json!({"command": id, "params": params}));
         }
     }
@@ -316,17 +363,21 @@ fn stop(s: &mut Session, _: &Value) -> Result<Value> {
     if s.person_runs() {
         s.development.event(&json!({"event": "command", "command": STOP}));
     }
-    let mut path = None;
-    if let Some(mut recording) = s.development.recording.take() {
-        if let Err(error) = recording.finish() {
-            s.development.failure = Some(format!("{}: {error}", recording.path));
+    let ended = s.development.recording.take().map(|mut recording| (recording.finish(), recording.path.clone()));
+    let (failed, path) = match ended {
+        Some((Ok(()), path)) => (false, path),
+        Some((Err(error), path)) => {
+            s.development.failure = Some(format!("{path}: {error}"));
+            (true, path)
         }
-        path = Some(recording.path.clone());
-    }
+        None => (true, String::new()),
+    };
     // The shell shows the failure to the person, whoever stops the recording.
     let failure = if s.development.shell_reports_commands { s.development.failure.clone() } else { s.development.take_failure() };
     match failure {
-        Some(failure) => Err(EngineError::Other(failure)),
+        Some(failure) if failed => Err(EngineError::Other(failure)),
+        // An earlier recording ended by itself, and nobody was told.
+        Some(earlier) => Ok(json!({"path": path, "warning": earlier})),
         None => Ok(json!({"path": path})),
     }
 }
@@ -356,7 +407,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| start(s, RECORD_COMMANDS, RecordKind::Commands, p),
             journal: false,
         },
-        CommandSpec { id: STOP, label: "Stop Recording", menu: &[], shortcut: None, params: "{} → {path}", enabled: can_stop, run: stop, journal: false },
+        CommandSpec {
+            id: STOP,
+            label: "Stop Recording",
+            menu: &[],
+            shortcut: None,
+            params: "{} → {path, warning?} (`warning`: why an earlier recording ended by itself)",
+            enabled: can_stop,
+            run: stop,
+            journal: false,
+        },
     ]
 }
 

@@ -1017,7 +1017,7 @@ fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackF
         return Err(bad("actions.play", format!("the script ran more than {max} steps in all")));
     }
     if s.recording.playing == 0 {
-        s.begin_recorded_playback();
+        s.begin_recorded_run();
         crate::action_history::begin(s, &action.name);
         // A batch nested in a played action or another batch carries the shared count on.
         if !s.recording.budget_shared {

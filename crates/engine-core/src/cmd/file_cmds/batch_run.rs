@@ -1816,6 +1816,7 @@ impl Session {
         // Command dispatch recorded the original Batch invocation. Its remaining steps run within
         // the same recording boundary while preserving anything the caller recorded in the meantime.
         let recording = self.recording.target.take();
+        self.begin_recorded_run();
         let result = match paused.run.begin(self) {
             Ok(owns_history) => {
                 let journal_end = self.journal.len();
@@ -1837,6 +1838,7 @@ impl Session {
                 Err(error)
             }
         };
+        self.end_recorded_command("file.automate.batch");
         self.recording.target = recording;
         result
     }

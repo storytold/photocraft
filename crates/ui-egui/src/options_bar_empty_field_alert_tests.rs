@@ -130,3 +130,21 @@ fn an_emptied_field_that_was_not_measured_keeps_its_value_without_an_alert() {
         assert!(alerts.is_empty(), "{tool:?} {label}: {alerts:?}");
     }
 }
+
+/// A recording of the events (#29391) gets each alert under the title it shows.
+#[test]
+fn the_alerts_are_recorded_with_the_title_they_show() {
+    use photocraft_engine::development_record_cmds::{RECORD_EVENTS, STOP};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    for (tool, label, title) in [(Tool::Brush, "Flow", "PhotoCraft"), (Tool::Rectangle, "Stroke width", "PhotoCraft"), (Tool::Polygon, "Sides", "Sides")] {
+        let mut h = bar(tool);
+        h.state_mut().run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+        let shown = empty(&mut h, tool, label);
+        h.state_mut().run(STOP, json!({})).unwrap();
+        let events: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let alerts: Vec<_> = events.iter().filter(|event| event["event"] == "alert").collect();
+        assert_eq!(alerts.len(), 1, "{tool:?} {label}: {events:?}");
+        assert_eq!((&alerts[0]["title"], &alerts[0]["message"]), (&json!(title), &json!(shown[0])), "{tool:?} {label}");
+    }
+}

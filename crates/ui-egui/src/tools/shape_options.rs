@@ -250,15 +250,17 @@ fn is_pixel_range(range: &RangeAlert, pixels: &std::ops::RangeInclusive<f64>, pp
     *range.range.start() == *pixels.start() && end.is_some_and(|end| (range.range.end() - end).abs() <= end * 1e-9)
 }
 
-/// The shared bar reports the clamped range, even if the value was already at the limit.
-fn bar_range_alert(kind: ShapeKind, range: RangeAlert, ppi: f64, env: &Env) -> Alert<'static> {
+/// The shared bar reports the clamped range, even if the value was already at the limit: the alert with its title.
+fn bar_range_alert(kind: ShapeKind, range: RangeAlert, ppi: f64, env: &Env) -> (String, Alert<'static>) {
     let is_geometry = match kind {
         ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => is_pixel_range(&range, &RADIUS_RANGE, ppi, env),
         ShapeKind::Line => is_pixel_range(&range, &LINE_WEIGHT_RANGE, ppi, env),
         ShapeKind::Polygon | ShapeKind::Star => range.whole,
         _ => false,
     };
-    if is_geometry { Alert::range(range_title(kind), &star_range(kind, range), env) } else { Alert::range(tl!("PhotoCraft"), &range, env) }
+    let (title, range) = if is_geometry { (range_title(kind), star_range(kind, range)) } else { (tl!("PhotoCraft").to_owned(), range) };
+    let alert = Alert::range(title.clone(), &range, env);
+    (title, alert)
 }
 
 /// The title of the alert for a geometry field typed outside its range.
@@ -630,15 +632,16 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     }
     if let Some(sides) = &out.emptied {
         // Emptied Sides keep their number, and the alert says the previous value is back (#28397).
-        let alert = Alert::invalid_entry(range_title(kind), sides, &Env::of(ui));
-        let _ = crate::dialogs::alerts::show(app, alert);
+        let title = range_title(kind);
+        let alert = Alert::invalid_entry(title.clone(), sides, &Env::of(ui));
+        crate::dialogs::alerts::show_titled(app, alert, Some(&title), None);
     }
     let alert = match out.out_of_range.or(line_size.out_of_range) {
         Some(range) => Some(bar_range_alert(kind, range, ppi, &Env::of(ui))),
-        None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
+        None => star_points_alert.then(|| (range_title(kind), star_points_range_alert(range_title(kind), &Env::of(ui)))),
     };
-    if let Some(alert) = alert {
-        crate::dialogs::alerts::show_unless_open(app, alert, &range_title(kind));
+    if let Some((title, alert)) = alert {
+        crate::dialogs::alerts::show_unless_open(app, alert, &title);
     }
     if tool == Tool::CustomShape {
         crate::preset_panels::shape_picker(app, ui);

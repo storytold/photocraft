@@ -106,3 +106,63 @@ fn the_entry_of_the_running_recording_stops_it_and_the_other_is_greyed() {
     assert_eq!(entries(&app), idle);
     assert_eq!(events(&path), [json!({"event": "command", "command": STOP})]);
 }
+
+/// A client may start a recording with developer mode off: the menu then shows to stop it, and goes again.
+#[test]
+fn a_running_recording_can_be_stopped_without_developer_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let shows = |app: &PhotocraftApp| super::fresh_bar(app).menus.iter().any(|menu| menu.title == "Plugins");
+    development::frame_starts(&mut app);
+    assert!(!shows(&app));
+    app.run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+    assert!(shows(&app));
+    let ctx = app.ctx().clone();
+    dispatch(&mut app, &ctx, RECORD_EVENTS);
+    assert!(!shows(&app));
+    assert_eq!(events(&path), [json!({"event": "command", "command": STOP})]);
+}
+
+/// Quitting ends the file; on macOS the process ends there, without dropping the app.
+#[test]
+fn quitting_ends_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut app = app(ScriptedFiles::answering([]));
+    app.run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    eframe::App::on_exit(&mut *app);
+    assert!(events(&path).iter().any(|event| event["command"] == "file.new"));
+}
+
+/// A set of two actions, the first of which waits at a step's dialog: two Plays, and what they did to the history. The
+/// step the dialog confirms is the action's own.
+#[test]
+fn a_paused_action_is_recorded_as_its_play() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut app = app(ScriptedFiles::answering([]));
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc3311"})).unwrap();
+    let mut asks = Action::new("Asks", vec![ActionStep::new("filter.pixelate.crystallize", json!({"cellSize": 5}))]);
+    asks.dialogs.insert(0);
+    let plain = Action::new("Plain", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    let first = app.session.actions().list.actions().len();
+    for action in [asks, plain] {
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+    app.run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+    crate::panels::actions::runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let dialog = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    app.run(STOP, json!({})).unwrap();
+
+    let events = events(&path);
+    let played: Vec<_> = events.iter().filter(|event| event["command"] != STOP).collect();
+    assert!(played.iter().all(|event| event["command"] == "actions.play"), "{events:?}");
+    let of = |kind: Option<&str>| played.iter().filter(|event| event["event"].as_str() == kind).count();
+    assert_eq!((of(None), of(Some("history"))), (2, 2), "{events:?}");
+}
