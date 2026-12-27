@@ -497,6 +497,9 @@ impl Session {
         if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
+        if let Some(why) = wind_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -1063,6 +1066,31 @@ fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'stati
     let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
     let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
     (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
+}
+
+/// Wind is not available in 16-bit or 32-bit RGB documents (#32466; Indexed Color and Bitmap are
+/// refused above). A targeted layer mask, smart filter mask, alpha channel or Quick Mask is not
+/// measured in the reference application and keeps its previous behaviour.
+fn wind_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const WIND: &str = "filter.stylize.wind";
+    let is_wind = id == WIND || (id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| last == WIND));
+    if !is_wind {
+        return None;
+    }
+    // Last Filter runs as Wind, which takes a shown smart filter mask although Last Filter's own
+    // target does not: judge the target the run takes.
+    if channel_cmds::gray_target(&channel_cmds::inject_target(s, WIND, params.clone())).is_some() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb {
+        return None;
+    }
+    match doc.depth {
+        photocraft_color::SampleType::U16 => Some("not available in 16-bit RGB documents"),
+        photocraft_color::SampleType::F32 => Some("not available in 32-bit RGB documents"),
+        photocraft_color::SampleType::U8 => None,
+    }
 }
 
 #[cfg(test)]
