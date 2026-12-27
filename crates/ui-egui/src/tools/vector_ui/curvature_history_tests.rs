@@ -182,11 +182,18 @@ fn backspace_on_every_anchor_leaves_no_anchor_in_the_document() {
         };
         path.subpaths.iter().map(|s| s.knots.len()).sum::<usize>()
     };
-    for mode in [craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape] {
+    let (path, shape) = (craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape);
+    for (mode, one_pass) in [(path, false), (path, true), (shape, false), (shape, true)] {
         let mut app = app(mode);
         draw(&mut app, &ANCHORS[..2]);
-        let removed = added(&mut app, |a| (0..2).for_each(|_| testing::key(a, Key::Backspace, Modifiers::NONE)));
-        assert_eq!(removed, ["Delete Anchor Point"; 2], "{mode:?}");
+        let removed = added(&mut app, |a| {
+            if one_pass {
+                testing::key_presses_in_one_pass(a, Key::Backspace, 2);
+            } else {
+                (0..2).for_each(|_| testing::key(a, Key::Backspace, Modifiers::NONE));
+            }
+        });
+        assert_eq!(removed, ["Delete Anchor Point"; 2], "{mode:?}, one pass {one_pass}");
         assert!(app.ui.pen.is_none());
         assert_eq!(left(&app, mode), 0, "{mode:?}");
         menu(&mut app, "edit.undo");

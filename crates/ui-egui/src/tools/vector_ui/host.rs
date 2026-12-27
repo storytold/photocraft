@@ -405,7 +405,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     // handles may differ (the press solves the curve again, which a Ctrl/Cmd-drag left undone).
     let grabbed = presses.press.is_some()
         && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref().is_some_and(|b| same_anchors(b, value))));
-    apply_pen(app, events);
+    apply_pen(app, events, true);
     if grabbed && let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature && (p.live_layer || p.live_path)) {
         pen.pressed_anchor = true;
     }
@@ -627,7 +627,7 @@ fn with_pen<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PenTool) -> R) -> R 
     let result = f(&mut tools.vector.pen);
     let events = tools.vector.pen.take_events();
     app.canvas_tools = tools;
-    apply_pen(app, events);
+    apply_pen(app, events, false);
     result
 }
 
@@ -638,13 +638,15 @@ pub(crate) fn shape_preview(app: &PhotocraftApp) -> Option<(ShapeKind, &ShapeGeo
 }
 
 /// Applies one pass's Pen events in order. The Pen reports an edit's `Commit` before the `Finished` that follows it.
-fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>) {
-    if events.iter().any(|e| matches!(e, PenEvent::Finished(PenEnd::Removed))) {
-        pen::remove_only_live_anchor(app);
-    }
+/// With `keys` a removed last anchor leaves the document too; Undo, which removes it outside a pass, only drops the draft.
+fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>, keys: bool) {
     let mut committed = false;
-    for event in events {
+    let mut events = events.into_iter().peekable();
+    while let Some(event) = events.next() {
+        // The edit that empties the draft comes right before this end, and drops it.
+        let removed = keys && matches!(events.peek(), Some(PenEvent::Finished(PenEnd::Removed)));
         match event {
+            PenEvent::Edit(_) if removed && pen::remove_live_anchors(app) => drop_draft(app),
             PenEvent::Edit(edit) => committed |= edit_draft(app, edit),
             PenEvent::Finished(end) => finish(app, end, std::mem::take(&mut committed)),
             PenEvent::Resumed(key, knot) => resume(app, key, knot),

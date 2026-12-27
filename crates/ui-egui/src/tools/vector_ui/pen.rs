@@ -533,17 +533,24 @@ pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
     sub.zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b))
 }
 
-/// Backspace or Delete took the only anchor left of a live Curvature Pen draft: it leaves the document too, as one more
-/// "Delete Anchor Point" step, or the path would keep an anchor nobody sees being drawn (#12752).
-pub(super) fn remove_only_live_anchor(app: &mut PhotocraftApp) {
-    let live = |p: &&PenPath| p.curvature && (p.live_path || p.live_layer) && !p.saved && p.draft.knots.len() == 1;
-    let Some(pen) = app.ui.pen.as_ref().filter(live).filter(|p| in_document(app, p)) else { return };
-    let Some(r) = pen.resumes.as_ref() else { return };
-    let params = json!({"name": r.path.clone(), "layer": r.layer, "subpath": r.index, "knot": 0});
-    if let Err(e) = run_beside_draft(app, "path.deleteAnchor", params) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+/// Backspace or Delete took the last anchor of a live Curvature Pen draft: what the document holds of it goes too, one
+/// "Delete Anchor Point" step per anchor, or an anchor would stay that nobody is drawing (#12752). It goes by the
+/// document and not by the draft: presses that share a pass, or an edit the document refused, leave the two apart.
+/// `false` with nothing taken out, also when the document refuses it, which the status bar says.
+pub(super) fn remove_live_anchors(app: &mut PhotocraftApp) -> bool {
+    let Some(pen) = app.ui.pen.as_ref().filter(|p| p.curvature && (p.live_path || p.live_layer)) else { return false };
+    let Some(r) = pen.resumes.as_ref() else { return false };
+    // A subpath changed since the draft last wrote it is another command's.
+    let Some(held) = app.session.active().and_then(|st| live_subpath(&st.doc, pen)).filter(|sub| **sub == r.was) else { return false };
+    let (name, layer, subpath) = (r.path.clone(), r.layer, r.index);
+    for knot in (0..held.knots.len()).rev() {
+        if let Err(e) = run_beside_draft(app, "path.deleteAnchor", json!({"name": name, "layer": layer, "subpath": subpath, "knot": knot})) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            return false;
+        }
     }
+    true
 }
 
 /// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
