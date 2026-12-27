@@ -878,6 +878,17 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         label = name.to_string();
     }
+    // Field Blur on a layer's pixels is a "Blur Gallery" state, as in the reference (#29914); on a mask, a
+    // channel or a smart object it keeps its own name. The job (progress and status text) keeps it everywhere.
+    let state_name = if id == "filter.blurGallery.fieldBlur"
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        "Blur Gallery"
+    } else {
+        label.as_str()
+    };
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.map(|id| id.0);
@@ -887,9 +898,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
     // checking for cancellation before every tile.
-    crate::jobs::edit_job(
+    crate::jobs::edit_job_named(
         s,
         &label,
+        state_name,
         move |doc, _, ctx| {
             ctx.check()?;
             // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
@@ -1101,7 +1113,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             Ok(fp)
         },
-        move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
+        move |_, fp| Ok(json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) })),
     )
 }
 
