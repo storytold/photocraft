@@ -1083,8 +1083,16 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     let client = connect(headless_in(&root)).await;
 
     json_of(&call(&client, "doc_new", json!({"width": 10, "height": 6, "background": "white", "name": "card"})).await);
-    let inspected = json_of(&call(&client, "doc_inspect", json!({})).await);
-    let layer = inspected["layers"][0]["id"].clone();
+
+    let params = json!({"dir": "layers", "prefix": "card"});
+    let refused = call(&client, "doc_export_layers", params.clone()).await;
+    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
+    assert!(text(&refused).contains("Layers to Files needs a document with multiple layers."), "{}", text(&refused));
+    let layers_dir = root.join("layers");
+    assert!(!layers_dir.exists() || std::fs::read_dir(&layers_dir).unwrap().next().is_none());
+
+    // The Background layer takes no variable (#26715).
+    let layer = json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Ink"}})).await)["layer"].clone();
     json_of(
         &call(&client, "command_run", json!({"id": "image.variables.define", "params": {"defs": [{"name": "show", "layer": layer, "type": "visibility"}]}}))
             .await,
@@ -1101,14 +1109,6 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
         .await,
     );
 
-    let params = json!({"dir": "layers", "prefix": "card"});
-    let refused = call(&client, "doc_export_layers", params.clone()).await;
-    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
-    assert!(text(&refused).contains("Layers to Files needs a document with multiple layers."), "{}", text(&refused));
-    let layers_dir = root.join("layers");
-    assert!(!layers_dir.exists() || std::fs::read_dir(&layers_dir).unwrap().next().is_none());
-
-    json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Ink"}})).await);
     let layers = call(&client, "doc_export_layers", params).await;
     assert_ne!(layers.is_error, Some(true), "{}", text(&layers));
     assert_eq!(json_of(&layers)["count"], 2, "{}", text(&layers));
