@@ -22,7 +22,7 @@
 use craft::behavior::CancelReason;
 use craft::behavior::kurbo::Size;
 use craft::draw::ui::crop::{
-    CropDocKey, CropDocument, CropLength, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveInput, ResolutionUnit,
+    CropDocKey, CropDocument, CropLength, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveCropZone, PerspectiveInput, ResolutionUnit,
 };
 use craft::ui::bars::BarOutput;
 use craft::ui::canvas::{CropShield, ToolHostResponse};
@@ -49,6 +49,10 @@ pub struct PerspectiveCrop {
     held: Option<(Tool, u64)>,
     /// The played action waiting at this session (#18090), when one opened it.
     pub(crate) playback: Option<PlaybackSession>,
+    /// Where the pointer last was on the quad: what a drag from there does, for the Info panel's hint (#27203).
+    zone: Option<PerspectiveCropZone>,
+    /// The quad before the running drag of it: the Info panel's W and H stay this one's until the release (#27203).
+    drag_from: Option<[[f64; 2]; 4]>,
 }
 
 /// What a played action's paused result names as the dialog it waits at while its Perspective Crop session is open.
@@ -84,9 +88,12 @@ pub(crate) fn playback_params(app: &PhotocraftApp, params: &Value) -> Option<Val
 pub(crate) fn open_playback(app: &mut PhotocraftApp, token: u64, stored: &Value) {
     let Some(corners) = stored.get("corners").and_then(|c| serde_json::from_value::<[[f64; 2]; 4]>(c.clone()).ok()) else { return };
     crate::tool_memory::select(app, Tool::PerspectiveCrop);
-    let tool = &mut app.canvas_tools.perspective.tool;
-    tool.clear();
-    tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    let state = &mut app.canvas_tools.perspective;
+    state.tool.clear();
+    state.tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    // The Info panel's hint and size are this quad's, not those of the step before (#27203).
+    state.zone = None;
+    state.drag_from = None;
     let number = |key: &str| stored.get(key).and_then(Value::as_f64);
     let fields = &mut app.ui.tool_options.perspective_crop;
     fields.width = number("width").map(|px| CropLength::new(px, UnitKind::Pixels));
@@ -128,6 +135,56 @@ pub(crate) fn hands_command_to_move(state: &PerspectiveCrop) -> bool {
 pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     let quad = *app.canvas_tools.perspective.tool.quad();
     quad.map(|q| q.map(|p| [p.x, p.y]))
+}
+
+/// What the Info panel's hint line says with the Perspective Crop tool (#27203).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InfoHint {
+    /// No quad yet, or a box drag drawing it.
+    Define,
+    /// A quad, with the pointer in this zone.
+    Quad(PerspectiveCropZone),
+}
+
+/// The Info panel's hint, or `None` with another tool, with one to three clicked corners (not measured) and before the
+/// pointer has been over a quad that opened without it. Off the canvas the last zone stays.
+pub(crate) fn info_hint(app: &PhotocraftApp) -> Option<InfoHint> {
+    if app.ui.tool != Tool::PerspectiveCrop {
+        return None;
+    }
+    let state = &app.canvas_tools.perspective;
+    if state.tool.drawing() || (state.tool.quad().is_none() && state.tool.placing() == 0) {
+        return Some(InfoHint::Define);
+    }
+    state.tool.quad().and(state.zone).map(InfoHint::Quad)
+}
+
+/// The Info panel's values while a quad is pending (#27203).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InfoValues {
+    /// The turn of the quad's top edge in degrees, clockwise.
+    pub(crate) angle: f64,
+    /// The size in px the commit gives; `None` for a quad it would refuse.
+    pub(crate) size: Option<[f64; 2]>,
+}
+
+/// [`InfoValues`] of the active document's quad, or `None` without one. The size keeps the quad from before a running
+/// drag; the angle follows the drag.
+pub(crate) fn info_values(app: &PhotocraftApp) -> Option<InfoValues> {
+    if app.ui.tool != Tool::PerspectiveCrop {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let corners = quad(app)?;
+    let [left, right, ..] = corners;
+    let angle = (right[1] - left[1]).atan2(right[0] - left[0]).to_degrees();
+    let state = &app.canvas_tools.perspective;
+    let mut params = crop_params(app, state.drag_from.unwrap_or(corners));
+    if let (Some(session), Some(object)) = (&state.playback, params.as_object_mut()) {
+        object.extend(session.carried.clone());
+    }
+    let size = photocraft_engine::perspective_crop_cmds::output_size(doc, &params).map(|(w, h)| [f64::from(w), f64::from(h)]);
+    Some(InfoValues { angle, size })
 }
 
 /// The document whose completed quad limits the File and Window menus. The first three corner clicks leave them alone.
@@ -198,8 +255,7 @@ pub(crate) struct CloseDocument {
 /// the answer, and goes on to the unsaved-changes question as ever. Clicked corners without a quad don't ask, and
 /// neither does closing another document or a prompt that is already up (not measured).
 ///
-/// The reference orders the prompt Crop, Cancel, Don't Crop, so Don't Crop takes the `Other` role: Windows puts it
-/// after Cancel, and the other platforms keep their own order for it.
+/// The reference orders the prompt Crop, Cancel, Don't Crop: the prompt keeps that order on every platform (#21052).
 pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if id != "file.close" || app.discard.is_some() || menu_document(app).is_none() {
         return false;
@@ -213,9 +269,10 @@ pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value
     let prompt = StandardPrompt::custom(tl!("Crop the image before closing?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Crop").to_owned())
-        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .alternate_role(DialogRole::Other)
+        .preserve_button_order(true)
         .tag(CloseDocument { doc, params: params.clone() });
     // One prompt at a time: a second close while it is up leaves it as it is.
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
@@ -268,8 +325,8 @@ pub(crate) struct SwitchTool {
 /// keeps the tool and the quad. Returns whether it asked: the caller switches at once otherwise. Clicked corners
 /// without a quad don't ask (not measured).
 ///
-/// The reference orders this prompt Crop, Cancel, Don't Crop (#11969), so Don't Crop takes the `Other` role: Windows
-/// puts it after Cancel, and the other platforms keep their order (Don't Crop, Cancel, Crop), which was not measured.
+/// The reference orders this prompt Crop, Cancel, Don't Crop (#11969): the prompt keeps that order on every platform
+/// (#14965).
 pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
     if app.ui.tool != Tool::PerspectiveCrop || tool == Tool::PerspectiveCrop || quad(app).is_none() {
         return false;
@@ -278,9 +335,10 @@ pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
     let prompt = StandardPrompt::custom(tl!("Crop the image?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Crop").to_owned())
-        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .alternate_role(DialogRole::Other)
+        .preserve_button_order(true)
         .tag(SwitchTool { tool, doc });
     // One prompt at a time: a click while a prompt is open leaves it as it is.
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
@@ -451,10 +509,20 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
+        app.canvas_tools.perspective.zone = None;
+        app.canvas_tools.perspective.drag_from = None;
         return;
     }
     let input = input(app);
+    let (before, shown) = (quad(app), (info_hint(app), info_values(app)));
     let out = app.canvas_tools.perspective.tool.pass(input).show_quad(ui, rect);
+    let state = &mut app.canvas_tools.perspective;
+    state.zone = out.zone.or(state.zone);
+    state.drag_from = if out.dragging { state.drag_from.or(before) } else { None };
+    // The Info panel may have run before the canvas in this frame (#27203).
+    if (info_hint(app), info_values(app)) != shown {
+        ui.ctx().request_repaint();
+    }
     if out.apply {
         apply(app);
     } else if out.discard {
@@ -466,18 +534,21 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
-/// Reach, in points, of a corner handle: a double-click this close to one is the handle's, not the quad's (#11806).
+/// Reach, in points, of a corner or edge midpoint handle: a double-click this close to one is the handle's, not the
+/// quad's (#11806, #11801).
 const HANDLE_REACH: f32 = 8.0;
 
 /// Whether a double-click at screen point `at` commits the pending quad (#11806): inside it (wound either way, as a
-/// quad flipped on one axis is), off its corner handles. A double-click on a handle or outside does nothing.
+/// quad flipped on one axis is), off its corner and edge midpoint handles. A double-click on a handle or outside does
+/// nothing.
 fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
     let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
     if !view.rect.contains(at) {
         return false;
     }
     let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
-    if screen.iter().any(|c| c.distance(at) <= HANDLE_REACH) {
+    let mids = (0..4).map(|i| screen[i].lerp(screen[(i + 1) % 4], 0.5));
+    if screen.iter().copied().chain(mids).any(|c| c.distance(at) <= HANDLE_REACH) {
         return false;
     }
     let sides: Vec<f32> = (0..4)
@@ -648,7 +719,7 @@ mod tests {
     use craft::draw::ui::CropLength;
     use craft::ui::runtime::env::UnitKind;
     use egui::Modifiers;
-    use photocraft_doc::{Color, ColorMode, Document, Layer, LayerContent, SampleType, ShapeLayer, Size as DocSize, SmartObject, SmartSource, TextLayer};
+    use photocraft_doc::{Color, ColorMode, Document, Layer, LayerContent, SampleType, Size as DocSize, TextLayer};
 
     use super::*;
     use crate::canvas::testing::{ToolEvent, tool_event};
@@ -676,80 +747,37 @@ mod tests {
         (size.width, size.height)
     }
 
-    /// #11799: a document holding a type layer or a smart object (hidden or not), and a Bitmap
-    /// document, refuse the press with the reference's alert - the message and an OK button - and
-    /// start nothing: no quad, no clicked corner, no drag, and the document is untouched.
+    /// #11799: a document the engine refuses to crop (its tests list them) refuses the press with the
+    /// reference's alert - the message and an OK button - and starts nothing: no quad, no clicked corner, no drag,
+    /// and the document is untouched.
     #[test]
     fn a_press_on_a_refused_document_shows_the_alert_and_starts_nothing() {
-        /// The reference's two alerts, as measured.
-        const UNSUPPORTED: &str = "Could not use the perspective crop tool because the image contains unsupported layers types.";
-        const NOT_BITMAP: &str =
-            "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
-
-        /// A 200 x 150 RGB document with `extra` on the Background.
-        fn doc(mode: ColorMode, extra: Option<Layer>) -> Document {
-            let mut d = Document::with_background("p", DocSize::new(200, 150), mode, SampleType::U8, Color::WHITE);
-            if let Some(l) = extra {
-                d.insert_above(None, l);
-            }
-            d
-        }
-
-        fn text(visible: bool) -> Layer {
-            let mut l = Layer::new("Hello", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() }));
-            l.visible = visible;
-            l
-        }
-
-        fn smart(visible: bool) -> Layer {
-            let mut l = Layer::new(
-                "Photo",
-                LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: "photo.psd".into() }, photocraft_geom::Affine::IDENTITY, None)),
+        let mut typed = Document::with_background("p", DocSize::new(200, 150), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        typed.insert_above(None, Layer::new("Hello", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() })));
+        let mut s = photocraft_engine::Session::new();
+        s.add_document(typed, None);
+        s.set_active(0);
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        app.sync_views();
+        app.ui.tool = Tool::PerspectiveCrop;
+        // A selected type layer's contextual task bar would sit over the presses below.
+        app.ui.panels.context_task_bar = false;
+        app.run("select.all", json!({})).unwrap();
+        let steps = app.session.active().unwrap().history.past_len();
+        // A drag, then a click: each gets the reference's alert, with its text.
+        for to in [[120.0, 90.0], [10.0, 10.0]] {
+            drag(&mut app, [10.0, 10.0], to);
+            assert_eq!(
+                alert_message(&app).as_deref(),
+                Some("Could not use the perspective crop tool because the image contains unsupported layers types."),
+                "to {to:?}"
             );
-            l.visible = visible;
-            l
-        }
-
-        let cases = [
-            ("visible type layer", doc(ColorMode::Rgb, Some(text(true))), UNSUPPORTED),
-            ("hidden type layer", doc(ColorMode::Rgb, Some(text(false))), UNSUPPORTED),
-            ("visible smart object", doc(ColorMode::Rgb, Some(smart(true))), UNSUPPORTED),
-            ("hidden smart object", doc(ColorMode::Rgb, Some(smart(false))), UNSUPPORTED),
-            ("Bitmap", doc(ColorMode::Bitmap, None), NOT_BITMAP),
-        ];
-        for (case, document, want) in cases {
-            let mut s = photocraft_engine::Session::new();
-            s.add_document(document, None);
-            s.set_active(0);
-            let mut app = PhotocraftApp::new(s, crate::Services::default());
-            app.sync_views();
-            app.ui.tool = Tool::PerspectiveCrop;
-            // A selected type layer's contextual task bar would sit over the presses below.
-            app.ui.panels.context_task_bar = false;
-            let st = app.session.active().unwrap();
-            let (size, layer_kinds, steps) = (st.doc.size, kinds(&st.doc), st.history.past_len());
-            // The first press-and-drag: one alert with the reference's text (message and an OK
-            // button), and nothing started: no box, no drag, no session.
-            drag(&mut app, [10.0, 10.0], [120.0, 90.0]);
-            assert_eq!(alert_message(&app).as_deref(), Some(want), "{case}: the alert, with its text");
-            assert_eq!(quad(&app), None, "{case}: no quad");
-            assert!(!pending(&app), "{case}: no session");
+            assert!(!pending(&app), "to {to:?}: no quad, no clicked corner, no session");
             // OK closes the alert: it answers with nothing but closing.
             close_alerts(&mut app);
-            // A press after that is refused the same way: it places no corner.
-            drag(&mut app, [30.0, 30.0], [30.0, 30.0]);
-            assert_eq!(alert_message(&app).as_deref(), Some(want), "{case}: the click is refused too");
-            assert_eq!(app.canvas_tools.perspective.tool.placing(), 0, "{case}: no clicked corner");
-            let st = app.session.active().unwrap();
-            assert_eq!(st.doc.size, size, "{case}: canvas untouched");
-            assert_eq!(kinds(&st.doc), layer_kinds, "{case}: layers untouched");
-            assert_eq!(st.history.past_len(), steps, "{case}: no history step");
         }
-    }
-
-    /// Every layer's kind, bottom to top.
-    fn kinds(doc: &Document) -> Vec<&'static str> {
-        doc.walk().iter().map(|(_, _, l)| l.content.kind_name()).collect()
+        let st = app.session.active().unwrap();
+        assert_eq!((st.history.past_len(), size(&app)), (steps, (200, 150)), "no history step, not even a Deselect");
     }
 
     /// #11874: the literal translation keys are the engine's alert texts, so an English UI shows
@@ -782,33 +810,12 @@ mod tests {
         }
     }
 
-    /// #11799: a document of only pixel, shape and fill layers takes the press as before, and a
-    /// commit on such a document keeps working (the refusal is about type and smart object layers
-    /// and the Bitmap mode alone).
-    #[test]
-    fn a_press_on_a_cropable_document_still_draws_the_quad() {
-        let mut d = Document::with_background("p", DocSize::new(200, 150), ColorMode::Rgb, SampleType::U8, Color::WHITE);
-        let path = photocraft_vector::shapes::rect(20.0, 20.0, 40.0, 30.0);
-        d.insert_above(None, Layer::new("Rectangle 1", LayerContent::Shape(ShapeLayer { path, ..Default::default() })));
-        let mut s = photocraft_engine::Session::new();
-        s.add_document(d, None);
-        s.set_active(0);
-        let mut app = PhotocraftApp::new(s, crate::Services::default());
-        app.sync_views();
-        app.ui.tool = Tool::PerspectiveCrop;
-        drag(&mut app, [20.0, 10.0], [120.0, 90.0]);
-        assert_eq!(quad(&app), Some([[20.0, 10.0], [120.0, 10.0], [120.0, 90.0], [20.0, 90.0]]));
-        assert_eq!(alert_message(&app), None, "no alert");
-        apply(&mut app);
-        assert_eq!(size(&app), (100, 80), "the quad's mean side lengths");
-    }
-
     /// Apply sends `image.perspectiveCrop` with the quad drawn on the canvas and the size from the fields: typed
     /// lengths at the typed resolution, empty W and H the perspective size; one undo step, and the tool is cleared.
     #[test]
     fn apply_maps_the_quad_and_size_to_image_perspective_crop() {
         // A box drag, W and H typed in pixels.
-        let mut app = app_with(&[("p", 200, 150)]);
+        let mut app = app_with(&[("p", 160, 100)]);
         drag(&mut app, [20.0, 10.0], [120.0, 90.0]);
         let corners = [[20.0, 10.0], [120.0, 10.0], [120.0, 90.0], [20.0, 90.0]];
         assert_eq!(quad(&app), Some(corners), "the drag drew the box");
@@ -822,22 +829,24 @@ mod tests {
         assert_eq!(quad(&app), None, "the tool is cleared");
 
         // Inches at the typed resolution.
-        let mut app = app_with(&[("p", 800, 500)]);
-        app.canvas_tools.perspective.tool.set(Some([Point::new(100.0, 50.0), Point::new(700.0, 80.0), Point::new(760.0, 450.0), Point::new(40.0, 420.0)]));
+        app.run("edit.undo", json!({})).unwrap();
+        let skewed = [Point::new(20.0, 10.0), Point::new(140.0, 16.0), Point::new(152.0, 90.0), Point::new(8.0, 84.0)];
+        app.canvas_tools.perspective.tool.set(Some(skewed));
         let fields = &mut app.ui.tool_options.perspective_crop;
         fields.width = Some(CropLength::new(2.0, UnitKind::Inches));
         fields.height = Some(CropLength::new(1.0, UnitKind::Inches));
-        fields.resolution = "100".into();
+        fields.resolution = "50".into();
         apply(&mut app);
-        assert_eq!(size(&app), (200, 100));
-        assert!((app.session.active().unwrap().doc.resolution_dpi - 100.0).abs() < 0.01);
+        assert_eq!(size(&app), (100, 50));
+        assert!((app.session.active().unwrap().doc.resolution_dpi - 50.0).abs() < 0.01);
 
-        // W and H empty: the perspective size.
-        let mut app = app_with(&[("p", 800, 500)]);
-        app.canvas_tools.perspective.tool.set(Some([Point::new(100.0, 50.0), Point::new(700.0, 80.0), Point::new(760.0, 450.0), Point::new(40.0, 420.0)]));
+        // W and H empty: the perspective size, larger than the quad's own width.
+        app.run("edit.undo", json!({})).unwrap();
+        app.canvas_tools.perspective.tool.set(Some(skewed));
+        app.ui.tool_options.perspective_crop = Default::default();
         apply(&mut app);
         let (w, h) = size(&app);
-        assert!(w.abs_diff(731) <= 1 && h.abs_diff(588) <= 1, "{w} x {h}");
+        assert!(w.abs_diff(146) <= 1 && h.abs_diff(118) <= 1, "{w} x {h}");
         assert_eq!(quad(&app), None);
     }
 

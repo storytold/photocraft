@@ -25,6 +25,9 @@ mod diagnostics;
 mod pen_rotation;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod paste_queue;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod preset_bridge;
 
 #[cfg(target_arch = "wasm32")]

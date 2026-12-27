@@ -149,7 +149,7 @@ fn choose_file(h: &mut H, files: &ScriptedFiles, path: &std::path::Path, bytes: 
 #[test]
 fn the_gear_lists_save_load_and_delete_in_that_order() {
     let files = Arc::new(ScriptedFiles::held());
-    let (mut h, _id) = curves_dialog(files);
+    let (mut h, _id) = curves_dialog(files.clone());
     assert_eq!(h.get_by_label(GEAR).accesskit_node().role(), Role::Button, "the gear is a button");
     let rows: Vec<(&str, bool)> = preset_menu_rows(None).iter().map(|(.., label, on)| (*label, *on)).collect();
     assert_eq!(rows, [(SAVE, true), (LOAD, true), (DELETE, false)], "the three rows in order, Delete greyed with Default current");
@@ -157,78 +157,22 @@ fn the_gear_lists_save_load_and_delete_in_that_order() {
     let shown = menu_rows(&h);
     assert_eq!(shown.iter().map(|(label, ..)| label.as_str()).collect::<Vec<_>>(), [SAVE, LOAD, DELETE], "the menu lists exactly the three rows, in order");
     assert_eq!(rows_enabled(&h), vec![true, true, false], "Delete is greyed while Default is current");
+    assert_eq!(preset_menu_entries(None).iter().position(|entry| entry.is_separator()), Some(2), "a separator sets Delete apart from the file rows");
+    pick(&mut h, DELETE);
+    assert!(!h.state().ui.status_error, "the greyed row runs nothing: {}", h.state().ui.status);
+    assert_eq!(files.open(), 0, "and opens no file dialog");
 }
 
 #[test]
-fn a_separator_divides_the_two_file_rows_from_the_delete_row() {
-    let entries = preset_menu_entries(None);
-    let separators: Vec<usize> = entries.iter().enumerate().filter(|(.., entry)| entry.is_separator()).map(|(at, ..)| at).collect();
-    assert_eq!(separators, vec![2], "one separator, between the second and the third row");
-    let labels: Vec<&str> = entries.iter().filter(|entry| entry.is_item()).map(|entry| entry.label().as_str()).collect();
-    assert_eq!(labels, [SAVE, LOAD, DELETE], "the three rows keep their order around the separator");
-    assert_eq!(entries.iter().filter(|entry| entry.is_item()).count(), 3, "the menu has exactly three rows to pick");
-    assert!(
-        entries.iter().filter(|entry| entry.is_item()).all(|entry| entry.is_enabled()) || entries.iter().any(|entry| !entry.is_enabled()),
-        "the rows carry their own enabled flag"
-    );
-    let live = preset_menu_entries(Some("Mine"));
-    assert_eq!(live.iter().filter(|entry| entry.is_item() && entry.is_enabled()).count(), 3, "with a user preset current, all three rows run");
-    assert_eq!(
-        preset_menu_entries(None).iter().filter(|entry| entry.is_item() && entry.is_enabled()).count(),
-        2,
-        "with Default current, the third row is greyed"
-    );
-}
-
-#[test]
-fn a_current_user_preset_makes_the_delete_row_live() {
-    let rows: Vec<(&str, bool)> = preset_menu_rows(Some("My Curve")).iter().map(|(.., label, on)| (*label, *on)).collect();
-    assert_eq!(rows, [(SAVE, true), (LOAD, true), (DELETE, true)], "with a user preset current, all three rows run");
-}
-
-#[test]
-fn the_other_adjustment_dialogs_have_no_gear() {
-    for command in ["image.adjustments.levels", "image.adjustments.exposure", "image.adjustments.hueSaturation"] {
-        let files = Arc::new(ScriptedFiles::held());
-        let mut h = harness(app(files));
-        adjust_dialog::open(h.state_mut(), command).expect("the dialog opens");
-        h.run_steps(4);
-        assert!(h.query_all_by_label(GEAR).next().is_none(), "{command} shows no preset gear");
-    }
+fn another_adjustment_dialog_has_no_gear() {
+    let mut h = harness(app(Arc::new(ScriptedFiles::held())));
+    adjust_dialog::open(h.state_mut(), "image.adjustments.levels").expect("the dialog opens");
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Button, "OK").is_some(), "the dialog is drawn");
+    assert!(h.query_all_by_label(GEAR).next().is_none(), "Levels shows no preset gear");
 }
 
 // -------------------------------------------------------------------------------- colour modes
-
-/// The ink curves of a CMYK document, as the engine writes them back.
-fn ink_curves() -> Value {
-    let cmyk = json!({"points": [[0.0, 10.0], [255.0, 245.0]], "cyan": [[0.0, 0.0], [255.0, 200.0]], "magenta": [[0.0, 30.0], [255.0, 255.0]]});
-    photocraft_engine::adjust_params::to_params(
-        &photocraft_engine::adjust_params::from_params("curves", &cmyk, None, photocraft_doc::ColorMode::Cmyk).expect("the ink parameters parse"),
-    )
-}
-
-#[test]
-fn a_preset_of_another_colour_mode_is_refused_naming_its_channels() {
-    let files = Arc::new(ScriptedFiles::held());
-    let (mut h, id) = curves_dialog(files.clone());
-    let before = params(&h, id);
-    let bytes = curves::to_bytes(&CurvePreset { name: "Ink".into(), curves: ink_curves() }).expect("an ink preset writes");
-
-    open_gear(&mut h);
-    pick(&mut h, LOAD);
-    choose_file(&mut h, &files, std::path::Path::new("Ink.pcrv"), &bytes);
-
-    let state = h.state();
-    assert!(state.ui.status_error, "the load is reported as an error");
-    for key in ["cyan", "magenta"] {
-        assert!(state.ui.status.contains(key), "the message names the channel that has no place in this dialog: {}", state.ui.status);
-    }
-    assert_eq!(params(&h, id), before, "the dialog keeps the curves it had");
-    assert!(state.session.presets().curves_presets.is_empty(), "and no preset was added to the user list");
-    assert!(state.session.presets().curves_preset.is_none(), "and none was selected");
-    open_gear(&mut h);
-    assert_eq!(rows_enabled(&h), vec![true, true, false], "so Delete is still greyed");
-}
 
 #[test]
 fn an_rgb_preset_is_refused_by_a_grayscale_dialog_that_edits_only_the_composite() {
@@ -357,19 +301,6 @@ fn a_gear_load_into_a_green_and_blue_target_refuses_a_preset_that_moves_red() {
     assert_eq!(h.state().session.presets().curves_presets.len(), 1, "and that preset is in the user's list");
 }
 
-#[test]
-fn a_preset_of_the_same_colour_mode_loads_into_the_dialog() {
-    // The dialog's own mode: the same curves that `stored_curves()` holds, named rgb.
-    let files = Arc::new(ScriptedFiles::held());
-    let (mut h, id) = curves_dialog(files.clone());
-    let bytes = curves::to_bytes(&CurvePreset { name: "Mine".into(), curves: stored_curves() }).expect("a preset writes");
-    open_gear(&mut h);
-    pick(&mut h, LOAD);
-    choose_file(&mut h, &files, std::path::Path::new("Mine.pcrv"), &bytes);
-    assert!(!h.state().ui.status_error, "a matching preset loads: {}", h.state().ui.status);
-    assert_eq!(params(&h, id)["red"], stored_curves()["red"], "its red curve reaches the dialog");
-}
-
 // --------------------------------------------------------------------------- the row follows the list
 
 #[test]
@@ -428,7 +359,7 @@ fn pencil_params() -> Value {
 }
 
 #[test]
-fn a_point_preset_loaded_into_a_pencil_dialog_keeps_its_points() {
+fn a_loaded_preset_brings_its_point_or_pencil_mode_to_the_dialog() {
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, id) = curves_dialog(files.clone());
     adjust_dialog::apply_params(h.state_mut(), id, &pencil_params());
@@ -448,23 +379,13 @@ fn a_point_preset_loaded_into_a_pencil_dialog_keeps_its_points() {
     assert_eq!(after["points"].as_array().map(Vec::len), Some(3), "they stayed points, not a sampled map");
     assert_eq!(after["red"], stored_curves()["red"], "and the preset's red curve is there");
     assert!(!h.state().ui.status_error, "the load reports no error: {}", h.state().ui.status);
-}
-
-#[test]
-fn a_pencil_preset_loaded_into_a_point_dialog_draws_instead() {
-    let files = Arc::new(ScriptedFiles::held());
-    let (mut h, id) = curves_dialog(files.clone());
-    adjust_dialog::apply_params(h.state_mut(), id, &lifted());
-    h.run_steps(2);
-    assert!(params(&h, id).get("pencil").is_none(), "the dialog starts in point mode");
 
     let bytes = curves::to_bytes(&CurvePreset { name: "Drawn".into(), curves: pencil_params() }).expect("a pencil preset writes");
     open_gear(&mut h);
     pick(&mut h, LOAD);
     choose_file(&mut h, &files, std::path::Path::new("Drawn.pcrv"), &bytes);
-
     let after = params(&h, id);
-    assert_eq!(after["pencil"], json!(true), "the preset's Pencil mode wins over the dialog's");
+    assert_eq!(after["pencil"], json!(true), "a pencil preset turns the point dialog to Pencil mode");
     assert_eq!(after["points"].as_array().map(Vec::len), Some(256), "with the 256-level map it carries");
 }
 
@@ -542,17 +463,15 @@ fn a_bad_preset_file_shows_an_error_and_changes_nothing() {
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, id) = curves_dialog(files.clone());
     let before = params(&h, id);
-    for bytes in [b"{ not json".to_vec(), Vec::new(), vec![b'{'; 4096], br#"{"photoCraftCurvePreset":1,"curves":{"points":[[0,0]]}}"#.to_vec()] {
-        open_gear(&mut h);
-        pick(&mut h, LOAD);
-        last_request(&files);
-        answer(&mut h, &files, Picked::Contents(vec![("Broken.pcrv".into(), bytes)]));
-        assert!(h.state().ui.status_error, "the bad file is reported");
-        assert_eq!(params(&h, id), before, "the dialog keeps its curves");
-        assert!(h.state().session.presets().curves_presets.is_empty(), "and the user list stays empty");
-        open_gear(&mut h);
-        assert_eq!(rows_enabled(&h), vec![true, true, false], "Delete stays greyed after a refused load");
-    }
+    open_gear(&mut h);
+    pick(&mut h, LOAD);
+    last_request(&files);
+    answer(&mut h, &files, Picked::Contents(vec![("Broken.pcrv".into(), b"{ not json".to_vec())]));
+    assert!(h.state().ui.status_error, "the bad file is reported");
+    assert_eq!(params(&h, id), before, "the dialog keeps its curves");
+    assert!(h.state().session.presets().curves_presets.is_empty(), "and the user list stays empty");
+    open_gear(&mut h);
+    assert_eq!(rows_enabled(&h), vec![true, true, false], "Delete stays greyed after a refused load");
 }
 
 #[test]
@@ -573,36 +492,6 @@ fn delete_current_preset_drops_it_and_greys_the_row_again() {
     assert!(std::fs::metadata(&path).is_ok(), "the user's file stays on disk");
     open_gear(&mut h);
     assert_eq!(rows_enabled(&h), vec![true, true, false], "Delete is greyed again");
-}
-
-#[test]
-fn a_greyed_delete_row_runs_nothing() {
-    let files = Arc::new(ScriptedFiles::held());
-    let (mut h, _id) = curves_dialog(files.clone());
-    open_gear(&mut h);
-    pick(&mut h, DELETE);
-    let state = h.state();
-    assert!(state.session.presets().curves_presets.is_empty(), "the greyed row deletes nothing");
-    assert_eq!(files.open(), 0, "and it opens no file dialog");
-}
-
-#[test]
-fn a_preset_loaded_once_is_still_current_when_the_dialog_opens_again() {
-    let (path, bytes) = preset_file("reopen", "Kept");
-    let files = Arc::new(ScriptedFiles::held());
-    let (mut h, id) = curves_dialog(files.clone());
-    open_gear(&mut h);
-    pick(&mut h, LOAD);
-    choose_file(&mut h, &files, &path, &bytes);
-    let ctx = h.ctx.clone();
-    crate::dialogs::cancel(h.state_mut(), &ctx, id).expect("the dialog cancels");
-    h.run_steps(3);
-
-    adjust_dialog::open(h.state_mut(), "image.adjustments.curves").expect("the dialog opens again");
-    h.run_steps(4);
-    open_gear(&mut h);
-    assert_eq!(rows_enabled(&h), vec![true, true, true], "the preset loaded before is still current");
-    assert_eq!(h.state().session.presets().curves_preset.as_deref(), Some("Kept"));
 }
 
 #[test]

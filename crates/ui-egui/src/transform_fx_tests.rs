@@ -64,6 +64,102 @@ fn edit_layer(app: &mut PhotocraftApp, f: impl FnOnce(&mut Layer)) {
         .unwrap();
 }
 
+fn gradient_group_app(inside_artboard: bool, clipping_base: bool) -> Box<PhotocraftApp> {
+    use photocraft_color::Color;
+    use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, LayerContent, StrokeFx, StrokePosition};
+    use photocraft_geom::Rect;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 200, "background": "transparent"})).unwrap();
+    let id = app
+        .session
+        .edit("setup", |doc, active| {
+            let mut rectangle = Layer::raster("rectangle", doc.pixel_format());
+            rectangle.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0; 4]);
+            let mut group = Layer::group("gradient group", vec![rectangle]);
+            group.effects.items = vec![Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 1.0),
+                size: 5.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Gradient(Gradient {
+                    stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+                    angle: 90.0,
+                    align: true,
+                    ..Gradient::default()
+                }),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            let id = group.id;
+            let mut layers = vec![group];
+            if clipping_base {
+                let mut member = Layer::raster("clipped member", doc.pixel_format());
+                member.surface_mut().unwrap().fill_rect(Rect::new(15, 178, 25, 182), &[0.0, 1.0, 0.0, 1.0]);
+                member.clipped = true;
+                layers.push(member);
+            }
+            if inside_artboard {
+                let mut board = Layer::group("board", layers);
+                if let LayerContent::Group(g) = &mut board.content {
+                    g.artboard = Some(Artboard::new(doc.bounds()));
+                }
+                layers = vec![board];
+            }
+            doc.layers = layers.into();
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    app.sync_views();
+    app
+}
+
+/// A group's gradient stroke keeps the canvas frame through the ordinary and clipping-group
+/// styled preview paths, including reduced work pixels. An artboard group's frame stays local.
+#[test]
+fn group_gradient_stroke_preview_matches_commit_with_and_without_clipping() {
+    use photocraft_geom::Rect;
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 0.03);
+    for inside_artboard in [false, true] {
+        for clipping_base in [false, true] {
+            let mut app = gradient_group_app(inside_artboard, clipping_base);
+            let original = app.session.active().unwrap().doc.clone();
+            let before = photocraft_compose::render(&original, Rect::from_xywh(20, 170, 1, 1)).px[0];
+            if !inside_artboard {
+                assert!(before[0] < 0.2, "fixture: a plain group's stroke spans the canvas: {before:?}");
+            }
+            begin(&mut app);
+            for zoom in [1.0, 0.5] {
+                let c = composite(&app, zoom).expect("styled group preview");
+                let source = |v: f64| (((v * c.1.scale).floor() + 0.5) / c.1.scale).floor() as i32;
+                let expected = photocraft_compose::render(&original, Rect::from_xywh(source(20.0), source(170.0), 1, 1)).px[0];
+                let preview = at(&c, 20.0, 170.0);
+                assert!(close(preview, expected), "artboard={inside_artboard} clip={clipping_base} zoom={zoom}: {preview:?} vs {expected:?}");
+                if clipping_base && zoom == 1.0 {
+                    let member = at(&c, 20.0, 180.0);
+                    assert!(member[1] > 0.9 && member[0] < 0.1, "the clipping-group preview includes its still member: {member:?}");
+                }
+            }
+            // Moved up, then scaled to three times the height.
+            for bottom in [100.0, 140.0] {
+                let mut app = gradient_group_app(inside_artboard, clipping_base);
+                begin(&mut app);
+                set_quad(&mut app, [[5.0, 80.0], [35.0, 80.0], [35.0, bottom], [5.0, bottom]]);
+                let c = composite(&app, 1.0).unwrap();
+                crate::transform_tool::commit(&mut app);
+                assert!(app.ui.transform.is_none());
+                // Inside the stroke's top and bottom sides, off the edge rows the resampling softens.
+                for y in [82, bottom as i32 - 3] {
+                    let preview = at(&c, 20.0, f64::from(y));
+                    let committed = photocraft_compose::render(&app.session.active().unwrap().doc, Rect::from_xywh(20, y, 1, 1)).px[0];
+                    assert!(close(preview, committed), "artboard={inside_artboard} clip={clipping_base} bottom={bottom} y={y}: {preview:?} vs {committed:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The effects compose document colours: a monitor change alters the shown texture (the preview cache's rule) but
 /// never the composite the effects read.
 #[test]
@@ -422,18 +518,18 @@ fn warp_on_a_smart_object_keeps_its_unlinked_mask() {
     assert!(composite(&app, 1.0).is_some(), "the box clips the smart object with its mask in place");
     assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels leave the mask to the composite");
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "in Warp");
     let warp = alphas(&app);
     assert!(warp.contains(&0) && warp.contains(&255), "Warp's texels carry the mask");
     crate::transform_tool::leave_warp(&mut app);
     assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels are back");
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(alphas(&app).contains(&0), "and Warp's again");
     // The mask switched off while the box is open: Warp's texels made before don't come back.
     crate::transform_tool::leave_warp(&mut app);
     edit_layer(&mut app, |l| l.mask.as_mut().unwrap().enabled = false);
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(alphas(&app).iter().all(|a| *a == 255), "Warp's texels without the mask that is off");
     crate::transform_tool::leave_warp(&mut app);
     assert!(alphas(&app).iter().all(|a| *a == 255), "nor the box's");
@@ -456,7 +552,7 @@ fn warp_on_a_hidden_smart_object_keeps_its_pixels() {
     begin(&mut app);
     edit_layer(&mut app, |l| l.visible = false);
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
     let alphas: Vec<u8> = texels.pixels.iter().map(|p| p.a()).collect();
     assert!(alphas.contains(&255) && alphas.contains(&0), "Warp's texels keep the pixels, with the mask");
@@ -486,7 +582,7 @@ fn warp_keeps_the_feather_of_an_unlinked_mask_at_the_texels_edge() {
     assert!(shown < 0.9, "the document shows the block's left edge partly hidden: {shown}");
     begin(&mut app);
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
     let [w, h] = texels.size;
     let edge = f32::from(texels.pixels[(h / 2) * w].a()) / 255.0;

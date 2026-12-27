@@ -190,8 +190,24 @@ impl PhotocraftApp {
     /// with Export Clipboard off: an OS image other than the one we last mirrored or imported was
     /// copied since, so it is imported, and the conversion is dropped instead of overwriting it.
     pub(crate) fn import_os_clipboard(&mut self) -> Result<bool, String> {
+        self.import_os_clipboard_state(false).map(|(changed, _)| changed)
+    }
+
+    /// As [`Self::import_os_clipboard`], but a read that fails for now is an error also while an unmirrored
+    /// internal copy could still be pasted: for a caller that cuts something away and orders its copy against
+    /// what other apps copied before it. Without a clipboard to read at all there is nothing to order against.
+    pub(crate) fn import_os_clipboard_before_copy(&mut self) -> Result<bool, String> {
+        self.import_os_clipboard_state(true).map(|(changed, _)| changed)
+    }
+
+    /// Imports the OS image once and reports its presence from that read; unchanged images count as present.
+    pub(crate) fn import_os_clipboard_with_presence(&mut self) -> Result<bool, String> {
+        self.import_os_clipboard_state(false).map(|(_, present)| present)
+    }
+
+    fn import_os_clipboard_state(&mut self, must_read: bool) -> Result<(bool, bool), String> {
         self.clipboard_not_busy()?;
-        let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok(false) };
+        let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok((false, false)) };
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
         // its signature rather than treating the failure as an empty image.
         let image = match get() {
@@ -200,12 +216,12 @@ impl PhotocraftApp {
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.
-                if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
-                    return Ok(false);
+                if !must_read && self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
+                    return Ok((false, false));
                 }
-                if self.session.clipboard.is_none() && self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
+                if (must_read || self.session.clipboard.is_none()) && self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
                     // Let paste explain the unavailable backend without treating a saved copy as empty.
-                    return Ok(false);
+                    return Ok((false, false));
                 }
                 self.ui.status = error.clone();
                 self.ui.status_error = true;
@@ -230,7 +246,7 @@ impl PhotocraftApp {
                 {
                     self.os_clip_svg = None;
                 }
-                return Ok(false);
+                return Ok((false, false));
             }
             self.os_clip_svg = None;
             if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
@@ -239,11 +255,11 @@ impl PhotocraftApp {
                 self.clip_external = false;
                 self.clip_unmirrored = true;
             }
-            return Ok(false);
+            return Ok((false, false));
         };
         let sig = clip_signature(w, h, &bytes);
         if self.os_clip_sig == Some(sig) && self.session.clipboard.is_some() {
-            return Ok(false);
+            return Ok((false, true));
         }
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
         let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
@@ -257,6 +273,7 @@ impl PhotocraftApp {
             source: None,
             svg: None,
             board: None,
+            canvas: None,
         });
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.
@@ -265,6 +282,6 @@ impl PhotocraftApp {
         self.clip_external = true;
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();
-        Ok(true)
+        Ok((true, true))
     }
 }

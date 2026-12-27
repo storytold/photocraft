@@ -245,6 +245,34 @@ fn preview_scaling_leaves_pattern_scales_unclamped() {
     assert_eq!(scales(&clamped), vec![0.01; 3]);
 }
 
+/// Pattern phases are in pixels, so a preview at half the size halves them, the Stroke's included:
+/// the reduced first redraw and the Free Transform previews all scale styles this way.
+#[test]
+fn preview_scaling_moves_pattern_phases() {
+    let s = pattern_styled(100.0);
+    let mut fx = active(&s).effects.clone();
+    for e in &mut fx.items {
+        match e {
+            Effect::PatternOverlay { phase, .. } => *phase = (8.0, 4.0),
+            Effect::BevelEmboss(b) => b.texture.as_mut().expect("texture").phase = (8.0, 4.0),
+            Effect::Stroke(st) => st.fill.phase = (8.0, 4.0),
+            _ => {}
+        }
+    }
+    crate::image_cmds::scale_effects_preview(&mut fx, 0.5);
+    let phases: Vec<_> = fx
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Effect::PatternOverlay { phase, .. } => Some(*phase),
+            Effect::BevelEmboss(b) => b.texture.as_ref().map(|t| t.phase),
+            Effect::Stroke(st) => Some(st.fill.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, vec![(4.0, 2.0); 3]);
+}
+
 #[test]
 fn image_size_scale_styles_keeps_pattern_scales_within_the_dialog_range() {
     // 40x30 -> 400x300 with Scale Styles multiplies by 10: 500 % would become 5000 %.
@@ -457,6 +485,22 @@ fn blend_if_channel_names_follow_the_mode() {
     assert_eq!(active(&s).blend_if.get(0), [BlendRange::FULL; 2]);
 }
 
+/// #25484: on a document whose render area is past the dense budget, Create Layer is refused
+/// before anything is rendered, and the document is as it was, instead of failing
+/// `write_region`'s length check on the renderer's empty buffer (or allocating without a bound).
+#[test]
+fn create_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 2})).unwrap();
+    let before = doc(&s).layers.len();
+    let error = s.execute("layer.layerStyle.createLayer", json!({})).unwrap_err().to_string();
+    assert!(error.contains("Create Layer"), "{error}");
+    assert_eq!(doc(&s).layers.len(), before, "nothing was added");
+    assert!(!active(&s).effects.items.is_empty(), "the layer keeps its effects");
+}
+
 #[test]
 fn create_layer_splits_effects_and_keeps_the_look() {
     let mut s = session(8, "rgb");
@@ -527,7 +571,9 @@ fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-    assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("adjustment:levels"));
+    // Greyed for an adjustment layer (#27151); the Layers panel shows its Properties without this command.
+    assert!(!s.is_enabled("layer.layerContentOptions"));
+    assert!(s.execute("layer.layerContentOptions", json!({})).is_err());
     s.execute("layer.newFillLayer.solidColor", json!({})).unwrap();
     assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("fill"));
 }
@@ -870,11 +916,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     let b = active(&s).id;
     let layer = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().clone();
     let labels = |l: &Layer| l.effects.items.iter().map(Effect::label).collect::<Vec<_>>();
+    let step = |s: &Session| s.active().unwrap().history.undo_label().unwrap().to_owned();
     let both = labels(&layer(&s, a));
     assert_eq!(both.len(), 2);
 
     // Alt-drag of the whole fx row copies: both layers have the style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "copy": true})).unwrap();
+    assert_eq!(step(&s), "Duplicate all layer effects");
     assert_eq!(labels(&layer(&s, a)), both);
     assert_eq!(labels(&layer(&s, b)), both);
 
@@ -882,11 +930,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let c = active(&s).id;
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": c.0, "effect": 1})).unwrap();
+    assert_eq!(step(&s), "Move Layer Effects", "one effect's drag keeps its name");
     assert_eq!(labels(&layer(&s, a)), both[..1]);
     assert_eq!(labels(&layer(&s, c)), both[1..]);
 
     // Dragging the whole fx row moves everything and leaves the source without a style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": b.0, "to": a.0})).unwrap();
+    assert_eq!(step(&s), "Move all layer effects");
     assert!(layer(&s, b).effects.items.is_empty());
     assert_eq!(labels(&layer(&s, a)), both);
 
@@ -940,7 +990,7 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
-    for _ in 1..crate::layer_style::MAX_STROKES {
+    for _ in 1..crate::layer_style::MAX_INSTANCES {
         s.execute("layer.layerStyle.stroke", json!({"add": true})).unwrap();
     }
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
@@ -979,8 +1029,9 @@ fn applying_a_feathered_mask_preserves_its_soft_composite() {
     }
 }
 
+/// #30521: the reference cuts by a disabled mask with Feather as by the same mask enabled.
 #[test]
-fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
+fn applying_a_disabled_feathered_mask_cuts_the_pixels() {
     let mut s = session(8, "rgb");
     paint(&mut s, |_, _| [0.7, 0.2, 0.1, 1.0]);
     s.edit("disabled mask", |doc, active| {
@@ -992,7 +1043,7 @@ fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
     })
     .unwrap();
     s.execute("layer.layerMask.apply", json!({})).unwrap();
-    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 1.0);
+    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 0.0);
 }
 
 #[test]

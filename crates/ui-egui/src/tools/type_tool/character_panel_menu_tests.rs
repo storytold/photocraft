@@ -1,6 +1,7 @@
 //! The Character panel's own panel menu (#17956): the reference entries in the measured order, with separators and
-//! the checked and greyed states for a horizontal type layer, then the dock's Close and Close Tab Group. Entries with
-//! a command run it on the selected type layers and show its state as a check mark; entries without one are greyed.
+//! the checked and greyed states for a horizontal type layer, then only the dock's Close and Close Tab Group (#20414).
+//! Entries with a command run it on the selected type layers and show its state as a check mark; entries without one
+//! are greyed, Character Alignment and Middle Eastern Features with their submenu arrow (#20414).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -44,6 +45,10 @@ fn submenu(label: &str) -> Shown {
     Shown::Row { label: label.into(), greyed: false, checked: false, submenu: true }
 }
 
+fn greyed_submenu(label: &str) -> Shown {
+    Shown::Row { label: label.into(), greyed: true, checked: false, submenu: true }
+}
+
 /// A document with two horizontal Arial-like type layers, both selected.
 fn app() -> (Box<PhotocraftApp>, [LayerId; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
@@ -72,7 +77,7 @@ fn rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 fn listed(rows: &[PanelRow], command: &CommandRef) -> bool {
     rows.iter().any(|row| match row {
         PanelRow::Command(c) => c == command,
-        PanelRow::Submenu(_, rows) => listed(rows, command),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => listed(rows, command),
         _ => false,
     })
 }
@@ -117,6 +122,17 @@ fn open_menu(h: &mut AppHarness) {
     click(h, at);
 }
 
+/// The app of [`app`] with the Character panel shown expanded and its panel menu open, in English.
+fn open_character_menu() -> AppHarness {
+    let (mut app, _) = app();
+    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "character", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    open_menu(&mut h);
+    h
+}
+
 /// The open menu's rows top to bottom, without its separators. Only the panel menu's popup counts, so the main menu
 /// bar's entries stay out, and its rows come in the popup's own order: a row scrolled out of the popup's view has no
 /// height on the view's edge, so its place on screen says nothing about its order.
@@ -139,24 +155,21 @@ fn shown_rows(h: &AppHarness) -> Vec<Shown> {
 
 /// The menu's own rows as [`Shown`] values, its separators included; the marks are left out.
 fn row_kinds(rows: &[PanelRow]) -> Vec<Option<bool>> {
-    rows.iter()
-        .map(|row| match row {
+    fn kind(row: &PanelRow) -> Option<bool> {
+        match row {
             PanelRow::Separator => None,
-            PanelRow::Submenu(..) => Some(true),
+            PanelRow::Submenu(..) | PanelRow::SubmenuEnabled(..) => Some(true),
+            PanelRow::Keyed(_, row) => kind(row),
             _ => Some(false),
-        })
-        .collect()
+        }
+    }
+    rows.iter().map(kind).collect()
 }
 
 #[test]
 fn the_menu_lists_the_reference_entries_in_order() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut app, _) = app();
-    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
-    app.run("window.panel.iconic", json!({"panel": "character", "iconic": false})).unwrap();
-    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    open_menu(&mut h);
+    let h = open_character_menu();
     let shown = shown_rows(&h);
     // Every panel menu starts with the dock's Tab Group ▸ (#19814, measured, later than this test); the Character
     // panel's own rows follow it.
@@ -167,7 +180,7 @@ fn the_menu_lists_the_reference_entries_in_order() {
         greyed_checked("Standard Vertical Roman Alignment"),
         greyed("Tate-chu-yoko"),
         Shown::Separator,
-        greyed("Character Alignment"),
+        greyed_submenu("Character Alignment"),
         Shown::Separator,
         submenu("OpenType"),
         row("Faux Bold"),
@@ -185,19 +198,18 @@ fn the_menu_lists_the_reference_entries_in_order() {
         Shown::Separator,
         greyed("No Break"),
         Shown::Separator,
-        greyed("Middle Eastern Features"),
+        greyed_submenu("Middle Eastern Features"),
         Shown::Separator,
         row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
-    // The menu's own rows, then the dock's, Close and Close Tab Group among them.
     let own: Vec<Shown> = want.iter().filter(|r| **r != Shown::Separator).cloned().collect();
-    let (mine, dock) = shown.split_at(own.len().min(shown.len()));
+    let mine = &shown[..own.len().min(shown.len())];
     assert_eq!(labels(mine), labels(&own), "the entries in the measured order");
     assert_eq!(mine, own.as_slice(), "with their greyed, checked and submenu marks");
-    for label in ["Close", "Close Tab Group"] {
-        assert!(dock.iter().any(|r| matches!(r, Shown::Row { label: l, greyed: false, .. } if l == label)), "the dock adds {label}: {dock:?}");
-    }
+    // Then only the dock's Close and Close Tab Group: its other rows (Float, Move Panel To, Float Tab Group, Maximize
+    // Frame …) stay out of the Character panel's menu.
+    assert_eq!(&shown[mine.len()..], [row("Close"), row("Close Tab Group")], "only the live closing rows follow Reset Character");
     // The separators where the reference has them.
     let kinds: Vec<Option<bool>> = want
         .iter()
@@ -259,6 +271,17 @@ fn the_japanese_opentype_rows_follow_the_type_menu() {
     let ja = LayerId(made["layer"].as_u64().unwrap());
     app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "Japanese text in a font with both features");
+    // A pixel layer selected beside it greys the Type menu's rows, not these (#32344).
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "add"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "type.openType.kana"), "the Type menu's row is greyed");
+    assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "beside a pixel layer");
+    fire(&mut app, C::Kana);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana runs beside a pixel layer");
+    fire(&mut app, C::Kana);
+    assert!(!photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana off again beside a pixel layer");
+    app.run("layer.delete", json!({"layer": pixel})).unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics stays greyed and checked");
     assert!(!checked(&app, C::Kana));
     fire(&mut app, C::Kana);
@@ -339,12 +362,38 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in [C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures] {
+    for label in [C::TateChuYoko, C::FractionalWidths, C::SystemLayout, C::NoBreak] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
         assert_eq!(app.session.active().unwrap().revision, revision, "{label:?} changes nothing");
     }
+}
+
+fn set_fractional_widths(app: &mut PhotocraftApp, id: LayerId, on: bool) {
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("a type layer") };
+    t.fractional_widths = on;
+}
+
+/// #29630: the greyed Fractional Widths row is checked while a selected type layer has the setting on, also when the
+/// others have it off, as Faux Bold and Underline show a mixed selection; without a type layer it shows new type's.
+#[test]
+fn fractional_widths_shows_the_selected_layers_setting() {
+    let (mut app, ids) = app();
+    let label = C::FractionalWidths;
+    for (first, second) in [(true, true), (false, true), (true, false), (false, false)] {
+        set_fractional_widths(&mut app, ids[0], first);
+        set_fractional_widths(&mut app, ids[1], second);
+        assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(first || second), "layers set to {first} and {second}");
+    }
+    set_fractional_widths(&mut app, ids[0], true);
+    app.run("layer.select", json!({"layer": ids[1].0, "mode": "replace"})).unwrap();
+    assert!(!checked(&app, label), "a layer that is not selected does not count");
+
+    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    empty.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert_eq!(state(&empty, label), state(&empty, label).enabled(false).checked(true), "new type has the setting on");
 }
 
 /// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
@@ -448,13 +497,38 @@ fn reset_character_is_greyed_during_an_inline_type_edit() {
 }
 
 #[test]
-fn without_a_type_layer_whole_layer_commands_are_greyed() {
+fn without_a_type_layer_change_text_orientation_is_greyed() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    for command in [C::ChangeTextOrientation, C::ResetCharacter] {
-        assert_eq!(state(&app, command), state(&app, command).enabled(false));
-    }
+    let command = C::ChangeTextOrientation;
+    assert_eq!(state(&app, command), state(&app, command).enabled(false));
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
+}
+
+/// #32336
+#[test]
+fn without_a_type_layer_reset_character_resets_the_next_types_character_settings() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(false), "greyed without a document");
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let new_type = |app: &PhotocraftApp| super::super::defaults::default_style_params(app, &app.ui.tool_options);
+    let kept = json!({"size": 33, "align": "center", "firstLineIndent": 7, "language": "de-DE"});
+    super::super::apply(&mut app, kept, None);
+    super::super::set_new_type_color(&mut app, [1.0, 0.0, 0.0, 1.0]);
+    let fresh = new_type(&app);
+    let changed = json!({"font": "Other", "fontStyle": "Bold", "digits": "persian", "tracking": 90, "fauxBold": true, "features": {"swsh": true}});
+    super::super::apply(&mut app, changed.clone(), None);
+    let set = new_type(&app);
+    assert!(changed.as_object().unwrap().iter().all(|(key, value)| set[key] == *value), "new type takes the changes: {set}");
+    app.ui.tool_options.type_aa = "none".into();
+    let states = app.session.active().unwrap().history.past_len();
+
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(true));
+    fire(&mut app, C::ResetCharacter);
+
+    assert_eq!(new_type(&app), fresh, "the size, language, colour and paragraph settings stay, the rest is reset");
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    assert_eq!(app.session.active().unwrap().history.past_len(), states);
 }
 
 #[test]

@@ -72,6 +72,19 @@ fn with_a_document_each_item_needs_something_to_show() {
     assert!(!on(&app, "artboardGuides"), "a canvas guide is no artboard guide");
 }
 
+/// #26787: only a guide inside a board is an artboard guide; one on the board's edge or beside it is not.
+#[test]
+fn artboard_guides_is_enabled_only_with_a_guide_on_an_artboard() {
+    let mut app = with_document();
+    app.run("layer.new.artboard", json!({"rect": [50, 50, 100, 50]})).unwrap();
+    for (position, enabled) in [(20, false), (50, false), (80, true)] {
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+        assert_eq!(on(&app, "artboardGuides"), enabled, "with a guide at {position}");
+    }
+    app.run("view.clearSelectedArtboardGuides", json!({})).unwrap();
+    assert!(!on(&app, "artboardGuides") && on(&app, "canvasGuides"), "only canvas guides are left");
+}
+
 #[test]
 fn target_path_needs_a_targeted_path_not_just_one() {
     let mut app = with_document();
@@ -201,4 +214,70 @@ fn engine_execute_refuses_a_greyed_item_and_leaves_its_flag() {
     let reply = control(&mut app, "engine.execute", json!({"command": "view.show.notes"}));
     assert!(!reply.to_string().contains("not available"), "{reply}");
     assert!(!app.ui.view.show.notes);
+}
+
+/// Whether automation refuses `view.show.all` through `method`.
+fn all_refused(app: &mut PhotocraftApp, method: &str) -> bool {
+    let params = if method == "engine.execute" { json!({"command": "view.show.all"}) } else { json!({"id": "view.show.all"}) };
+    let reply = control(app, method, params);
+    reply.to_string().contains("not available")
+}
+
+#[test]
+fn all_is_enabled_again_after_artboard_names_is_unchecked() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 400, "height": 300, "artboard": true})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.show.all", json!({})).unwrap();
+    assert!(!on(&app, "all") && !row_enabled(&mut app, "all"), "everything is on");
+
+    crate::menus::invoke(&mut app, &ctx, "view.show.artboardNames", json!({"on": false})).unwrap();
+    assert!(on(&app, "all"), "All would show the names again");
+    assert!(row_enabled(&mut app, "all"), "the cached row follows the preference");
+    crate::menus::invoke(&mut app, &ctx, "view.show.all", json!({})).unwrap();
+    assert!(!app.session.prefs().artboard_names_hidden);
+    assert!(!on(&app, "all") && !row_enabled(&mut app, "all"));
+
+    for method in ["ui.menu.invoke", "engine.execute"] {
+        crate::menus::invoke(&mut app, &ctx, "view.show.artboardNames", json!({"on": false})).unwrap();
+        assert!(!all_refused(&mut app, method), "{method} runs All");
+        assert!(!app.session.prefs().artboard_names_hidden, "{method} shows the names again");
+    }
+}
+
+#[test]
+fn none_is_enabled_again_when_preview_shows_only_tile_bounds() {
+    let mut app = with_document();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.show.none", json!({})).unwrap();
+    assert!(!row_enabled(&mut app, "none"));
+
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(true));
+    assert!(row_enabled(&mut app, "none"));
+
+    control(&mut app, "ui.menu.invoke", json!({"id": "view.show.none"}));
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(false));
+    assert!(!row_enabled(&mut app, "none"));
+}
+
+#[test]
+fn all_is_enabled_again_after_tile_bounds_is_unchecked() {
+    let mut app = with_document();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "view.show.all", json!({})).unwrap();
+    assert!(!on(&app, "all") && !row_enabled(&mut app, "all"), "everything is on");
+
+    crate::menus::invoke(&mut app, &ctx, crate::view_cmds::TILE_BOUNDS, json!({"on": false})).unwrap();
+    assert!(on(&app, "all"), "All would check the tile bounds again");
+    assert!(row_enabled(&mut app, "all"), "the cached row follows the tile bounds");
+    assert!(!all_refused(&mut app, "ui.menu.invoke"));
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(true), "All checked the tile bounds again");
+    assert!(!on(&app, "all") && !row_enabled(&mut app, "all"));
+
+    crate::menus::invoke(&mut app, &ctx, crate::view_cmds::TILE_BOUNDS, json!({"on": false})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    assert!(!app.ui.view.pattern_preview);
+    assert!(!on(&app, "all") && !row_enabled(&mut app, "all"), "the tile bounds count only while Pattern Preview is on");
 }

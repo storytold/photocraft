@@ -11,7 +11,7 @@ pub(super) fn app() -> Box<PhotocraftApp> {
     app
 }
 
-fn work_path(app: &mut PhotocraftApp) {
+pub(super) fn work_path(app: &mut PhotocraftApp) {
     app.run(
         "path.set",
         json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [
@@ -60,13 +60,13 @@ pub(super) fn close_dialogs(app: &mut PhotocraftApp) {
 }
 
 /// The open hosted parameter dialog.
-pub(super) fn hosted(app: &mut PhotocraftApp) -> &mut HostedParamDialog {
+pub(crate) fn hosted(app: &mut PhotocraftApp) -> &mut HostedParamDialog {
     app.framework.dialogs.get_mut::<HostedParamDialog>().expect("a hosted parameter dialog is open")
 }
 
 /// Presses OK on the open hosted parameter dialog through the app's dialog path: a family that judges a held OK
 /// answers it, then its run takes the result.
-pub(super) fn confirm_hosted(app: &mut PhotocraftApp, ctx: &Context) {
+pub(crate) fn confirm_hosted(app: &mut PhotocraftApp, ctx: &Context) {
     try_confirm_hosted(app, ctx).expect("OK was accepted");
 }
 
@@ -566,9 +566,41 @@ fn type_layer_menu_in_a_multiselection_acts_on_the_clicked_type() {
     let st = app.session.active().unwrap();
     assert_eq!(st.active_layer.map(|l| l.0), Some(bottom), "the clicked type is the target");
     assert_eq!(st.selected_layers().len(), 2, "the multiselection stays");
+    // The menu bar greys Create Work Path for two type layers; here the clicked one is its source (#27881).
+    assert!(!crate::menus::is_enabled(&app, "type.createWorkPath"));
+    assert!(entry_enabled(&app, app.ui.canvas_tool_menu.as_ref().unwrap(), "type.createWorkPath"));
+    choose(&mut app, &ctx, "type.createWorkPath");
+    assert!(app.session.active().unwrap().doc.work_path.is_some());
+    assert!(open_here(&mut app, Tool::Type, at));
     choose(&mut app, &ctx, "type.rasterizeTypeLayer");
     assert!(text_of(&app, bottom).is_none(), "the clicked type is rasterized");
     assert!(text_of(&app, top).is_some(), "not the other selected type");
+}
+
+/// #27881: the Convert rows are judged on the clicked type, not on the selection. Path text can't convert, whatever
+/// is selected beside it.
+#[test]
+fn type_layer_menu_greys_convert_for_clicked_path_text_beside_point_text() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::Type;
+    let point = app.run("type.create", json!({"text": "Top", "size": 30, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    let on_path = app.run("type.create", json!({"text": "Low", "size": 30, "x": 10, "y": 90})).unwrap()["layer"].as_u64().unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [10, 90, 190, 98]})).unwrap();
+    let source = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("type.attachToPath", json!({"layer": on_path, "shape": source})).unwrap();
+    app.run("layer.select", json!({"layer": point})).unwrap();
+    app.run("layer.select", json!({"layer": on_path, "mode": "add"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "type.convertToParagraphText"), "the selected point text converts from the menu bar");
+    let at = [25.0, 80.0];
+    assert_eq!(crate::type_tool::hit_layer(&mut app, at[0], at[1]).map(|l| l.0), Some(on_path));
+    assert!(open_here(&mut app, Tool::Type, at));
+    let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+    assert!(matches!(menu.kind, MenuKind::TypeLayer { shape: TypeShape::Other }), "{:?}", menu.kind);
+    for command in ["type.convertToParagraphText", "type.convertToPointText"] {
+        assert!(!entry_enabled(&app, menu, command), "{command}");
+    }
+    assert!(entry_enabled(&app, menu, "type.convertToShape"));
 }
 
 #[test]
@@ -581,13 +613,14 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     // Away from the misspelling (past the end of the line): no spelling rows.
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty());
-    // Over "Teh": its suggestions head the menu, then Add to Dictionary.
+    // Over "Teh": its suggestions head the menu, then Ignore All and Add to Dictionary.
     assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     let rows = spelling_rows(&menu);
     assert!(rows.iter().any(|(l, _)| l == "The"), "{rows:?}");
     assert_eq!(rows.last().map(|(_, id)| id.as_str()), Some(SPELLING_ADD));
-    assert!(rows.len() <= MAX_SUGGESTIONS + 1, "at most {MAX_SUGGESTIONS} suggestions and Add to Dictionary: {rows:?}");
+    assert_eq!(rows.iter().rev().nth(1).map(|(_, id)| id.as_str()), Some(SPELLING_IGNORE_ALL));
+    assert!(rows.len() <= MAX_SUGGESTIONS + 2, "at most {MAX_SUGGESTIONS} suggestions, Ignore All and Add to Dictionary: {rows:?}");
     assert!(available(&app, &menu, &rows[0].1));
     let pick = rows.iter().find(|(l, _)| l == "The").unwrap().1.clone();
     choose(&mut app, &ctx, &pick);
@@ -600,6 +633,26 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqx"));
     choose(&mut app, &ctx, SPELLING_ADD);
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
+}
+
+/// #8204: Ignore All stops offering a word for the rest of the run, in every type layer, without
+/// touching the user dictionary or the text.
+#[test]
+fn ignore_all_drops_the_spelling_rows_of_a_word_for_the_run() {
+    let mut app = app();
+    app.ui.tool = Tool::Type;
+    let id = app.run("type.create", json!({"text": "Zqxv cat", "size": 12, "x": 4, "y": 20})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqxv"), "{:?}", menu.kind);
+    assert!(available(&app, &menu, SPELLING_IGNORE_ALL));
+    choose(&mut app, &ctx, SPELLING_IGNORE_ALL);
+    assert_eq!(text_of(&app, id).unwrap().text, "Zqxv cat", "Ignore All leaves the text");
+    assert!(app.session.prefs().user_dictionary.is_empty(), "and the user dictionary");
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty(), "the ignored word has no spelling rows");
 }
 
 #[test]

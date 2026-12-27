@@ -54,6 +54,30 @@ pub fn full(s: &Session, p: &Pattern) -> std::result::Result<Pattern, String> {
     Ok(f)
 }
 
+/// The longest side of a brush texture tile made from a library pattern.
+const BRUSH_TILE_SIDE: u32 = 256;
+
+/// A grayscale tile of the library pattern `p` for a brush's texture: luminance, sampled so the longer side is at
+/// most 256 px (a pattern file can declare a padded source of any size).
+pub fn brush_tile(p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    let (w, h) = (p.width.max(1), p.height.max(1));
+    let format = p.surface.format();
+    let step = (w.max(h) as f32 / BRUSH_TILE_SIDE as f32).max(1.0);
+    let (tw, th) = (((w as f32 / step) as u32).max(1), ((h as f32 / step) as u32).max(1));
+    photocraft_paint::tile::GrayTile::from_fn(tw, th, |x, y| {
+        let (sx, sy) = (((x as f32 * step) as u32).min(w - 1), ((y as f32 * step) as u32).min(h - 1));
+        let px = p.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
+        let [r, g, b, _] = photocraft_raster::to_rgba(&format, &px);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    })
+}
+
+/// [`brush_tile`] of the library pattern `p` with its full pixels, or of the preview the library holds when the
+/// preset store can't give them.
+pub fn library_brush_tile(s: &Session, p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    brush_tile(full(s, p).as_ref().unwrap_or(p))
+}
+
 /// The library pattern `key` names (the panel's selection or the first for an empty key).
 fn library_pattern<'a>(s: &'a Session, key: &str) -> Option<&'a Pattern> {
     if key.is_empty() {
@@ -72,6 +96,11 @@ pub fn resolve_id(s: &Session, key: &str) -> Option<String> {
         return Some(p.id.clone());
     }
     library_pattern(s, key).map(|p| p.id.clone())
+}
+
+/// The id of the library's first pattern: where a new Pattern Fill layer starts, whatever the Patterns panel has selected.
+pub fn default_new_fill_id(s: &Session) -> Option<String> {
+    s.patterns.items.first().map(|p| p.id.clone())
 }
 
 /// Finds a pattern by id or name: the active document's first, then the library. An empty key
@@ -407,8 +436,10 @@ const MAX_DEFINE_EDGE: u32 = 8000;
 
 /// Whether `sel` is a single sharp-edged rectangle: nothing selected outside its own bounds and
 /// every pixel inside fully selected.
-fn is_sharp_rect(sel: &Surface) -> bool {
-    let bounds = sel.content_bounds();
+fn is_sharp_rect(sel: &Surface, bounds: Rect) -> bool {
+    if sel.known_solid_selection().is_some() {
+        return true;
+    }
     if bounds.is_empty() {
         return false;
     }
@@ -432,10 +463,14 @@ fn is_sharp_rect(sel: &Surface) -> bool {
 fn define_enabled(s: &Session) -> std::result::Result<(), String> {
     can_define(s)?;
     let st = s.active().ok_or("no document open")?;
-    if let Some(sel) = &st.doc.selection
-        && !is_sharp_rect(sel)
-    {
-        return Err("Define Pattern requires no selection or a single sharp rectangular selection".into());
+    if let Some(sel) = &st.doc.selection {
+        let bounds = sel.content_bounds();
+        let capture = bounds.intersect(&st.doc.bounds());
+        // Like an oversized canvas with no selection, let invocation report the edge limit.
+        // The shape cannot make an oversized capture valid, and scanning it could be expensive.
+        if capture.width().max(capture.height()) <= MAX_DEFINE_EDGE && !is_sharp_rect(sel, bounds) {
+            return Err("Define Pattern requires no selection or a single sharp rectangular selection".into());
+        }
     }
     Ok(())
 }
@@ -515,26 +550,18 @@ pub fn default_capture_bounds(s: &Session) -> Result<Rect> {
 
 fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
     let cmd = "edit.definePattern";
-    let r = match p.get("rect").and_then(Value::as_array) {
+    let (bounds, selection) = match p.get("rect").and_then(Value::as_array) {
         Some(a) if a.len() == 4 => {
             let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
-            Rect::new(v[0], v[1], v[2], v[3])
+            (Rect::new(v[0], v[1], v[2], v[3]), None)
         }
-        _ => {
-            if let Some(sel) = &doc.selection
-                && !sel.content_bounds().is_empty()
-                && !is_sharp_rect(sel)
-            {
-                return Err(bad(cmd, "Define Pattern requires no selection or a single sharp rectangular selection"));
-            }
-            doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds())
-        }
-    }
-    .intersect(&doc.bounds());
+        _ => (doc.selection.as_ref().map_or(doc.bounds(), Surface::content_bounds), doc.selection.as_ref()),
+    };
+    let r = bounds.intersect(&doc.bounds());
     if r.is_empty() {
         return Err(bad(cmd, "the area is empty"));
     }
-    if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
+    if r.width().max(r.height()) > MAX_DEFINE_EDGE {
         return Err(bad(cmd, "patterns are limited to 8000 × 8000 px"));
     }
     // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
@@ -542,6 +569,11 @@ fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
     let sample = doc.pixel_format().sample;
     if u64::from(r.width()) * u64::from(r.height()) > max_px {
         return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
+    }
+    if let Some(sel) = selection
+        && !is_sharp_rect(sel, bounds)
+    {
+        return Err(bad(cmd, "Define Pattern requires no selection or a single sharp rectangular selection"));
     }
     Ok(r)
 }
@@ -554,8 +586,14 @@ fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
 }
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    const MAX_NAME_CHARS: usize = 240;
     let cmd = "pattern.rename";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|n| n.chars().take(MAX_NAME_CHARS).collect::<String>())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| bad(cmd, "missing `name`"))?;
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
@@ -637,7 +675,7 @@ pub(crate) fn insert_fill_layer(
     let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
     ensure_in_doc(doc, pat);
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
-    let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
     origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
@@ -720,9 +758,30 @@ fn is_default_layer_name(name: &str) -> bool {
     name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The modes the reference refuses a pattern fill layer in; Duotone and Multichannel are not measured and stay
+/// available (#25811).
+pub(crate) fn new_fill_layer_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().map(|st| st.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => has_doc(s),
+    }
+}
+
 /// `layer.newFillLayer.pattern`: a Pattern Fill layer above the active one, masked as the Layers panel's Use Default Masks on Fill Layers option says.
 fn new_fill_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    let pat = resolve_param(s, "layer.newFillLayer.pattern", p)?;
+    new_fill_layer_enabled(s).map_err(|why| EngineError::Disabled(crate::pattern_fill_cmds::CREATE.into(), why))?;
+    let named = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    // Without a pattern the layer starts from the library's first one, not the Patterns panel's selection.
+    let mut with_default = p.clone();
+    if !named("pattern")
+        && !named("patternName")
+        && let Some(first) = default_new_fill_id(s)
+        && let Some(o) = with_default.as_object_mut()
+    {
+        o.insert("pattern".into(), Value::String(first));
+    }
+    let pat = resolve_param(s, "layer.newFillLayer.pattern", &with_default)?;
     let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
     let id = s.edit("New Pattern Fill Layer", |doc, active| insert_fill_layer(doc, active, &pat, p, default_mask))?;
     Ok(json!({"layer": id.0, "pattern": pat.id}))
@@ -748,6 +807,8 @@ fn brush_texture(s: &mut Session, p: &Value) -> Result<Value> {
     let tile = photocraft_paint::GrayTile::from_f32(pat.width, pat.height, &lum);
     let t = &mut s.tools.brush.texture;
     t.pattern = photocraft_paint::Pattern::Tile(tile);
+    // Not the tile that `brush_tile` makes from the library: a remembered id would put that one in its place.
+    t.pattern_id = None;
     t.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     if let Some(sc) = p.get("scale").and_then(Value::as_f64) {
         t.scale = (sc as f32 / 100.0).clamp(0.01, 10.0);
@@ -791,7 +852,7 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
     }
     match st.channel_view.target {
         crate::channel_cmds::ChannelTarget::LayerMask => true,
-        crate::channel_cmds::ChannelTarget::Composite if st.doc.quick_mask.is_none() => {
+        crate::channel_cmds::ChannelTarget::Composite if !st.channel_view.quick_mask_takes_composite(&st.doc) => {
             let view = &st.channel_view;
             let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
             let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
@@ -871,12 +932,12 @@ pub fn specs() -> Vec<CommandSpec> {
             run: export,
         },
         CommandSpec {
-            id: "layer.newFillLayer.pattern",
+            id: crate::pattern_fill_cmds::CREATE,
             label: "Pattern…",
             menu: &["Layer", "New Fill Layer"],
             shortcut: None,
             params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask)}"##,
-            enabled: has_doc,
+            enabled: new_fill_layer_enabled,
             journal: true,
             run: new_fill_layer,
         },
@@ -1056,5 +1117,17 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "pattern_fill_default_pattern_tests.rs"]
+mod pattern_fill_default_pattern_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_indexed_bitmap_tests.rs"]
+mod pattern_fill_indexed_bitmap_tests;
+
+#[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
 mod define_empty_area_tests;
+
+#[cfg(test)]
+#[path = "pattern_name_length_tests.rs"]
+mod pattern_name_length_tests;

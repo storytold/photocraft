@@ -126,18 +126,18 @@ fn only_zip_channels_pay_for_a_whole_plane() {
     for (compression, expected) in
         [(Some(Compression::Zip), 1000), (Some(Compression::ZipPrediction), 1000), (Some(Compression::Rle), 0), (Some(Compression::Raw), 0), (None, 0)]
     {
-        assert_eq!(whole_plane_bytes(Some(&channel(compression, None)), 1000), expected, "{compression:?}");
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, None)), 1000, false), expected, "{compression:?}");
         // Left in the source, a ZIP channel also reads its encoded bytes in; others are banded.
-        assert_eq!(whole_plane_bytes(Some(&channel(compression, source(77))), 1000), if expected > 0 { 1077 } else { 0 }, "{compression:?}");
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, source(77))), 1000, false), if expected > 0 { 1077 } else { 0 }, "{compression:?}");
     }
-    assert_eq!(whole_plane_bytes(None, 1000), 0, "a missing channel pays nothing");
+    assert_eq!(whole_plane_bytes(None, 1000, false), 0, "a missing channel pays nothing");
 }
 
 #[test]
 fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
     let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
     let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };
-    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb);
+    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb, false, 0);
     assert_eq!(input(Compression::Rle, None, false), 0, "a band in memory is borrowed");
     assert_eq!(input(Compression::Rle, source(10_000_000), false), 10_000_000, "the channel's length bounds the span");
     // Rows padded to the largest byte count a PSD row can declare.
@@ -147,7 +147,34 @@ fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
     assert_eq!(input(Compression::Zip, source(1 << 30), false), 0, "a ZIP channel pays its whole plane instead");
     assert_eq!(input(Compression::Unknown(9), source(1 << 30), false), 1 << 30, "read in whole before it is refused");
     assert_eq!(input(Compression::Unknown(9), None, false), 0);
-    assert_eq!(band_input_bytes(None, 256, 4000, false), 0);
+    assert_eq!(band_input_bytes(None, 256, 4000, false, false, 0), 0);
+}
+
+#[test]
+fn a_promoted_rle_channel_pays_for_its_widened_row_counts() {
+    let rle = |data: Vec<u8>| craft_psd::layer::ChannelData::new(0, Some(Compression::Rle), data);
+    let input = |c: &craft_psd::layer::ChannelData, psb, assume, widened| band_input_bytes(Some(c), 256, 4000, psb, assume, widened);
+    // 100 rows: two-byte counts widen to four, so the saved channel is 200 bytes longer.
+    let c = rle(vec![0; 1000]);
+    assert_eq!(input(&c, true, true, 100), 1200, "the PSB's channel carries the widened count table");
+    assert_eq!(input(&c, true, true, 0), 1000, "nothing widens");
+    assert_eq!(input(&c, true, false, 100), 0, "a band in memory is still borrowed");
+    let raw = craft_psd::layer::ChannelData::new(0, Some(Compression::Raw), vec![0; 1000]);
+    assert_eq!(input(&raw, true, true, 100), 1000, "only RLE counts widen");
+}
+
+#[test]
+fn a_promoted_psd_reopens_with_psb_band_inputs() {
+    let mut file = testgen::small(Version::Psd, Compression::Rle);
+    let before = estimate_reopen(&file).unwrap();
+    assert!(!file.write_as_psb);
+    file.promote_to_psb().unwrap();
+    assert_eq!(file.header.version, Version::Psd, "the model stays a PSD");
+    let promoted = estimate_reopen(&file).unwrap();
+    let reopened = PsdFile::from_source(craft_psd::Source::new(file.to_bytes().unwrap())).unwrap();
+    assert!(reopened.header.version.is_psb());
+    assert_eq!(promoted, super::estimate(&reopened).unwrap(), "the reopen estimate matches the PSB the file is written as");
+    assert!(promoted.total_bytes >= before.total_bytes);
 }
 
 #[test]
@@ -224,16 +251,34 @@ fn a_custom_limit_is_fatal_for_interactive_and_headless_imports() {
 
 #[test]
 fn accepted_off_canvas_pixels_and_depths_are_preserved() {
+    let rect = photocraft_geom::Rect::new(-8, -8, 32, 24);
+    // The fixture's Wide layer is hidden, so the composite cannot verify its off-canvas samples.
+    let wide_samples = |doc: &photocraft_doc::Document| {
+        let surface = doc.layers.iter().find(|layer| layer.name == "Wide").and_then(|layer| layer.surface()).expect("fixture's wide raster layer");
+        surface.read_region(photocraft_geom::Rect::new(-8, 5, 0, 7))
+    };
     for depth in [8, 16, 32] {
+        // The fixture generator uses the same layers and samples for every lossless compression.
+        let raw = testgen::layered(Version::Psd, ColorMode::Rgb, depth, Compression::Raw);
+        let (reference, _) = crate::psd_to_document(&raw);
+        assert_eq!(reference.depth, crate::pixels::sample_for_depth(depth));
+        let expected = photocraft_compose::render(&reference, rect);
+        let expected_wide = wide_samples(&reference);
+        assert!(expected_wide.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0.0), "{depth}-bit reference must contain off-canvas pixels");
         for compression in Compression::ALL {
-            let file = testgen::layered(Version::Psd, ColorMode::Rgb, depth, compression);
-            assert!(check(&file, DEFAULT_PSD_IMPORT_PIXEL_BYTES).is_ok());
-            let (doc, _) = crate::psd_to_document(&file);
-            assert_eq!(doc.depth, crate::pixels::sample_for_depth(depth));
+            let compressed;
+            let file = if compression == Compression::Raw {
+                &raw
+            } else {
+                compressed = testgen::layered(Version::Psd, ColorMode::Rgb, depth, compression);
+                &compressed
+            };
+            assert!(check(file, DEFAULT_PSD_IMPORT_PIXEL_BYTES).is_ok(), "{depth}-bit {compression:?}");
             let bytes = file.to_bytes().unwrap();
             let opened = crate::import("small.psd", &bytes).unwrap().document;
-            let rect = photocraft_geom::Rect::new(-8, -8, 32, 24);
-            assert_eq!(photocraft_compose::render(&opened, rect), photocraft_compose::render(&doc, rect));
+            assert_eq!(opened.depth, reference.depth, "{depth}-bit {compression:?}");
+            assert_eq!(photocraft_compose::render(&opened, rect), expected, "{depth}-bit {compression:?}");
+            assert_eq!(wide_samples(&opened), expected_wide, "{depth}-bit {compression:?}: hidden off-canvas pixels");
         }
     }
 }

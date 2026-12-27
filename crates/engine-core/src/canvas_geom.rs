@@ -2,8 +2,8 @@
 //! Trim and Image Size move everything in the document, not only pixels. Pixels are remapped by
 //! the callers; this module moves the rest: type, shape and smart-object transforms, vector masks,
 //! gradient fill angles, effect reference points, artboards, and document-level paths, guides,
-//! slices, notes and measurement marks. Layer effect angles are left alone (Photoshop keeps the
-//! Global Light when the canvas rotates).
+//! slices, notes and measurement marks. The five canvas turns also map local drop shadow
+//! angles. Global Light and other effect angles stay fixed.
 
 use std::sync::Arc;
 
@@ -311,9 +311,9 @@ pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
     }
 }
 
-/// Runs `f` (Image Size, Canvas Size, Image Rotation) and puts the count points back where they
+/// Runs `f` (Image Size, Canvas Size, Image Rotation, Crop, Trim and others) and puts the count points back where they
 /// were: they keep their document coordinates, also where they end up off the canvas, as in the
-/// reference application (#11762). Other marks follow the map as `f` applies it.
+/// reference application (#11762, #33353). Other marks follow the map as `f` applies it.
 pub fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
     let saved: Vec<Vec<[f64; 2]>> = doc.measurement.count_groups.iter().map(|g| g.points.clone()).collect();
     let r = f(doc);
@@ -378,6 +378,11 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
+    /// After a crop: clip existing shape caches, and render shapes with changed paint placement
+    /// or a missing cache.
+    CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
+    /// After trimming an export copy, preserve the existing painted shape pixels.
+    ClipShapeCaches,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -389,6 +394,24 @@ pub enum Refresh {
 /// origin retain their pixels too, since a redraw could replace the original glyphs.
 pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+}
+
+/// Clip a shape cache without materializing the rectangle between sparse tiles.
+pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
+    let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
+    for (coord, tile) in cache.tiles() {
+        let tile_rect = coord.rect();
+        let retained = tile_rect.intersect(&keep);
+        if retained.is_empty() {
+            continue;
+        }
+        if retained == tile_rect {
+            out.put_tiles([(*coord, tile.clone())]);
+            continue;
+        }
+        out.write_interleaved(retained, &cache.to_interleaved(retained));
+    }
+    out
 }
 
 pub fn refresh(doc: &mut Document, what: Refresh) {
@@ -404,7 +427,21 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Shape(sh) => match what {
+                    Refresh::CropShapes { translated_old_canvas, dx, dy }
+                        if photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy) =>
+                    {
+                        crate::vector_cmds::refresh_shape(snapshot, sh);
+                    }
+                    Refresh::CropShapes { .. } | Refresh::ClipShapeCaches => {
+                        if let Some(cache) = &mut sh.cache {
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
+                        } else {
+                            crate::vector_cmds::refresh_shape(snapshot, sh);
+                        }
+                    }
+                    Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
+                },
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
                 LayerContent::Smart(sm)
                     if what == Refresh::All
@@ -506,6 +543,21 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
 /// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
 /// is re-rendered; vector geometry follows through the matching affine map.
 pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
+    let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
+    turn_canvas_geometry(doc, turn);
+    crate::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
+        for effect in &mut layer.effects.items {
+            if let photocraft_doc::Effect::DropShadow(shadow) = effect
+                && !shadow.use_global_light
+            {
+                shadow.angle = map_angle(&a, shadow.angle);
+            }
+        }
+    });
+}
+
+/// Exact pixel and geometry turn for Arbitrary rotation, which leaves effect angles alone.
+pub(crate) fn turn_canvas_geometry(doc: &mut Document, turn: Turn) {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
@@ -519,3 +571,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "canvas_geom_effect_angle_tests.rs"]
+mod canvas_geom_effect_angle_tests;

@@ -3,7 +3,7 @@ use photocraft_doc::Layer;
 use super::moves::{move_layers, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
-use crate::damage::align_bounds;
+use crate::damage::align_bounds_with;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Edge {
@@ -46,10 +46,11 @@ impl Edge {
 
 /// Keep layers that have content bounds, in the given order.
 fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> {
-    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
+    layers.into_iter().filter_map(|id| Some((id, align_bounds_with(doc.layer(id)?, doc, &paints, doc.pixel_format().sample)?))).collect()
 }
 
-/// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
+/// The refusal for a selected or joining linked layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
 /// the command refuses it, while its menu state was not measured. The Background is locked in place by construction
 /// and still takes part. A locked layer together with a pixel selection was not measured either: there only
 /// `move_layers` refuses, when the layer would have to move.
@@ -62,19 +63,42 @@ pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -
     (!pixel_selection).then(|| format!("layer \"{}\" is position-locked", held.name))
 }
 
-/// The layers linked to the selected ones that join an alignment as if they were selected (#18445). Not measured
-/// together with a pixel selection or with links that reach into groups: there none join, and linked layers keep
-/// travelling with their partner.
-pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+/// Whether layers linked to the selected ones take part as if they were selected. Not measured together with a pixel
+/// selection or with links that reach into groups or artboards: there linked layers keep travelling with their partner,
+/// also those of another link in the same selection.
+fn links_join(doc: &Document, sel: &[LayerId]) -> bool {
     if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return false;
+    }
+    !with_links(doc, sel).iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some())
+}
+
+/// The layers linked to the selected ones that join an alignment (#18445) or a distribution (#30479) as if they were
+/// selected.
+pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+    if !links_join(doc, sel) {
         return Vec::new();
     }
-    let all = with_links(doc, sel);
-    let linked_in_group = all.iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some());
-    if linked_in_group {
-        return Vec::new();
-    }
-    all.into_iter().filter(|id| !sel.contains(id)).collect()
+    with_links(doc, sel).into_iter().filter(|id| !sel.contains(id)).collect()
+}
+
+/// [`joining_partners`] for a distribution, or `None` where links do not join and linked layers follow their partner.
+/// A linked group around a selected layer was not measured either, so it stops the joining as well (#30479).
+pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Option<Vec<LayerId>> {
+    let tree = doc.layers.index();
+    let linked: Vec<LayerId> = with_links(doc, sel).into_iter().filter(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some())).collect();
+    let in_linked_group = |id: &LayerId| std::iter::successors(tree.parent(*id), |p| tree.parent(*p)).any(|p| linked.contains(&p));
+    (links_join(doc, sel) && !sel.iter().any(in_linked_group)).then(|| joining_partners(doc, sel))
+}
+
+/// The layers whose position lock refuses a distribution because of a link: where links join (`partners` is `Some`, from
+/// [`distribute_partners`]), every layer taking part that is linked to another one, selected or not, so that selecting a
+/// partner as well changes nothing (#30479).
+pub(super) fn linked_taking_part(doc: &Document, sel: &[LayerId], partners: Option<&[LayerId]>) -> Vec<LayerId> {
+    let Some(partners) = partners else { return Vec::new() };
+    let all: Vec<LayerId> = sel.iter().chain(partners).copied().collect();
+    let group = |id: &LayerId| doc.layer(*id).and_then(|l| l.link_group);
+    all.iter().copied().filter(|id| group(id).is_some_and(|g| all.iter().filter(|other| group(other) == Some(g)).nth(1).is_some())).collect()
 }
 
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -212,12 +236,36 @@ fn dedup_moves(doc: &Document, moves: Vec<(LayerId, i32, i32)>) -> Vec<(LayerId,
 }
 
 pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
-    let sel = selected(s);
+    let mut sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Distribute", |doc, _| {
+    // Where links join (see `distribute_partners`), linked layers are distributed as if they were selected, each by its own
+    // move, and a position-locked one, selected or not, is refused before anything moves (#30479).
+    let partners = distribute_partners(&before, &sel);
+    let linked_join = partners.is_some();
+    if let Some(refusal) = position_locked(&before, &linked_taking_part(&before, &sel, partners.as_deref()), true) {
+        return Err(EngineError::Other(refusal));
+    }
+    sel.extend(partners.unwrap_or_default());
+    let name = match kind.as_str() {
+        "topEdges" => "Distribute Top Edges",
+        "verticalCenters" => "Distribute Vertical Centers",
+        "bottomEdges" => "Distribute Bottom Edges",
+        "leftEdges" => "Distribute Left Edges",
+        "horizontalCenters" => "Distribute Horizontal Centers",
+        "rightEdges" => "Distribute Right Edges",
+        "horizontally" => "Distribute Horizontally",
+        "vertically" => "Distribute Vertically",
+        _ => "Distribute",
+    };
+    let moved = s.edit(name, |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
+            // Two bounded endpoints have nothing to move. A third independent layer
+            // still counts for the history step, but a selected descendant does not.
+            if items.len() == 2 && top_level(doc, &sel).len() >= 3 {
+                return Ok(0);
+            }
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
         let n = items.len();
@@ -228,7 +276,8 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let v = kind == "vertically";
                 let lo = |r: &Rect| if v { r.y0 } else { r.x0 } as i64;
                 let hi = |r: &Rect| if v { r.y1 } else { r.x1 } as i64;
-                items.sort_by_key(|(_, r)| (lo(r) + hi(r), lo(r)));
+                // Keep bottom-to-top stack order when leading edges coincide.
+                items.sort_by_key(|(_, r)| lo(r));
                 let span = hi(&items[n - 1].1) - lo(&items[0].1);
                 let total: i64 = items.iter().map(|(_, r)| hi(r) - lo(r)).sum();
                 let gap = (span - total) as f64 / (n - 1) as f64;
@@ -246,13 +295,20 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let (first, last) = (edge.value2(&items[0].1) as f64, edge.value2(&items[n - 1].1) as f64);
                 for (i, (id, r)) in items.iter().enumerate() {
                     let want2 = first + (last - first) * i as f64 / (n - 1) as f64;
-                    let d = ((want2 - edge.value2(r) as f64) / 2.0).round() as i32;
+                    // Half pixels go right or down even for a negative move (#30486).
+                    let delta = (want2 - edge.value2(r) as f64) / 2.0;
+                    let d = (delta + 0.5).floor() as i32;
                     let (dx, dy) = edge.delta(d);
                     moves.push((*id, dx, dy));
                 }
             }
         }
-        let moves: Vec<_> = moves.into_iter().flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().map(move |l| (l, dx, dy))).collect();
+        // A linked layer without content has no place in the row and still follows its partner.
+        let own_move = |id: LayerId| linked_join && items.iter().any(|(item, _)| *item == id);
+        let moves: Vec<_> = moves
+            .into_iter()
+            .flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().filter(move |l| *l == id || !own_move(*l)).map(move |l| (l, dx, dy)))
+            .collect();
         let moves = dedup_moves(doc, moves);
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
@@ -269,6 +325,10 @@ mod align_group_own_child_tests;
 mod align_history_names_tests;
 
 #[cfg(test)]
+#[path = "distribute_spacing_order_tests.rs"]
+mod distribute_spacing_order_tests;
+
+#[cfg(test)]
 #[path = "align_group_locked_child_tests.rs"]
 mod align_group_locked_child_tests;
 
@@ -277,9 +337,21 @@ mod align_group_locked_child_tests;
 mod align_half_pixel_tests;
 
 #[cfg(test)]
+#[path = "distribute_empty_layer_tests.rs"]
+mod distribute_empty_layer_tests;
+
+#[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
 mod align_position_lock_enabled_tests;
 
 #[cfg(test)]
 #[path = "align_linked_layers_tests.rs"]
 mod align_linked_layers_tests;
+
+#[cfg(test)]
+#[path = "distribute_half_pixel_tests.rs"]
+mod distribute_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "distribute_linked_layers_tests.rs"]
+mod distribute_linked_layers_tests;

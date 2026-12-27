@@ -114,7 +114,12 @@ async fn lists_expected_tools() {
     }
     let info = client.peer_info().expect("server info");
     assert_eq!(info.server_info.as_ref().unwrap().name, "photocraft");
-    assert!(info.instructions.as_ref().is_some_and(|i| i.contains("command_list")));
+    let instructions = info.instructions.as_deref().expect("initialization instructions");
+    assert!(instructions.contains("command_list"));
+    assert!(!instructions.contains("one history step per command"));
+    assert!(instructions.contains("Inspect the actual history with doc_inspect before undoing edits or recovering from a failed batch"));
+    assert!(instructions.contains("edit.undo once per undoable history entry added, not once per command"));
+    assert!(instructions.contains("Undo does not roll back files written to disk"));
     client.cancel().await.unwrap();
 }
 
@@ -291,6 +296,20 @@ async fn tool_schemas_pass_strict_validators() {
     assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
+    let export = schema("doc_export");
+    let save = schema("doc_save");
+    assert_eq!(export["required"], json!(["path"]));
+    assert!(!save["required"].as_array().into_iter().flatten().any(|field| field == "path"));
+    assert_eq!(export["properties"]["path"]["type"], "string");
+    assert!(export["properties"]["path"]["description"].as_str().is_some_and(|d| d.contains("automation write root")));
+    assert_eq!(export["additionalProperties"], false);
+    assert_eq!(save["additionalProperties"], false);
+    let options = |schema: &Value| {
+        let mut properties = schema["properties"].as_object().unwrap().clone();
+        properties.remove("path");
+        properties
+    };
+    assert_eq!(options(&export), options(&save));
     client.cancel().await.unwrap();
 }
 
@@ -434,10 +453,16 @@ async fn bridge_doc_export_forwards_exact_quality_and_tiff_layers() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     for (tool, path, quality) in [("doc_export", "out.jpg", 38), ("doc_save", "out.webp", 73)] {
         let r = json_of(&call(&client, tool, json!({"path": path, "quality": quality})).await);
-        assert_eq!(r["saved"], json!({"path": path, "qualityPercent": quality}));
+        // `doc_export` is an export, not a document save (#16838).
+        let want = if tool == "doc_export" {
+            json!({"path": path, "qualityPercent": quality, "documentSave": false})
+        } else {
+            json!({"path": path, "qualityPercent": quality})
+        };
+        assert_eq!(r["saved"], want);
     }
     let saved = json_of(&call(&client, "doc_export", json!({"path": "out.tif", "tiffLayers": true})).await);
-    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true}));
+    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true, "documentSave": false}));
     let refused = call(&client, "doc_export", json!({"path": "out.jpg", "quality": 101})).await;
     assert_eq!(refused.is_error, Some(true));
     client.cancel().await.unwrap();
@@ -552,7 +577,17 @@ async fn bridge_doc_save_forwards_tiff_options() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true})).await);
-    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffLayers": false, "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+
+    let flat = json_of(&call(&client, "doc_export", json!({"path": "flat.tiff", "tiffLayers": false})).await);
+    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false, "documentSave": false}}));
+
+    let layered = json_of(&call(&client, "doc_save", json!({"path": "layered.tif", "tiffLayers": true})).await);
+    assert_eq!(layered, json!({"saved": {"path": "layered.tif", "tiffLayers": true}}));
+
+    let other_format = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(other_format, json!({"saved": {"path": "out.png", "documentSave": false}}));
+
     for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
         let r = call(&client, "doc_save", bad.clone()).await;
         assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
@@ -657,6 +692,20 @@ async fn bridge_doc_save_forwards_maximize_compatibility() {
     assert_eq!(saved, json!({"saved": {"path": "out.psd", "maximizeCompatibility": false}}));
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.psd"})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.psd"}}));
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+/// #16838: a bridged `doc_export` is an export, so it tells the app's `app.save` with `documentSave: false` not to say
+/// that Content Credentials could not be attached; a bridged `doc_save` sends nothing and stays a document save.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_export_tells_app_save_it_is_not_a_document_save() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let exported = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(exported, json!({"saved": {"path": "out.png", "documentSave": false}}));
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.png"})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.png"}}));
     client.cancel().await.unwrap();
     app.abort();
 }

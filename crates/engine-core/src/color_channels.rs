@@ -1,5 +1,6 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::LayerContent;
@@ -8,6 +9,9 @@ use serde_json::Value;
 
 use crate::{EngineError, Result, Session, channel_cmds::ChannelTarget};
 
+#[cfg(test)]
+#[path = "color_and_alpha_target_tests.rs"]
+mod color_and_alpha_target_tests;
 mod tone;
 #[cfg(test)]
 mod tone_dialog_tests;
@@ -44,6 +48,13 @@ pub fn selected(s: &Session) -> Option<ColorChannels> {
 pub fn target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     let count = s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc));
     if p.get("target").is_some() { explicit(p, count) } else { Ok(selected(s)) }
+}
+
+/// The colour channels Cut and Copy work on for this call, or `None` for the composite path. One
+/// targeted colour channel alone is the Channels panel's own state, which Cut and Copy follow
+/// only when the call says so by naming a target or a layer.
+pub(crate) fn clip_colors(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    Ok(target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some()))
 }
 
 /// The colour target of a Brush or Pencil stroke. In an 8-bit Multichannel document whose image is only
@@ -373,6 +384,7 @@ pub(crate) fn adjust(
     adjustment: &photocraft_doc::Adjustment,
     selection: Option<&Surface>,
     bounds: photocraft_geom::Rect,
+    icc: Option<&Arc<Vec<u8>>>,
 ) -> Result<()> {
     use photocraft_doc::Adjustment;
     if !matches!(
@@ -387,10 +399,10 @@ pub(crate) fn adjust(
     ) {
         // Colour adjustments such as Channel Mixer read the original other components.
         let before = surface.clone();
-        crate::pixels::adjust_surface(surface, adjustment, selection, surface.format().mode).map_err(EngineError::Other)?;
+        crate::pixels::adjust_surface_with_profile(surface, adjustment, selection, surface.format().mode, icc).map_err(EngineError::Other)?;
         return restrict_surface_in(&before, surface, colors, bounds);
     }
-    tone::adjust(surface, colors, adjustment, selection, bounds)
+    tone::adjust(surface, colors, adjustment, selection, bounds, icc)
 }
 
 /// Map a native tone record to the scalar RGB oracle without losing its combined record.
