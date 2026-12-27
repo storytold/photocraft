@@ -169,8 +169,9 @@ fn crop_developed(dev: &mut photocraft_raw::Developed, crop: crate::camera_raw_x
 }
 
 /// The tone curve `bytes` develop with by default: the fitted look's for a file without colour
-/// calibration (see [`import_raw_with`]), else the camera profile's (empty: none, or not a raw
-/// this crate decodes). For previews of the open-time raw-stage sliders
+/// calibration (see [`import_raw_with`]), else the file's own: a DNG's stored curve, the default
+/// curve of a DNG that states none, or the camera profile's (empty: none, or not a raw this
+/// crate decodes). For previews of the open-time raw-stage sliders
 /// ([`photocraft_raw::retone`]), in linear-light knots.
 pub fn tone_curve(bytes: &[u8]) -> Vec<[f32; 2]> {
     RawDecode::new(bytes).map(|d| d.tone_curve).unwrap_or_default()
@@ -278,8 +279,9 @@ impl RawStage {
         rest
     }
 
-    /// Applies `settings` to `px`, a `w` × `h` part of the developed picture; the whole of it unless the tone sliders
-    /// are neutral ([`retone_with_gains`]).
+    /// Applies `settings` to `px`, a `w` × `h` part of the developed picture: every pixel of that slice changes (unless
+    /// the settings are neutral altogether), and neutral tone sliders only skip the maps of the picture
+    /// ([`retone_with_gains`]).
     pub fn apply(&self, px: &mut [[f32; 4]], w: usize, h: usize, settings: RawStageSettings) {
         retone_with_gains(px, w, h, &self.curve, settings.gains, settings.tone);
     }

@@ -1,8 +1,9 @@
 //! Camera profiles measured by PhotoCraft, for raw formats that carry no colour description of
 //! their own (DNG does; Nikon NEF does not).
 //!
-//! Clean-room: every number here comes from our own measurements of the camera's output, never
-//! from another converter's tables. A profile gives the image area inside the sensor data (the
+//! Clean-room: every number here comes from our own measurements of the camera's output (and, for
+//! the default curve of a DNG that states none, of how a reference application renders a linear
+//! ramp), never from another converter's tables. A profile gives the image area inside the sensor data (the
 //! camera's own JPEG crop), the saturation level, a ForwardMatrix (white-balanced camera → XYZ D50,
 //! DNG semantics) and a default tone curve (like DNG ProfileToneCurve).
 //!

@@ -67,8 +67,8 @@ struct Wanted {
 
 pub(crate) struct DetailPreview {
     source: Surface,
-    /// The open-time dialog's camera tone curve: Shadows, Highlights, Clarity, Texture and Dehaze
-    /// then act on the raw data, in linear light before it (see [`retone`]).
+    /// The open-time dialog's camera tone curve: Exposure, white balance, Shadows, Highlights, Clarity,
+    /// Texture and Dehaze then act on the raw data, in linear light before it (see [`retone`]).
     pub(crate) raw_curve: Option<Arc<RawStage>>,
     area: PixelRect,
     coverage: Coverage,

@@ -259,7 +259,9 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
         }
     };
     let document = held.raw.document;
-    let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, &settings));
+    // Exposure and white balance act before the camera's tone curve in the preview and in Open: so in the thumbnail.
+    let stage = held.raw.decoded.as_ref().map(|d| std::sync::Arc::new(d.raw_stage()));
+    let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, stage, &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
@@ -313,8 +315,15 @@ pub(super) fn take_workspace_items(app: &mut PhotocraftApp) {
 }
 
 /// The thumbnail of `document` developed with `settings` from its default develop at thumbnail
-/// size: the RGB develop, as the filter's preview runs it.
-fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &ThumbPixels, settings: &CameraRaw) -> Option<egui::ColorImage> {
+/// size: the RGB develop, as the filter's preview runs it, with the raw-stage settings (Exposure, white balance,
+/// Shadows ...) applied under the camera's tone curve `stage` as the dialog's preview does.
+fn synced_thumb(
+    app: &PhotocraftApp,
+    document: photocraft_doc::DocId,
+    base: &ThumbPixels,
+    stage: Option<std::sync::Arc<photocraft_io::raw::RawStage>>,
+    settings: &CameraRaw,
+) -> Option<egui::ColorImage> {
     let doc = &app.session.documents().get(super::open::document_index(app, document)?)?.doc;
     let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(doc);
     let full_w = (doc.bounds().width().max(1)) as usize;
@@ -324,7 +333,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
         base: ProxyBase {
             proxy: std::sync::Arc::new(px.clone()),
             selection: None,
-            raw_curve: None,
+            raw_curve: stage,
             float,
             size: (*w, *h),
             full_w,
