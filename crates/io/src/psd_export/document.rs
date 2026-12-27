@@ -217,7 +217,7 @@ fn export_supported_document(
     let preserved = ex.smart.finish(crate::annotations_map::export_blocks(doc, patterns)?);
     // The type layers' `Txt2` is regenerated (the auto-kern modes live there, and a preserved
     // block goes stale as text is edited): one object per `TextIndex`, at the slot each layer's
-    // `TySh` names (unused slots stay empty; see `photocraft_text::psd::build_txt2`). The block
+    // `TySh` names (an unused slot of a block of our own holds an empty text; see `photocraft_text::psd::build_txt2`). The block
     // it replaces is handed over so a kept object keeps everything the file held beyond its text
     // and style runs (Photoshop's `/21 /1` glyph pen positions, …).
     let text_layers: Vec<(i32, &photocraft_doc::TextLayer)> = doc

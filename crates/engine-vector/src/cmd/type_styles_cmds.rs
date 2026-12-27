@@ -391,7 +391,8 @@ struct Op {
 }
 
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
-/// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
+/// `old`), applying `op` to bytes `a..b`. `None` when nothing changed, else whether the layer has to be drawn anew
+/// (not for the kinsoku and mojikumi sets alone).
 fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> Option<bool> {
     let before = (t.runs.clone(), t.paragraphs.clone());
     let text = t.text.clone();
@@ -475,11 +476,12 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     Some(!same_characters || without_line_sets(&t.paragraphs) != without_line_sets(&before.1))
 }
 
-/// `paragraphs` without their kinsoku and mojikumi sets, which the layout does not follow, runs that are alike then as one.
+/// `paragraphs` without what the layout does not follow: the link to their style and their kinsoku and mojikumi sets. Runs
+/// that are alike then are one.
 fn without_line_sets(paragraphs: &[ParagraphRun]) -> Vec<ParagraphRun> {
     let mut out: Vec<ParagraphRun> = Vec::new();
     for p in paragraphs {
-        let style = ParagraphStyle { kinsoku: Default::default(), mojikumi: Default::default(), ..p.style.clone() };
+        let style = ParagraphStyle { style_sheet: None, kinsoku: Default::default(), mojikumi: Default::default(), ..p.style.clone() };
         match out.last_mut().filter(|last| last.style == style) {
             Some(last) => last.len += p.len,
             None => out.push(ParagraphRun { len: p.len, style }),
@@ -718,7 +720,10 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         commit_character_list(s, "New Character Style", st)?;
     }
     let mut out = json!({ "id": id, "name": name });
-    warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut out);
+    // A character style does not take them.
+    if paragraph {
+        warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut out);
+    }
     Ok(out)
 }
 

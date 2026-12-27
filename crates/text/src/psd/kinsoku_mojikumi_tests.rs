@@ -2,10 +2,10 @@
 //! reference application's files.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape};
+use photocraft_doc::text::{CharStyle, Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
 
 use super::E;
-use crate::psd::{apply_txt2, build_txt2, build_tysh, engine_data, needs_txt2, parse_txt2, parse_tysh, text_layer_from_tysh, write_tysh};
+use crate::psd::{apply_txt2, build_txt2, build_tysh, engine_data, keep_txt2, needs_txt2, parse_txt2, parse_tysh, text_layer_from_tysh, write_tysh};
 
 fn layer(sets: [(Kinsoku, Mojikumi); 3]) -> TextLayer {
     let paragraphs = sets
@@ -122,10 +122,14 @@ fn a_block_of_our_own_follows_later_edits() {
 /// The first layer deleted, the others keep their numbers: its slot is no empty object.
 #[test]
 fn a_deleted_layers_slot_holds_an_empty_text() {
-    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let mut set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let style = CharStyle { postscript_name: Some("NotTheDefault".into()), ..Default::default() };
+    set.runs = vec![TextRun { len: set.text.len(), style }];
     let block = build_txt2(&[(0, &set), (1, &set)], None);
     let e = parse_txt2(&build_txt2(&[(1, &set)], Some(&block))).unwrap();
     let objects = e.path(&["1", "1"]).and_then(E::as_array).unwrap();
+    let fonts = |e: &E| e.path(&["0", "1", "0"]).and_then(E::as_array).map(<[E]>::len);
+    assert_eq!(fonts(&e), fonts(&parse_txt2(&build_txt2(&[(0, &set)], None)).unwrap()), "no font for the empty text");
     let text = |i: usize| objects[i].path(&["0", "0"]).and_then(E::as_str).unwrap();
     assert_eq!([text(0), text(1)], ["\r", "One\rTwo\rSix\r"]);
     for (i, object) in objects.iter().enumerate() {
@@ -208,6 +212,11 @@ fn a_pick_reaches_its_own_paragraph_only() {
         let saved = parse_txt2(&build_txt2(&[(0, &layer(want.clone()))], Some(&file))).unwrap();
         let mut open = text_layer_from_tysh(&tysh, 72.0).unwrap();
         apply_txt2(&mut open, &tysh, &saved);
+        assert_eq!(sets(&open), want);
+        // The block that is kept when a restyle was refused gets the sets too.
+        let kept = parse_txt2(&keep_txt2(&[(0, &layer(want.clone()))], Some(&file))).unwrap();
+        let mut open = text_layer_from_tysh(&tysh, 72.0).unwrap();
+        apply_txt2(&mut open, &tysh, &kept);
         assert_eq!(sets(&open), want);
     }
 }

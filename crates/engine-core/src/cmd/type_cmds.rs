@@ -1125,12 +1125,19 @@ pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result:
 }
 
 /// [`refresh_at`] after an edit the layout does not follow: the pixels stay, also a file's own for a missing font, and so do
-/// the bounds in the PSD type data, which is written anew. A layer without either is drawn.
+/// the bounds in the PSD type data, which is written anew. A layer without
+/// pixels is drawn, and one without such data gets it from a layout.
 pub fn refresh_undrawn(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
     photocraft_text::psd::restore_dynamic_text(t);
     match photocraft_text::psd::rebuild_tysh(t, dpi).filter(|_| t.cache.is_some()) {
         Some(raw) => t.psd_raw = Some(Arc::new(raw)),
-        None => refresh_at(dpi, format, t),
+        None => {
+            let pixels = (t.cache.clone(), t.cache_from_file);
+            refresh_at(dpi, format, t);
+            if pixels.0.is_some() {
+                (t.cache, t.cache_from_file) = pixels;
+            }
+        }
     }
 }
 

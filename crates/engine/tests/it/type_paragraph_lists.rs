@@ -215,21 +215,37 @@ fn a_kinsoku_pick_keeps_the_pixels_of_the_file() {
     let (mut s, id) = fixture();
     let style = s.execute("type.paragraphStyle.new", json!({"name": "JP", "attrs": {"kinsoku": "jisWeak"}, "apply": true, "layer": id})).unwrap();
     assert!(style["warnings"].to_string().contains("kinsoku"), "{style}");
+    // Pixels no layout draws.
+    let mark = photocraft_geom::Rect::new(300, 200, 305, 205);
     let from_file = |s: &mut Session| {
         s.edit("file pixels", |doc, _| {
             let LayerContent::Text(t) = &mut doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().content else { panic!("not type") };
             t.cache_from_file = Some(true);
+            t.cache.as_mut().unwrap().fill_rect(mark, &[1.0; 4]);
             Ok(())
         })
         .unwrap();
     };
     from_file(&mut s);
+    let bounds = |t: &TextLayer| {
+        let data = photocraft_text::psd::parse_tysh(t.psd_raw.as_deref().unwrap()).unwrap();
+        ["bounds", "boundingBox"].map(|key| data.text.items.iter().find(|(k, _)| k.is(key)).map(|(_, v)| format!("{v:?}")))
+    };
+    let measured = bounds(&text(&s, id));
+    // Applying another style with a set only changes the link too.
+    s.execute("type.paragraphStyle.new", json!({"name": "JP 2", "attrs": {"kinsoku": "jisWeak"}, "apply": true, "layer": id})).unwrap();
+    assert_eq!(text(&s, id).cache_from_file, Some(true));
+    s.execute("type.paragraphStyle.apply", json!({"id": style["id"], "layer": id})).unwrap();
     s.execute("type.paragraphStyle.set", json!({"id": style["id"], "attrs": {"kinsoku": "jisMaximum"}})).unwrap();
     s.execute("type.setStyle", json!({"layer": id, "mojikumi": "set1"})).unwrap();
     let t = text(&s, id);
     let p = &t.paragraph_runs()[0].style;
     assert_eq!((format!("{:?} {:?}", p.kinsoku, p.mojikumi), t.cache_from_file), ("JisMaximum Set1".into(), Some(true)));
+    let marked = |t: &TextLayer| t.cache.as_ref().unwrap().content_bounds().contains_rect(&mark);
+    assert!(marked(&t), "the pixels stay");
+    assert_eq!(bounds(&t), measured);
     // An edit the layout follows draws the text.
     s.execute("type.setStyle", json!({"layer": id, "align": "center"})).unwrap();
-    assert_eq!(text(&s, id).cache_from_file, Some(false));
+    let t = text(&s, id);
+    assert!(t.cache_from_file == Some(false) && !marked(&t));
 }

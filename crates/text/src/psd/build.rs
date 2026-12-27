@@ -11,7 +11,7 @@ use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
-use photocraft_doc::text::{DynamicLayout, DynamicText};
+use photocraft_doc::text::{DynamicLayout, DynamicText, TextRun};
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
 /// its values, alpha first.
@@ -1048,7 +1048,7 @@ fn fresh_text_object(frame: usize, text: &str, layer: &TextLayer, dpi: f32) -> E
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    // A refused restyle keeps the file's block, with the hyphenation settings brought up to date.
+    // A refused restyle keeps the file's block, with the hyphenation settings and the sets brought up to date.
     build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| keep_txt2(objects, previous))
 }
 
@@ -1140,15 +1140,15 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     build_txt2_counting(objects, previous, dpi).map(|(block, _)| block)
 }
 
-/// Gives each empty slot of a PhotoCraft-native block the object of an empty text. It is the slot of a deleted layer,
+/// Gives each empty slot of a PhotoCraft-native block the object of an empty text in `style`, one the block's layers use. It is the slot of a deleted layer,
 /// whose number no layer has now, and the reference can refuse a block with an empty slot (#29964). More than
 /// [`MAX_FILLED_SLOTS`] of them are a crafted file's, and stay empty.
-fn fill_empty_slots(slots: &mut [E], fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
+fn fill_empty_slots(slots: &mut [E], style: CharStyle, fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
     let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
     if slots.iter().filter(|s| empty(s)).count() > MAX_FILLED_SLOTS {
         return Ok(());
     }
-    let blank = TextLayer::default();
+    let blank = TextLayer { runs: vec![TextRun { len: 0, style }], ..Default::default() };
     for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
         let mut object = fresh_text_object(at, "\r", &blank, dpi);
         if let (Some(model), Some(runs)) = (object.get_mut("0"), txt2_style_runs(&blank, &minimal_txt2_style_run(), fonts, dpi, true)?) {
@@ -1348,7 +1348,8 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
         }
     }
     if native {
-        fill_empty_slots(&mut slots, &mut fonts, dpi)?;
+        let style = objects.first().and_then(|(_, layer)| layer.char_runs().into_iter().next()).map(|run| run.style).unwrap_or_default();
+        fill_empty_slots(&mut slots, style, &mut fonts, dpi)?;
     }
     // The outer dictionary keeps whatever the block held (`/98` version, block extras, …), and
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
@@ -1893,9 +1894,14 @@ pub fn rebuild_tysh(layer: &TextLayer, dpi: f32) -> Option<Vec<u8>> {
     let old = parse_tysh(layer.psd_raw.as_deref()?)?;
     let mut new = parse_tysh(&build_tysh(layer, dpi, None)?)?;
     for key in ["bounds", "boundingBox"] {
-        let kept = old.text.items.iter().find(|(k, _)| k.is(key));
-        if let (Some((_, kept)), Some((_, value))) = (kept, new.text.items.iter_mut().find(|(k, _)| k.is(key))) {
-            *value = kept.clone();
+        match old.text.items.iter().find(|(k, _)| k.is(key)) {
+            Some((_, kept)) => {
+                if let Some((_, value)) = new.text.items.iter_mut().find(|(k, _)| k.is(key)) {
+                    *value = kept.clone();
+                }
+            }
+            // The new ones are empty, as nothing was measured.
+            None => new.text.items.retain(|(k, _)| !k.is(key)),
         }
     }
     new.bounds = old.bounds;
