@@ -387,7 +387,9 @@ fn warp_text_record_again_shows_the_alert_while_a_selection_floats() {
     app.session.restore_layer_selection(Some(text), &[text], Some(text)).unwrap();
     assert!(app.session.active().unwrap().floating.is_some(), "selecting the type layer keeps the piece");
 
-    let alert = open(&mut h);
-    assert_eq!(number(&h, alert, "bend"), None, "the alert, not the editor");
+    open(&mut h);
+    let dialogs: Vec<_> = h.state().framework.dialogs.open_dialogs();
+    let message = dialogs[0].fields.as_ref().and_then(|fields| fields.get("message")?.as_str().map(str::to_owned));
+    assert!(message.expect("the alert").contains("locked"));
     assert!(h.state().session.active().unwrap().floating.is_some());
 }

@@ -1684,13 +1684,13 @@ fn open_as(
     }
     let mut fields = fields(app, command, &params);
     if let Some(recorded) = recorded {
+        // The action records its own history state, also while the text is being edited.
+        fields.remove("coalesce");
         let own = own_warp_targets(recorded);
         if !own.is_empty() {
             for key in WARP_TARGETS {
                 fields.remove(key);
             }
-            // The action records its own history state, also while the text is being edited.
-            fields.remove("coalesce");
             overlay(&params, &own, &mut fields);
         }
     }

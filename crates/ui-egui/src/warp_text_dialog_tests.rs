@@ -311,21 +311,24 @@ fn a_played_range_step_is_judged_by_the_active_layer() {
     assert!(warp_of(doc, free).is_some() && warp_of(doc, locked).is_none());
 }
 
-/// #32434: a step on the text being edited previews and applies on its locked layer whichever way it names it.
+/// #32434: a step on the text being edited previews and applies on its locked layer whichever way it names it,
+/// as a history state of its own.
 #[test]
 fn a_played_step_on_the_edited_text_previews_and_applies() {
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
-    for by in ["range", "layers", "layer"] {
+    for by in ["range", "layers", "layer", ""] {
         let mut app = app_with_type();
+        app.session.prefs.edit(|p| p.actions.create_single_history_state = false);
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.run("layer.lockLayers", json!({"position": true})).unwrap();
         let doc = app.session.active().unwrap().doc.clone();
         let mut step = flag();
-        step[by] = match by {
-            "range" => json!([0, 1]),
-            "layers" => json!([layer.0]),
-            _ => json!(layer.0),
-        };
+        match by {
+            "range" => step[by] = json!([0, 1]),
+            "layers" => step[by] = json!([layer.0]),
+            "layer" => step[by] = json!(layer.0),
+            _ => {}
+        }
         let shown = crate::filter_dialog::preview_document(&doc, Some(layer), "type.warpText", &step, 1).expect("a preview");
         assert!(warp_of(&shown, layer).is_some(), "{by}");
 
@@ -334,10 +337,12 @@ fn a_played_step_on_the_edited_text_previews_and_applies() {
         app.session.actions_mut().list.push(action).unwrap();
         let ctx = app.ctx().clone();
         crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+        let session = app.ui.text_edit.as_ref().unwrap().session.clone();
         app.run("actions.play", json!({"action": "Edited"})).unwrap();
         let id = app.framework.dialogs.stack().top().expect("the step's editor");
         confirm(&mut app, id);
         assert!(warp(&app).is_some(), "{by}");
+        assert_ne!(app.session.active().unwrap().coalesce, Some(session), "{by}: a state of its own");
     }
 }
 
