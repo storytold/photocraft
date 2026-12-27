@@ -215,6 +215,8 @@ pub struct AdjustPreview {
     live: LivePreview,
     /// The session's [`base_document`], or None when it previews on the CPU proxy.
     base: Option<Arc<Document>>,
+    /// The session survives Cancel for switch-back damage tracking. Its reason is shown only while open.
+    cpu_reason: Option<&'static str>,
     /// The last key `live` gave: the key of the settings shown, [`PreviewKey::NONE`] before the first.
     keyed: PreviewKey,
     /// Hash of the kind, settings and Preview checkbox (0: no dialog).
@@ -269,6 +271,83 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
         || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null()
 }
 
+/// Whether the command applies Brightness/Contrast `kind` with `params` about the mean luma of
+/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document. Without a
+/// Contrast no pivot shows, so the layer path draws it.
+pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
+    let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true);
+    let contrast = params.get("contrast").and_then(Value::as_f64).is_some_and(|c| c != 0.0);
+    let Some(LayerContent::Raster(s)) = doc.layer(target).map(|l| &l.content) else { return false };
+    let f = s.format();
+    kind == "brightnessContrast" && legacy && contrast && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8
+}
+
+/// Whether the command about to run for Brightness/Contrast `kind` with `params` on document `idx`
+/// pivots at the mean luma of `target`'s pixels: [`pivots_at_mean_luma`], and the engine, after the
+/// panel's and the session's target routing, leaves it on the layer's pixels (not a colour channel, a mask, an alpha
+/// channel or the Quick Mask). A vector-mask target or a stale alpha index route to the pixels.
+pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerId, kind: &str, params: &Value) -> bool {
+    let Some(st) = app.session.documents().get(idx) else { return false };
+    if !pivots_at_mean_luma(&st.doc, target, kind, params) {
+        return false;
+    }
+    let id = format!("image.adjustments.{kind}");
+    let routed = photocraft_engine::channel_cmds::inject_target(&app.session, &id, app.with_mask_target(&id, params.clone()));
+    // `destructive_adjust` sends colour channels (one or several) to `color_channels::adjust`, with the
+    // fixed pivot, before it looks at a mask or gray channel.
+    matches!(photocraft_engine::color_channels::target(&app.session, &routed), Ok(None)) && photocraft_engine::channel_cmds::gray_target(&routed).is_none()
+}
+
+/// What the full-size mean-luma pivot of legacy Brightness/Contrast depends on (#14346): the
+/// open document instance (saved copies can share an id), its revision (every pixel, layer and
+/// selection edit moves it), the scratch read generation (a recovered tile read can change pixels
+/// without an edit), the layer, the Channels panel's target and the command parameters other than
+/// Brightness and Contrast.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MeanPivotKey {
+    doc: crate::view_cmds::DocInstance,
+    revision: u64,
+    scratch: u64,
+    layer: LayerId,
+    target: photocraft_engine::channel_cmds::ChannelTarget,
+    colors: Vec<usize>,
+    params: String,
+}
+
+/// The pivot legacy Brightness/Contrast with `params` scales contrast about on `layer` of document
+/// `idx` (the active one), measured on the full-size pixels as OK measures it
+/// (`adjust_cmds::legacy_contrast_pivot_at_full_size`), `None` for the fixed pivot. Measured once per
+/// [`MeanPivotKey`] and reused while only Brightness and Contrast change, so a preview on the
+/// document's proxy pivots where OK will without a full-size pass for every value.
+pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<f32> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let st = app.session.documents().get(idx)?;
+    let mut routed = app.with_mask_target("image.adjustments.brightnessContrast", params.clone());
+    if let Some(o) = routed.as_object_mut() {
+        o.remove("brightness");
+        o.remove("contrast");
+    }
+    let key = MeanPivotKey {
+        doc: crate::view_cmds::doc_instance(app, st.doc.id)?,
+        revision: st.revision,
+        scratch: crate::scratch_reads::generation(),
+        layer,
+        target: st.channel_view.target,
+        colors: st.channel_view.selected_colors.clone(),
+        params: routed.to_string(),
+    };
+    if let Some((cached, pivot)) = &app.mean_pivot
+        && *cached == key
+    {
+        return *pivot;
+    }
+    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &routed);
+    app.mean_pivot = Some((key, pivot));
+    pivot
+}
+
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
 fn cheap(app: &PhotocraftApp, doc: &Document) -> bool {
     match &app.gpu {
@@ -292,11 +371,15 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         return None;
     };
     let st = app.session.documents().get(idx)?;
-    let (doc_id, revision, target) = (st.doc.id, st.revision, st.active_layer?);
+    let target = photocraft_engine::commands::layer_param(&app.session, &params).ok()?;
+    let (doc_id, revision) = (st.doc.id, st.revision);
     // Commands that target a channel (Channels panel / Quick Mask) or a layer mask keep the proxy
     // preview.
-    let channel_target = targets_channel(app, idx, &kind, &params);
-    let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
+    // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which
+    // the layer's fixed pivot can't draw: it keeps the proxy too.
+    let mean_pivot = mean_pivot_command(app, idx, target, &kind, &params);
+    let channel_target = targets_channel(app, idx, &kind, &params) || mean_pivot;
+    let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target)).and(u64::from(mean_pivot));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview
         && p.doc == doc_id
@@ -312,10 +395,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         // why (#7487), in the preview's own slot. A channel target's proxy is by design, not a
         // fallback.
         let gpu_refuses = app.gpu.as_ref().zip(base.as_ref()).is_some_and(|(g, b)| !g.supports(b));
-        match (!channel_target).then(|| unsupported(&doc, target)).flatten().or(gpu_refuses.then_some("the GPU can't draw the result")) {
-            Some(why) => crate::render_path::adjust_preview_cpu(app, doc_id.0, why),
-            None => crate::render_path::adjust_preview_ok(app),
-        }
+        let why = (!channel_target).then(|| unsupported(&doc, target)).flatten().or(gpu_refuses.then_some("the GPU can't draw the result"));
         let base = base.filter(|b| cheap(app, b)).map(Arc::new);
         let region = if base.is_some() { region(&doc, target) } else { Rect::EMPTY };
         let mut live = LivePreview::new(PreviewLane::Dialog);
@@ -325,6 +405,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             revision,
             live,
             base,
+            cpu_reason: why.or(mean_pivot.then_some(tl!("Use Legacy pivots at the mean luma"))),
             keyed: PreviewKey::NONE,
             hash: 0,
             layer_path: false,
@@ -332,6 +413,15 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             settings: (String::new(), Value::Null),
             proxy: None,
         });
+    }
+    // A new session and a retained session on reopen both start with no dialog settings.
+    if let Some(p) = &app.adjust_preview
+        && p.hash == 0
+    {
+        match p.cpu_reason {
+            Some(why) => crate::render_path::adjust_preview_cpu(app, doc_id.0, why),
+            None => crate::render_path::adjust_preview_ok(app),
+        }
     }
     let now = now_s(app);
     let base = app.adjust_preview.as_ref()?.base.clone();
