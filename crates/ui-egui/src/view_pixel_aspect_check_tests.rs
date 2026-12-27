@@ -43,7 +43,9 @@ fn the_check_goes_to_the_first_entry_that_shows_the_factor() {
     app.ui.view.pixel_aspect = "custom:0.91:Gone".into();
     assert_eq!(checked(&app), ["d1DvNtsc"]);
 
-    // A deleted factory entry has no check to take.
+    // A deleted factory entry has no check to take. The saved 0.91 goes first: a list keyed by factor would rename it
+    // for the next 0.91 instead of adding an entry.
+    invoke(&mut app, "custom", json!({"delete": "Untitled"}));
     invoke(&mut app, "delete", json!({"preset": "d1DvNtsc"}));
     invoke(&mut app, "custom", json!({"name": "Kept", "ratio": 0.91}));
     assert_eq!(checked(&app), ["saved.Kept"]);
