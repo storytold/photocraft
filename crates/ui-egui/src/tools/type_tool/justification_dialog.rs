@@ -359,7 +359,7 @@ fn target(app: &PhotocraftApp) -> Value {
 pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // An edit of another document (switched to this frame, not yet committed) is not this document's target.
     if app.ui.text_edit.as_ref().is_some_and(|ed| editing::edit_home(app, ed) != app.session.active_index()) {
-        return Err("the text being edited is in another document".into());
+        return Err(tl!("The text being edited is in another document").into());
     }
     // A Type Mask draws its glyphs from the document itself, so it has no preview.
     let editing = app.ui.text_edit.as_ref().is_some_and(|ed| !ed.mask);
@@ -389,7 +389,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     if !still_there(app, &captured) {
-        alerts::report_error(app, "the text or selection the dialog was opened on has changed");
+        alerts::report_error(app, changed());
         return;
     }
     let props = props(&result.fields, captured.get("stored").unwrap_or(&Value::Null));
@@ -409,6 +409,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         insertion_style::rebase(app, kept, &Value::Object(props));
     }
     alerts::report(app, outcome);
+}
+
+/// Why OK is refused once [`still_there`] is false.
+fn changed() -> &'static str {
+    tl!("The text or selection the dialog was opened on has changed")
+}
+
+/// The `ParamFamily::check` of the dialog: `ui.dialog.confirm` refuses an OK that would change nothing, and the dialog
+/// stays open with the reason.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let captured = params::captured(app, &result.key);
+    if still_there(app, &captured) { Ok(()) } else { Err(Label::from(changed())) }
 }
 
 /// Whether the text the dialog was opened on is still the one worked on. Automation can show another document, end the

@@ -141,9 +141,11 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     app.ui.text_edit.as_mut().unwrap().caret = 8;
     set(&mut app, dialog, WORD[1], 125).unwrap();
     assert_eq!(shown(&mut app), None);
-    ok(&mut app, dialog);
+    let refused = crate::dialogs::confirm(&mut app, &ctx, dialog).expect_err("OK is refused, not answered with success");
+    assert!(!refused.is_empty());
     assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
-    assert!(app.ui.status_error, "the refusal is reported");
+    assert!(app.framework.dialogs.get_dyn(dialog).is_some(), "the refused dialog stays open");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
 
     let dialog = open_dialog(&mut app);
     assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the refused values are gone");
@@ -152,6 +154,19 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     assert_eq!(stored(&app, id), changed);
     crate::type_tool::commit(&mut app);
     assert_eq!(history(&app), (before + 1, "Edit Type Layer".to_owned()));
+}
+
+#[test]
+fn the_canvas_filter_preview_leaves_the_dialog_to_the_font_preview() {
+    let mut app = new_app();
+    text(&mut app);
+    app.ui.tool = crate::state::Tool::Type;
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none());
+    assert!(app.filter_preview.is_none(), "no engine preview job for a key that is no command");
 }
 
 #[test]
@@ -169,8 +184,10 @@ fn without_a_type_layer_it_sets_the_next_types_values() {
     set(&mut app, id, WORD[1], 90).unwrap();
     let layer = text(&mut app);
     let untouched = stored(&app, layer);
-    ok(&mut app, id);
-    assert_eq!((app.ui.status_error, stored(&app, layer)), (true, untouched));
+    let ctx = app.ctx().clone();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "the refused OK is not answered with success");
+    assert_eq!(stored(&app, layer), untouched);
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     app.run("layer.delete", json!({"layer": layer.0})).unwrap();
 
     let id = open_dialog(&mut app);
