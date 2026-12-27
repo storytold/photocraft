@@ -134,3 +134,16 @@ fn a_refused_merge_keeps_the_floating_selection() {
     assert!(crate::float_cmds::floating(&s.documents()[active]).is_some(), "still floating");
     assert_eq!(s.documents()[active].history.past_len(), steps, "no History step");
 }
+
+/// Too few qualifying documents: the greyed reason names every condition, not only the size, so a
+/// 16-bit or layered companion is not taken for a match (review on #34303).
+#[test]
+fn the_greyed_reason_names_flat_and_bit_depth() {
+    let mut s = crate::session();
+    let active = open(&mut s, "active", json!({}));
+    open(&mut s, "16 bit a", json!({"depth": 16}));
+    open(&mut s, "16 bit b", json!({"depth": 16}));
+    s.set_active(active);
+    let why = s.disabled_reason("channel.merge").unwrap_or_default();
+    assert_eq!(why, "Merge Channels needs at least three open flat grayscale documents of the same size and bit depth");
+}

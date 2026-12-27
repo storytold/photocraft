@@ -143,7 +143,11 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
     if let Some(why) = merge_misfit(&active.doc, &active.doc) {
         return Err(format!("the active document {why}"));
     }
-    if mergeable(s).len() >= 3 { Ok(()) } else { Err("Merge Channels needs at least three open grayscale documents of the same size".into()) }
+    if mergeable(s).len() >= 3 {
+        Ok(())
+    } else {
+        Err("Merge Channels needs at least three open flat grayscale documents of the same size and bit depth".into())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
