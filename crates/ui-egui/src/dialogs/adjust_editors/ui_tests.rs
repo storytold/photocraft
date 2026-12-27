@@ -40,6 +40,8 @@ mod light_ui_tests;
 mod photo_filter_layer_history_merge_tests;
 #[path = "photo_filter_preset_dropdown_tests.rs"]
 mod photo_filter_preset_dropdown_tests;
+#[path = "../../panels/posterize_layer_properties_layout_tests.rs"]
+mod posterize_layer_properties_layout_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
