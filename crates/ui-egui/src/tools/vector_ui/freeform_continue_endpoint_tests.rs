@@ -1,4 +1,4 @@
-//! The measured Freeform Pen Work Path gestures in #12836 and #33227.
+//! The measured Freeform Pen Work Path gestures in #12836, #33227 and #33971.
 
 use super::*;
 use crate::canvas::testing;
@@ -100,6 +100,55 @@ fn either_unselected_end_continues_the_work_path() {
     }
 }
 
+/// #33971: strokes that end on an end of an open subpath, each in a document of its own.
+#[test]
+fn a_release_on_an_end_joins_that_subpath() {
+    let near = |a: photocraft_geom::Point, b: [f64; 2]| (a.x - b[0]).abs() < 1.0 && (a.y - b[1]).abs() < 1.0;
+    let anchors = |app: &PhotocraftApp, want: &[[f64; 2]], closed: bool| {
+        assert_eq!(work_path(app).subpaths.len(), 1, "{:?}", work_path(app));
+        let sub = &work_path(app).subpaths[0];
+        assert_eq!((sub.closed, sub.knots.len()), (closed, want.len()), "{sub:?}");
+        assert!(sub.knots.iter().zip(want).all(|(k, at)| near(k.anchor, *at)), "{sub:?}");
+    };
+    // The subpath runs on from the new stroke. A release (3,3) off still joins, at the old anchor.
+    for (from, release, end, far) in
+        [([600.0, 300.0], [503.0, 403.0], [500.0, 400.0], [100.0, 400.0]), ([250.0, 250.0], [100.0, 400.0], [100.0, 400.0], [500.0, 400.0])]
+    {
+        let mut app = with_open_work_path();
+        let before = work_path(&app).clone();
+        let history = app.session.active().unwrap().history.past_len();
+        drag(&mut app, from, release);
+        anchors(&app, &[from, end, far], false);
+        let join = &work_path(&app).subpaths[0].knots[1];
+        assert!(join.in_ctrl != join.anchor && join.out_ctrl == join.anchor, "the stroke's handle in, none out: {join:?}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+        assert!(app.session.undo());
+        assert_eq!(work_path(&app), &before);
+    }
+
+    // From one subpath's end to another's: the three become one, and the subpath in between stays.
+    let mut app = with_open_work_path();
+    let subpaths = json!([
+        {"closed":false,"knots":[[550,400],[400,400]]},
+        {"closed":false,"knots":[[100,100],[200,100]]},
+        {"closed":false,"knots":[[100,400],[250,400]]},
+    ]);
+    app.run("path.set", json!({"name":"work","path":{"subpaths":subpaths}})).unwrap();
+    drag(&mut app, [250.0, 400.0], [400.0, 400.0]);
+    assert_eq!(work_path(&app).subpaths.len(), 2);
+    assert!(near(work_path(&app).subpaths[0].knots[0].anchor, [100.0, 100.0]), "the untouched subpath");
+    let joined: Vec<_> = work_path(&app).subpaths[1].knots.iter().map(|k| k.anchor.x.round()).collect();
+    assert_eq!(joined, [100.0, 250.0, 400.0, 550.0]);
+
+    // Back to the subpath's own other end: closed.
+    let mut app = with_open_work_path();
+    app.run("path.set", json!({"name":"work","path":{"subpaths":[{"closed":false,"knots":[[100,300],[100,450],[300,450],[300,300]]}]}})).unwrap();
+    drag(&mut app, [300.0, 300.0], [100.0, 300.0]);
+    anchors(&app, &[[100.0, 300.0], [100.0, 450.0], [300.0, 450.0], [300.0, 300.0]], true);
+    let first = &work_path(&app).subpaths[0].knots[0];
+    assert!(first.in_ctrl.x > first.anchor.x + 1.0, "the closing stroke's handle: {first:?}");
+}
+
 #[test]
 fn a_trace_away_from_the_ends_draws_a_new_subpath() {
     let mut app = with_open_work_path();
@@ -109,6 +158,8 @@ fn a_trace_away_from_the_ends_draws_a_new_subpath() {
     assert_eq!(work_path(&app).subpaths.len(), 2);
     assert_eq!(work_path(&app).subpaths[0], before.subpaths[0]);
     assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+    drag(&mut app, [600.0, 250.0], [505.0, 400.0]);
+    assert_eq!(work_path(&app).subpaths.len(), 3, "a release 5 px off an end joins nothing");
 }
 
 #[test]
