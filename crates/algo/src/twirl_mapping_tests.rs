@@ -102,6 +102,16 @@ fn other_places_and_shapes_read_as_measured() {
     }
 }
 
+#[test]
+fn angle_zero_leaves_every_pixel_exactly() {
+    // At this size the way there and back is rounded.
+    let area = Rect::new(0, 0, 26, 26);
+    let at = source(area, area, 0.0);
+    for (x, y) in pixels(area) {
+        assert_eq!(at(x, y), (x as f32, y as f32));
+    }
+}
+
 /// The square of the issue on a transparent layer: its alpha moves with its colour.
 #[test]
 fn the_outline_of_a_layer_turns_with_it() {

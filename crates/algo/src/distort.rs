@@ -51,7 +51,8 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
         }
         let (u, v) = ((x - cx) / hx, (y - cy) / hy);
         let r = (u * u + v * v).sqrt();
-        if r >= 1.0 {
+        // At angle 0 the way back from `u` and `v` would only add rounding.
+        if r >= 1.0 || a == 0.0 {
             return (x, y);
         }
         let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
