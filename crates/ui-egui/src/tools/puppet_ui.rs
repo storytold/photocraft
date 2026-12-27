@@ -184,8 +184,6 @@ pub struct PuppetSession {
     pub preview_doc: Arc<Document>,
     /// The document's selection when the session opened: the one the mesh and preview were built from.
     selection: Option<Surface>,
-    /// Whether the selection decides the mesh: false for a smart object, whose command ignores it.
-    watch_selection: bool,
     /// The layer's opacity times its fill.
     opacity: f32,
     /// The content bounds of the pixels being warped: the preview's source frame.
@@ -472,7 +470,8 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     // With a selection the commit moves the selected pixels only, so the mesh is theirs and the preview keeps the rest
     // of the layer in place (#29674). The Background shows the vacated area transparent, as the commit leaves it.
     let mut preview_doc = None;
-    // The session ends when this changes (see `end_if_selection_changed`); a smart object's mesh ignores it.
+    // The session ends when this changes (see `end_if_selection_changed`): the commit reads the selection again, for a
+    // smart object too, where it becomes the new smart filter's mask.
     let opened_selection = st.doc.selection.clone();
     if let Some(selection) = st.doc.selection.as_ref().filter(|_| !smart) {
         let (lifted, rest) = photocraft_engine::transform_cmds::split_layer_pixels(&surface, selection, st.doc.bounds()).map_err(|e| e.to_string())?;
@@ -517,7 +516,6 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
         command: command.to_string(),
         preview_doc,
         selection: opened_selection,
-        watch_selection: !smart,
         opacity,
         bounds,
         warp: PinWarpSession::new(&settings),
@@ -546,10 +544,10 @@ fn same_selection(opened: Option<&Surface>, now: Option<&Surface>) -> bool {
 
 /// Ends the session when the document's selection is no longer the one it was opened with, and says so: the mesh and
 /// the preview are those of the opened selection, and the commit reads the selection of its own moment, so it would move
-/// pixels the user did not see move. The text of the notice when it ended the session. A smart object's session ignores
-/// the selection, as its command does.
+/// pixels the user did not see move. A smart object's session too: its command masks the new smart filter by the
+/// selection of that moment. The text of the notice when it ended the session.
 fn end_if_selection_changed(app: &mut PhotocraftApp) -> Option<String> {
-    let s = app.distort.puppet.as_ref().filter(|s| s.watch_selection)?;
+    let s = app.distort.puppet.as_ref()?;
     let now = app.session.active().and_then(|st| st.doc.selection.as_ref());
     if same_selection(s.selection.as_ref(), now) {
         return None;

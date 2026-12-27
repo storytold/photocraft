@@ -93,3 +93,15 @@ fn an_unchanged_selection_keeps_the_session_open_across_frames() {
     ctx.run_ui(Default::default(), |ui| crate::tools::puppet_ui::options_bar(&mut app, ui)).textures_delta.clear();
     assert!(app.distort.puppet.is_none(), "a frame after the change ends it");
 }
+
+#[test]
+fn a_smart_object_session_ends_when_the_selection_changes_as_well() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::tools::puppet_ui::begin(&mut app, &ctx, "layer.smartObjects.puppetWarp").unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    commit(&mut app);
+    assert!(app.distort.puppet.is_none(), "the session ended");
+    assert!(app.ui.status_error, "and said why");
+}
