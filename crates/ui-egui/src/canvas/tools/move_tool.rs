@@ -72,6 +72,8 @@ struct Run {
     whole_layers: bool,
     /// The float at the press of a pixels drag (an ⌥-drag drops it and floats a copy).
     floating_before: Option<Floating>,
+    /// The piece picked up by this press, including whether it is a copy.
+    dragged_piece: Option<(photocraft_doc::DocId, Floating)>,
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
     /// the hollow one of a drag of the layer that was already active.
     picked: bool,
@@ -101,6 +103,7 @@ impl Run {
             prompted: false,
             whole_layers: false,
             floating_before: None,
+            dragged_piece: None,
             picked: false,
             lines: Vec::new(),
             unsnapped: false,
@@ -612,6 +615,7 @@ fn press_at(
         run.gesture = Some(gesture);
         run.box_rect = moving_box(app, true);
         run.floating_before = before;
+        run.dragged_piece = app.session.active().and_then(|st| Some((st.doc.id, photocraft_engine::float_cmds::floating(st)?.clone())));
         run.picked = picked;
         return (ToolAction::Claimed, Some(run));
     }
@@ -965,6 +969,17 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if run.kind == Kind::Layers {
         // PLAN: assumed `move_mods::moved(app, screen_len)` (tools-w65) duplicates once past its threshold.
         crate::move_mods::moved(app, delta.hypot() * zoom);
+    } else if let Some((doc, piece)) = &run.dragged_piece
+        && let Some(st) = app.session.active_mut()
+        && st.floating.is_none()
+        && st.doc.id == *doc
+        && st.revision == piece.revision
+        && st.active_layer == Some(piece.layer)
+        && st.doc.selection.is_some()
+    {
+        // A command can drop the piece at its origin while the button is down (#13015).
+        // Reuse its cut only while the source layer and selection are unchanged.
+        st.floating = Some(piece.clone());
     }
     let whole = |v: f64| v.round().clamp(-1e7, 1e7) as i32;
     let (dx, dy) = (whole(delta.x), whole(delta.y));
