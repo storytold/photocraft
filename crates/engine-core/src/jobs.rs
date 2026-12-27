@@ -2113,8 +2113,10 @@ impl Session {
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
-        // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
-        // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
+        // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
+        // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344). And the video frame
+        // commands that check pixels: the dropped piece can put the frame back to its footage, which Duplicate and Restore
+        // then refuse, and Reload Frame refuses a file it can't read.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2128,6 +2130,7 @@ impl Session {
             || requires_pixels
             || adjustment
             || id == "filter.distort.displace"
+            || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
         {
             self.active.and_then(|index| {
@@ -2194,6 +2197,11 @@ impl Session {
         // effect.
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
+            // A delete that returns the document to the snapshot above is a restore too: it is refused before the
+            // delete's admission commits anything.
+            if let Some(restore) = crate::history_cmds::return_before_delete(self, id, &params) {
+                gate("history.selectSnapshot", &restore)?;
+            }
         }
         let mut params = params;
         // Color Halftone fills the values a call leaves out from the session's last run, for the run and its journal
