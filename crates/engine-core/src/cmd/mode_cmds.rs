@@ -124,10 +124,11 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     rotate_arbitrary_with(s, &Value::Object(p), true, true)
 }
 
-/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path and decides two
-/// things there: the angle rounds to hundredths of a degree, count points stay where they were (#11762) and the selection is dropped, in the
+/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path: there
+/// a right angle turns the pixels exactly, the angle rounds to hundredths of a degree and the selection is dropped, in the
 /// same history step, so one undo brings it back (#14507). The Crop tool's straighten turn and the
-/// Ruler's Straighten pass false: they move count points with the image and warp the selection.
+/// Ruler's Straighten pass false: they warp the selection. Count points stay where they were on
+/// every path (#11762, #33353).
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
 /// instead of dropping them, as the turned Crop and the Straighten still do (not measured there).
 pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool) -> Result<Value> {
@@ -242,11 +243,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
             crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
         }
         let guides_before = doc.guides.clone();
-        if image_rotation {
-            crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
-        } else {
-            crate::canvas_geom::transform_doc_marks(doc, &a);
-        }
+        crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
         for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
             ch.surface = crate::transform_cmds::warp_gray(&ch.surface, &h, interp)?;
         }
@@ -555,8 +552,15 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
-            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
+            "foreground" | "background" => {
+                // The matte is written into the pixels: a slow working space file is waited for. An automation session
+                // is refused below before such a file is touched.
+                if s.authorize.is_none() {
+                    s.color().await_working(None, ColorMode::Rgb);
+                    s.color().await_untagged(doc);
+                }
+                indexed_matte_from_working_rgb(s, doc, if value == "foreground" { s.tools.foreground } else { s.tools.background })?
+            }
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -606,10 +610,37 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
+    let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
+    let settings = &s.color().settings;
+    let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
     let view_before = crate::channel_cmds::view_before_step(s);
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
+        let mut matte = matte;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        // The composite repeats the stored gray sample. Convert it to the RGB space
+        // used by Indexed Color before building the palette or blending a matte.
+        if doc.mode == ColorMode::Grayscale && default_gray {
+            let source = crate::color_cmds::document_profile(doc);
+            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
+                let mut rgb = [0.0; 16];
+                // Tool swatches were resolved in the document's gray profile.
+                if tool_matte && let Some(color) = matte.as_mut() {
+                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    color.copy_from_slice(&rgb[..3]);
+                }
+                for pixel in &mut px {
+                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    pixel[..3].copy_from_slice(&rgb[..3]);
+                }
+                if doc.icc_profile.is_some() {
+                    doc.icc_profile = Some(destination.to_bytes());
+                }
+            }
+        }
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -1199,3 +1230,7 @@ mod mode_indexed_matte_none_tests;
 #[cfg(test)]
 #[path = "duotone_ink_count_tests.rs"]
 mod duotone_ink_count_tests;
+
+#[cfg(test)]
+#[path = "gray_to_indexed_brightness_tests.rs"]
+mod gray_to_indexed_brightness_tests;
