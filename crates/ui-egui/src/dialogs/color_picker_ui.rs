@@ -767,12 +767,14 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
             }
-            // The swatch opened with no group asks for the first one: a group made since is not the one it was opened for.
-            if command == "count.setGroup"
-                && params.get("group").is_none()
-                && app.session.active().is_some_and(|st| !st.doc.measurement.count_groups.is_empty())
-            {
-                return Err(tl!("The document has a count group now, so the Color Picker's colour was not applied.").to_string());
+            // The swatch opened with no group asks for the first one, and one opened for a group asks for that group: a group
+            // made or removed since is not what it was opened for (`count.setGroup` would recolour another, or make a new one).
+            if command == "count.setGroup" {
+                let has_groups = app.session.active().is_some_and(|st| !st.doc.measurement.count_groups.is_empty());
+                let for_a_group = params.get("group").is_some();
+                if has_groups != for_a_group {
+                    return Err(tl!("The document's count groups changed, so the Color Picker's colour was not applied.").to_string());
+                }
             }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };

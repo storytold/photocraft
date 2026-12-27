@@ -154,3 +154,20 @@ fn a_first_group_colour_does_not_recolour_a_group_made_meanwhile() {
     assert_eq!(groups[0].color, before, "the new group keeps its colour");
     assert!(h.state().ui.status_error);
 }
+
+/// A picker opened for a group is not for the first group a document gets once that group is gone.
+#[test]
+fn a_group_colour_does_not_make_a_new_group_after_the_group_is_removed() {
+    let mut h = harness(|app| {
+        app.ui.tool = Tool::Count;
+        app.run("count.newGroup", json!({})).unwrap();
+    });
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("count.deleteGroup", json!({"group": 0})).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert!(h.state().ui.status_error);
+}
