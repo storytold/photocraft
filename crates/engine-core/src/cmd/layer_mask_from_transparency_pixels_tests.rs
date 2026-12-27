@@ -94,3 +94,42 @@ fn from_transparency_keeps_the_look_of_an_aligned_gradient_overlay() {
         assert_eq!(layer.surface().unwrap().rgba(10, 3), [1.0; 4], "the gap within the bounds is white");
     }
 }
+
+/// A surface without an alpha channel has no transparency: its last sample is a colour.
+#[test]
+fn from_transparency_keeps_the_colours_of_a_layer_without_an_alpha_channel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    let (yellow, red_blue) = ([1.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.2, 1.0]);
+    s.edit("setup", |doc, active| {
+        let fmt = photocraft_color::PixelFormat { alpha: false, ..doc.pixel_format() };
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::new(fmt);
+        surf.fill_rect(Rect::from_xywh(0, 0, 4, 8), &photocraft_raster::from_rgba(&fmt, yellow));
+        surf.fill_rect(Rect::from_xywh(4, 0, 4, 8), &photocraft_raster::from_rgba(&fmt, red_blue));
+        Ok(())
+    })
+    .unwrap();
+    let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px(), before);
+}
+
+/// A far pixel makes the area to read huge: the command refuses it and changes nothing.
+#[test]
+fn from_transparency_refuses_an_area_past_the_memory_budget() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        let red = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+        surf.fill_rect(Rect::from_xywh(1_000_000, 1_000_000, 4, 4), &red);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap_err();
+    let st = s.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().mask.is_none());
+}

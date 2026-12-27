@@ -271,8 +271,10 @@ fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
             r = r.union(&canvas);
             LayerMask::reveal_all()
         };
-        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
         let fmt = surf.format();
+        // The samples and the mask's coverage as f32: distant tiles span the gaps between them.
+        crate::allocation::check_dense(r, (fmt.channels() as u64).saturating_mul(4).saturating_add(4), "adding the layer mask")?;
+        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
         let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
         // The layer's own channels, so that no colour goes through RGB and back.
         let mut px = surf.read_region(r);
@@ -282,8 +284,12 @@ fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
         if !r.is_empty() {
             let mut alpha = Vec::with_capacity(px.len() / fmt.channels());
             for q in px.chunks_exact_mut(fmt.channels()) {
-                let a = q[q.len() - 1];
+                // Without an alpha channel every pixel is opaque and the last sample is a colour.
+                let a = if fmt.alpha { q[q.len() - 1] } else { 1.0 };
                 alpha.push(a);
+                if !fmt.alpha {
+                    continue;
+                }
                 if a <= 0.0 {
                     q.copy_from_slice(&white);
                 } else if let Some(a) = q.last_mut() {
