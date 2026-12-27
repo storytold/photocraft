@@ -567,6 +567,8 @@ mod extrude_script_values_tests;
 #[cfg(test)]
 mod hsb_hsl_target_tests;
 #[cfg(test)]
+mod lens_blur_smart_object_tests;
+#[cfg(test)]
 mod ntsc_colors_channel_target_tests;
 #[cfg(test)]
 mod raw_develop_list_range_tests;

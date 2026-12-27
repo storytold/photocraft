@@ -427,6 +427,13 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
+/// Lens Blur, or a Last Filter that repeats it, is not available on a smart object (#30688): the prompt must not offer
+/// Convert to Smart Object, which would lead into the refusal. Our choice; the reference's prompt was not measured.
+fn refuses_smart_filter(app: &PhotocraftApp, id: &str) -> bool {
+    const LENS: &str = "filter.blur.lensBlur";
+    id == LENS || (id == "filter.lastFilter" && photocraft_engine::filters::last_filter(&app.session).is_some_and(|(last, _)| last == LENS))
+}
+
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
 /// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
 /// Picture Frame (#30213). After another filter it can't repeat, it still asks.
@@ -451,7 +458,7 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());
-    if smart {
+    if smart && !refuses_smart_filter(app, id) {
         prompt = prompt.button(PromptChoice::Alternate, tl!("Convert to Smart Object").to_owned());
     }
     let prompt = prompt.button(PromptChoice::Cancel, tl!("Cancel").to_owned()).tag(Rasterize {

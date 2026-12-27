@@ -402,8 +402,12 @@ fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
 fn the_filter_prompt_offers_convert_rasterize_and_cancel() {
     // (filter, offers Convert to Smart Object, what shows the filter opened)
     type Opened = fn(&PhotocraftApp) -> bool;
-    let table: [(&str, bool, Opened); 2] =
-        [(BLUR, true, |app| filter_dialog(app, BLUR).is_some()), ("filter.vanishingPoint", false, |app| crate::distort_ui::modal_workspace(app).is_some())];
+    // Lens Blur is not available on a smart object (#30688), so it offers no Convert either.
+    let table: [(&str, bool, Opened); 3] = [
+        (BLUR, true, |app| filter_dialog(app, BLUR).is_some()),
+        ("filter.blur.lensBlur", false, |app| filter_dialog(app, "filter.blur.lensBlur").is_some()),
+        ("filter.vanishingPoint", false, |app| crate::distort_ui::modal_workspace(app).is_some()),
+    ];
     for (filter, convert, opened) in table {
         let mut app = app_with(Kind::Type);
         menu(&mut app, filter).unwrap();

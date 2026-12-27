@@ -1,0 +1,73 @@
+use photocraft_doc::{LayerContent, SmartFilter};
+use serde_json::json;
+
+const LENS: &str = "filter.blur.lensBlur";
+const LAST: &str = "filter.lastFilter";
+
+fn smart_session() -> crate::Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s
+}
+
+fn smart_filter_count(s: &crate::Session) -> usize {
+    let d = s.active().unwrap();
+    match &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
+        LayerContent::Smart(sm) => sm.smart_filters.len(),
+        other => panic!("not smart: {}", other.kind_name()),
+    }
+}
+
+#[test]
+fn lens_blur_and_its_repeat_are_refused_on_a_smart_object() {
+    let mut s = smart_session();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    assert!(s.is_enabled("filter.blur.gaussianBlur") && s.is_enabled(LAST), "other blurs stay smart filters");
+    s.execute("filter.blur.boxBlur", json!({"radius": 2})).unwrap();
+    assert_eq!(smart_filter_count(&s), 2);
+    let past = s.active().unwrap().history.past_len();
+    assert!(!s.is_enabled(LENS));
+    let e = s.execute(LENS, json!({"radius": 4})).unwrap_err().to_string();
+    assert!(e.contains("not available for smart objects"), "{e}");
+    assert_eq!((smart_filter_count(&s), s.active().unwrap().history.past_len()), (2, past), "nothing was added");
+    // Last Filter repeating Lens Blur on a smart object.
+    let mut r = crate::session();
+    r.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    r.execute(LENS, json!({"radius": 4})).unwrap();
+    r.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert!(!r.is_enabled(LAST));
+    let past = r.active().unwrap().history.past_len();
+    assert!(r.execute(LAST, json!({})).is_err());
+    assert_eq!((smart_filter_count(&r), r.active().unwrap().history.past_len()), (0, past));
+}
+
+#[test]
+fn lens_blur_still_works_on_pixels_and_a_channel_and_a_stored_smart_filter_is_kept() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    assert!(s.is_enabled(LENS));
+    s.execute(LENS, json!({"radius": 4})).unwrap();
+    assert!(s.is_enabled(LAST));
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.edit("a file that holds a Lens Blur smart filter", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("smart") };
+        sm.smart_filters.push(SmartFilter {
+            command: LENS.into(),
+            params: json!({"radius": 4}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(smart_filter_count(&s), 1);
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"radius": 8}})).unwrap();
+    s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+    s.execute("layer.smartFilter.delete", json!({"index": 0})).unwrap();
+    assert_eq!(smart_filter_count(&s), 0);
+    // A Quick Mask target keeps today's behaviour.
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(s.is_enabled(LENS));
+}

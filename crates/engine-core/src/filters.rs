@@ -415,6 +415,23 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     pixel_layer_filterable(s)
 }
 
+/// Lens Blur is not available as a smart filter (#30688): [`has_filterable_layer`], and then not on a smart object's
+/// pixels. A targeted mask, alpha channel or Quick Mask is checked as before, and a Lens Blur smart filter a file
+/// already holds renders and edits without this check.
+pub(crate) fn lens_blur_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_filterable_layer(s)?;
+    lens_blur_not_on_smart_object(s)
+}
+
+fn lens_blur_not_on_smart_object(s: &Session) -> std::result::Result<(), String> {
+    if crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    let d = s.active().ok_or("no document open")?;
+    let on_smart_object = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
+    if on_smart_object { Err("Lens Blur is not available for smart objects (Layer › Rasterize › Smart Object first)".into()) } else { Ok(()) }
+}
+
 /// [`has_filterable_layer`] for a filter on the active layer's pixels, whatever the Channels panel
 /// targets: a call that names the layer's pixels while the panel targets a channel is judged on
 /// the layer (`channel_cmds::mask_target_enabled`, #17243).
@@ -1213,6 +1230,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
                 if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
                     has_filterable_layer(s)?;
+                }
+                if last.as_ref().is_some_and(|(id, _)| id == "filter.blur.lensBlur") {
+                    lens_blur_not_on_smart_object(s)?;
                 }
                 last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
