@@ -361,6 +361,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
 }
 
 #[cfg(test)]
+#[path = "cas_protect_focus_tests.rs"]
+mod cas_protect_focus_tests;
+
+#[cfg(test)]
 #[path = "cas_amount_field_tests.rs"]
 mod cas_amount_field_tests;
 
