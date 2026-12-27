@@ -32,10 +32,21 @@ pub(super) fn flatten(s: &Session, doc: &Document, name: &str, mut frame: Docume
     if (frame.mode, &frame.icc_profile) == (doc.mode, &doc.icc_profile) {
         return Ok(crate::file_cmds::flattened(&frame, fmt));
     }
+    // A frame or a document without a profile is taken in Color Settings' working space. Automation can't read one that
+    // is a profile file, as in Image › Mode.
+    if s.authorize.is_some()
+        && let Some(untagged) = [&frame, doc].into_iter().find(|d| s.color().untagged_reads_file(d))
+    {
+        return Err(EngineError::Other(format!(
+            "`{name}`: converting it to the document's colours needs the working {:?} space in Color Settings, which is a profile file that automation can't read; assign the document a built-in profile first (`edit.assignProfile`)",
+            untagged.mode
+        )));
+    }
     let picture = crate::file_cmds::flattened(&frame, frame.pixel_format());
     frame.layers = vec![Layer::new("", LayerContent::Raster(picture))].into();
     let color = s.color();
-    let (untagged, dst) = (color.untagged_profile(&frame), color.document_profile(doc));
+    // The frame's own profile when it has one: the working space, which can be a file, is only read for a frame without.
+    let (untagged, dst) = (color.document_profile(&frame), color.document_profile(doc));
     crate::color_cmds::convert_document_from(&mut frame, &untagged, &dst, color.settings.intent(), color.settings.bpc)
         .map_err(|e| EngineError::Other(format!("`{name}`: {e}")))?;
     Ok(crate::file_cmds::flattened(&frame, fmt))

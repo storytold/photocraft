@@ -557,6 +557,34 @@ fn a_float_frame_lands_in_the_documents_colour_space() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Automation reads no profile file named only by Color Settings: a float frame that needs the working space for an
+/// untagged document is refused, and loads once the document has a profile of its own.
+#[test]
+fn a_float_frame_does_not_make_automation_read_a_working_space_file() {
+    let dir = tmpdir("floatworking");
+    let (exr, icc) = (format!("{dir}/grey.exr"), format!("{dir}/working.icc"));
+    let mut s = session();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "exr", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    std::fs::write(&exr, bytes).unwrap();
+    std::fs::write(&icc, craft_cms::Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": icc})).unwrap();
+    s.edit("Untag", |doc, _| {
+        doc.icc_profile = None;
+        Ok(())
+    })
+    .unwrap();
+    let load = |s: &mut Session| s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": exr}));
+
+    s.authorize = Some(|_, _| Ok(()));
+    let steps = s.active().unwrap().history.past_len();
+    let refused = load(&mut s).unwrap_err().to_string();
+    assert!(refused.contains("profile file"), "{refused}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+    load(&mut s).expect("a document with a profile needs no working space");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A layered 32-bit frame is the picture its file shows: its adjustments work on the file's linear
 /// values, and what they give is converted. So it lands as the same picture saved flat does.
 #[test]
