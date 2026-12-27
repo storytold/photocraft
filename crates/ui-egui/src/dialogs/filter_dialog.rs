@@ -46,6 +46,7 @@ const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
+const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
@@ -143,7 +144,8 @@ fn is_pixel_param(key: &str) -> bool {
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
-        p.decimals(1).unit_label(Label::from(tl!("px")))
+        // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
+        p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
@@ -689,7 +691,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
-                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
+                // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
+                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
@@ -1061,6 +1064,32 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// The angle between -90 and 90 degrees of the same line. A blur direction has no front or back, so half a turn changes
+/// nothing. Both ends stay as they are (#31150).
+fn line_angle(degrees: f64) -> f64 {
+    let half_turns = if degrees.abs() > 90.0 { ((degrees.abs() - 90.0) / 180.0).ceil().copysign(degrees) } else { 0.0 };
+    degrees - half_turns * 180.0
+}
+
+/// Motion Blur runs with the folded angle.
+fn fold_line_angle(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == MOTION_BLUR
+        && let Some(angle) = fields.number("angle")
+    {
+        params.insert("angle".into(), json!(line_angle(angle)));
+    }
+}
+
+/// Keeps Motion Blur's Angle for the next opening as OK ran it, not as it was typed (#31150).
+fn remember_line_angle(ctx: &egui::Context, command: &str) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    let Some(angle) = saved.number("angle") else { return };
+    saved.set("angle", line_angle(angle));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
 const CUSTOM_FILTER: &str = "filter.other.custom";
 const CUSTOM_KERNEL: &str = "kernel";
 
@@ -1092,6 +1121,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if filter_of(command) == MOTION_BLUR {
+        remember_line_angle(ctx, command);
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
@@ -1987,6 +2019,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("set");
     }
     export_to_files_params(command, &mut map);
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -2025,6 +2058,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
+    fold_line_angle(command, fields, &mut map);
     // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
     // the preset, in the preview or at OK (#24019).
     if command == "image.mode.colorTable"
@@ -2423,7 +2457,7 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
 const ANGLE_DIAL: &[&str] = &[
-    "filter.blur.motionBlur",
+    MOTION_BLUR,
     "filter.stylize.emboss",
     "filter.stylize.oilPaint",
     "filter.render.lightingEffects",
