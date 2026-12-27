@@ -1085,9 +1085,11 @@ fn batch_writes_the_actions_pdf_x() {
     params.insert("output".into(), json!(output.to_string_lossy()));
     let fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([
         ("source", FieldValue::from("folder")),
+        ("overrideSaveAs", FieldValue::Bool(true)),
         ("__batchFormatExplicit", FieldValue::Bool(false)),
     ]);
     super::dialogs::batch_playback_params(&app, &fields, &mut params);
+    assert_eq!(params["overrideSaveAs"], true);
     let result = app.session.execute("file.automate.batch", Value::Object(params)).unwrap();
     assert_eq!(result["errors"], json!([]), "{result}");
     let pdf = std::fs::read(output.join("source.pdf")).unwrap();
@@ -1159,6 +1161,61 @@ fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
     app.ui.actions.panel.selected = Some(ActionSelection::Action(4));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
+}
+
+#[test]
+fn batch_shows_the_actions_destination_only_while_it_owns_the_names() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = app_with(0).0;
+    for (set_name, name, params) in [
+        ("A", "Export", json!({"path": "proof.jpg", "folder": "ignored"})),
+        ("B", "Export", json!({"folder": "prints", "extension": "png"})),
+        ("B", "Missing", json!({"extension": "png"})),
+    ] {
+        let mut action = Action::new(name, vec![ActionStep::new("file.saveAs", params)]);
+        action.set = Some(set_name.into());
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let ctx = app.ctx().clone();
+    let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
+    let dialog = opened(&app, &reply);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_max_steps(64)
+        .with_context(ctx.clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&harness.ctx, Default::default());
+    harness.run_steps(4);
+
+    assert!(harness.query_by_label("proof.jpg").is_some());
+    assert!(harness.query_by_label("Output Folder").is_none());
+    assert!(harness.query_by_label("File Naming").is_none());
+
+    set(harness.state_mut(), &ctx, dialog, "overrideSaveAs", json!(true));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("proof.jpg").is_none());
+    assert!(harness.query_by_label("Output Folder").is_some());
+    set(harness.state_mut(), &ctx, dialog, "output", json!("redirect"));
+    set(harness.state_mut(), &ctx, dialog, "naming", json!("copy-{serial}"));
+    set(harness.state_mut(), &ctx, dialog, "overrideSaveAs", json!(false));
+    set(harness.state_mut(), &ctx, dialog, "set", json!("B"));
+    harness.run_steps(3);
+    assert!(harness.query_by_label("prints · Source name.png").is_some());
+    assert!(harness.query_by_label("Output Folder").is_none());
+
+    set(harness.state_mut(), &ctx, dialog, "action", json!("Missing"));
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Missing Save As path or folder").is_some());
+    assert!(harness.query_by_label("Output Folder").is_none());
+    set(harness.state_mut(), &ctx, dialog, "overrideSaveAs", json!(true));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Output Folder").is_some());
+    let restored = fields(harness.state(), dialog);
+    assert_eq!(restored["output"], "redirect");
+    assert_eq!(restored["naming"], "copy-{serial}");
 }
 
 /// Previewing another Batch File Type with ArrowUp and cancelling the Select with Escape keeps the inferred PDF.

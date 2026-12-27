@@ -3441,7 +3441,7 @@ fn batch_save_as_keeps_recorded_jpeg_options_and_routes_the_saved_snapshot() {
 
     let document = photocraft_io::import("source.png", &std::fs::read(&source).unwrap()).unwrap().document;
     let options = SaveOpts::from_params(&s, &params, "file.saveAs").unwrap();
-    let (expected, _) = encode(&document, "jpg", options).unwrap();
+    let (expected, _) = encode(&document, "jpg", options.clone()).unwrap();
     for (redirect, path) in [(false, join(&recorded, "source.jpg")), (true, join(&output, "copy-01.jpg"))] {
         request["overrideSaveAs"] = json!(redirect);
         let result = s.execute("file.automate.batch", request.clone()).unwrap();
