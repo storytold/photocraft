@@ -34,6 +34,8 @@ struct MaskSection {
     title: &'static str,
     command: &'static str,
     refine: Refine,
+    /// Whether Density and Feather carry a tooltip; a shape layer's path keeps none (#31398).
+    tooltips: bool,
 }
 
 /// Which Refine row a mask section draws (#20900).
@@ -50,7 +52,7 @@ enum Refine {
 /// properties ride on the mask and are applied by the compositor.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(mask) = &layer.mask else { return };
-    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live };
+    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live, tooltips: true };
     mask_section(app, ui, layer, &section, mask.density, mask.feather);
 }
 
@@ -58,7 +60,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 /// as in the pixel-mask section, but its controls are greyed: none of them acts on a vector mask.
 pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(vm) = &layer.vector_mask else { return };
-    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed };
+    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: true };
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
@@ -69,7 +71,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     if layer.vector_mask.is_some() {
         return;
     }
-    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed };
+    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
@@ -86,11 +88,24 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             Section::new(section.title).show(ui, |ui, _| {
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
                 let rows = [
-                    ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    (
+                        "density",
+                        tl!("Density"),
+                        tl!("Set the density of the mask"),
+                        f64::from(density) * 100.0,
+                        100.0,
+                        100.0,
+                        UnitKind::Percent,
+                        SliderScale::Linear,
+                    ),
+                    ("feather", tl!("Feather"), tl!("Set the feather of the mask"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
                 ];
-                for (field, label, value, max, reset, unit, scale) in rows {
-                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
+                for (field, label, tip, value, max, reset, unit, scale) in rows {
+                    let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit);
+                    if section.tooltips {
+                        slider = slider.controls_tooltip(tip);
+                    }
+                    let out = slider.show(ui);
                     for event in &out.events {
                         // A cancel lands on the value from before the drag, written into the same undo step.
                         let Some(value) = event.landed() else { continue };
