@@ -120,3 +120,11 @@ fn a_smart_filter_shows_its_own_values() {
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     assert!(holds(&all, &confirmed()), "{COMMAND}: {all}, not {}", confirmed());
 }
+
+/// A centre outside the image is limited to 0..1 in the dialog, which cannot hold it.
+#[test]
+fn a_centre_outside_the_image_is_limited() {
+    let mut app = app();
+    app.run(COMMAND, json!({"centerX": 1.5, "centerY": -0.5, "brightness": 155})).unwrap();
+    assert_opens_with(&mut app, &json!({"centerX": 1, "centerY": 0, "brightness": 155}), "after a centre outside the image");
+}
