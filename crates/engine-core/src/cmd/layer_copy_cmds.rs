@@ -1081,7 +1081,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             // Not measured for an artboard picked by name or id: always rounded towards the top left.
             ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by)
         } else {
-            (centring_move(d[0] - c[0] + bx), centring_move(d[1] - c[1] + by))
+            // Moving right or down can leave a single pixel just before a one-pixel board (#34352).
+            // The moved right and bottom edges are exclusive, so each must clear the board's origin by at least one.
+            let dx = centring_move(d[0] - c[0] + bx).max(bx - f64::from(placed.x1) + 1.0);
+            let dy = centring_move(d[1] - c[1] + by).max(by - f64::from(placed.y1) + 1.0);
+            (dx, dy)
         }
     } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
