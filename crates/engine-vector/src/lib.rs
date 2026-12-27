@@ -35,3 +35,6 @@ pub use cmd::type_caret_cmds;
 pub use cmd::type_mask_cmds;
 pub use cmd::type_styles_cmds;
 pub use install::{command_tables, install, register, session};
+
+#[cfg(test)]
+mod character_styles_load_tests;

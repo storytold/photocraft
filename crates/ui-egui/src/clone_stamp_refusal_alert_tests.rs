@@ -1,6 +1,7 @@
 //! #12608: a Clone Stamp press that can't paint opens the reference application's alert with OK and paints nothing: a
-//! hidden target layer, a layer with Lock All, and a group active with Sample: Current Layer. A group with Sample:
-//! Current & Below or All Layers keeps today's alert, and the Brush keeps its own group text.
+//! hidden target layer, a layer with Lock All, several selected layers (#33264), and a group active with Sample:
+//! Current Layer. A group with Sample: Current & Below or All Layers keeps today's alert, and the Brush keeps its own
+//! group text.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -52,6 +53,27 @@ fn a_group_with_sample_current_layer() {
     assert_eq!(app.ui.tool_options.clone_sample, "current", "the default Sample");
     app.run("layer.new.group", json!({})).unwrap();
     refused(&mut app, GROUP);
+}
+
+/// #33264: the press cloned onto the active one of the selected layers without a word.
+#[test]
+fn several_selected_layers_until_one_is_selected() {
+    let mut app = clone_stamp();
+    let painted = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let empty = active(&app);
+    app.run("layer.select", json!({"layers": [empty, painted]})).unwrap();
+    app.sync_views();
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the clone stamp tool because more than one layer is selected.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "nothing cloned");
+
+    app.run("layer.select", json!({"layer": painted})).unwrap();
+    app.sync_views();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "one selected layer clones");
 }
 
 #[test]

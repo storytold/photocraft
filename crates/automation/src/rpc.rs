@@ -212,8 +212,25 @@ impl Headless {
                         opts.encode.webp_lossless = false;
                     }
                 }
+                let index = index_of(&p)?;
                 let path = str_of(&p, "path").map(PathBuf::from);
-                self.save(index_of(&p)?, path.as_deref(), str_of(&p, "format"), &opts)
+                let format = str_of(&p, "format");
+                // Only a PDF reads the PDF choices, as with every other save: another format
+                // doesn't fail on an output profile it never uses. A save without `path` never
+                // writes a PDF back, so there a print standard is refused.
+                let extension = || path.as_deref().and_then(std::path::Path::extension).map(std::ffi::OsStr::to_string_lossy);
+                // Either is read as the exporter reads it: `format` may be a file name or a path.
+                let pdf_target = format.map(Into::into).or_else(extension).is_some_and(|f| photocraft_io::extension(&f) == "pdf");
+                if pdf_target && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
+                    opts.pdf = self.pdf_options(index, &params)?;
+                }
+                if path.is_none()
+                    && let Some(own) = self.session.documents().get(self.doc_index(index)?).and_then(|d| d.path.as_deref())
+                    && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))?
+                {
+                    params.check_own_file(own).map_err(bad)?;
+                }
+                self.save(index, path.as_deref(), format, &opts)
             }
             "doc.exportLayers" | "doc.exportDataSets" => {
                 let dir = str_of(&p, "dir").ok_or_else(|| bad(format!("{method} needs `dir`")))?;
