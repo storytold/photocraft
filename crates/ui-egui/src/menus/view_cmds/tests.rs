@@ -632,6 +632,12 @@ fn the_rows_do_not_wait_for_a_busy_font_engine() {
     assert_ne!(super::dispatch::opentype_deferral(), pending, "the menu is built again once the engine is free");
     assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "greyed again once the engine is free");
     assert_eq!(settled(|| submenu_enabled_in(&crate::menus::model(&mut app, &ctx).bar)), Some(false), "the held menu is built with the face's Dutch entry");
+    // The Japanese form rows look the font up for a Japanese run, and don't wait either.
+    app.run("type.setStyle", json!({"layer": layer, "language": "ja"})).unwrap();
+    let japanese = "type.openType.japanese78";
+    assert!(!settled(|| crate::menus::is_enabled(&app, japanese)), "the face has no Japanese 78 forms");
+    let _busy = photocraft_text::shared().lock().unwrap();
+    assert!(crate::menus::is_enabled(&app, japanese), "left to the engine while the font engine is busy");
 }
 
 /// Whether the Type › OpenType submenu itself is enabled in the bar both menu renderers lay out.
