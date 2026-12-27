@@ -1,4 +1,4 @@
-use crate::cmd::{Adjustment, CommandSpec, Value, destructive_adjust};
+use crate::cmd::{Adjustment, CommandSpec, Value};
 
 /// Image › Adjustments › Desaturate: Hue/Saturation with saturation at -100.
 pub(crate) fn desaturate_adjustment() -> Adjustment {
@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if crate::adjust_cmds::adjust_as_smart_filter(s, "desaturate", "Desaturate", p)? {
                 return Ok(Value::Null);
             }
-            destructive_adjust(s, "Desaturate", desaturate_adjustment(), p)
+            crate::adjust_cmds::desaturate(s, p)
         }
     )]
 }

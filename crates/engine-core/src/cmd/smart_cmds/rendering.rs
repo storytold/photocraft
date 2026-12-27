@@ -285,8 +285,8 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     }
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
-        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), None)?
-    } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(crate::adjust_cmds::tone_profile)) {
+        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), false, None)?
+    } else if let Some(out) = adjusted(f, &params, cur, mask_limits(sm.filter_mask.as_ref()), doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
         // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
@@ -305,11 +305,23 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
+/// Whether the filter mask can keep any of the filtered result from showing, which picks Desaturate's rounding. A
+/// disabled mask, one at density 0 and one that is white everywhere (its default and every stored tile) limit nothing,
+/// so they count as no mask.
+pub(super) fn mask_limits(mask: Option<&photocraft_doc::LayerMask>) -> bool {
+    mask.filter(|m| m.enabled && m.density > 0.0).is_some_and(|m| {
+        let default = m.surface.default_bytes();
+        m.surface.default_pixel().first().is_none_or(|v| *v < 1.0)
+            || m.surface.tiles().any(|(_, tile)| tile.bytes().chunks_exact(default.len()).any(|px| px != default))
+    })
+}
+
 /// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
-/// curve Exposure follows as the command does on a layer (#14633). `None` for any other filter.
-pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
+/// curve Exposure follows as the command does on a layer (#14633). `masked` is whether the filter mask limits the filter
+/// ([`mask_limits`]). `None` for any other filter.
+pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, masked: bool, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
     let kind = f.command.strip_prefix("image.adjustments.")?;
-    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, icc)))
+    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, masked, icc)))
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
@@ -665,7 +677,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
     let Some((name, bytes)) = source_bytes(&doc.metadata, &sm.source) else { return Ok((None, Vec::new())) };
     if !is_vector_svg(sm, &name, &bytes) {
         // Keep the same source snapshot for fallback, including authorized linked reads.
-        return render_in_with_source(doc, sm, &JobCtx::new(), Some((name, bytes))).map(|surface| (surface, Vec::new()));
+        return render_in_with_source(doc, sm, &JobCtx::new(), Some((name, bytes)), true).map(|surface| (surface, Vec::new()));
     }
     let name_key = *blake3::hash(name.as_bytes()).as_bytes();
     if !unapplied_filters(sm).is_empty() {
@@ -684,20 +696,28 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
 /// is cancelled. Gives the same pixels as [`render`] (and as [`apply_smart_filters`] on the placed
 /// source, in an RGB document), but starts from the deepest stage of the stack already rendered (see [`stack_cache`]).
 pub(super) fn render_in(doc: &Document, sm: &SmartObject, ctx: &JobCtx) -> Result<Option<Surface>> {
-    render_in_with_source(doc, sm, ctx, None)
+    render_in_with_source(doc, sm, ctx, None, true)
 }
 
-fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapshot: Option<(String, Arc<Vec<u8>>)>) -> Result<Option<Surface>> {
+/// `blend_mask` is whether the enabled filter mask is composited over the result. The mask still
+/// selects the filters' algorithms (Desaturate, Equalize) when it is not.
+fn render_in_with_source(
+    doc: &Document,
+    sm: &SmartObject,
+    ctx: &JobCtx,
+    snapshot: Option<(String, Arc<Vec<u8>>)>,
+    blend_mask: bool,
+) -> Result<Option<Surface>> {
     authorize_filters(sm)?;
     let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
     let bytes = display_source(sm, &original);
     let is_svg = is_vector_svg(sm, &name, &bytes);
     if sm.psd_raw.is_none() {
-        return render_source(doc, sm, ctx, &name, &bytes, is_svg, None).map(Some);
+        return render_source_with(doc, sm, ctx, &SourceBytes { name: &name, bytes: &bytes, is_svg }, None, blend_mask).map(Some);
     }
     let mut placed = sm.clone();
     restate_for_render(doc, &mut placed, &name, &original, &bytes);
-    render_source(doc, &placed, ctx, &name, &bytes, is_svg, None).map(Some)
+    render_source_with(doc, &placed, ctx, &SourceBytes { name: &name, bytes: &bytes, is_svg }, None, blend_mask).map(Some)
 }
 
 fn authorize_filters(sm: &SmartObject) -> Result<()> {
@@ -709,6 +729,25 @@ fn authorize_filters(sm: &SmartObject) -> Result<()> {
 }
 
 fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, bytes: &[u8], is_svg: bool, prepared: Option<&SourceImage>) -> Result<Surface> {
+    render_source_with(doc, sm, ctx, &SourceBytes { name, bytes, is_svg }, prepared, true)
+}
+
+/// The source's file name and contents, and whether they are an SVG placed as a vector.
+struct SourceBytes<'a> {
+    name: &'a str,
+    bytes: &'a [u8],
+    is_svg: bool,
+}
+
+fn render_source_with(
+    doc: &Document,
+    sm: &SmartObject,
+    ctx: &JobCtx,
+    source: &SourceBytes,
+    prepared: Option<&SourceImage>,
+    blend_mask: bool,
+) -> Result<Surface> {
+    let SourceBytes { name, bytes, is_svg } = *source;
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
     // Plain SVG and a compressed SVG placed as a vector use the strict vector path; older compressed
     // SVGs keep their native-size raster placement.
@@ -770,7 +809,7 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
         }
     }
     ctx.progress(1.0, "");
-    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
+    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled && blend_mask) {
         Some(m) => photocraft_compose::filter_mask::mix(&placed()?.surface, &cur.surface, m),
         None => cur.surface,
     })
@@ -787,15 +826,16 @@ pub fn purge_stack_cache() -> usize {
 }
 
 /// The smart object's pixels below smart filter `index` (the input that filter edits): the placed
-/// source and the filters under it, without the filter mask. `Ok(None)` when the source is
+/// source and the filters under it, without the filter mask composited over them. `Ok(None)` when the source is
 /// unavailable. For a dialog on the interface thread: a plug-in filter below `index` whose folder is still loading is
 /// waited for at most [`crate::silent_path::WAIT`] in all, then left out of these pixels (the edit itself is rendered
 /// again by the command that applies it, which waits for the plug-in).
 pub fn render_below_filter(doc: &Document, sm: &SmartObject, index: usize) -> Result<Option<Surface>> {
     let mut below = sm.clone();
     below.smart_filters.truncate(index);
-    below.filter_mask = None;
-    render_in(doc, &below, &JobCtx::for_interface_thread())
+    // The mask is kept but not composited: it still selects the algorithm of the filters below (Desaturate, Equalize),
+    // so these pixels are the ones the filter at `index` gets when the stack renders.
+    render_in_with_source(doc, &below, &JobCtx::for_interface_thread(), None, false)
 }
 
 /// The bounds smart filters that work within the object (Blur Gallery, Lens Flare, Clouds, ...)
