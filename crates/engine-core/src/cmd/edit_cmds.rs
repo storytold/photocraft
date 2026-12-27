@@ -51,6 +51,8 @@ pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
 fn scratch_doc(doc: &Document) -> Document {
     let mut copies = Document::new("", doc.size, doc.mode, doc.depth);
     copies.icc_profile = doc.icc_profile.clone();
+    // A widened Grayscale source's colours are still in its gray from before (#29778).
+    copies.gray_before_linear.clone_from(&doc.gray_before_linear);
     copies.resolution_dpi = doc.resolution_dpi;
     copies.patterns = doc.patterns.clone();
     copies.text_styles = doc.text_styles.clone();
