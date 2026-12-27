@@ -30,6 +30,7 @@ fn the_new_mask_takes_the_edits_and_undo_gives_the_alpha_channel_back() {
     assert_eq!(before.target, ChannelTarget::Alpha(0));
     let alpha = alpha_sample(&s);
     s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    assert!(s.tools.mask_targeted, "the new mask sets the tools' mask target");
     for round in 0..2 {
         assert_eq!(view(&s).target, ChannelTarget::LayerMask, "{round}");
         assert!(view(&s).is_plain(&s.active().unwrap().doc), "{round}: the canvas shows the image alone");
@@ -42,6 +43,38 @@ fn the_new_mask_takes_the_edits_and_undo_gives_the_alpha_channel_back() {
     let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
     assert!(mask.surface.sample_channel(8, 8, 0) < 0.9, "Invert changes the mask");
     assert_eq!(alpha_sample(&s), alpha, "and not the alpha channel");
+}
+
+/// A jump over the step in the History panel gives the same views as Edit › Undo and Redo.
+#[test]
+fn a_history_jump_over_the_step_moves_the_target_as_undo_and_redo_do() {
+    let mut s = channel_targeted("masked");
+    let before = view(&s).clone();
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    let after = view(&s).clone();
+    let past = s.active().unwrap().history.past_len();
+    for round in 0..2 {
+        s.execute("history.selectState", json!({"state": past - 1})).unwrap();
+        assert_eq!(*view(&s), before, "{round}: back");
+        s.execute("history.selectState", json!({"state": past})).unwrap();
+        assert_eq!(*view(&s), after, "{round}: forward");
+    }
+}
+
+/// A spot channel picked after the undo keeps its target and eye through the redo, as the step leaves a spot channel alone.
+#[test]
+fn a_redo_leaves_a_spot_channel_alone() {
+    let mut s = channel_targeted("masked");
+    s.execute("channel.new", json!({"name": "Spot 1", "fill": "black"})).unwrap();
+    s.execute("channel.options", json!({"channel": "Spot 1", "indicates": "spot"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "Spot 1"})).unwrap();
+    let spot = view(&s).clone();
+    assert_eq!(spot.target, ChannelTarget::Alpha(1));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(*view(&s), spot);
 }
 
 /// An alpha channel shown over the image stays on the canvas; an active path makes a vector mask, which is the target.

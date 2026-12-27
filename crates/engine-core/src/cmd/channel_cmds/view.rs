@@ -200,10 +200,14 @@ impl ChannelView {
         self.color_hidden = vec![true; colors];
         self.alpha_visible = (0..n).map(|c| c == i).collect();
     }
-    /// `mask`, a mask of a layer just made, takes the target over: from a single channel, every colour channel
+    /// `mask`, a mask of a layer just made in `doc`, takes the target over: from a single channel, every colour channel
     /// shows, and an alpha channel that hid them all goes off the canvas (#28270). From another target, as a redo can
-    /// find it, the eyes stay.
-    fn target_new_mask(&mut self, mask: ChannelTarget, colors: usize) {
+    /// find it, the eyes stay. A spot channel stays the target and keeps its eye, as the step itself leaves it.
+    fn target_new_mask(&mut self, mask: ChannelTarget, doc: &Document) {
+        if matches!(self.target, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            return;
+        }
+        let colors = color_count(doc);
         self.leave_alpha_target();
         if let ChannelTarget::Alpha(i) = self.target
             && self.visible_colors(colors) == 0
@@ -590,7 +594,7 @@ impl RedoView {
                 v.all_inks = false;
                 v.adjustment_icon = None;
             }
-            Self::TargetNewMask(mask) => v.target_new_mask(mask, color_count(doc)),
+            Self::TargetNewMask(mask) => v.target_new_mask(mask, doc),
             Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
@@ -626,7 +630,8 @@ pub(crate) fn target_new_mask_over_alpha(s: &mut Session, before: Option<(u64, C
         Some(layer) if layer.vector_mask.is_some() => ChannelTarget::VectorMask,
         _ => return,
     };
-    st.channel_view.target_new_mask(mask, color_count(&st.doc));
+    let doc = st.doc.clone();
+    st.channel_view.target_new_mask(mask, &doc);
     fix_view(st);
     touch(st);
     s.set_tools_mask_target(mask == ChannelTarget::LayerMask);
@@ -721,8 +726,9 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
-/// between); the step's own saved view, if any, then applies on top.
-pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
+/// between); the step's own saved view, if any, then applies on top. `doc` is the document the step reached, whose
+/// channels a redone change to the view reads.
+pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
         st.channel_view.leave_alpha_target();
@@ -736,7 +742,7 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     if undoing {
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
-            RedoView::ActivateColors => true,
+            RedoView::ActivateColors | RedoView::TargetNewMask(_) => true,
             RedoView::ExitQuickMask | RedoView::Whole(_) => was_inactive,
             _ => false,
         };
@@ -753,6 +759,8 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),
             RedoView::ExitQuickMask if was_inactive => v.activate_quick_mask(),
+            // Redoing a layer that took the target over from an alpha channel targets its mask again, as `RedoView::apply` does.
+            RedoView::TargetNewMask(mask) => v.target_new_mask(*mask, doc),
             _ => {}
         }
     }
