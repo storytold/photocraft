@@ -572,7 +572,10 @@ impl ColorState {
         // Per frame: read the proof state in place (the default state allocates a profile).
         let proof = self.proof_ref(doc.id).filter(|pv| pv.enabled || pv.gamut_warning).map(|pv| {
             let s = &pv.setup;
-            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, s.kind, pv.gamut_threshold.to_bits())
+            // Legacy Macintosh RGB reads 8-bit numbers with other primaries (#32405).
+            let eight_bit = s.kind == crate::proof_sim::ProofKind::LegacyMacintoshRgb && doc.depth == photocraft_color::SampleType::U8;
+            let kind = (s.kind, eight_bit);
+            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits())
         });
         let hdr =
             crate::proof_sim::hdr_active(self, doc).then(|| self.hdr.get(&doc.id).map(|h| (h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));
