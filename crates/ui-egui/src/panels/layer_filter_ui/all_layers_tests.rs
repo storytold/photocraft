@@ -68,6 +68,18 @@ fn the_shortcut_takes_the_listed_layers_and_delete_leaves_the_hidden_ones() {
     h.run_steps(4);
     assert_eq!(selected(&h), PIXEL);
 
+    // #30489: "InLock" sits in a Lock All group, so one such layer keeps the whole selection.
+    let names = |h: &H| -> Vec<String> {
+        let mut names: Vec<String> = h.state().session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let before = names(&h);
+    assert!(h.state_mut().run("layer.delete", json!({})).is_err(), "a Lock All group's layer refuses the delete");
+    assert_eq!(names(&h), before, "a refused delete removes nothing");
+
+    h.state_mut().run("layer.select", json!({"name": "InLock", "mode": "toggle"})).unwrap();
+    assert_eq!(selected(&h), ["Bottom", "InHid", "Top"]);
     h.state_mut().run("layer.delete", json!({})).unwrap();
     let doc = &h.state().session.active().unwrap().doc;
     assert!(doc.walk().iter().any(|(_, _, l)| l.name == "SO"), "the hidden smart object stays");

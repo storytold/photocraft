@@ -162,6 +162,22 @@ fn an_empty_new_layer_goes_when_another_layer_is_selected() {
     assert!(app.session.active().unwrap().doc.layer(text).is_none(), "an empty new type layer is deleted on commit");
 }
 
+/// #30489: the new layer of a click beside a layer in a Lock All group sits in that group; the tool still drops it.
+/// Without the placeholder, which the group's lock would keep in the layer.
+#[test]
+fn an_empty_new_layer_goes_from_a_lock_all_group() {
+    let mut app = new_app();
+    app.run("prefs.set", json!({"path": "type.fillNewTypeLayersWithPlaceholder", "value": false})).unwrap();
+    let other = LayerId(app.run("layer.new.layer", json!({"name": "Other pixels"})).unwrap()["layer"].as_u64().unwrap());
+    let group = app.run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    let text = type_new(&mut app, "");
+    assert!(app.session.active().unwrap().doc.effective_locks(text).all, "it is in the locked group");
+    super::commit(&mut app);
+    assert!(app.session.active().unwrap().doc.layer(text).is_none());
+}
+
 #[test]
 fn a_type_mask_session_goes_on_while_its_layer_is_active() {
     let mut app = new_app();
