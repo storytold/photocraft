@@ -44,8 +44,12 @@ fn the_box_menu_matches_free_transform_and_greys_every_entry() {
     let words = TransformMenuWords::english();
     let free = t.session.menu(&words);
     let cas = context_menu(&t.session, &words);
-    assert_eq!(cas.len(), free.len(), "same rows as Free Transform");
-    for (greyed, raw) in cas.iter().zip(free.iter()) {
+    // Free Transform's own rows, in order, around the app's group (#30939).
+    let at = free.iter().position(|e| e.value() == Some(&TransformChoice::RotateObject)).expect("Rotate Object");
+    assert_eq!(cas.len(), free.len() + 3, "the session's rows and the app's group");
+    let same: Vec<_> = cas[..at].iter().zip(&free[..at]).chain(cas[at + 3..].iter().zip(&free[at..])).collect();
+    assert_eq!(same.len(), free.len());
+    for (greyed, raw) in same {
         assert_eq!(greyed.value(), raw.value());
         assert_eq!(greyed.label().as_str(), raw.label().as_str());
         assert_eq!(greyed.is_separator(), raw.is_separator());
