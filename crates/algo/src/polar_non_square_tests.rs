@@ -86,6 +86,30 @@ fn a_selection_bends_inside_its_own_bounds() {
     }
 }
 
+/// A selection that is narrower than the image and starts right of its left edge reads only its own columns and rows.
+#[test]
+fn a_narrow_selection_reads_only_its_own_columns() {
+    let (all, bounds) = (Rect::new(0, 0, 256, 256), Rect::new(40, 64, 200, 192));
+    let source = positions(256, 256);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(bounds, &[1.0]);
+    for mode in [TO_POLAR, TO_RECT] {
+        let params = FilterParams::PolarCoordinates { mode };
+        let out = apply(&source, &params, crate::output_area(&params, all, bounds, Some(bounds)), bounds, Some(&selection));
+        for (x, y) in (0..256).flat_map(|y| (0..256).map(move |x| (x, y))) {
+            if x < bounds.x0 || x >= bounds.x1 || y < bounds.y0 || y >= bounds.y1 {
+                assert_eq!(out.pixel(x, y), source.pixel(x, y), "{mode:?} ({x}, {y}) is not selected");
+            } else {
+                let [column, row] = at(&out, x, y);
+                assert!(
+                    (39.99..=199.01).contains(&column) && (63.99..=191.01).contains(&row),
+                    "{mode:?} ({x}, {y}) reads column {column}, row {row}, outside the selection"
+                );
+            }
+        }
+    }
+}
+
 /// A square image and a square selection keep their circle: the same as the formula with one radius for both ways.
 #[test]
 fn a_square_keeps_its_circle() {
