@@ -2,6 +2,7 @@
 //! canvas shows, at its old place in a view of a part of it (#29661).
 
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
