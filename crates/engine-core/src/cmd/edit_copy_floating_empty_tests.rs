@@ -42,6 +42,33 @@ fn a_refused_copy_or_cut_leaves_a_floating_selection_of_transparent_pixels_float
 }
 
 #[test]
+fn a_call_naming_the_pixels_target_refuses_before_the_piece_drops() {
+    for (id, name) in [("edit.copy", "Copy"), ("edit.cut", "Cut")] {
+        let mut s = session();
+        s.execute("select.rect", json!({"x": 0, "y": 16, "width": 8, "height": 8})).unwrap();
+        s.execute("select.float", json!({"dx": 4, "dy": 4})).unwrap();
+        let before = state(&s);
+        let error = s.execute(id, json!({"target": "pixels"})).unwrap_err().to_string();
+        assert!(error.contains(name) && error.contains("empty"), "{id}: {error}");
+        assert!(state(&s) == before, "{id} changed the piece, pixels, selection or History");
+        assert!(s.clipboard.is_none(), "{id} took a clip");
+    }
+}
+
+#[test]
+fn a_multichannel_document_keeps_its_own_check_for_a_floating_selection_of_transparent_pixels() {
+    for id in ["edit.copy", "edit.cut"] {
+        let mut s = session();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 16, "width": 8, "height": 8})).unwrap();
+        s.execute("select.float", json!({"dx": 4, "dy": 4})).unwrap();
+        let result = s.execute(id, json!({}));
+        let message = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        assert!(message != EMPTY_AREA_COPY && message != EMPTY_AREA_CUT, "{id}: {message}");
+    }
+}
+
+#[test]
 fn copy_of_a_floating_selection_with_visible_pixels_drops_it_and_copies() {
     let mut s = session();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();

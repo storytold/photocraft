@@ -447,10 +447,11 @@ pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empt
 
 /// Whether `mask` selects, however faintly, a pixel of `src` that is not fully transparent. A
 /// transparent pixel can still store a colour, so the copied clip's bounds don't tell. A layer
-/// without alpha has no transparent pixels, and a Multichannel layer's samples are its inks.
+/// without alpha has no transparent pixels. A Multichannel layer has an RGB surface, so its callers
+/// leave that document mode out.
 fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<bool> {
     let fmt = src.format();
-    if !fmt.alpha || fmt.mode == ColorMode::Multichannel {
+    if !fmt.alpha {
         return Ok(true);
     }
     let area = mask.content_bounds().intersect(&canvas);
@@ -484,15 +485,25 @@ pub(crate) fn empty_area_refusal(s: &Session, id: &str, p: &Value) -> Result<()>
         _ => return Ok(()),
     };
     let Some(st) = s.active() else { return Ok(()) };
-    if crate::float_cmds::floating(st).is_none() || p.get("target").is_some() || crate::commands::is_mask_target(p) || crate::channel_cmds::is_channel_target(p)
+    // A Multichannel document's samples are inks: it keeps the command's own check.
+    if crate::float_cmds::floating(st).is_none()
+        || st.doc.mode == ColorMode::Multichannel
+        || crate::commands::is_mask_target(p)
+        || crate::channel_cmds::is_channel_target(p)
     {
         return Ok(());
     }
-    if !matches!(
-        st.channel_view.target,
-        crate::channel_cmds::ChannelTarget::Composite | crate::channel_cmds::ChannelTarget::LayerMask | crate::channel_cmds::ChannelTarget::VectorMask
-    ) || !matches!(crate::color_channels::clip_colors(s, p), Ok(None))
+    // A call that names its target (`"pixels"` too) copies it whatever the Channels panel targets; only a
+    // call that names none follows the panel.
+    if p.get("target").is_none()
+        && !matches!(
+            st.channel_view.target,
+            crate::channel_cmds::ChannelTarget::Composite | crate::channel_cmds::ChannelTarget::LayerMask | crate::channel_cmds::ChannelTarget::VectorMask
+        )
     {
+        return Ok(());
+    }
+    if !matches!(crate::color_channels::clip_colors(s, p), Ok(None)) {
         return Ok(());
     }
     let Some(doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
@@ -514,7 +525,12 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
     // Copy Merged, a copy without a selection and other kinds of layers keep the general message.
-    let empty_area = (raster && !merged && selection.is_some()).then_some(if what == "Cut" { EMPTY_AREA_CUT } else { EMPTY_AREA_COPY });
+    // A Multichannel document's samples are inks: it keeps that message too.
+    let empty_area = (raster && !merged && selection.is_some() && d.doc.mode != ColorMode::Multichannel).then_some(if what == "Cut" {
+        EMPTY_AREA_CUT
+    } else {
+        EMPTY_AREA_COPY
+    });
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
