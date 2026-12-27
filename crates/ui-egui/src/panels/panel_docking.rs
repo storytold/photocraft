@@ -200,13 +200,14 @@ fn apply_revealing(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, re
 
 /// Makes `next` the live workspace, with the panels it `closed`. The layout is remembered, but not while a divider drag or
 /// window move runs, whoever asks for the change: the workspace then holds a step of the drag, and its end remembers the
-/// layout once ([`show`]).
+/// layout once ([`show`]). A drag that the dock never saw end (the Home screen drew no dock when the button went up)
+/// is over once no button is down, so the change is remembered then.
 fn commit(app: &mut PhotocraftApp, next: Workspace, closed: &[String]) {
     let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
     keep_layers_name(app, before);
     stop_closed_timeline(app, closed);
     crate::tools::analysis::panels_closed(app, closed);
-    if !app.dock_model.dragging {
+    if !(app.dock_model.dragging && app.ctx().input(|i| i.pointer.any_down())) {
         crate::dock::persist(app);
     }
 }
