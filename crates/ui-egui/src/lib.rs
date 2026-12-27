@@ -1042,6 +1042,8 @@ mod filter_dialogs_follow_scripts_tests;
 #[cfg(test)]
 mod filter_other_menu_order_tests;
 #[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
 mod gaussian_blur_radius_rounding_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
@@ -1077,6 +1079,8 @@ mod patch_click_deselects_tests;
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
+#[cfg(test)]
+mod path_blur_row_name_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
