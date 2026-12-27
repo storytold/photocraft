@@ -148,6 +148,7 @@ fn the_pickers_keys_step_and_apply_presets_and_close_it() {
 
     open(&mut h);
     assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "the preset applied before Escape stays selected");
+    assert_eq!(crop(&h), second, "and applied");
     key(&mut h, Key::B);
     h.run_steps(3);
     assert_eq!(h.state().ui.tool, Tool::Brush, "B goes on to the app");

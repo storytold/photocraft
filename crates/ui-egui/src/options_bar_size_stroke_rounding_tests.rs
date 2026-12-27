@@ -115,5 +115,6 @@ fn a_radius_and_a_weight_keep_every_decimal_typed() {
         let options = &h.state().ui.tool_options;
         let stored = if tool == Tool::Line { options.line_weight } else { options.corner_radius };
         assert_eq!(stored, 2.3456, "{tool:?} {typed}: the value stored");
+        assert_eq!(alerts(&h), 0, "{tool:?} {typed}: no alert");
     }
 }

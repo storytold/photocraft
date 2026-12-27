@@ -110,6 +110,7 @@ fn a_refused_lock_all_click_keeps_the_type_session() {
     let mut h = app();
     craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
     let id = typing_hi(&mut h);
+    let session = h.state().ui.text_edit.as_ref().map(|edit| edit.session.clone());
     for gate in [true, false] {
         REFUSED.set(0);
         let services = &mut h.state_mut().services;
@@ -120,7 +121,7 @@ fn a_refused_lock_all_click_keeps_the_type_session() {
         let state = h.state();
         let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
         assert!(REFUSED.get() > 0, "gate {gate}: the click asked for the lock");
-        assert_eq!(state.ui.text_edit.as_ref().map(|edit| edit.layer), Some(id), "gate {gate}: the refused lock ends no Type session");
+        assert_eq!(state.ui.text_edit.as_ref().map(|edit| edit.session.clone()), session, "gate {gate}: the refused lock ends no Type session");
         let photocraft_doc::LayerContent::Text(text) = &layer.content else { panic!("a type layer") };
         assert_eq!(text.text, "Hi", "gate {gate}: the session keeps its text");
         assert!(!layer.locks.all, "gate {gate}: the refused lock does not apply");

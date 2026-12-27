@@ -236,7 +236,7 @@ fn parameterized_path_import_stays_direct_and_a_utf16_file_imports_with_its_enco
 }
 
 #[test]
-fn unreadable_files_are_refused_at_ok_change_nothing_and_are_remembered() {
+fn refused_files_change_nothing_and_are_remembered() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wrong_case.csv");
     std::fs::write(&path, "flag\ntrue\n").unwrap();

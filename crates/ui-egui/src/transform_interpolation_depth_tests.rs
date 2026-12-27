@@ -57,9 +57,10 @@ fn entries_enabled(h: &mut AppHarness) -> Vec<(String, bool)> {
     ENTRIES.into_iter().map(|label| (label.to_owned(), !h.get_by_role_and_label(Role::ListBoxOption, label).accesskit_node().is_disabled())).collect()
 }
 
-/// Opening stores nothing, a click on a greyed entry picks nothing, and the next 8-bit document has the stored Bicubic.
+/// A 16-bit document keeps Bicubic. At 32 bit opening stores nothing, a click on a greyed entry picks nothing,
+/// and the next 8-bit document has the stored Bicubic.
 #[test]
-fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
+fn a_32_bit_document_greys_bicubic_and_shows_bilinear_and_a_16_bit_one_keeps_it() {
     let mut h = harness(16, Some(Interpolation::Bicubic));
     open(&mut h);
     assert_eq!(session_interpolation(&h), Interpolation::Bicubic, "16 bit keeps it");
@@ -67,8 +68,11 @@ fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
     assert_eq!(h.state().ui.tool_options.transform.interpolation, Some(Interpolation::Bicubic), "and stores nothing else");
     let enabled = entries_enabled(&mut h);
     assert!(enabled.iter().all(|(_, on)| *on), "16 bit can use every method: {enabled:?}");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(2);
 
-    let mut h = harness(32, Some(Interpolation::Bicubic));
+    new_pixel_document(h.state_mut(), 32);
+    h.run_steps(4);
     open(&mut h);
     assert_eq!(session_interpolation(&h), Interpolation::Bilinear, "the box opens with what the depth can use");
     assert_eq!(shown(&h).as_deref(), Some("Bilinear"), "the menu shows it");
