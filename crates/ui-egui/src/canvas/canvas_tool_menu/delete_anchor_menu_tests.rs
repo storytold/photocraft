@@ -9,9 +9,10 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::vector::Path;
 use serde_json::json;
 
-use super::tests::{harness, right_click, screen_of};
+use super::tests::{confirm_hosted, harness, menu_row, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 
 /// 800 x 600 with a saved, targeted **Path 1**: a closed square (100,300)(300,300)(300,500)
@@ -115,6 +116,32 @@ fn right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes() {
 #[test]
 fn right_click_on_a_segment_offers_add_anchor_point_on_top() {
     add_on_the_edge(Tool::DeleteAnchorPoint);
+}
+
+/// #33486: with the square's corner selected the rows read Fill / Stroke Subpath…, and Fill paints the square only, not
+/// the curve's lobes the whole path would fill.
+#[test]
+fn fill_subpath_fills_only_the_subpath_of_the_selected_anchor() {
+    let mut app = setup(Tool::DeleteAnchorPoint);
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    // The press on empty canvas hides the anchors, so the click on the corner selects instead of deleting.
+    testing::click(&mut app, [750.0, 100.0], Modifiers::NONE);
+    testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the corner is selected");
+    let mut h = harness(app);
+    let p = screen_of(h.state(), [300.0, 300.0]);
+    right_click(&mut h, p, Modifiers::NONE);
+    assert!(menu_row(&h, "Stroke Subpath…").is_some(), "the stroke row names the subpath");
+    menu_row(&h, "Fill Subpath…").expect("the fill row names the subpath").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    confirm_hosted(h.state_mut(), &ctx);
+    let st = h.state().session.active().unwrap();
+    let paint = st.doc.layers.iter().find(|l| l.name == "Paint").unwrap().surface().unwrap();
+    assert!(paint.rgba(200, 400)[3] > 0.5, "the square is filled");
+    for (x, y) in [(465, 435), (630, 465)] {
+        assert_eq!(paint.rgba(x, y)[3], 0.0, "({x},{y}) in the curve stays empty");
+    }
 }
 
 /// The entry is about the path as it was when the menu opened: an edit meanwhile (a control call
