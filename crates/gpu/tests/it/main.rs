@@ -16,6 +16,12 @@ pub(crate) fn instance() -> wgpu::Instance {
     .clone()
 }
 
+/// The adapter the parity and Camera Raw tests ask for: the default one, or with
+/// `PHOTOCRAFT_TEST_FALLBACK_ADAPTER=1` the software one (WARP), as on the Windows CI runners.
+pub(crate) fn adapter_options() -> wgpu::RequestAdapterOptions<'static, 'static> {
+    wgpu::RequestAdapterOptions { force_fallback_adapter: std::env::var_os("PHOTOCRAFT_TEST_FALLBACK_ADAPTER").is_some(), ..Default::default() }
+}
+
 /// How many instances [`instance`] has made: one for the whole run.
 static INSTANCES_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

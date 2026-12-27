@@ -171,3 +171,21 @@ fn deleting_a_subpaths_last_anchor_with_its_segments_is_delete_selection() {
     s.execute("path.deleteAnchor", json!({"name": "Path 1", "subpath": 1, "knot": 0})).unwrap();
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete Anchor Point"), "the click's label is unchanged");
 }
+
+/// ⌫ / Delete with every anchor of a subpath selected (#33084) takes the subpath in one edit, and refuses the only
+/// subpath of a path that can't be empty with nothing changed.
+#[test]
+fn deleting_a_whole_subpath_is_one_delete_selection_step() {
+    let two = json!({"subpaths": [{"closed": false, "knots": [[100, 300], [200, 300], [250, 350]]}, {"closed": true, "knots": [[300, 300], [350, 300], [350, 350]]}]});
+    let s = &mut session();
+    s.execute("path.set", json!({"path": two})).unwrap();
+    let (before, steps) = (doc(s).work_path.clone().unwrap(), s.active().unwrap().history.past_len());
+    assert!(s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 3, "whole": true})).is_err(), "no such anchor");
+    s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 1, "whole": true})).unwrap();
+    assert_eq!(doc(s).work_path.as_ref().unwrap().subpaths, before.subpaths[1..]);
+    let history = &s.active().unwrap().history;
+    assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Delete Selection")));
+    let e = s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 0, "whole": true})).unwrap_err();
+    assert!(e.to_string().contains("every anchor of the path"), "{e}");
+    assert_eq!(doc(s).work_path.as_ref().unwrap().subpaths, before.subpaths[1..], "refused: the subpath keeps its anchors");
+}

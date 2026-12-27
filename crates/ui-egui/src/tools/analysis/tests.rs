@@ -54,11 +54,25 @@ fn count_tool_add_move_remove() {
     app.ui.tool = Tool::Count;
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
     up(&mut app, 20.0, 20.0);
-    down(&mut app, 50.0, 50.0, egui::Modifiers::NONE);
-    up(&mut app, 50.0, 50.0);
     let pts = |app: &PhotocraftApp| app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
-    assert_eq!(pts(&app).len(), 2);
     let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    // A drag from an empty spot adds one marker, where it is released (#33359).
+    let before = past(&app);
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 60.0, 40.0, egui::Modifiers::NONE);
+    assert_eq!(pts(&app).len(), 1, "nothing is added before the release");
+    up(&mut app, 50.0, 50.0);
+    assert_eq!(pts(&app), [[20.5, 20.5], [50.5, 50.5]]);
+    assert_eq!(past(&app), before + 1, "the drag is one step");
+    // With ⌥ held it adds nothing.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::ALT);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
+    // Escape during the drag gives the marker up.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
     // A release in the pixel the marker sits on sends no `count.move`: the marker and the history stay.
     let before = past(&app);
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
@@ -523,15 +537,16 @@ fn color_sampler_drag_error_reports_to_status_bar_without_dialog() {
     assert!(alerts(&app).is_empty());
 }
 
-/// The height of the number painted beside the first Count marker of a document whose group has `label_size`, read
-/// from the frame's text shapes.
-fn count_number_height(label_size: u32) -> f32 {
+/// The height and colour of every "1" painted on the canvas after `commands` ran on a new document, read from the
+/// frame's text shapes, from left to right: the number beside each Count group's first marker.
+fn count_first_numbers(commands: &[(&str, serde_json::Value)]) -> Vec<(f32, egui::Color32)> {
     use crate::app::framework::BuildApp as _;
     use egui::epaint::Shape;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
-    app.run("count.add", json!({"x": 100, "y": 50})).unwrap();
-    app.run("count.setGroup", json!({"labelSize": label_size})).unwrap();
+    for (id, params) in commands {
+        app.run(id, params.clone()).unwrap();
+    }
     app.sync_views();
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 600.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
@@ -540,25 +555,44 @@ fn count_number_height(label_size: u32) -> f32 {
         app,
     );
     h.run_steps(6);
-    let mut heights = Vec::new();
+    let mut numbers = Vec::new();
     let mut stack: Vec<&Shape> = h.output().shapes.iter().map(|c| &c.shape).collect();
     while let Some(shape) = stack.pop() {
         match shape {
             Shape::Vec(v) => stack.extend(v.iter()),
             Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
-            Shape::Text(t) if t.galley.text() == "1" => heights.push(t.galley.size().y),
+            Shape::Text(t) if t.galley.text() == "1" => numbers.push((t.pos.x, t.galley.size().y, t.galley.job.sections[0].format.color)),
             _ => {}
         }
     }
-    heights.into_iter().fold(0.0, f32::max)
+    numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    numbers.into_iter().map(|(_, height, color)| (height, color)).collect()
 }
 
 /// Label Size sets the size of the numbers beside the Count markers.
 #[test]
 fn count_label_size_sizes_the_marker_numbers() {
-    let (small, large) = (count_number_height(8), count_number_height(40));
+    let height = |label_size: u32| {
+        let numbers = count_first_numbers(&[("count.add", json!({"x": 100, "y": 50})), ("count.setGroup", json!({"labelSize": label_size}))]);
+        numbers.into_iter().map(|(height, _)| height).fold(0.0, f32::max)
+    };
+    let (small, large) = (height(8), height(40));
     assert!(small > 0.0, "the marker number is painted");
     assert!(large > small * 2.0, "a larger Label Size paints larger numbers: {small} then {large}");
+}
+
+/// Each group's numbers have the group's colour and are painted once, with no halo behind them (#33322).
+#[test]
+fn count_numbers_have_their_groups_colour() {
+    let numbers = count_first_numbers(&[
+        ("count.add", json!({"x": 50, "y": 50})),
+        ("count.setGroup", json!({"color": "#ff0000"})),
+        ("count.newGroup", json!({"name": "Second"})),
+        ("count.setGroup", json!({"color": "#00ff00"})),
+        ("count.add", json!({"x": 120, "y": 50})),
+    ]);
+    let colors: Vec<_> = numbers.into_iter().map(|(_, color)| color).collect();
+    assert_eq!(colors, [egui::Color32::from_rgb(255, 0, 0), egui::Color32::from_rgb(0, 255, 0)]);
 }
 
 /// A 300 x 200 document with two notes (the second without an author) and the Notes panel body in a harness,
@@ -624,6 +658,32 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+/// Escape in a note's text keeps what was typed and leaves the box; the typing is one step that undo and redo carry (#33478).
+#[test]
+fn escape_in_a_note_keeps_the_typed_text() {
+    let mut h = notes_harness();
+    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.notes[0].text.clone();
+    h.state_mut().ui.analysis.note_selected = Some(0);
+    h.state_mut().ui.analysis.focus_note_text = true;
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the caret is in the note's text");
+    for typed in [" and", " more"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    let edited = text(&h);
+    assert!(edited.contains(" and more"), "the typing is in the note: {edited}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(text(&h), edited, "Escape keeps the typed text");
+    assert!(h.ctx.memory(|m| m.focused()).is_none(), "Escape leaves the text box");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&h), "first", "one undo takes back the whole edit");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(text(&h), edited, "redo brings the text back");
 }
 
 #[test]
