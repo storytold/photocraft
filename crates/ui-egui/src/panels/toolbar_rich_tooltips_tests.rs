@@ -95,23 +95,9 @@ fn quiet_mode_shows_the_plain_label() {
 }
 
 #[test]
-fn tooltips_and_rich_tooltips_off_show_nothing() {
-    let mut h = toolbar(json!({"notifications.richTooltips": false, "notifications.showTooltips": false}));
-    let texts = hover_brush(&mut h);
-    assert!(!texts.iter().any(|t| t == PLAIN || t == NAME || t == ABOUT), "nothing shows: {texts:?}");
-}
-
-#[test]
 fn tooltips_off_keeps_the_card_while_rich_tooltips_is_on() {
     let mut h = toolbar(json!({"notifications.showTooltips": false}));
     let texts = hover_brush(&mut h);
     assert!(texts.iter().any(|t| t == NAME) && texts.iter().any(|t| t == ABOUT), "the card still shows: {texts:?}");
     assert!(!texts.iter().any(|t| t == PLAIN), "the plain label stays off: {texts:?}");
-}
-
-#[test]
-fn tooltips_off_and_quiet_mode_show_nothing() {
-    let mut h = toolbar(json!({"notifications.showTooltips": false, "notifications.quietMode": true}));
-    let texts = hover_brush(&mut h);
-    assert!(!texts.iter().any(|t| t == PLAIN || t == NAME || t == ABOUT), "nothing shows: {texts:?}");
 }

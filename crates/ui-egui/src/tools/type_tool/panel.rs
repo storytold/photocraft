@@ -268,7 +268,7 @@ fn set_list<T: Clone + PartialEq + std::fmt::Debug + 'static>(
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;

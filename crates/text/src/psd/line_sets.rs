@@ -13,7 +13,9 @@ use photocraft_doc::TextLayer;
 use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
 
 use super::E;
-use super::import::utf16_to_byte_lengths;
+use super::build::set_paragraph_keys;
+use super::edit::copies_fit_plus;
+use super::import::{MAX_ENGINE_RUNS, utf16_to_byte_lengths};
 
 /// Name of the set that stands for no set.
 const NONE: &str = "None";
@@ -262,29 +264,48 @@ impl Txt2Sets {
         let breaks = |i: usize| i.checked_sub(1).and_then(|i| text.as_bytes().get(i)) == Some(&b'\r');
         let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
         let lens = run_lengths(runs, &text);
+        // The import reads no more runs than this.
+        let most = MAX_ENGINE_RUNS.max(runs.len());
+        let mut left = most - runs.len();
         let mut out = Vec::with_capacity(runs.len());
         let (mut at, mut next) = (0usize, 0usize);
-        for (mut run, len) in std::mem::take(runs).into_iter().zip(lens) {
-            let end = at.saturating_add(len);
-            loop {
-                // The paragraph the run starts in; the last one also has the empty text after it.
-                while starts.get(next).is_some_and(|(start, _)| *start <= at) {
-                    next += 1;
+        for (i, mut run) in std::mem::take(runs).into_iter().enumerate() {
+            let Some(len) = lens.get(i) else {
+                out.push(run);
+                continue;
+            };
+            let end = at.saturating_add(*len);
+            // The paragraph the run starts in; the last one also has the empty text after it.
+            while starts.get(next).is_some_and(|(start, _)| *start <= at) {
+                next += 1;
+            }
+            let Some((_, mut style)) = next.checked_sub(1).and_then(|i| starts.get(i)).copied() else {
+                out.push(run);
+                continue;
+            };
+            // Where the sets change inside the run.
+            let mut cuts = Vec::new();
+            let mut last = style;
+            for (start, other) in starts.iter().skip(next).take_while(|(start, _)| *start < end) {
+                if breaks(*start) && (other.kinsoku != last.kinsoku || other.mojikumi != last.mojikumi) {
+                    cuts.push((*start, *other));
+                    last = other;
                 }
-                let Some((_, style)) = next.checked_sub(1).and_then(|i| starts.get(i)) else { break };
-                let differs = |other: &ParagraphStyle| other.kinsoku != style.kinsoku || other.mojikumi != style.mojikumi;
-                let cut = starts.iter().skip(next).take_while(|(start, _)| *start < end).find(|(start, s)| breaks(*start) && differs(s));
-                let Some((cut, _)) = cut else {
-                    self.set_run(&mut run, style);
-                    break;
-                };
+            }
+            // A crafted run too large to copy that often says the sets of its first paragraph.
+            if cuts.len() > left || !cuts.is_empty() && !copies_fit_plus(&run, cuts.len() + 1, 16, 64) {
+                cuts.clear();
+            }
+            left -= cuts.len();
+            for (cut, following) in cuts {
                 let mut piece = run.clone();
-                piece.set("1", utf16(at, *cut));
+                piece.set("1", utf16(at, cut));
                 self.set_run(&mut piece, style);
                 out.push(piece);
-                run.set("1", utf16(*cut, end));
-                at = *cut;
+                run.set("1", utf16(cut, end));
+                (at, style) = (cut, following);
             }
+            self.set_run(&mut run, style);
             out.push(run);
             at = end;
         }
@@ -303,14 +324,14 @@ impl Txt2Sets {
                 Kinsoku::None => E::Name("nil".into()),
                 set => E::Int(self.kinsoku.index_of(kinsoku_name(set, true), &[NONE])),
             };
-            set_property(run, "27", index);
+            set_paragraph_keys(run, &[("27", index)]);
         }
         if mojikumi.unwrap_or_default() != style.mojikumi || no_mojikumi {
             let index = match &style.mojikumi {
                 Mojikumi::None => E::Name("nil".into()),
                 set => E::Int(self.mojikumi.index_of(mojikumi_name(set), &[])),
             };
-            set_property(run, "28", index);
+            set_paragraph_keys(run, &[("28", index)]);
         }
     }
 
@@ -385,45 +406,6 @@ pub(super) fn apply(block: &E, layer: &mut TextLayer, text: &str, runs: &[E]) {
 /// The byte lengths in the engine text `text` of the `Txt2` paragraph runs `runs` (`/1`, UTF-16 units).
 fn run_lengths(runs: &[E], text: &str) -> Vec<usize> {
     utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>())
-}
-
-/// The `Txt2` paragraph run of `len` UTF-16 units for the resolved EngineData properties `props`, without a set. The
-/// reference takes these properties from the block when the file has one, not from EngineData (#31542, measured).
-pub(super) fn paragraph_run(len: i64, props: &E) -> E {
-    const KEYS: [(&str, &str); 8] = [
-        ("0", "Justification"),
-        ("1", "FirstLineIndent"),
-        ("2", "StartIndent"),
-        ("3", "EndIndent"),
-        ("4", "SpaceBefore"),
-        ("5", "SpaceAfter"),
-        ("7", "AutoLeading"),
-        ("9", "AutoHyphenate"),
-    ];
-    let mut run = E::Dict(vec![("1".into(), E::Int(len))]);
-    for (key, name) in KEYS {
-        if let Some(value) = props.get(name) {
-            set_property(&mut run, key, value.clone());
-        }
-    }
-    for key in ["27", "28"] {
-        set_property(&mut run, key, E::Name("nil".into()));
-    }
-    run
-}
-
-/// Sets `key` in the properties (`/0 /0 /5`) of the `Txt2` paragraph run `run`, making the dictionaries it lacks.
-fn set_property(run: &mut E, key: &str, value: E) {
-    let mut at = run;
-    for (depth, step) in ["0", "0", "5"].into_iter().enumerate() {
-        if !matches!(at.get(step), Some(E::Dict(_))) {
-            // The sheet of a run (`/0 /0`) starts with its name.
-            at.set(step, if depth == 1 { E::Dict(vec![("0".into(), E::String(String::new()))]) } else { E::dict() });
-        }
-        let Some(inner) = at.get_mut(step) else { return };
-        at = inner;
-    }
-    at.set(key, value);
 }
 
 /// Whether only `Txt2` can tell the reference about a set of `layer`: it takes no kinsoku from EngineData.
