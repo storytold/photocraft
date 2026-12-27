@@ -186,7 +186,7 @@ pub(crate) mod params {
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
-        ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)

@@ -6,7 +6,9 @@
 //! creates nothing.
 //!
 //! Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
-//! is not a number (#29450); [`size_row`] has the rule for each case. There is no unit menu. The
+//! is not a number (#29450); [`size_row`] has the rule for each case. While a field still holds
+//! an entry that is not a number, `ui.dialog.confirm` is refused by [`check`] and names the field.
+//! There is no unit menu. The
 //! engine still refuses a box it cannot make (a size of 0). A drag upwards or to the left of its
 //! start keeps today's rule (the box is the rectangle between the two points), and Cancel beyond
 //! closing the dialog is not specified.
@@ -45,8 +47,9 @@ const WIDTH: &str = "width";
 const HEIGHT: &str = "height";
 /// What Width and Height take, in document pixels (#29450).
 const SIZE_PX: RangeInclusive<f64> = 0.0..=300_000.0;
-/// What a size field reads text that is no number as. It is past [`SIZE_PX`], so leaving the field reports it, and OK
-/// can be pressed over such text: the form disables OK while a field's text has no reading at all.
+/// What a size field reads text that is no number as. It is past [`SIZE_PX`], so leaving the field reports it. The form
+/// holds OK only for text that has no reading at all, so a field that is still being edited over such text records
+/// that in the dialog's fields ([`unreadable_key`]) and [`check`] refuses OK while it is set.
 const NOT_A_NUMBER: f64 = f64::MIN;
 
 /// Whether `key` is the Paragraph Text Size dialog's.
@@ -83,13 +86,17 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     // The codec reports any text it only reads the start of as one kind of invalid entry, so the pass that commits it
     // notes here whether that text was a plain percentage, the one kind that keeps its number.
     let percent = Arc::new(AtomicBool::new(false));
-    let (noted, plain) = (Arc::clone(&percent), reader.clone());
+    // Whether a pass read the entry as [`NOT_A_NUMBER`], to record that the entry is still open.
+    let unread = Arc::new(AtomicBool::new(false));
+    let (noted, plain, flagged) = (Arc::clone(&percent), reader.clone(), Arc::clone(&unread));
     let codec = NumberCodec::new(reader, 1).at_least(0).keeps_leading_number().or_parse(move |text| {
         let number = text.strip_suffix('%').filter(|number| !(comma && number.contains('.')));
         let number = number.and_then(|number| plain.read(number.trim_end(), None).ok());
         noted.store(number.is_some(), Ordering::Relaxed);
         // `None` leaves the percentage to `keeps_leading_number`.
-        number.is_none().then_some(NOT_A_NUMBER)
+        let read = number.is_none().then_some(NOT_A_NUMBER);
+        flagged.store(read.is_some(), Ordering::Relaxed);
+        read
     });
     // Under a decimal point the comma was not measured and keeps its reading as a group mark.
     let codec = if comma { codec.strict_decimal() } else { codec };
@@ -118,6 +125,15 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     };
     if let Some(next) = next.filter(|v| v.is_finite()) {
         fields.set(key, FieldValue::Number(next));
+    }
+    // An entry read as no number stays open until the field commits, cancels, corrects or has its value set: any event
+    // of a pass that did not read it so ends the record, and so does the end of the edit.
+    let ended = shown.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+    let open = unread.load(Ordering::Relaxed) && !ended;
+    if open {
+        fields.set(unreadable_key(key), FieldValue::Bool(true));
+    } else if ended || shown.edit.events.iter().next().is_some() {
+        fields.remove(&unreadable_key(key));
     }
     cx.gesture(&shown.edit.events);
     // The Enter that committed the entry shows its alert and does not also press OK.
@@ -150,11 +166,30 @@ pub(crate) fn take_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
     Some(if invalid { Alert::restored(title, &range, &env) } else { Alert::range(title, &range, &env) })
 }
 
+/// The dialog field that says the size field `key` holds an open entry that is no number.
+fn unreadable_key(key: &str) -> String {
+    format!("{key}NotANumber")
+}
+
+/// The held OK's check: OK waits while a size field holds an entry that is no number, as it does for text the form cannot
+/// read at all. Enter and a click on OK commit the entry first, so they show the alert instead.
+pub(crate) fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.fields.bool(&unreadable_key(WIDTH)) == Some(true) {
+        return Err(Label::from(tl!("Width is not a number. Enter a number from 0 to 300000 px.")));
+    }
+    if result.fields.bool(&unreadable_key(HEIGHT)) == Some(true) {
+        return Err(Label::from(tl!("Height is not a number. Enter a number from 0 to 300000 px.")));
+    }
+    Ok(())
+}
+
 /// A size set from outside the row (`ui.dialog.set`): no alert can ask about it, so one the field cannot hold is refused.
+/// A size it accepts replaces an open entry that was no number.
 fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let size = value.as_f64().filter(|v| SIZE_PX.contains(v));
     let size = size.ok_or_else(|| format!("{key} must be a number from {} to {}, got {value}", SIZE_PX.start(), SIZE_PX.end()))?;
     fields.set(key, FieldValue::Number(size));
+    fields.remove(&unreadable_key(key));
     Ok(())
 }
 

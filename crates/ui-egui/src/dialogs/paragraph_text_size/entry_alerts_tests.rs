@@ -132,3 +132,54 @@ fn a_value_set_out_of_range_is_refused_by_name() {
     }
     app.borrow_mut().framework.dialogs.set_json_field(&ctx, id, HEIGHT, json!(300_000.0)).unwrap();
 }
+
+/// Types `typed` over Width and stays in the field, then confirms the dialog the way `ui.dialog.confirm` does.
+fn confirm_open_entry(f: &mut Fixture, app: &App, id: DialogId, typed: &str) -> Result<(), String> {
+    for c in typed.chars() {
+        f.type_text(&c.to_string()).settle();
+    }
+    let ctx = app.borrow().ctx().clone();
+    let confirmed = crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id);
+    f.settle();
+    confirmed
+}
+
+/// An entry that is no number and still open is refused at confirm, by the field's name: the dialog stays open and
+/// nothing is made. The same dialog confirms once the entry is a number.
+#[test]
+fn confirm_refuses_an_open_entry_that_is_not_a_number() {
+    for typed in ["abc", "a", "a1"] {
+        let (mut f, app, id) = rig(COMMA);
+        let history = app.borrow().session.active().unwrap().history.entries().len();
+        let error = confirm_open_entry(&mut f, &app, id, typed).unwrap_err();
+        assert!(error.contains("Width"), "{typed:?}: {error}");
+        assert!(width(&app, id).is_some(), "{typed:?}: the dialog is open");
+        assert_eq!(app.borrow().session.active().unwrap().history.entries().len(), history, "{typed:?}: nothing made");
+    }
+    // A field already at the low end proposes no new value for text that is no number, and is refused all the same.
+    let (mut f, app, id) = rig(COMMA);
+    let ctx = app.borrow().ctx().clone();
+    app.borrow_mut().framework.dialogs.set_json_field(&ctx, id, WIDTH, json!(0.0)).unwrap();
+    f.settle();
+    let error = confirm_open_entry(&mut f, &app, id, "abc").unwrap_err();
+    assert!(error.contains("Width") && width(&app, id).is_some(), "{error}");
+    let (mut f, app, id) = rig(COMMA);
+    confirm_open_entry(&mut f, &app, id, "abc").unwrap_err();
+    f.key(Key::A, Modifiers::COMMAND).settle();
+    f.type_text("7").settle();
+    let ctx = app.borrow().ctx().clone();
+    crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id).expect("a corrected entry confirms");
+    f.settle();
+    assert_eq!(width(&app, id), None, "the dialog closed");
+}
+
+/// A value set through `ui.dialog.set` replaces the open entry, so the dialog confirms with it.
+#[test]
+fn a_value_set_over_an_open_entry_that_is_not_a_number_lifts_the_refusal() {
+    let (mut f, app, id) = rig(COMMA);
+    confirm_open_entry(&mut f, &app, id, "abc").unwrap_err();
+    let ctx = app.borrow().ctx().clone();
+    app.borrow_mut().framework.dialogs.set_json_field(&ctx, id, WIDTH, json!(40.0)).unwrap();
+    f.settle();
+    crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id).expect("the set value confirms");
+}
