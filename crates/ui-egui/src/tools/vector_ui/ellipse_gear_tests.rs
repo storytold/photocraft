@@ -12,7 +12,10 @@ use crate::canvas::{ToolEvent, tool_event};
 use crate::state::{Tool, ToolOptions};
 
 /// The `[x, y, w, h]` of the live shape a drag from 400,300 to 600,400 draws, with `held` pressed after it starts.
+/// Each drag has a document of its own: a press on the handle of a shape drawn before would scale that one.
 fn drawn(app: &mut PhotocraftApp, held: Modifiers) -> [f64; 4] {
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.sync_views();
     tool_event(app, ToolEvent::Down { x: 400.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(app, ToolEvent::Move { x: 600.0, y: 400.0, pressure: 1.0 }, held);
     tool_event(app, ToolEvent::Up { x: 600.0, y: 400.0 }, held);
