@@ -2772,3 +2772,25 @@ fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
     fast_checkbox_drag(&mut h, [left, bottom, top]);
     assert_eq!(states(h.state()), [true; 4]);
 }
+
+/// #31608: on an area too small for it Picture Frame shows a message instead of its dialog. The preview of a larger area
+/// draws the frame, however far the picture is reduced.
+#[test]
+fn picture_frame_on_a_small_area_shows_a_message_and_a_reduced_preview_still_draws() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let refusal = photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
+    assert_eq!(crate::menus::invoke(&mut app, &ctx, PICTURE_FRAME, json!({})), Err(refusal.into()));
+    let open = app.framework.dialogs.open_dialogs();
+    assert_eq!(open.iter().map(|d| d.fields.as_ref().unwrap()["message"].clone()).collect::<Vec<_>>(), [json!(refusal)]);
+
+    app.run("file.new", json!({"width": 400, "height": 100})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let state = app.session.active().unwrap();
+    let preview = preview_document(&state.doc, state.active_layer, PICTURE_FRAME, &json!({"frame": 13}), 4).expect("a preview");
+    assert_eq!(preview.size.width, 100);
+    let drawn = preview.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert!(!drawn.is_empty(), "the frame is in the preview");
+}

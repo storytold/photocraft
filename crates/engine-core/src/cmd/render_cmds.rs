@@ -6,7 +6,7 @@
 //! can verify them without screenshots.
 
 use photocraft_algo::render2::{self, FlameSpec, FrameSpec, Prim, TreeSpec};
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Map, Value, json};
@@ -171,8 +171,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The part of the canvas inside the selection's bounds, all of it without a selection.
 fn selected_area(s: &Session) -> Result<Rect> {
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    Ok(doc.selection.as_ref().map_or(doc.bounds(), |sel| doc.bounds().intersect(&sel.content_bounds())))
+    Ok(picture_frame_area(&s.active().ok_or(EngineError::NoDocument)?.doc))
 }
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
@@ -192,7 +191,29 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     draw(s, "Tree", p, prims, json!({ "treeType": name }))
 }
 
+/// The command id of Filter › Render › Picture Frame.
+pub const PICTURE_FRAME: &str = "filter.render.pictureFrame";
+/// The shortest side of the area Picture Frame draws in, in pixels (#31608, measured).
+pub const PICTURE_FRAME_MIN_SIDE: u32 = 32;
+/// Picture Frame's refusal of a smaller area.
+pub const PICTURE_FRAME_TOO_SMALL: &str = "Picture Frame needs a canvas or selection of at least 32 x 32 pixels.";
+
+/// The area whose size Picture Frame asks for: the part of the canvas inside the selection's bounds, all of it without
+/// a selection.
+pub fn picture_frame_area(doc: &Document) -> Rect {
+    doc.selection.as_ref().map_or(doc.bounds(), |sel| doc.bounds().intersect(&sel.content_bounds()))
+}
+
+/// Why Picture Frame can't draw in the active document: its area is too small. The menu shows it instead of the dialog.
+pub fn picture_frame_refusal(s: &Session) -> Option<&'static str> {
+    let area = picture_frame_area(&s.active()?.doc);
+    (area.width().min(area.height()) < PICTURE_FRAME_MIN_SIDE).then_some(PICTURE_FRAME_TOO_SMALL)
+}
+
 fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(why) = picture_frame_refusal(s) {
+        return Err(EngineError::Other(why.into()));
+    }
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
@@ -220,7 +241,7 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
-            id: "filter.render.pictureFrame",
+            id: PICTURE_FRAME,
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,

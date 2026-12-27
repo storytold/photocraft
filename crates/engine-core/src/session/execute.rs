@@ -214,6 +214,13 @@ impl Session {
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
+        // Picture Frame in an area too small for it likewise (#31608).
+        if id == crate::render_cmds::PICTURE_FRAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::picture_frame_refusal(self)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
