@@ -6264,7 +6264,20 @@ fn an_older_run_without_settings_keeps_an_unedited_block_as_it_was() {
     let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
     assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
     // One such run over two paragraphs with different spacing is not split.
-    let prev = photoshop_era_txt2(&["A\rB"]);
+    // (The fixture makes a run per paragraph: one run is made to cover the whole text here.)
+    let mut objects = photoshop_era_objects(&["A\rB"]);
+    if let crate::engine_data::Value::Array(entries) = objects.get_mut("TextObjects").unwrap() {
+        let model = entries[0].get_mut("Model").unwrap();
+        let one = model.path(&["ParagraphRun", "RunArray"]).and_then(crate::engine_data::Value::as_array).unwrap()[0].clone();
+        let mut one = one;
+        one.set("Length", crate::engine_data::Value::Int(4));
+        model.set("ParagraphRun", crate::engine_data::Value::Dict(vec![("RunArray".into(), crate::engine_data::Value::Array(vec![one]))]));
+    }
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), crate::engine_data::Value::Dict(vec![("0".into(), crate::engine_data::Value::Int(14))])),
+        ("0".into(), crate::engine_data::Value::dict()),
+        ("DocumentObjects".into(), objects),
+    ]);
     let layer = spaced_layer("A\nB", &[(2, 2.0), (1, 1.0)]);
     let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
     assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
