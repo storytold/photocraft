@@ -2099,6 +2099,8 @@ mod artistic_highlights_tests;
 #[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
+mod custom_transparent_edge_tests;
+#[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
@@ -2146,6 +2148,8 @@ mod paint_bucket_alpha_edge_tests;
 mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
+#[cfg(test)]
+mod polar_non_square_tests;
 #[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
