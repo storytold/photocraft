@@ -81,11 +81,18 @@ fn every_click_is_one_step_from_the_first_to_the_close_and_the_next_component() 
     let before = steps(&app).len();
     click(&mut app, TRIANGLE[0]);
     assert_eq!(work(&app).map(|p| subpaths(&p)), Some(vec![(false, vec![[20.0, 20.0]])]), "the Work Path exists at once");
+    assert_eq!((steps(&app).len(), draft_len(&app)), (before + 1, Some(1)));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
     click(&mut app, TRIANGLE[1]);
+    assert_eq!(steps(&app).len(), before + 2);
     click(&mut app, TRIANGLE[2]);
+    assert_eq!(steps(&app).len(), before + 3);
     assert_eq!(draft_len(&app), Some(3), "the draft and the Work Path stay the same path");
     click(&mut app, TRIANGLE[0]);
     assert!(app.ui.pen.is_none(), "the closing click ends the draft");
+    assert_eq!(steps(&app).len(), before + 4);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(true, TRIANGLE.to_vec())], "and closes the path at once");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
     click(&mut app, [60.0, 140.0]);
     assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Close Path", "New Path Component"]);
     assert_eq!(
@@ -189,6 +196,7 @@ fn redoing_to_the_tip_of_a_live_path_puts_its_click_back_on_the_pen() {
     // The same after an Undo alone: one step back, one anchor less, and the next click goes on from there.
     menu(&mut app, "edit.undo");
     assert_eq!(steps(&app).len(), before + 3, "one step back");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())], "the anchor is gone from the path");
     assert_eq!(draft_len(&app), Some(3), "the Pen carries on from the anchors that are left");
     click(&mut app, [60.0, 140.0]);
     assert_eq!(added(&app, before + 3), ["New Anchor Point"]);
@@ -359,6 +367,13 @@ fn cmd_z_from_the_keyboard_takes_back_every_click_down_to_the_first() {
     let mut app = self::app();
     let before = steps(&app).len();
     triangle(&mut app);
+    // Backspace on a path that was never finished is a step like the clicks.
+    key(&mut app, Key::Backspace);
+    assert_eq!(added(&app, before + 3), ["Delete Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE[..2].to_vec())]);
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())]);
+    assert_eq!(draft_len(&app), Some(3), "the draft has it back");
     for left in [2, 1] {
         cmd_z(&mut app);
         assert_eq!(draft_len(&app), Some(left), "one click back");
@@ -437,16 +452,16 @@ fn a_cmd_picked_anchor_stays_selected_and_its_arrow_nudge_is_its_own_step() {
     let mut app = self::app();
     triangle(&mut app);
     let before = steps(&app).len();
-    drag(&mut app, TRIANGLE[0], [30.0, 60.0], Modifiers::COMMAND);
+    drag(&mut app, TRIANGLE[1], [90.0, 50.0], Modifiers::COMMAND);
     assert_eq!(added(&app, before), ["Drag Anchor Point"], "the drag is one step");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 50.0], [120.0, 120.0]])]);
     let before = steps(&app).len();
     testing::key(&mut app, Key::ArrowDown, Modifiers::COMMAND);
     assert_eq!(added(&app, before), ["Drag Anchor Point"], "the nudge is a step of its own");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 61.0], [120.0, 20.0], [120.0, 120.0]])], "the picked anchor moved, not the last");
-    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots[0].anchor.y), Some(61.0), "in the draft too");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 51.0], [120.0, 120.0]])], "the picked anchor moved, not the last");
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots[1].anchor.y), Some(51.0), "in the draft too");
     cmd_z(&mut app);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])], "⌘Z takes back the nudge");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 50.0], [120.0, 120.0]])], "⌘Z takes back the nudge");
     assert!(app.ui.pen.is_some(), "and the path is still being drawn");
 }
 

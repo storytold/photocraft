@@ -163,7 +163,8 @@ fn the_layer_fills_the_open_path_anchor_by_anchor_and_closes_with_its_fill() {
     assert_eq!(covered(&sh.path, 165, 35), 1.0, "the triangle is filled before it is closed");
     assert_eq!(covered(&sh.path, 135, 65), 0.0, "and only the triangle");
     assert_eq!(steps(&app), before + 3, "the layer, then one step per further anchor");
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Shape"));
+    let labels = app.session.active().unwrap().history.entries();
+    assert_eq!(labels[labels.len() - 3..], ["New Shape Layer", "Edit Shape", "Edit Shape"]);
     assert_eq!(draft_len(&app), Some(3));
     assert!(app.session.active().unwrap().doc.work_path.is_none(), "Shape mode leaves no Work Path");
 
@@ -200,7 +201,7 @@ fn finishing_with_enter_or_escape_then_clicking_elsewhere_starts_a_new_layer() {
 #[test]
 fn undo_and_redo_while_drawing_step_the_anchors_then_the_layer() {
     let mut app = app();
-    let layers = app.session.active().unwrap().doc.layers.len();
+    let (before, layers) = (steps(&app), app.session.active().unwrap().doc.layers.len());
     triangle(&mut app);
     menu(&mut app, "edit.undo");
     assert_eq!(draft_len(&app), Some(2), "the draft lost its last anchor");
@@ -218,12 +219,15 @@ fn undo_and_redo_while_drawing_step_the_anchors_then_the_layer() {
     // Drawing carries on from the draft.
     click(&mut app, 175.0, 100.0);
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 100.0]])]);
-    menu(&mut app, "edit.undo");
-    menu(&mut app, "edit.undo");
+    // From the keyboard, down to the empty document.
+    let cmd_z = |app: &mut PhotocraftApp| testing::key(app, egui::Key::Z, egui::Modifiers::COMMAND);
+    cmd_z(&mut app);
+    cmd_z(&mut app);
     assert_eq!(draft_len(&app), Some(1));
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0]])]);
-    menu(&mut app, "edit.undo");
+    cmd_z(&mut app);
     assert!(app.ui.pen.is_none(), "the draft goes with its layer");
+    assert_eq!(steps(&app), before, "and every step with it");
     assert!(shapes(&app).is_empty());
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
     assert!(!app.ui.status_error, "{}", app.ui.status);

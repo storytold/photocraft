@@ -25,7 +25,7 @@ fn app(zoom: f32) -> Box<PhotocraftApp> {
 /// Takes the last stroke back and tells whether it was closed.
 fn take_back(app: &mut PhotocraftApp) -> bool {
     let st = app.session.active().unwrap();
-    assert_eq!(st.history.undo_label(), Some("Freeform Pen"), "one History step");
+    assert_eq!(st.history.undo_label(), Some("Freeform Pen"), "the stroke is the last step");
     let closed = st.doc.work_path.as_ref().unwrap().subpaths[0].closed;
     assert!(app.session.undo());
     assert!(app.session.active().unwrap().doc.work_path.is_none());
@@ -74,13 +74,15 @@ fn a_trace_on_the_canvas_closes_by_its_release_point_with_and_without_straight_s
     for straight in [false, true] {
         let mods = if straight { Modifiers::ALT } else { Modifiers::NONE };
         for (off, closed) in [([3.0, 3.0], true), ([4.0, 0.0], false)] {
+            testing::press(&mut app, [100.0, 100.0], mods);
+            let view = testing::view(&app);
             if straight {
-                for at in [[100.0, 100.0], [200.0, 100.0], [200.0, 200.0]] {
+                testing::release(&mut app, [100.0, 100.0], mods);
+                for at in [[200.0, 100.0], [200.0, 200.0]] {
                     testing::press(&mut app, at, mods);
                     testing::release(&mut app, at, mods);
                 }
             } else {
-                testing::press(&mut app, [100.0, 100.0], mods);
                 testing::move_to(&mut app, [200.0, 100.0], mods);
                 testing::move_to(&mut app, [200.0, 200.0], mods);
             }
@@ -91,7 +93,8 @@ fn a_trace_on_the_canvas_closes_by_its_release_point_with_and_without_straight_s
             }
             let end = [100.0 + off[0], 100.0 + off[1]];
             testing::move_to(&mut app, [100.0 + off[0] / 2.0, 150.0], mods);
-            testing::move_to(&mut app, end, mods);
+            assert_eq!(testing::view(&app), view, "the canvas view stays fixed during the stroke");
+            // Straight from halfway up to the release point: no move ends there before the release.
             testing::release(&mut app, end, Modifiers::NONE);
             if straight {
                 let first = app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].knots[0];

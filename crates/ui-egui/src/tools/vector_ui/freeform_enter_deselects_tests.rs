@@ -31,12 +31,12 @@ fn overlaid(h: &H) -> usize {
     overlay_paths(h.state(), doc).len()
 }
 
-/// A click on the Work Path's row in the Paths panel: it selects the Work Path and shows it again.
+/// The state a click on the Work Path's row in the Paths panel leaves: the Work Path selected and shown again.
 fn select_work_path_row(app: &mut PhotocraftApp) {
     app.ui.hidden_work_path = None;
     app.ui.selected_path = Some("work".into());
     testing::frame(app);
-    assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the row selects the Work Path");
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the Work Path stays selected");
 }
 
 fn press(h: &mut H, key: Key) {
@@ -158,6 +158,9 @@ fn enter_does_nothing_after_undo_and_redo() {
         }
         testing::key(&mut app, Key::Z, Modifiers::COMMAND);
         assert_eq!(starts(&app).len(), strokes.len() - 1, "Undo took the last stroke back");
+        if strokes.len() > 1 {
+            assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the Work Path that is left is still selected");
+        }
         assert_enter_changes_nothing(&mut app, &format!("after {} strokes and Undo", strokes.len()));
     }
     testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
