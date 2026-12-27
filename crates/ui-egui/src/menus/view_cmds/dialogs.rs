@@ -1689,12 +1689,31 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
             // doesn't offer it; Apply Image and Calculations keep it as a source.
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
-            let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+            let mut load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
+            // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738). That
+            // was measured with no entries of the active layer's own (no layer, or the Background without a mask);
+            // with a normal or masked layer active the case is unmeasured, so the list and default stay as before.
+            let offers_quick_mask = d.quick_mask.is_some() && layer.is_none_or(|l| d.is_background(l.id) && l.mask.is_none());
+            let first = if offers_quick_mask {
+                // A saved alpha channel the engine reads as the Quick Mask (`quickMask`, "Quick Mask", any case; refs.rs) already put
+                // such a name in the list: list the Quick Mask once, last.
+                load.retain(|c| !matches!(c.to_ascii_lowercase().as_str(), "quickmask" | "quick mask"));
+                load.push("quickMask".into());
+                "quickMask".to_owned()
+            } else {
+                first
+            };
+            // Only the Quick Mask's own entry reads "Quick Mask": an alpha channel saved as `quickMask` keeps its name
+            // whenever that entry is not offered.
+            let mut load_options = channels(&load);
+            if offers_quick_mask && let Some((_, label)) = load_options.last_mut() {
+                *label = Label::from(tl!("Quick Mask"));
+            }
             vec![
                 // Nothing is remembered: every opening starts on the first channel with Invert off and New
                 // Selection, as in the reference application (#30739).
-                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                choice("channel", tl!("Channel"), load_options, &first).not_remembered(),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 Param::new(
@@ -1980,6 +1999,9 @@ mod calculations_source_document_tests;
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
 mod apply_image_channel_list_tests;
+#[cfg(test)]
+#[path = "../../load_selection_quick_mask_tests.rs"]
+mod load_selection_quick_mask_tests;
 
 #[cfg(test)]
 #[path = "apply_image_remember_tests.rs"]
