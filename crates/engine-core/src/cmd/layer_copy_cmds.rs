@@ -774,10 +774,26 @@ fn shown_through_unlinked_masks(layers: &[Layer], doc: &Document, dest: Rect) ->
     }
 }
 
-/// The bounds of what `layer`'s masks and its children's hold other than their default value: a copy moves them with the
-/// layer, linked or not.
+/// The bounds of every stored pixel surface the move shifts with `layer`: its masks, a smart
+/// object's filter mask, every video frame and generative variation, and its children's. Those
+/// move with the copy, linked or not, so they count in the coordinate-limit check (#34354).
 fn mask_bounds(layer: &Layer) -> Rect {
-    let own = layer.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    let mut own = layer.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    if let LayerContent::Smart(sm) = &layer.content
+        && let Some(m) = &sm.filter_mask
+    {
+        own = own.union(&m.surface.content_bounds());
+    }
+    if let Some(v) = &layer.video {
+        for f in v.frames.iter().chain(v.original_frames.iter().flatten()) {
+            own = own.union(&f.content_bounds());
+        }
+    }
+    if let Some(g) = &layer.generative {
+        for v in &g.variations {
+            own = own.union(&v.content_bounds());
+        }
+    }
     layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l)))
 }
 
@@ -1376,6 +1392,9 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
     let snapshot = doc.clone();
     let paints = photocraft_compose::shape_paint::ShapePaints::new(&snapshot);
     let mut moved = copy.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    // Every stored pixel surface the move shifts counts in the coordinate-limit check (#34354):
+    // the masks, a smart object's filter mask, video frames and generative variations.
+    moved = moved.union(&mask_bounds(&copy));
     if matches!(copy.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
         moved = moved.union(&moving_pixels(&copy, &snapshot, &paints));
     }

@@ -280,6 +280,70 @@ fn a_copy_without_pixel_bounds_goes_into_a_board_near_the_coordinate_limit() {
     assert_eq!(t.transform.m[4], 30.0 + f64::from(rect.x0), "offset by the board's origin");
 }
 
+/// #34354: a smart object's filter mask moves with the copy, so a board that would push it past
+/// the coordinates a layer can have refuses the copy (rather than clipping the mask).
+#[test]
+fn a_smart_filter_mask_past_the_coordinate_limit_refuses_the_copy() {
+    let (mut s, [top, _, _]) = session();
+    s.set_active(0);
+    // Turn Top into a smart object with a filter mask reaching far to the right of its pixels.
+    s.edit("smart with filter mask", |doc, _| {
+        let layer = doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?;
+        let cache = layer.surface().cloned();
+        let mut sm = photocraft_doc::SmartObject::new(
+            photocraft_doc::SmartSource::Embedded { file_name: "mask.psd".into(), bytes: std::sync::Arc::new(Vec::new()) },
+            photocraft_geom::Affine::IDENTITY,
+            cache,
+        );
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
+        sm.filter_mask = Some(mask);
+        layer.content = photocraft_doc::LayerContent::Smart(sm);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    assert!(
+        s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err(),
+        "the filter mask past the coordinate limit refuses the copy"
+    );
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+}
+
+/// #34354: `layer.duplicate` into a far-out artboard uses the same check and refuses a copy whose
+/// smart filter mask would pass the coordinate limit.
+#[test]
+fn a_smart_filter_mask_past_the_coordinate_limit_refuses_the_duplicate_on_a_board() {
+    let (mut s, _) = session();
+    s.set_active(0);
+    let top = LayerId(s.execute("layer.new.layer", json!({"name": "Smart"})).unwrap()["layer"].as_u64().unwrap());
+    paint(&mut s, top, Rect::from_xywh(175, 125, 50, 50));
+    s.edit("smart with filter mask", |doc, _| {
+        let layer = doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?;
+        let cache = layer.surface().cloned();
+        let mut sm = photocraft_doc::SmartObject::new(
+            photocraft_doc::SmartSource::Embedded { file_name: "mask.psd".into(), bytes: std::sync::Arc::new(Vec::new()) },
+            photocraft_geom::Affine::IDENTITY,
+            cache,
+        );
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
+        sm.filter_mask = Some(mask);
+        layer.content = photocraft_doc::LayerContent::Smart(sm);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    s.execute("layer.select", json!({"layer": top.0})).unwrap();
+    let count = s.active().unwrap().doc.layer_count();
+    let err = s.execute("layer.duplicate", json!({"artboard": "Far"}));
+    assert!(err.is_err(), "the filter mask past the coordinate limit refuses the duplicate: {err:?}");
+    assert_eq!(s.active().unwrap().doc.layer_count(), count, "nothing is copied");
+}
+
 /// Duplicate Layer with Artboard = Canvas (`centerOutside`, no `artboard`) while ab's active layer is on AB Two: the
 /// same as picking AB Two. Top (175,125) keeps its place relative to AB Two's origin (475,225, spec 4.3) above the
 /// active layer; Low (10,270), wholly off AB Two that way, is centred in AB Two.
