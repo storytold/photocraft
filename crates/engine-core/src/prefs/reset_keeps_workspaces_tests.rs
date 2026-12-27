@@ -73,12 +73,13 @@ fn full_reset_keeps_legacy_workspaces_pending_migration() {
 }
 
 #[test]
-fn prefs_set_cannot_change_the_deleted_workspaces() {
+fn prefs_set_and_reset_cannot_change_the_deleted_workspaces() {
     let mut s = with_saved_workspace();
     for (path, value) in
         [("deletedWorkspaces", json!({"motion": false})), ("deletedWorkspaces.motion", json!(false)), ("", json!({"deletedWorkspaces": {"motion": false}}))]
     {
         assert!(s.execute("prefs.set", json!({"path": path, "value": value})).is_err(), "{path}");
     }
+    assert!(s.execute("prefs.reset", json!({"path": "deletedWorkspaces"})).is_err());
     assert_eq!(s.prefs().deleted_workspaces.get("motion"), Some(&true));
 }

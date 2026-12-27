@@ -450,6 +450,11 @@ pub(crate) fn settle_merged_toolbar(app: &mut PhotocraftApp, before: ToolbarCust
     let prefs = app.session.prefs();
     let changed = prefs.toolbar != before;
     if own_toolbar(current).is_some() {
+        // Another window deleted this workspace and what was kept for it: it keeps its toolbar until it is left.
+        if kept_toolbar(prefs, current).is_none() {
+            let current = current.clone();
+            set_extra(app, current, TOOLBAR_KEY, serde_json::to_value(&before).unwrap_or_default());
+        }
         restore_own_toolbar(app, changed);
         return;
     }
@@ -825,7 +830,7 @@ fn restore_defaults(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
     if !(params.is_null() || params.as_object().is_some_and(Map::is_empty)) {
         return Err(format!("`{RESTORE_DEFAULTS}` takes no parameters"));
     }
-    if app.session.prefs().deleted_workspaces.is_empty() {
+    if app.session.prefs().deleted_workspaces.is_empty() && app.workspaces.deleted_builtin.is_empty() {
         return Ok(json!({"restored": []}));
     }
     app.session.prefs.edit(|p| p.deleted_workspaces.clear());
