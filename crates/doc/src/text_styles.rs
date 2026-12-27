@@ -137,6 +137,22 @@ fn apply_or_keep<T: Serialize + serde::de::DeserializeOwned>(op: &str, id: Optio
     }
 }
 
+/// An exact PostScript face can override the family during layout. Keep it only within
+/// the same family or when this set of attributes supplies its own face.
+fn apply_char_or_keep(op: &str, id: Option<u32>, base: CharStyle, attrs: &StyleAttrs, default_family: &str) -> CharStyle {
+    let inherited =
+        (base.postscript_name.is_some() && attrs.contains_key("font_family") && !attrs.contains_key("postscript_name")).then(|| base.font_family.clone());
+    let mut style = apply_or_keep(op, id, base, attrs);
+    if let Some(previous) = inherited {
+        let before = if previous.is_empty() { default_family } else { &previous };
+        let after = if style.font_family.is_empty() { default_family } else { &style.font_family };
+        if !before.eq_ignore_ascii_case(after) {
+            style.postscript_name = None;
+        }
+    }
+    style
+}
+
 /// Attributes of `style` that differ from `base` (the style reference is ignored).
 pub fn diff_attrs<T: Serialize>(style: &T, base: &T) -> StyleAttrs {
     let (a, b) = (object(style), object(base));
@@ -220,11 +236,11 @@ impl TextStyles {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
         let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
         if let Some(def) = para.and_then(|id| self.para_style(id)).filter(|d| d.id != 0) {
-            s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
+            s = apply_char_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs, default_family);
         }
         let chr = chr.filter(|id| self.char_style(*id).is_some());
         if let Some(def) = chr.and_then(|id| self.char_style(id)) {
-            s = apply_or_keep("resolve_char.character", Some(def.id), s, &def.attrs);
+            s = apply_char_or_keep("resolve_char.character", Some(def.id), s, &def.attrs, default_family);
         }
         s.style_sheet = chr;
         s
@@ -254,7 +270,7 @@ impl TextStyles {
     ) -> CharStyle {
         let overrides = old.char_overrides(run, old_para, family);
         let base = self.resolve_char(new_para, new_chr, family);
-        apply_or_keep("restyle_char.overrides", new_chr, base, &overrides)
+        apply_char_or_keep("restyle_char.overrides", new_chr, base, &overrides, family)
     }
 
     /// Re-resolves a paragraph against (possibly changed) styles, keeping its overrides.
@@ -318,6 +334,37 @@ mod tests {
         let p = s.resolve_para(Some(1));
         assert_eq!((p.align, p.style_sheet), (TextAlign::Center, Some(1)));
         assert_eq!(s.resolve_para(None).align, TextAlign::Left);
+    }
+
+    #[test]
+    fn changing_family_drops_only_an_inherited_postscript_name() {
+        let mut s = styles();
+        s.paragraph[0].char_attrs = attrs(json!({"font_family": "Inter", "postscript_name": "Inter-SemiBold", "weight": 600}));
+        let resolve = |s: &TextStyles| s.resolve_char(Some(1), Some(1), "Inter");
+
+        s.character[0].attrs = attrs(json!({"font_family": "JetBrains Mono"}));
+        let changed = resolve(&s);
+        assert_eq!(changed.font_family, "JetBrains Mono");
+        assert_eq!(changed.postscript_name, None);
+        assert_eq!(changed.weight, 600);
+
+        s.character[0].attrs.insert("postscript_name".into(), json!("JetBrainsMono-Regular"));
+        assert_eq!(resolve(&s).postscript_name.as_deref(), Some("JetBrainsMono-Regular"));
+        for family in ["Inter", ""] {
+            s.character[0].attrs = attrs(json!({"font_family": family}));
+            assert_eq!(resolve(&s).postscript_name.as_deref(), Some("Inter-SemiBold"));
+        }
+    }
+
+    #[test]
+    fn a_local_family_override_drops_the_inherited_face() {
+        let old = TextStyles::default();
+        let run = CharStyle { font_family: "Georgia".into(), ..Default::default() };
+        let mut new = styles();
+        new.character[0].attrs = attrs(json!({"font_family": "Inter", "postscript_name": "Inter-SemiBold"}));
+        let styled = new.restyle_char(&old, &run, None, None, Some(1), "Inter");
+        assert_eq!(styled.font_family, "Georgia");
+        assert_eq!(styled.postscript_name, None);
     }
 
     #[test]
