@@ -118,10 +118,16 @@ fn a_pending_perspective_crop_keeps_both_views() {
     assert_eq!(h.state().session.documents().len(), 1);
 }
 
-/// A close that names its document, or says what to do with its changes, is about the document, not a view.
+/// A plain close of an unchanged document takes one view at a time and closes the document with its last view without a
+/// question. A close that names its document, or says what to do with its changes, is about the document, not a view.
 #[test]
 fn a_close_that_names_the_document_closes_every_view() {
-    let (mut h, ..) = two_views(false);
+    let (mut h, first, _) = two_views(false);
+    ctrl_w(&mut h);
+    assert_eq!(views_of(h.state(), first.doc), [first]);
+    ctrl_w(&mut h);
+    assert!(h.state().discard.is_none());
+    assert!(h.state().session.documents().is_empty(), "a plain close of an unchanged last view closes the document without a question");
     for params in [json!({"document": 0}), json!({"save": false})] {
         if h.state().session.documents().is_empty() {
             h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "W1"})).unwrap();
