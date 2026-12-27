@@ -90,7 +90,7 @@ fn a_paragraph_style_gains_and_loses_no_attribute() {
     assert_ne!(default_sheet(style), 0);
     let mut second = reopened(&first);
     assert_same_styles(&second.text_styles, &doc.text_styles, "saved twice");
-    assert_eq!(text(&mut second).runs, text(&mut first).runs);
+    assert_eq!(looks(&mut second), looks(&mut first));
 }
 
 /// Another application's paragraph sheet can name a character sheet, which has no entries of ours:
