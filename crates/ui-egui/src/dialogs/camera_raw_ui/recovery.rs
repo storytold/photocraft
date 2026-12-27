@@ -2,11 +2,14 @@
 //!
 //! While the open-time dialog is open, the settings, ratings, labels and delete marks that differ from what the photos
 //! opened with are written to the app's private folder ([`crate::Services::raw_review_recovery`]), at most once a
-//! second. Done, Open and Cancel remove that record: the user has acted on the changes. A crash or a quit leaves it.
+//! second. Done, Open and Cancel remove that record: the user has acted on the changes. What a Done or an Open could not
+//! save stays on record while the dialog is closed, until it is back with it ([`returning`]). A crash or a quit leaves it.
 //!
-//! The next start asks once whether to reopen those photos. Reopen opens them as File › Open does and puts the recorded
-//! changes back into the dialog as unsaved changes; Discard removes the record; Not Now keeps it for the next start.
-//! Nothing here writes a sidecar or moves a file: only Done and Open do, once the user chooses them. A photo whose file
+//! The next start asks once whether to reopen those photos. Reopen opens them as File › Open does, in the dialog also
+//! where raws open without it ([`needs_dialog`]), and puts the recorded changes back there as unsaved changes; Discard
+//! removes the record; Not Now keeps it for the next start.
+//! Nothing here writes a sidecar or moves a file: only Done and Open do, once the user chooses them. An open without the
+//! dialog writes no sidecar beside a photo with changes on record ([`on_record`]). A photo whose file
 //! or saved settings changed since the record was made gets nothing back, and the user is told. A delete mark goes back
 //! only on the very file that was marked ([`FileId`]): a copy in its place, however alike, gets the rest without it.
 //!
@@ -43,7 +46,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde::{Deserialize, Serialize};
 
-use super::filmstrip::{marks_differ, same_path, tile_marks};
+use super::filmstrip::{HeldRaw, holds_changes, marks_differ, same_path, tile_marks};
 use super::{CameraRaw, PhotocraftApp, RawOpen, Target, hosted};
 use photocraft_io::camera_raw_xmp::Marks;
 use web_time::Instant;
@@ -807,9 +810,27 @@ fn photo(
     Some(photo)
 }
 
-/// The unsaved changes of the open-time dialog's photos; `None` while that dialog is not open.
+/// Whether the open-time dialog shows.
+fn dialog_open(app: &PhotocraftApp) -> bool {
+    app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw)
+}
+
+/// Whether the open-time dialog has closed over photos that still have changes, and comes back with them once it can: a
+/// Done moved others to the trash and could not save these, or an Open failed for them. Those that only wait for the
+/// dialog since Reopen are not meant: the review's record holds them as they were ([`Recovery::claimed`]).
+fn returning(app: &PhotocraftApp) -> bool {
+    let claimed = |path: Option<&str>| path.is_some_and(|path| app.raw_recovery.claimed.iter().any(|photo| same_path(&photo.path, path)));
+    !dialog_open(app) && app.raw_shelf.iter().any(|held| holds_changes(held) && !claimed(held.raw.path.as_deref()))
+}
+
+/// The unsaved changes of the open-time dialog's photos; `None` while that dialog is not open and none waits for it to be
+/// back ([`returning`]).
 pub(super) fn snapshot(app: &PhotocraftApp) -> Option<Vec<Photo>> {
-    let session = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw)?;
+    if returning(app) {
+        let kept = |held: &HeldRaw| photo(app, &held.raw, None, held.kept.as_ref().map(|(kept, from)| (kept, from)));
+        return Some(app.raw_shelf.iter().filter_map(kept).collect());
+    }
+    let session = app.raw.as_ref().filter(|_| dialog_open(app))?;
     let workspace = hosted(app)?.workspace();
     let items = workspace.items();
     let shown = session.raw_open.as_ref();
@@ -840,7 +861,7 @@ pub(super) fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.services.raw_review_recovery.is_none() {
         return;
     }
-    let open = app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw);
+    let open = dialog_open(app) || returning(app);
     if (open || app.raw_recovery.closed)
         && let Some(left) = app.raw_recovery.at.and_then(|at| EVERY.checked_sub(at.elapsed()))
     {
@@ -1070,6 +1091,24 @@ pub(super) fn reopen(app: &mut PhotocraftApp) {
         not_claimed(app, paths.clone(), &error);
     }
     app.open_paths(&paths);
+}
+
+/// Whether the photo at `path` opens in the dialog although raws open without it: after Reopen, one with changes that
+/// have not gone back yet gets them only there ([`joined`]).
+pub(super) fn needs_dialog(app: &PhotocraftApp, path: Option<&str>) -> bool {
+    let recovery = &app.raw_recovery;
+    let waits = |path: &str| recovery.offered.iter().any(|photo| same_path(&photo.path, path) && !recovery.applied.contains(photo));
+    recovery.restoring && path.is_some_and(waits)
+}
+
+/// Whether unsaved changes are on record for the photo at `path`, those of an earlier run or the open review's: a sidecar
+/// written beside it now, which the user has not asked for, could keep them from ever going back ([`give_back`]).
+pub(super) fn on_record(app: &mut PhotocraftApp, path: Option<&str>) -> bool {
+    // A photo can open before the question is asked.
+    let Some(path) = path.filter(|_| folder(app).is_some()) else { return false };
+    let recovery = &app.raw_recovery;
+    let review = recovery.written.iter().flat_map(|record| &record.photos);
+    recovery.offered.iter().chain(review).any(|photo| same_path(&photo.path, path))
 }
 
 /// Discard: removes what earlier runs left unsaved.

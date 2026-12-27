@@ -72,6 +72,14 @@ pub(crate) mod recovery {
     pub(super) fn sync(_: &mut PhotocraftApp, _: &egui::Context) {}
 
     pub(super) fn joined(_: &mut PhotocraftApp, _: usize) {}
+
+    pub(super) fn needs_dialog(_: &PhotocraftApp, _: Option<&str>) -> bool {
+        false
+    }
+
+    pub(super) fn on_record(_: &mut PhotocraftApp, _: Option<&str>) -> bool {
+        false
+    }
 }
 pub(crate) mod resident;
 mod save_images;

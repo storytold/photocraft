@@ -1358,7 +1358,7 @@ pub(crate) fn after_open(
     app.ui.status = opened.clone();
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
-    if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
+    if crate::camera_raw_ui::wants_open_dialog(app, path, warnings) {
         crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {

@@ -181,7 +181,7 @@ impl PhotocraftApp {
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
-        let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
+        let wants_raw = camera_raw_ui::wants_open_dialog(self, path, &warnings);
         if developed && let Some(file) = file.filter(|file| file.held(bytes)) {
             self.session.note_opened_file(doc.id, file);
         }

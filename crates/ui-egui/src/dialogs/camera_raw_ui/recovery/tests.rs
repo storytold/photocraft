@@ -1805,3 +1805,137 @@ fn a_record_too_long_to_be_read_is_not_written() {
     super::keep_replaced(&shoot.folder(), photos).unwrap_err();
     assert_eq!(kept_files(&shoot), [LIVE]);
 }
+
+/// Raws open without the dialog, developed with Auto, which writes a sidecar beside each one that has none.
+fn without_the_dialog(app: &mut PhotocraftApp) {
+    let values = json!({"rawDefaults.openInCameraRaw": false, "rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": true});
+    app.run("prefs.set", json!({ "values": values })).unwrap();
+}
+
+/// Reopen shows the dialog also where raws open without it: only there do the changes go back. Nothing is written beside
+/// the photos by that. Once the user has acted on the changes, the preference decides again.
+#[test]
+fn reopen_shows_the_dialog_where_raws_open_without_it() {
+    let shoot = Shoot::crashed("no-dialog");
+    let (mut app, ctx) = shoot.start();
+    without_the_dialog(&mut app);
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 3, "the photos wait for the dialog");
+    shoot.untouched();
+    frames(&mut app, 3);
+    assert_eq!(shown(&app).exposure, 0.5, "the dialog shows the edit");
+    let tiles = hosted(&app).unwrap().workspace().items().to_vec();
+    assert!(tiles[1].rating == 4 && tiles[1].label.is_some() && tiles[2].delete);
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 3);
+    assert!(!shoot.folder().join(OFFERED).exists());
+    shoot.untouched();
+    ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+    frames(&mut app, 2);
+    open_read(&mut app, &shoot.raws[0], &shoot.dng);
+    assert!(app.raw_shelf.is_empty() && app.raw.is_none());
+    assert!(Path::new(&sidecar_path(&shoot.raws[0])).exists(), "Auto is kept beside it as for any raw");
+}
+
+/// While a photo's changes wait for an answer, could not be put back, or are in the open review, an open without the dialog
+/// writes no sidecar beside it: the changes were made over the one there was, or none, and would never fit again.
+#[test]
+fn an_open_without_the_dialog_writes_no_sidecar_beside_a_photo_with_waiting_changes() {
+    for case in ["not-answered", "not-recorded", "in-review"] {
+        let shoot = interrupted(&format!("waits-{case}"), json!({"exposure": 0.5, "rating": 3}));
+        let (mut app, ctx) = shoot.start();
+        without_the_dialog(&mut app);
+        if case == "in-review" {
+            super::offer(&mut app);
+            super::reopen(&mut app);
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+            super::save(&mut app);
+            assert!(!shoot.folder().join(OFFERED).exists(), "the open review has them now");
+            open_read(&mut app, &shoot.raws[0], &shoot.dng);
+            assert_eq!((app.raw_shelf.len(), app.session.documents().len()), (1, 2), "{case}: the file again, without the dialog");
+        } else if case == "not-answered" {
+            // Before the question is asked: a photo named on the command line.
+            open_read(&mut app, &shoot.raws[0], &shoot.dng);
+            super::offer(&mut app);
+            assert!(asked(&app), "{case}");
+        } else {
+            super::offer(&mut app);
+            // A folder with the name of the review's record is in its way.
+            let live = shoot.folder().join(LIVE);
+            std::fs::create_dir(&live).unwrap();
+            super::reopen(&mut app);
+            assert_eq!(said(&app, "could not be put back"), 1, "{case}");
+            std::fs::remove_dir(&live).unwrap();
+        }
+        if case != "in-review" {
+            assert!(app.raw_shelf.is_empty() && app.session.documents().len() == 1, "{case}: it opened without the dialog");
+        }
+        shoot.untouched();
+        drop(app);
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        assert_eq!((kept(&app, 0), app.raw_shelf[0].raw.marks.rating), (Some(exposure(0.5)), 3), "{case}: the changes still go back");
+    }
+}
+
+/// A Done that moved one photo to the trash and could not save another closes the dialog until the next pass, or until
+/// other raws have opened. What it could not save stays on record all the time.
+#[test]
+fn a_partly_failed_done_keeps_the_record_until_the_dialog_is_back() {
+    let (shoot, mut app, ctx) = Shoot::new("part-done", 3);
+    // Neither can the second photo's settings (Auto's) be saved, nor its file be moved.
+    let (full, refused) = (sidecar_path(&shoot.raws[1]), shoot.raws[1].clone());
+    app.services.write_new = Some(Box::new(move |path: &str, bytes: &[u8]| {
+        if path == full { Err("synthetic full disk".to_string()) } else { photocraft_format::atomic_write(Path::new(path), bytes).map_err(|e| e.to_string()) }
+    }));
+    app.services.trash = Some(Box::new(move |path: &str| if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }));
+    app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true}})).unwrap();
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+    super::save(&mut app);
+    let on_record = |shoot: &Shoot| shoot.record(LIVE).into_iter().map(|photo| (photo.path, photo.delete)).collect::<Vec<_>>();
+    assert_eq!(on_record(&shoot).len(), 2);
+    let second = [(shoot.raws[1].clone(), true)];
+    // Another raw is still opening, which the dialog waits for before it comes back.
+    let late = shoot.dir.join("LATE.nef");
+    std::fs::write(&late, &shoot.dng).unwrap();
+    app.jobs.opens.push(crate::jobs_ui::OpenTab {
+        job: photocraft_engine::jobs::JobId(u64::MAX),
+        name: "LATE.nef".into(),
+        path: Some(late.to_string_lossy().into_owned()),
+        error_source: None,
+        slot: None,
+        order: None,
+    });
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"done": true}})).unwrap().unwrap();
+    let mut answer = None;
+    for _ in 0..50 {
+        // The pass that answers Done compares the record.
+        app.raw_recovery.at = None;
+        super::super::take(&mut app, &ctx);
+        answer = app.raw_reply.take();
+        if answer.is_some() {
+            break;
+        }
+        crate::canvas::testing::frame(&mut app);
+    }
+    let answer = answer.expect("Done is answered");
+    assert!(matches!(&answer, Err(error) if error.contains("could not be saved") && error.contains("Moved")), "{answer:?}");
+    assert!(app.raw.is_none() && app.raw_shelf.len() == 2, "the dialog is closed, and not back yet");
+    assert_eq!(on_record(&shoot), second, "what was not saved is on record, and what was moved is not");
+    super::save(&mut app);
+    assert_eq!(on_record(&shoot), second, "also at the next comparison");
+    app.jobs.opens.clear();
+    app.raw_recovery.at = None;
+    frames(&mut app, 3);
+    assert!(app.raw.is_some(), "the dialog is back");
+    super::save(&mut app);
+    assert_eq!(on_record(&shoot), second);
+    ui(&mut app, &ctx, json!({"cancel": true})).unwrap();
+    super::save(&mut app);
+    assert!(!shoot.folder().join(LIVE).exists(), "Cancel settles it as ever");
+}

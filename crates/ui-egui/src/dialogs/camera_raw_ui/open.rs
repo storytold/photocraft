@@ -73,10 +73,12 @@ pub struct RawOpen {
     pub(super) put_back: Option<std::sync::Arc<super::recovery::Photo>>,
 }
 
-/// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
-/// the import's: only a raw developed from its sensor data qualifies (not a preview fallback).
-pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
-    app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
+/// Should an interactive open of the file at `path` show the open-time Camera Raw dialog? `warnings` are
+/// the import's: only a raw developed from its sensor data qualifies (not a preview fallback). One that Reopen gives
+/// unsaved changes back does whatever the preference says: they go back into the dialog.
+pub fn wants_open_dialog(app: &PhotocraftApp, path: Option<&str>, warnings: &[String]) -> bool {
+    (app.session.prefs().raw_defaults.open_in_camera_raw || super::recovery::needs_dialog(app, path))
+        && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
 }
 
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
@@ -636,7 +638,10 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         finish_open_raw(app, index, params, None, &raw, &defaults)
     } else {
         // A failed write is in a notice too. Unusable sidecars never get here: their settings stay the defaults.
-        let _ = write_sidecar(app, &raw, &params, sidecar.as_ref());
+        // Unsaved changes on record for the photo go back only over the sidecar they were made over, or none.
+        if !super::recovery::on_record(app, path) {
+            let _ = write_sidecar(app, &raw, &params, sidecar.as_ref());
+        }
         commit_open_raw(app, &params, &raw)
     };
     if let Err(e) = r {
