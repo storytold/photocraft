@@ -163,6 +163,10 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
+        // New Layer Based Slice on an adjustment layer likewise (#30565).
+        if id == "layer.newLayerBasedSlice" && crate::float_cmds::drops_for(self, id) {
+            crate::slice_cmds::adjustment_target_refusal(self, &run_params)?;
+        }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
@@ -333,6 +337,11 @@ impl Session {
         // A type convert command naming its layer is judged on that layer, not on the selection the
         // menu reads (#27881).
         if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
+            return r;
+        }
+        // New Layer Based Slice naming its layer is judged on that layer, not on a group elsewhere in
+        // the selection (#30565).
+        if let Some(r) = crate::slice_cmds::named_layer_slice_enabled(spec.id, self, params) {
             return r;
         }
         // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it

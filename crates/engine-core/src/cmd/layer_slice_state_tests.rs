@@ -69,21 +69,59 @@ fn greyed_with_a_group_or_an_artboard_selected() {
 }
 
 #[test]
-fn enabled_for_one_adjustment_layer_and_it_makes_a_slice_or_says_why() {
+fn enabled_for_one_adjustment_layer_which_then_reports_it_is_empty() {
     let mut s = session();
     raster(&mut s, "a", Rect::new(1, 2, 6, 8));
     let adj = adjustment(&mut s);
     assert!(s.is_enabled(SLICE), "one adjustment layer: {:?}", s.disabled_reason(SLICE));
     let slices = s.active().unwrap().doc.slices.list.len();
     let steps = s.active().unwrap().history.past_len();
-    match s.execute(SLICE, json!({})) {
-        Ok(_) => assert_eq!(s.active().unwrap().doc.slices.list.iter().filter(|sl| sl.layer == Some(adj)).count(), 1),
-        Err(e) => {
-            assert!(!e.to_string().is_empty());
-            assert_eq!(s.active().unwrap().doc.slices.list.len(), slices);
-            assert_eq!(s.active().unwrap().history.past_len(), steps);
-        }
-    }
+    let e = s.execute(SLICE, json!({})).unwrap_err();
+    assert!(matches!(&e, EngineError::Other(m) if m == "Could not create a layer based slice because the layer is empty"), "{e:?}");
+    assert!(!s.active().unwrap().doc.slices.list.iter().any(|sl| sl.layer == Some(adj)));
+    assert_eq!(s.active().unwrap().doc.slices.list.len(), slices);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// A call naming its layer slices that layer only, so a group elsewhere in the selection doesn't
+/// refuse it; the menu (no params) stays greyed.
+#[test]
+fn a_named_layer_is_sliced_with_a_group_also_selected() {
+    let mut s = session();
+    let a = raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let b = raster(&mut s, "b", Rect::new(10, 4, 17, 12));
+    let c = raster(&mut s, "c", Rect::new(20, 4, 27, 12));
+    let g = group(&mut s, &[a, b]);
+    select(&mut s, &[g, c]);
+    assert!(!s.is_enabled(SLICE), "the menu, with a group selected");
+    assert!(s.is_enabled_with(SLICE, &json!({"layer": c.0})), "{:?}", s.disabled_reason_with(SLICE, &json!({"layer": c.0})));
+    s.execute(SLICE, json!({"layer": c.0})).unwrap();
+    let slices = &s.active().unwrap().doc.slices.list;
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].layer, Some(c));
+    assert_eq!(slices[0].rect, Rect::new(20, 4, 27, 12));
+    // Naming the group itself is still refused.
+    assert!(matches!(s.execute(SLICE, json!({"layer": g.0})), Err(EngineError::Disabled(..))));
+}
+
+/// The adjustment layer's refusal comes before dispatch drops a floating piece, so the piece stays
+/// floating and no Move step is added.
+#[test]
+fn a_refused_adjustment_layer_leaves_a_floating_piece_floating() {
+    let mut s = session();
+    let a = raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let adj = adjustment(&mut s);
+    select(&mut s, &[a]);
+    s.execute("select.rect", json!({"x": 1, "y": 2, "width": 5, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute(SLICE, json!({"layer": adj.0})).unwrap_err();
+    assert!(matches!(&e, EngineError::Other(m) if m == "Could not create a layer based slice because the layer is empty"), "{e:?}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece dropped");
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the document changed");
+    assert_eq!(st.history.past_len(), steps, "a step was recorded");
 }
 
 /// Cases the issue marks "not measured" or leaves out: they behave as before the fix.
