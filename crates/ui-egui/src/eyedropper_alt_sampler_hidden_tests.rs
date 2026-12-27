@@ -36,9 +36,11 @@ fn count(app: &PhotocraftApp) -> usize {
 fn an_added_sampler_shows_hidden_samplers_again() {
     for tool in [Tool::Brush, Tool::Gradient] {
         let mut app = app(tool);
+        app.ui.view.extras = false;
         click(&mut app, 199.7, 120.2);
         assert_eq!(count(&app), 1, "{tool:?}: the click added a sampler");
         assert!(!app.ui.analysis.hide_color_samplers, "{tool:?}: a successful add shows Color Samplers again");
+        assert!(crate::analysis::canvas::sampler_marks_visible(&app), "{tool:?}: and with Extras off (#33281)");
     }
 }
 

@@ -60,11 +60,13 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
-                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests),
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests),
+                // and 32-bit RGB greys Replace Color (#26054, replace_color_availability_tests).
                 let mut s = session(depth, mode);
-                let refused =
-                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                let refused = (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab"))
+                    || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb")
+                    || (id.ends_with("replaceColor") && depth == 32 && mode == "rgb");
                 if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
@@ -173,6 +175,37 @@ fn match_color_from_another_document() {
     let now = rgba(&s, 10, 10);
     s.execute("image.adjustments.matchColor", json!({})).unwrap();
     assert!(changed(now, rgba(&s, 10, 10)) < 2.0 / 255.0);
+}
+
+/// The opponent-space transfer with a source is measured on 8-bit documents (#25763); a 16- or
+/// 32-bit source or target keeps the Lab transfer it had before.
+#[test]
+fn match_color_with_a_source_keeps_the_lab_transfer_past_8_bit() {
+    for (target_depth, source_depth) in [(8, 8), (16, 16), (8, 16), (16, 8), (32, 32)] {
+        let mut s = session(target_depth, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": source_depth})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        let source_px = pixels(&s);
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1})).unwrap();
+        let after = pixels(&s);
+
+        let o = MatchColor::default();
+        let mut lab = before.clone();
+        tone::match_color(&mut lab, &tone::lab_stats(&before, None).unwrap(), Some(&tone::lab_stats(&source_px, None).unwrap()), &o);
+        let mut opponent = before.clone();
+        tone::match_color_to_source(&mut opponent, &tone::match_stats(&before, None).unwrap(), &tone::match_stats(&source_px, None).unwrap(), &o);
+        let off = |want: &[[f32; 4]]| after.iter().zip(want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        let case = format!("{target_depth}-bit target, {source_depth}-bit source");
+        // The two transfers give clearly different colours here, so the closer one is the one used.
+        assert!(off(&lab).max(off(&opponent)) > 0.05, "{case}: the transfers differ");
+        if target_depth == 8 && source_depth == 8 {
+            assert!(off(&opponent) < 1.5 / 255.0, "{case}: the measured transfer");
+        } else {
+            assert!(off(&lab) < 1.5 / 255.0, "{case}: the Lab transfer");
+        }
+    }
 }
 
 #[test]
@@ -1367,7 +1400,8 @@ fn a_curves_eyedropper_smart_filter_stores_the_resolved_point_curve_not_the_draw
 
 #[test]
 fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
-    for depth in DEPTHS {
+    // RGB 32-bit refuses Replace Color (#26054).
+    for depth in [8, 16] {
         let mut plain = session(depth, "rgb");
         let mut smart = session(depth, "rgb");
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();

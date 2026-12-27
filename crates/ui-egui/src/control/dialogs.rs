@@ -152,6 +152,18 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
     crate::dialogs::alerts::prompt_tagged::<T>(app) == Some(id)
 }
 
+/// The rasterize question of a filter on a type layer (its Alternate converts to a Smart Object).
+fn is_rasterize_filter(app: &PhotocraftApp, id: DialogId) -> bool {
+    is_prompt::<crate::dialogs::rasterize_prompt::Rasterize>(app, id)
+        && crate::dialogs::alerts::prompt_tag::<crate::dialogs::rasterize_prompt::Rasterize>(app).is_some_and(|tag| tag.is_filter())
+}
+
+/// The rasterize question of a painting tool (its Alternate, where offered, is Learn More).
+fn is_rasterize_painting(app: &PhotocraftApp, id: DialogId) -> bool {
+    is_prompt::<crate::dialogs::rasterize_prompt::Rasterize>(app, id)
+        && crate::dialogs::alerts::prompt_tag::<crate::dialogs::rasterize_prompt::Rasterize>(app).is_some_and(|tag| !tag.is_filter())
+}
+
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
     host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
@@ -252,7 +264,22 @@ fn liquify_backdrop(_: &Value, v: &Value) -> Vec<(String, Value)> {
 pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     FieldKey { which: Which::Is(is_vector_trash), from: "choice", to: "choice", values: &[("delete", "proceed"), CANCEL], with: None },
     prompt!(crate::dialogs::mask_trash_prompt::MaskTrash, &[("apply", "proceed"), ("delete", "alternate"), CANCEL]),
-    prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
+    // Alternate converts to a Smart Object on a filter's question and is Learn More on a painting tool's: each name
+    // maps only where it means that, so the other passes through and the prompt refuses it.
+    FieldKey {
+        which: Which::Is(is_rasterize_filter),
+        from: "choice",
+        to: "choice",
+        values: &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL],
+        with: None,
+    },
+    FieldKey {
+        which: Which::Is(is_rasterize_painting),
+        from: "choice",
+        to: "choice",
+        values: &[("rasterize", "proceed"), ("learnMore", "alternate"), CANCEL],
+        with: None,
+    },
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),

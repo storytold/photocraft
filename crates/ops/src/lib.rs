@@ -49,11 +49,30 @@ pub struct HistoryState {
 pub struct ColorSamplerChange {
     before: Arc<[[f64; 2]]>,
     after: Arc<[[f64; 2]]>,
+    /// The ids of both lists' samplers, by which a sampler keeps what is not history (its readout). Empty: not known.
+    before_ids: Arc<[u32]>,
+    after_ids: Arc<[u32]>,
 }
 
 impl ColorSamplerChange {
     pub fn new(before: &[[f64; 2]], after: &[[f64; 2]]) -> Self {
-        Self { before: before.into(), after: after.into() }
+        Self { before: before.into(), after: after.into(), before_ids: Arc::default(), after_ids: Arc::default() }
+    }
+
+    /// The change with the ids of the samplers in both lists.
+    #[must_use]
+    pub fn with_ids(mut self, before: &[u32], after: &[u32]) -> Self {
+        self.before_ids = before.into();
+        self.after_ids = after.into();
+        self
+    }
+
+    pub fn before_ids(&self) -> &[u32] {
+        &self.before_ids
+    }
+
+    pub fn after_ids(&self) -> &[u32] {
+        &self.after_ids
     }
 
     pub fn before(&self) -> &[[f64; 2]] {
@@ -65,14 +84,14 @@ impl ColorSamplerChange {
     }
 
     fn reversed(self) -> Self {
-        Self { before: self.after, after: self.before }
+        Self { before: self.after, after: self.before, before_ids: self.after_ids, after_ids: self.before_ids }
     }
 }
 
 /// Keep the outer endpoints when the states between two sampler changes disappear.
 fn combine_sampler_changes(earlier: Option<ColorSamplerChange>, later: Option<ColorSamplerChange>) -> Option<ColorSamplerChange> {
     match (earlier, later) {
-        (Some(earlier), Some(later)) => Some(ColorSamplerChange { before: earlier.before, after: later.after }),
+        (Some(earlier), Some(later)) => Some(ColorSamplerChange { after: later.after, after_ids: later.after_ids, ..earlier }),
         (earlier, later) => earlier.or(later),
     }
 }
@@ -146,6 +165,9 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
+    /// Edit › Undo or Redo made the last move ([`History::note_undo_or_redo`]). A new step or any other move ends it;
+    /// dropping states (memory budget, the kept source) is neither and leaves it.
+    undo_or_redo_last: bool,
     /// The state a caller asked to follow ([`History::watch`]) and whether History has stepped back since, from it
     /// or from a later state: a redo, or a later step in non-linear history, can put the rows back as they were, so
     /// the list alone no longer tells.
@@ -207,6 +229,8 @@ struct LastRecord {
     /// [`History::kept_source`] before it: a non-linear record releases the kept source, and a
     /// rollback that moves that state back to the later side marks it again (#12844).
     kept_source_before: Option<u64>,
+    /// [`History::undo_or_redo_last`] before it.
+    undo_or_redo_before: bool,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -278,6 +302,7 @@ impl History {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
             step_run: None,
+            undo_or_redo_last: false,
             watched: None,
             watched_left: false,
         }
@@ -292,6 +317,7 @@ impl History {
             tiles.remove(&state.doc);
         }
         self.step_run = None;
+        self.undo_or_redo_last = false;
     }
 
     /// A number that identifies what the history holds: every call that changes it takes a fresh one, clones keep
@@ -327,6 +353,7 @@ impl History {
         color_samplers: Option<ColorSamplerChange>,
     ) {
         self.changed();
+        let undo_or_redo_before = self.undo_or_redo_last;
         self.end_legacy();
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
@@ -418,6 +445,7 @@ impl History {
             merged_visibility_before,
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
+            undo_or_redo_before,
         });
     }
 
@@ -803,6 +831,17 @@ impl History {
         self.step_run = Some(StepRun { anchor, stood });
     }
 
+    /// Note that Edit › Undo or Redo made the move just taken, for Toggle Last State (#29663). Call it after the move.
+    pub fn note_undo_or_redo(&mut self) {
+        self.changed();
+        self.undo_or_redo_last = true;
+    }
+
+    /// Whether Edit › Undo or Redo made the last move: there is no last state to toggle until a new step.
+    pub fn undo_or_redo_last(&self) -> bool {
+        self.undo_or_redo_last
+    }
+
     /// What Use Legacy Undo Shortcuts' ⌘Z does now: undo Clear History while it can, else bring
     /// back the state it took off, else take a run of steps back or put it back, else step
     /// forward when there is a later state, else take the current state off the list.
@@ -1053,9 +1092,10 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
+        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before, .. } =
             self.last_record.take()?;
         self.end_legacy();
+        self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
         // The state a linear record kept as the source follows the state before the record again.
@@ -1176,6 +1216,7 @@ impl History {
         self.cleared = None;
         self.held_undone = None;
         self.step_run = None;
+        self.undo_or_redo_last = false;
         self.reset_brush_source();
     }
 
