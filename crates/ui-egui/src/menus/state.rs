@@ -134,11 +134,10 @@ pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
     app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
 }
 
-/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
-/// So does every other step's, as in the reference application (#31826): "Undo " and the History name of the current
-/// state. The Actions library's and a text paste's own labels come first. Plain while nothing can be undone, while
-/// [`history_labels_held`], while a moved piece floats (Undo then only puts it back), and while text is edited (not
-/// measured there).
+/// Edit › Undo names the step it takes back, as in the reference application (#31826): "Undo " and the History name of
+/// the current state, the layer-opacity step's included. The Actions library's and a text paste's own labels come
+/// first. Plain while nothing can be undone, while [`history_labels_held`], while a moved piece floats (Undo then only
+/// puts it back), and while text is edited (not measured there).
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
     if history_labels_held(app, "edit.undo") {
         return None;
@@ -174,9 +173,11 @@ pub(super) fn redo_menu_label(app: &PhotocraftApp) -> Option<String> {
 }
 
 /// Whether Edit › Undo and Redo stay plain because something other than the document's History owns them: a Pen
-/// path, a transform or crop box, Content-Aware Fill or waiting Remove strokes.
+/// path (including one whose Redo the Pen greys out), a transform or crop box, Content-Aware Fill or waiting Remove
+/// strokes.
 fn history_labels_held(app: &PhotocraftApp, id: &str) -> bool {
     crate::vector_ui::pen_can_undo(app)
+        || crate::vector_ui::pen_history_enabled(app, id).is_some()
         || crate::transform_tool::is_enabled(app, id).is_some()
         || crate::crop_ui::is_enabled(app, id).is_some()
         || crate::caf_ui::owns_history_shortcuts(app)
