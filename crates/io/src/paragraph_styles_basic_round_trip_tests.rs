@@ -121,3 +121,74 @@ fn an_unchanged_basic_paragraph_stays_without_attributes() {
     opened.text_styles = TextStyles::default();
     assert_eq!(reopened(&opened).text_styles, TextStyles::default());
 }
+
+/// #34439: at 300 ppi, scaled EngineData lengths cut to 5 decimals must not drift on reopen into
+/// false overrides against Basic Paragraph or drifting named-style sizes across saves.
+#[test]
+fn non_multiple_of_three_sizes_keep_no_override_and_stable_named_styles_at_300_ppi() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({
+        "postscript_name": "Inter-Regular",
+        "size_pt": 11.0,
+        "leading_pt": 14.5,
+        "baseline_shift_pt": -1.25,
+    }));
+    styles.basic.para_attrs = attrs(json!({
+        "space_after_pt": 6.5,
+        "space_before_pt": 4.25,
+        "first_line_indent_pt": 11.0,
+        "start_indent_pt": 7.0,
+        "end_indent_pt": 5.5,
+    }));
+    styles.character.push(CharacterStyleDef { id: 1, name: "Body 11".into(), attrs: attrs(json!({"size_pt": 11.0})) });
+    styles.paragraph.push(ParagraphStyleDef {
+        id: 1,
+        name: "Heading 20".into(),
+        para_attrs: attrs(json!({"space_after_pt": 6.5})),
+        char_attrs: attrs(json!({"size_pt": 20.0})),
+    });
+
+    let base_char = styles.resolve_char(None, None, "Inter");
+    let mut overridden_char = base_char.clone();
+    overridden_char.size_pt = 11.25;
+    let base_para = styles.resolve_para(None);
+    let mut overridden_para = base_para.clone();
+    overridden_para.space_after_pt = 6.75;
+
+    let mut t = TextLayer {
+        text: "same\nover".into(),
+        runs: vec![TextRun { len: 5, style: base_char }, TextRun { len: 4, style: overridden_char }],
+        paragraphs: vec![ParagraphRun { len: 5, style: base_para }, ParagraphRun { len: 4, style: overridden_para }],
+        ..Default::default()
+    };
+    t.sync_summary();
+    let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 300.0;
+    doc.text_styles = styles;
+    doc.layers.push(Layer::new("text", LayerContent::Text(t)));
+
+    let once = reopened(&doc);
+    let twice = reopened(&once);
+    for back in [&once, &twice] {
+        let LayerContent::Text(layer) = &back.layers[0].content else { panic!("a type layer") };
+        let runs = layer.char_runs();
+        let paras = layer.paragraph_runs();
+        assert!(
+            back.text_styles.char_overrides(&runs[0].style, paras[0].style.style_sheet, "Inter").is_empty(),
+            "unexpected char overrides: {:?}",
+            back.text_styles.char_overrides(&runs[0].style, paras[0].style.style_sheet, "Inter")
+        );
+        assert!(
+            back.text_styles.para_overrides(&paras[0].style).is_empty(),
+            "unexpected para overrides: {:?}",
+            back.text_styles.para_overrides(&paras[0].style)
+        );
+        // Real overrides remain reported accurately.
+        assert_eq!(back.text_styles.char_overrides(&runs[1].style, paras[1].style.style_sheet, "Inter"), attrs(json!({"size_pt": 11.25})));
+        assert_eq!(back.text_styles.para_overrides(&paras[1].style), attrs(json!({"space_after_pt": 6.75})));
+        // Named styles keep their exact sizes after both saves.
+        assert_eq!(back.text_styles.char_style(1).unwrap().attrs.get("size_pt"), Some(&json!(11.0)));
+        assert_eq!(back.text_styles.para_style(1).unwrap().char_attrs.get("size_pt"), Some(&json!(20.0)));
+        assert_eq!(back.text_styles.para_style(1).unwrap().para_attrs.get("space_after_pt"), Some(&json!(6.5)));
+    }
+}
