@@ -123,6 +123,9 @@ struct UiRuleFacts<'a> {
     warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
+    /// Type › Language Options' checks without a type layer: the next type's digits and roman alignment, and
+    /// whether a chosen preset shows them in place of the selected layers'.
+    language_options: (Option<&'a str>, Option<bool>, bool),
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
@@ -314,6 +317,7 @@ impl<'a> RuleFacts<'a> {
                 transform_preparing: app.transform_preparing.is_some(),
                 warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
+                language_options: crate::type_tool::language_options::menu_facts(app),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 dropped_patch: ui.cam_transform.as_ref().map(|t| t.session.revision()),
