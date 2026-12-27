@@ -89,7 +89,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         TextAlign::JustifyCenter => 5,
         TextAlign::JustifyAll => 6,
     };
-    E::Dict(vec![
+    let mut items = vec![
         ("Justification".into(), E::Int(j)),
         ("FirstLineIndent".into(), real(p.first_line_indent_pt / k)),
         ("StartIndent".into(), real(p.start_indent_pt / k)),
@@ -104,7 +104,9 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("Zone".into(), real(p.hyphenation_zone)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
-    ])
+    ];
+    items.extend(super::spacing::engine_items(p));
+    E::Dict(items)
 }
 
 pub(super) fn utf16_len(s: &str) -> i64 {
@@ -752,6 +754,11 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
             None => matches = false,
         }
     }
+    if let Some(model) = entries.get_mut(at).and_then(|entry| entry.get_mut("Model")) {
+        let spaced = super::spacing::set_older(model, layer);
+        changed |= spaced.changed;
+        matches &= spaced.complete;
+    }
     if let Some(entry) = entries.get(at) {
         matches &= td_reopens_txt2_only(layer, entry);
     }
@@ -984,7 +991,7 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 }
 
 /// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
-/// was, but with the hyphenation settings of `objects` (#29151). The layers' own type data is
+/// was, but with the hyphenation settings (#29151) and spacing (#29156) of `objects`. The layers' own type data is
 /// written anew, and a block still holding the settings from before an edit would be read over
 /// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
 /// A layer whose settings cannot be written ([`Txt2Error::ParagraphRunTooLarge`]) is counted by
@@ -1001,7 +1008,7 @@ pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<
 /// words off, the one setting only the block can hold.
 pub fn keep_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> (Vec<u8>, usize) {
     let Some(previous) = previous else { return (Vec::new(), objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count()) };
-    let (block, refused) = refresh_txt2_hyphenation(objects, previous);
+    let (block, refused) = refresh_txt2_paragraphs(objects, previous);
     (block.unwrap_or_else(|| previous.to_vec()), refused)
 }
 
@@ -1013,14 +1020,15 @@ fn holds_capitalized_off(layer: &TextLayer) -> bool {
 
 /// [`keep_txt2`]'s block, or `None` when it would be `previous` itself, with the number of layers
 /// whose settings could not be written.
-fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
+fn refresh_txt2_paragraphs(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
     let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
     let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
     let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
     let mut refused = 0;
     for (index, layer) in objects {
-        let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else {
+        let object = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i));
+        let Some((object, mut model)) = object.and_then(|o| o.get("0").cloned().map(|model| (o, model))) else {
             refused += usize::from(holds_capitalized_off(layer));
             continue;
         };
@@ -1030,13 +1038,18 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
         } else {
             // A refused layer leaves the other layers' objects alone, and its own settings are
             // taken out of the block rather than left to be read over the layer's new ones.
-            let mut updated = model.clone();
-            match set_txt2_hyphenation(&mut updated, layer) {
-                Ok(()) => *model = updated,
-                Err(_) => {
-                    clear_txt2_hyphenation(model);
-                    refused += 1;
-                }
+            // (A refusal leaves the run list as it was.)
+            if set_txt2_hyphenation(&mut model, layer).is_err() {
+                clear_txt2_hyphenation(&mut model);
+                refused += 1;
+            }
+            let spaced = super::spacing::set_txt2(&mut model, layer);
+            object.set("0", model);
+            if spaced.changed
+                && let E::Dict(entries) = object
+            {
+                // Pen positions laid out with the old spacing no longer apply.
+                entries.retain(|(key, _)| key != "21");
             }
         }
     }
@@ -1237,11 +1250,19 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             clear_txt2_hyphenation(&mut model);
             refused += 1;
         }
+        // After the hyphenation, which gives a model without paragraph runs the ones it needs.
+        let spaced = super::spacing::set_txt2(&mut model, layer);
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
         object.set("0", model);
+        if spaced.changed
+            && let E::Dict(entries) = &mut object
+        {
+            // Pen positions laid out with the old spacing no longer apply.
+            entries.retain(|(key, _)| key != "21");
+        }
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((at, frame, &layer.shape));
         }
@@ -1439,7 +1460,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, composer, kinsoku and `LeadingType` aren't in the model:
+        // Composer, kinsoku and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
