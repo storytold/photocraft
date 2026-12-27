@@ -13,7 +13,7 @@ use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, has_layer, req_str, str_param, unique_name};
+use super::{Group, Named, OUTSIDE_GROUPS, always, bad, edit_groups, find, group_index, has_layer, req_str, split_outside, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::layer_style::effect_from_params;
 use crate::{EngineError, Result, Session};
@@ -156,9 +156,9 @@ pub fn find_style<'a>(s: &'a Session, p: &Value, cmd: &str) -> Result<&'a StyleP
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let groups: Vec<Value> =
-        s.presets().styles.iter().map(|g| json!({"name": g.name, "presets": g.items.iter().map(StylePreset::to_json).collect::<Vec<_>>()})).collect();
-    Ok(json!({"groups": groups}))
+    let (groups, outside) = split_outside(&s.presets().styles);
+    let groups: Vec<Value> = groups.iter().map(|g| json!({"name": g.name, "presets": g.items.iter().map(StylePreset::to_json).collect::<Vec<_>>()})).collect();
+    Ok(json!({"groups": groups, "ungrouped": outside.into_iter().map(StylePreset::to_json).collect::<Vec<_>>()}))
 }
 
 /// Target layers: `"layers": [ids]`, `"layer": id`, else every selected layer.
@@ -340,8 +340,10 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
     };
-    let gi = group_index(&mut s.presets_mut().styles, str_param(p, "group"));
-    let out = json!({"name": style.name, "group": s.presets().styles[gi].name, "effects": style.effects.len()});
+    // Without a group the style stands outside them, after the last one (#32118).
+    let group = str_param(p, "group");
+    let gi = group_index(&mut s.presets_mut().styles, Some(group.unwrap_or(OUTSIDE_GROUPS)));
+    let out = json!({"name": style.name, "group": group, "effects": style.effects.len()});
     s.presets_mut().styles[gi].items.push(style);
     presets_changed(s);
     Ok(out)
@@ -350,6 +352,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "style.presets.edit")?.to_string();
     let r = edit_groups(&mut s.presets_mut().styles, &action, p, "style.presets.edit")?;
+    // Once its last style is gone, the library is as it was before the first one.
+    s.presets_mut().styles.retain(|g| g.name != OUTSIDE_GROUPS || !g.items.is_empty());
     presets_changed(s);
     Ok(r)
 }
@@ -365,7 +369,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
         s.presets_mut().styles = b;
     }
     presets_changed(s);
-    Ok(json!({"groups": s.presets().styles.len()}))
+    Ok(json!({"groups": split_outside(&s.presets().styles).0.len()}))
 }
 
 /// Swatch for the Styles panel: the style on a rounded square, `size`² RGBA8 (straight alpha,
@@ -419,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Style Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,presets:[{name,effects,blend,fillOpacity,opacity}]}]}",
+            params: "{} → {groups:[{name,presets:[{name,effects,blend,fillOpacity,opacity}]}],ungrouped:[preset] (the styles outside the groups)}",
             enabled: always,
             run: list,
             journal: false,
@@ -439,7 +443,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name? (default: after the groups, outside them),"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,
@@ -466,6 +470,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "styles_ungrouped_tests.rs"]
+mod styles_ungrouped_tests;
 
 #[cfg(test)]
 #[path = "styles_locked_tests.rs"]
