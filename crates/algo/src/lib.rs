@@ -63,6 +63,8 @@ pub mod inpaint;
 pub mod lcp;
 pub mod lens;
 mod lens_flare;
+#[cfg(test)]
+mod lens_flare_brightness_tests;
 mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
@@ -410,7 +412,8 @@ pub enum FilterParams {
         background: [f32; 4],
         seed: u32,
     },
-    /// Level 0–255; `upper` traces the side above the level.
+    /// Level 0–255; `upper` draws the line on the pixels at or below the level, otherwise on those at or above it.
+    /// In 8 bits `upper` also draws it on pure white next to anything darker.
     TraceContour {
         level: f32,
         upper: bool,
@@ -743,9 +746,10 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), or limits its working
-    /// area to the canvas (Average). The output area is still clipped to the selection; Average
-    /// also weights its mean by that coverage.
+    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
+    /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
+    /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
+    /// weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
@@ -763,6 +767,7 @@ impl FilterParams {
                 | FilterParams::Convolution(_)
                 | FilterParams::Average
                 | FilterParams::Offset { .. }
+                | FilterParams::TraceContour { .. }
         )
     }
 
@@ -995,7 +1000,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Tiles { count, max_offset, fill, foreground, background, seed } => {
             stylize2::tiles(src, out, ctx, *count, *max_offset, *fill, (*foreground, *background), *seed)
         }
-        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper),
+        // Only `apply_tiled_with_impl` knows the bit depth; here 16 bits is assumed.
+        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper, photocraft_color::SampleType::U16),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
         FilterParams::Displace { horizontal, vertical, stretch, undefined, map, map_8bit } => {
             distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref().map(|m| (m, *map_8bit)))
@@ -1383,7 +1389,20 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+    windows
+        .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(lens_flare_bytes(params, area, tile, threads))
+        .max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What Lens Flare holds beyond the float windows: per worker, four RGB light buffers of its output tile
+/// (the light and the three levels it grows from between 200 and 300 %), whatever the surface's channel count.
+fn lens_flare_bytes(params: &FilterParams, area: Rect, tile: u64, threads: u64) -> u64 {
+    if !matches!(params, FilterParams::LensFlare { .. }) {
+        return 0;
+    }
+    let pixels = tile.saturating_mul(tile).min(area.size().area());
+    pixels.saturating_mul(4 * 3 * 4).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
@@ -1715,6 +1734,7 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1958,6 +1978,9 @@ fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
 const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
+mod wave_sine_shape_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1965,6 +1988,9 @@ mod wave_wrap_seam_tests;
 
 #[cfg(test)]
 mod wave_triangle_square_tests;
+
+#[cfg(test)]
+mod wind_step_edge_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
@@ -2092,4 +2118,8 @@ mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
 #[cfg(test)]
+mod reduce_noise_jpeg_tests;
+#[cfg(test)]
 mod reduce_noise_sharpen_tests;
+#[cfg(test)]
+mod ripple_pattern_tests;

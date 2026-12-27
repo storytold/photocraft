@@ -134,7 +134,8 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
 
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
-fn background_blocks(id: &str, has_selection: bool) -> bool {
+fn background_blocks(doc: &Document, id: &str) -> bool {
+    let has_selection = doc.selection.is_some();
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
         return true;
@@ -150,6 +151,11 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
     {
         return true;
     }
+    // So does Puppet Warp, which an Indexed Color Background never takes (#29674). Bitmap and Multichannel were not
+    // measured and stay greyed.
+    if id == "edit.puppetWarp" {
+        return !has_selection || matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel);
+    }
     matches!(
         id,
         "layer.createClippingMask"
@@ -159,7 +165,6 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
             | "layer.new.groupFromLayers"
             | "layer.lockLayers"
             | "layer.maskAllObjects"
-            | "edit.puppetWarp"
             | "edit.perspectiveWarp"
     )
 }
@@ -275,7 +280,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     let Some(l) = active else { return false };
-    if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
+    if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, id) {
         return true;
     }
     kind_blocks(id, l)
@@ -315,6 +320,15 @@ fn selection_targets(id: &str) -> Option<Targets> {
 /// runs on all of them is greyed only when none of them can take it (the active layer alone must
 /// not decide). Everything else, and a single selected layer, is judged by the active layer.
 pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    // A type layer and a shape layer selected together grey Rasterize › Shape, whichever is active (#30596). Every other
+    // mix isn't measured and follows the rule below.
+    if id == "layer.rasterize.shape"
+        && let [a, b] = selected
+        && let (Some(a), Some(b)) = (doc.layer(*a), doc.layer(*b))
+        && matches!((&a.content, &b.content), (LayerContent::Text(_), LayerContent::Shape(_)) | (LayerContent::Shape(_), LayerContent::Text(_)))
+    {
+        return true;
+    }
     // The reference application refuses Group from Layers whenever the Background is among the
     // selected layers, not only when it is the active one.
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
@@ -343,6 +357,14 @@ fn would_replace_mask(id: &str, layer: &Layer) -> bool {
                 | "layer.layerMask.hideSelection"
                 | "layer.layerMask.fromTransparency"
         )
+}
+
+/// Layer › Vector Mask works on one layer, and Lock All leaves only the toggles of a mask that is there (#30653). The
+/// other locks grey nothing. A lock held by the layer's group was not measured, so only the layer's own counts.
+fn vector_mask_menu_blocks(selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    id.starts_with("layer.vectorMask.")
+        && (selected.len() > 1
+            || active.is_some_and(|l| l.locks.all && (l.vector_mask.is_none() || !matches!(id, "layer.vectorMask.enabled" | "layer.vectorMask.linked"))))
 }
 
 /// Whether Layer › Layer Mask is greyed as a whole: with no layer selected, with several, and on a layer with a Lock All
@@ -609,6 +631,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+        return true;
+    }
+    if vector_mask_menu_blocks(st.selected_layers(), active, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1144,6 +1169,10 @@ mod several_layers_distort_greyed_tests;
 mod vector_mask_add_enabled_tests;
 
 #[cfg(test)]
+#[path = "../vector_mask_locked_multi_tests.rs"]
+mod vector_mask_locked_multi_tests;
+
+#[cfg(test)]
 #[path = "../vector_mask_current_path_tests.rs"]
 mod vector_mask_current_path_tests;
 
@@ -1174,6 +1203,10 @@ mod transform_locked_selection_enabled_tests;
 #[cfg(test)]
 #[path = "transform_items_locked_hidden_tests.rs"]
 mod transform_items_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "puppet_background_selection_tests.rs"]
+mod puppet_background_selection_tests;
 
 #[cfg(test)]
 #[path = "transform_position_locked_pixel_layer_tests.rs"]

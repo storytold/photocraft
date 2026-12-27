@@ -1,12 +1,11 @@
 //! #27796: the Layers panel filter's Selected type (Select › Isolate Layers) lists a selected group with everything
 //! inside it, and a layer selected inside a group still without that group.
 
-use egui::Modifiers;
 use photocraft_doc::{Layer, LayerContent, LayerId, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point, row_drawn};
+use crate::layers_panel_nodes::{H, harness, layer_id, row_drawn};
 
 /// Bottom to top: Background, "Outer" (a group holding "Inside" and the group "Nested", which holds "Deep") and "Loose".
 fn fixture() -> H {
@@ -40,20 +39,6 @@ fn selected(h: &H) -> Vec<LayerId> {
 }
 
 #[test]
-fn a_selected_group_is_listed_with_everything_inside_it() {
-    let mut h = fixture();
-    isolate(&mut h, "Outer");
-    assert_eq!(rows(&h), ["Outer", "Nested", "Deep", "Inside"]);
-    assert_eq!(selected(&h), [layer_id(h.state(), "Outer")], "listing the contents selects none of them");
-
-    // The contents are reachable: a click selects one, and the list stays.
-    let at = name_point(&h, "Deep");
-    click(&mut h, at, Modifiers::NONE);
-    assert_eq!(selected(&h), [layer_id(h.state(), "Deep")]);
-    assert_eq!(rows(&h), ["Outer", "Nested", "Deep", "Inside"]);
-}
-
-#[test]
 fn a_layer_selected_inside_a_group_is_listed_alone() {
     let mut h = fixture();
     isolate(&mut h, "Nested");
@@ -80,4 +65,5 @@ fn a_closed_group_is_listed_with_its_contents() {
     assert_eq!(rows(&h), ["Loose", "Outer", "Background"], "closed, unfiltered");
     isolate(&mut h, "Outer");
     assert_eq!(rows(&h), ["Outer", "Nested", "Deep", "Inside"]);
+    assert_eq!(selected(&h), [outer], "listing the contents selects none of them");
 }

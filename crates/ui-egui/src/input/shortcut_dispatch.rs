@@ -880,6 +880,19 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     "layer.delete".into()
 }
 
+/// Whether the Delete key deletes one selected group at once, as one layer (#30498): with the focus on the canvas, or
+/// nowhere. The reference application was not measured with the focus in a panel, nor on an artboard: there the
+/// group question still comes first.
+fn deletes_group_at_once(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::focus;
+    if focus::has_any(ctx) && !focus::document_focused(ctx) {
+        return false;
+    }
+    app.session
+        .active()
+        .is_some_and(|st| st.selected_layers().len() <= 1 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(crate::layer_menu_ui::plain_group))
+}
+
 /// The document's only layer is the Background, which can't be deleted.
 fn only_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [layer] if st.doc.is_background(layer.id)))
@@ -1529,8 +1542,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             }
             return;
         }
-        // The anchor the Add Anchor Point tool just added, or Convert Point converted, goes with its segments, not
-        // the layer (#33039, #33113).
+        // The anchor the Add Anchor Point tool just added, Convert Point converted, or a first Delete Anchor Point
+        // click selected, goes with its segments, not the layer (#33039, #33113, #33484).
         if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
@@ -1557,6 +1570,17 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
+    }
+    if f.source == FireSource::Menu
+        && let Some(params) = crate::delete_layer_prompt::picked_in_menu(&command.id)
+    {
+        command.params = params;
+    }
+    if delete && command.id == "layer.delete" && deletes_group_at_once(app, ctx) {
+        if command.params.is_null() {
+            command.params = json!({});
+        }
+        command.params["deleteKey"] = json!(true);
     }
     if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
@@ -1758,6 +1782,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
 mod delete_key_background_fill_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_key_group_tests.rs"]
+mod layer_delete_key_group_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_delete_key_tests.rs"]

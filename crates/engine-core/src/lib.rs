@@ -286,6 +286,9 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
+    /// edits are one history step, named after the last of them (`filters::one_step`).
+    pub(crate) shared_step: Option<String>,
     /// Set by Paste Into and Paste Outside only around their `edit.paste`: it takes the pixels of a clip that
     /// holds one pixel layer whole, not the layer (#29629). A flag, not a change of [`Self::clipboard`], whose
     /// revision every mutable borrow moves and so marks the pixels as copied anew.
@@ -466,6 +469,8 @@ mod actions_record_purge_tests;
 #[cfg(test)]
 mod add_noise_lab_tests;
 #[cfg(test)]
+mod alpha_channel_default_name_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -511,6 +516,8 @@ mod image_assets_default_sizes_tests;
 mod image_assets_duplicate_order_tests;
 #[cfg(test)]
 mod image_assets_empty_layer_tests;
+#[cfg(test)]
+mod image_assets_extension_case_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
@@ -573,6 +580,8 @@ mod despeckle_32_bit_tests;
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;

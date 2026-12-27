@@ -470,6 +470,16 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
 }
 
+/// Whether the Type › OpenType item `id` shows the dash in place of its check (#32341): it is on in only some of the
+/// type layers a click would format, each read at its first character. An inline edit formats one layer, so it never
+/// dashes. The Japanese entries, Numerals and Stylistic Sets keep the mark `type_checked` gives: they are not measured.
+pub fn opentype_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    let key = id.strip_prefix("type.openType.").filter(|k| !matches!(*k, "kana" | "romanItalics") && !k.starts_with("stylisticSets."));
+    let Some(tag) = key.and_then(opentype_tag) else { return false };
+    let mut on = crate::type_tool::formatting_targets(app).into_iter().map(|(t, _)| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, tag));
+    on.next().is_some_and(|first| on.any(|other| other != first))
+}
+
 /// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
 fn opentype_tag(key: &str) -> Option<&'static str> {
     Some(match key {
@@ -548,14 +558,14 @@ fn defer_opentype() {
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
 /// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
-/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
-/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
-/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
-/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
-/// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
-/// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
-/// runs, or while a background job holds the font engine (the menu is built again once it is free, see
-/// [`opentype_deferral`]).
+/// `formatting_params`): the face of any run must offer the row's feature for the script of its text and its language
+/// (#18314), or list it at all for a run with no language, as in an opened PSD (#32343). A selection that mixes
+/// languages keeps a row that any of its runs has the feature for, as the command formats all of them. A face that
+/// offers no feature any row sets for those runs greys every row, and with them the submenu
+/// (`opentype_submenu_availability` in the menu model); Numerals › Default stays available otherwise. `None` leaves the
+/// row to the engine: other ids, Kana and Roman Italics, no type layer, a missing font, text a fallback font draws,
+/// while the font scan still runs, or while a background job holds the font engine (the menu is built again once it is
+/// free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -569,8 +579,7 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         None => opentype_tag(key).map(|_| None),
     }?;
     let targets = crate::type_tool::formatting_targets(app);
-    // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
-    if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
+    if targets.is_empty() {
         return None;
     }
     let engine = photocraft_text::try_shared()?;

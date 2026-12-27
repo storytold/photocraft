@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 
 use craft::behavior::Selection;
+use craft::ui::contract::ColumnLayout;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::analysis_cmds;
 use photocraft_engine::color_cmds::ColorExt;
@@ -33,6 +34,9 @@ mod tests;
 
 #[cfg(test)]
 mod log_select_new_row_tests;
+
+#[cfg(test)]
+mod log_width_reset_tests;
 
 #[cfg(test)]
 mod sampler_menu_tests;
@@ -111,6 +115,10 @@ pub struct AnalysisUi {
     /// Measurement Log rows selected (row ids). The framework selection has no serde form, so it is not saved.
     #[serde(skip)]
     pub log_selected: Selection<u64>,
+    /// The Measurement Log's column arrangement: the widths the user dragged. Closing the panel forgets them
+    /// ([`panels_closed`]).
+    #[serde(skip)]
+    pub(crate) log_columns: ColumnLayout,
     /// Notes panel: the note shown (index).
     pub note_selected: Option<usize>,
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
@@ -144,6 +152,14 @@ pub struct AnalysisUi {
     pub(crate) samplers_over_extras: HashSet<photocraft_engine::Opening>,
 }
 
+/// The panels the workspace just closed: the Measurement Log forgets the column widths the user dragged, so it opens at
+/// the default widths again. Its rows and their selection stay.
+pub(crate) fn panels_closed(app: &mut PhotocraftApp, closed: &[String]) {
+    if closed.iter().any(|panel| panel == MEASUREMENT_LOG) {
+        app.ui.analysis.log_columns = ColumnLayout::default();
+    }
+}
+
 impl AnalysisUi {
     fn restore_note_defaults(&mut self) {
         self.note_author.clone_from(&self.note_default_author);
@@ -157,6 +173,7 @@ impl Default for AnalysisUi {
     fn default() -> Self {
         Self {
             log_selected: Selection::default(),
+            log_columns: ColumnLayout::default(),
             note_selected: None,
             focus_note_text: false,
             note_author: String::new(),

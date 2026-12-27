@@ -2331,20 +2331,18 @@ fn preview_applies_the_linked_mask() {
     assert_eq!(texel_alpha(&img, 10, 4), 255, "revealed");
 }
 
-/// The Transform Selection preview is the blue tint over the selection, not the document's own
-/// (red) pixels under a monitor profile.
+/// #31861: the Transform Selection preview paints nothing over the picture (it was a blue tint), so a
+/// monitor profile has no document colours of the preview to convert: the document under the box is
+/// the document's own, and the preview texture has no visible texel.
 #[test]
-fn transform_selection_tint_is_not_document_color() {
+fn transform_selection_preview_paints_nothing_over_the_picture() {
     let mut app = app_with_square(8, photocraft_geom::Rect::new(0, 0, 8, 8));
     app.session.color_mut().settings.monitor_profile = "display-p3".into();
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
     let ctx = gpu_ctx();
     begin_selection(&mut app, &ctx).unwrap();
     let (raw, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
-    assert!(raw.pixels.iter().any(|p| p.a() > 0), "the selection has a tint");
-    for p in raw.pixels.iter().filter(|p| p.a() > 0) {
-        assert!(p.b() > p.r() && p.b() > p.g(), "the tint is blue, not the document's red: {p:?}");
-    }
+    assert!(raw.pixels.iter().all(|p| p.a() == 0), "nothing is drawn over the selection");
 }
 
 #[test]

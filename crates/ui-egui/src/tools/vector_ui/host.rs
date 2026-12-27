@@ -37,6 +37,10 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
+    /// The active shape layer whose anchors a path tool has drawn (`direct_select::undrawn_shape`). Kept apart from the
+    /// anchor selection, which an undo drops. Its document is kept as an instance, so a document reopened under the
+    /// same id does not take it.
+    pub(crate) drawn_shape: Option<(crate::view_cmds::DocInstance, u64)>,
 }
 
 impl Default for VectorTools {
@@ -47,6 +51,7 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
+            drawn_shape: None,
         }
     }
 }
@@ -455,6 +460,17 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // a hole is no shape pressed, so both keep the saved path.
                 let lent = crate::direct_select::lender(app.ui.tool);
                 let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
+                state.path_selection.press_deselects = false;
+                state.path_selection.press_restores = None;
+                if !lent {
+                    // Before the saved path is untargeted: with one targeted the click was not measured (#27735).
+                    let before = app.ui.unselected_shape_path.clone().map(|owner| (owner, app.ui.direct_selection.clone()));
+                    state.path_selection.press_deselects = super::path_ops::press_shape_path(app, at, tol, shift);
+                    // A press on the active shape selects its path at once; a cancelled press puts the state back.
+                    if app.ui.unselected_shape_path.is_none() {
+                        state.path_selection.press_restores = before;
+                    }
+                }
                 if lent {
                     let inked = |app: &PhotocraftApp, id| app.session.active().is_some_and(|st| super::path_ops::shape_inked_at_point(&st.doc, id, at, tol));
                     if hit.is_some_and(|id| crate::direct_select::writable(app, &PathRef::Layer(id.0)) && inked(app, id)) {
@@ -477,12 +493,26 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
+            PathSelectionEvent::Cancel => {
+                // The press also selected the component it landed on, which would end the state again.
+                if let Some((owner, selection)) = state.path_selection.press_restores.take()
+                    && app.ui.unselected_shape_path.is_none()
+                {
+                    app.ui.unselected_shape_path = Some(owner);
+                    app.ui.direct_selection = selection;
+                }
+            }
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate, dragged } => {
+                state.path_selection.press_restores = None;
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
                     crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
+                    // An ⌥-click was not measured, nor is a drag that came back to the press.
+                    if state.path_selection.press_deselects && !duplicate && !dragged && super::path_ops::path_selection_offset(start, end).is_none() {
+                        super::path_ops::deselect_shape_path(app);
+                    }
                 }
             }
         }

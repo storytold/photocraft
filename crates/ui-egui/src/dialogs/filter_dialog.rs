@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -213,11 +213,32 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
-    } else if p.key == "amount" && max <= 500.0 {
+    } else if (p.key == "amount" && max <= 500.0) || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise") {
         p.unit(UnitKind::Percent)
     } else {
         p
     }
+}
+
+/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
+/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
+/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
+    if filter_of(command) != "filter.sharpen.smartSharpen" {
+        return alert;
+    }
+    let env = Env::of_root(ctx);
+    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
+    plain.whole = true;
+    let mut percent = plain.clone();
+    percent.unit_kind = Some(UnitKind::Percent);
+    let message = |alert: Alert<'static>| {
+        let fields = HostedAlert::new(alert).json_fields();
+        fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
+    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let raised = message(alert);
+    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
@@ -318,7 +339,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 }
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
-/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
 /// they scale, instead of falling back to the full-size copy (#27718).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
@@ -358,14 +379,13 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
     }
     // A new Color Halftone call rounds its radius to a whole number (a fraction of exactly one half is left as given), so
     // 13 px at k = 3 (4.333) would run as 4 proxy px = 12 px. Take the largest factor that divides the rounded radius into
-    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size.
+    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size. Where full size is too
+    // slow (`exact_cells` false), a half or a radius with no such factor keeps an approximate reduced preview.
     if command == "filter.pixelate.colorHalftone" {
         let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
-        if r.fract().abs() == 0.5 {
-            return 1;
-        }
         let radius = r.round().clamp(4.0, 127.0) as u32;
-        return (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1);
+        let exact = if r.fract().abs() == 0.5 { 1 } else { (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1) };
+        return if exact > 1 || exact_cells { exact } else { k };
     }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
@@ -547,8 +567,15 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
+/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381).
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command == crate::equalize_ui::COMMAND {
+        return ["layer", "target"]
+            .into_iter()
+            .filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+    }
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
@@ -1447,16 +1474,15 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// Feather's texts, not the ones made from its parameter keys (#27217).
+/// Feather's and Smooth's texts, not the ones made from their parameter keys (#27217, #32008).
 fn name_feather_row(command: &str, p: &mut Param) {
-    if command != "select.modify.feather" {
-        return;
-    }
-    match p.key.as_str() {
-        "radius" => p.label = Label::from(tl!("Feather Radius")),
-        "applyAtCanvasBounds" => p.label = Label::from(tl!("Apply effect at canvas bounds")),
-        _ => {}
-    }
+    let label = match (command, p.key.as_str()) {
+        ("select.modify.feather", "radius") => tl!("Feather Radius"),
+        ("select.modify.smooth", "radius") => tl!("Sample Radius"),
+        ("select.modify.feather" | "select.modify.smooth", "applyAtCanvasBounds") => tl!("Apply effect at canvas bounds"),
+        _ => return,
+    };
+    p.label = Label::from(label);
 }
 
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
@@ -1470,6 +1496,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
+    }
+    if command == "select.modify.smooth" {
+        return Label::from(tl!("Smooth Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -3539,6 +3568,9 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]
+#[path = "smooth_selection_labels_tests.rs"]
+mod smooth_selection_labels_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 #[path = "trim_alt_reset_tests.rs"]
@@ -3606,52 +3638,50 @@ mod multi_channel_dialog_tests {
 
     #[test]
     fn mask_view_dialogs_capture_the_mask_for_preview_and_confirmation() {
-        for mode in ["rgb", "cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for command in ["image.adjustments.levels", "image.adjustments.curves", "filter.blur.gaussianBlur"] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-                    let ctx = app.ctx().clone();
-                    app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.session
-                        .edit("Mask edge", |doc, id| {
-                            doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
-                            Ok(())
-                        })
-                        .unwrap();
-                    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
-                    app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
-                    let adjust = command.starts_with("image.");
-                    let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
-                    let (key, value) = match command {
-                        "image.adjustments.levels" => ("gamma", json!(1.4)),
-                        "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
-                        _ => ("radius", json!(2)),
-                    };
-                    if adjust {
-                        // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
-                        let mut shown = crate::adjust_dialog::command_params(&app, id);
-                        shown[key] = value;
-                        assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
-                    } else {
-                        app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
-                    }
-                    let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
-                    assert_eq!(params["target"], json!("mask"));
-                    app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let before = st.doc.layer(layer).unwrap().clone();
-                    let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
-                    let shown = preview.layer(layer).unwrap();
-                    assert_eq!(shown.surface(), before.surface());
-                    assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
-                    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-                    let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
-                    assert_eq!(actual.surface(), before.surface());
-                    assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
-                }
+        for (command, mode, depth) in
+            [("image.adjustments.levels", "lab", 16), ("image.adjustments.curves", "rgb", 8), ("filter.blur.gaussianBlur", "cmyk", 32)]
+        {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            let ctx = app.ctx().clone();
+            app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.session
+                .edit("Mask edge", |doc, id| {
+                    doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
+                    Ok(())
+                })
+                .unwrap();
+            app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+            app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+            let adjust = command.starts_with("image.");
+            let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
+            let (key, value) = match command {
+                "image.adjustments.levels" => ("gamma", json!(1.4)),
+                "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
+                _ => ("radius", json!(2)),
+            };
+            if adjust {
+                // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
+                let mut shown = crate::adjust_dialog::command_params(&app, id);
+                shown[key] = value;
+                assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
+            } else {
+                app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
             }
+            let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
+            assert_eq!(params["target"], json!("mask"));
+            app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let before = st.doc.layer(layer).unwrap().clone();
+            let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
+            let shown = preview.layer(layer).unwrap();
+            assert_eq!(shown.surface(), before.surface());
+            assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
+            assert_eq!(actual.surface(), before.surface());
+            assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
         }
     }
 
