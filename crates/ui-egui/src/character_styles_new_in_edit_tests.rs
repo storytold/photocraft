@@ -45,11 +45,11 @@ fn click_new(h: &mut AppHarness) {
     h.run_steps(4);
 }
 
-/// New Style from the menu of the panel named `panel`.
-fn choose_new_style(h: &mut AppHarness, panel: &str) {
-    h.get_by_role_and_label(Role::TabPanel, panel).get_by_role_and_label(Role::Button, "Panel Menu").click();
+/// New Character Style from the panel's menu.
+fn choose_new_style(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::TabPanel, "Character Styles").get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
-    h.get_by_role_and_label(Role::MenuItem, "New Style").click();
+    h.get_by_role_and_label(Role::MenuItem, "New Character Style").click();
     h.run_steps(12);
 }
 
@@ -134,7 +134,7 @@ fn new_style_of_the_panel_menu_applies_it_too() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layer) = harness("characterStyles");
     edit(&mut h, layer, 0, 5);
-    choose_new_style(&mut h, "Character Styles");
+    choose_new_style(&mut h);
     let ids = styles(&h);
     assert_eq!(ids.len(), 1);
     assert_eq!(applied(&h, layer), [(5, Some(ids[0])), (6, None)]);
