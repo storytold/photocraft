@@ -123,6 +123,11 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// Whether View › Zoom In has stopped at the greatest zoom, the same for every document (#32393).
+pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
+}
+
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
@@ -280,7 +285,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     }
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
-    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask)
+        && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id) || id == "type.resetParagraph")
+    {
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
@@ -400,6 +407,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // and of the Selection Brush's own tip (#20341).
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
+        "view.zoomIn" => app.session.active().is_some() && !zoom_in_at_maximum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
