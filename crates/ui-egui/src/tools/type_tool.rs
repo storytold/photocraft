@@ -27,6 +27,7 @@ mod glyph_alternates;
 mod host;
 pub(crate) mod insertion_style;
 mod keyboard_return;
+pub(crate) mod language_options;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;

@@ -104,7 +104,7 @@ pub fn handles(id: &str) -> bool {
         return FontPreview::parse(k).is_some();
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k);
+        return LANGUAGE.contains(&k) || crate::type_tool::language_options::handles(k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
@@ -314,6 +314,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
         i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
+        i if i.starts_with("type.languageOptions.") => crate::type_tool::language_options::is_enabled(app, &i["type.languageOptions.".len()..]),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
@@ -393,7 +394,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k).then(|| o.language_features == k);
+        return if LANGUAGE.contains(&k) { Some(o.language_features == k) } else { crate::type_tool::language_options::checked(app, k) };
     }
     if let Some(k) = id.strip_prefix("window.arrange.")
         && let Some(on) = layout_checked(app, k)
@@ -941,6 +942,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
+        if crate::type_tool::language_options::handles(k) {
+            return crate::type_tool::language_options::run(app, k, p);
+        }
         o.language_features = k.to_string();
         return Ok(json!(k));
     }
