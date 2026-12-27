@@ -72,11 +72,8 @@ fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
 #[test]
 fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
     let mut app = app();
-    app.session.edit_prefs(|prefs| _ = prefs.shortcuts.insert(REVEAL_ALL.into(), "Cmd+Alt+Shift+J".into()));
-    assert!(native_key(&mut app));
     app.run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
     assert!(!opens(&app));
-    assert!(!native_key(&mut app), "a greyed native row would swallow the key, which still runs");
     assert!(crate::shortcut_dispatch::disabled_reason(&app, REVEAL_ALL).contains("one selected layer"));
     // Show All Menu Items, listed for a hidden row, does not open the entry.
     app.session.edit_prefs(|prefs| prefs.menus.hidden = vec![REVEAL_ALL.into()]);
@@ -93,4 +90,15 @@ fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
     app.run("layer.layerMask.revealSelection", json!({})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.walk().iter().filter(|(_, _, l)| l.mask.is_some()).count(), 2);
     assert!(!opens(&app), "with masks");
+}
+
+#[test]
+fn the_greyed_native_rows_give_up_their_keys() {
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app());
+    h.state_mut().session.edit_prefs(|prefs| _ = prefs.shortcuts.insert(REVEAL_ALL.into(), "Cmd+Alt+Shift+J".into()));
+    h.run_steps(3);
+    assert!(native_key(h.state_mut()));
+    h.state_mut().run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
+    h.run_steps(3);
+    assert!(!native_key(h.state_mut()), "a greyed native row would swallow the key, whose command still runs");
 }
