@@ -8,8 +8,9 @@
 //!
 //! The first shaping of a paragraph is measured. A different letter spacing would start a new shaping run and lose the
 //! font's kerning, ligatures and joining there, so each word is shaped again with one spacing that makes it as wide as
-//! its tightened characters together, for the lines to be broken at. Its characters then get their own places through
-//! the line's kerning (`KernSlot::tsume`).
+//! its tightened characters together, for the lines to be broken at. What the word loses there (kerning with its
+//! neighbour) is measured and made up for. Its characters then get their own places through the line's kerning
+//! (`KernSlot::tsume`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,8 +37,6 @@ pub(super) struct Tightened {
     pub(super) cut: f32,
     /// The part of the cut before the ink: how far the glyphs move back.
     pub(super) before: f32,
-    /// The kerning in that advance, which it loses where the next character is shaped apart from it.
-    kern: f32,
     /// Shaped together with the character before it: the rest of a ligature, and a script whose letters join.
     joins: bool,
     /// A line may start at it.
@@ -105,6 +104,19 @@ impl<'a> Bearings<'a> {
     }
 }
 
+/// The shaping runs of `layout`, one of which can be several glyph runs of a line.
+fn each_run(layout: &Layout<RunBrush>, mut f: impl FnMut(&Run<'_, RunBrush>)) {
+    for line in layout.lines() {
+        let mut last = None;
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
+            if last.replace(gr.run().index()) != Some(gr.run().index()) {
+                f(gr.run());
+            }
+        }
+    }
+}
+
 /// `tsume` as layout takes it: 0 to 1, and 0 for a value that is no number.
 pub(super) fn share(tsume: f32) -> f32 {
     if tsume.is_finite() { tsume.clamp(0.0, 1.0) } else { 0.0 }
@@ -118,27 +130,57 @@ impl Para<'_> {
     }
 
     /// Measures the characters tsume tightens on `layout`, the paragraph's first shaping broken without a width limit
-    /// (so every character is on a line), for [`Self::tightened_at`]. Returns the letter spacing (px) each word is to be
-    /// shaped again with, by its range, and that of the spaces.
-    pub(super) fn measure_tsume(&self, layout: &Layout<RunBrush>) -> Vec<(Range<usize>, f32)> {
+    /// (so every character is on a line), for [`Self::tightened_at`]. `starts` is [`Self::line_starts`].
+    /// Returns the letter spacing (px) each word is to be shaped again with, by its range, and that of the spaces.
+    pub(super) fn measure_tsume(&self, layout: &Layout<RunBrush>, starts: &[usize]) -> Vec<(Range<usize>, f32)> {
         let (mut tightened, mut spacing) = (Vec::new(), Vec::new());
-        for line in layout.lines() {
-            let mut last = None;
-            for item in line.items() {
-                let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
-                // A shaping run can be several glyph runs.
-                if last.replace(gr.run().index()) != Some(gr.run().index()) {
-                    self.measure_run(gr.run(), &mut tightened, &mut spacing);
-                }
-            }
-        }
+        let mut marker = 0.0;
+        each_run(layout, |run| {
+            marker += run.visual_clusters().filter(|c| c.text_range().start < self.lead()).map(|c| c.advance()).sum::<f32>();
+            self.measure_run(run, starts, &mut tightened, &mut spacing);
+        });
         tightened.sort_unstable_by_key(|t: &Tightened| t.range.start);
-        self.word_spacing(&tightened, &mut spacing);
+        self.word_spacing(&tightened, self.word_room() - marker, &mut spacing);
         self.tightened.replace(tightened);
         spacing
     }
 
-    fn measure_run(&self, run: &Run<'_, RunBrush>, out: &mut Vec<Tightened>, spaces: &mut Vec<(Range<usize>, f32)>) {
+    /// The offsets of the paragraph text a line can start at, by the line breaker's own rules. Breaks `layout` to find
+    /// them. None in point text, which is not wrapped.
+    pub(super) fn line_starts(&self, layout: &mut Layout<RunBrush>) -> Vec<usize> {
+        if !self.env.wraps {
+            return Vec::new();
+        }
+        layout.break_all_lines(Some(0.0));
+        layout.lines().filter(|line| line.break_reason() == parley::BreakReason::Regular).map(|line| line.text_range().end).collect()
+    }
+
+    /// Corrects the `spacing` of [`Self::measure_tsume`] by what the words it was used for on `layout` (broken without a
+    /// width limit) differ from their tightened characters: they lose the kerning with a neighbour shaped apart from
+    /// them. Returns whether it changed anything.
+    pub(super) fn correct_spacing(&self, layout: &Layout<RunBrush>, spacing: &mut [(Range<usize>, f32)]) -> bool {
+        let mut shaped: Vec<(usize, f32)> = Vec::new();
+        each_run(layout, |run| shaped.extend(run.visual_clusters().map(|c| (c.text_range().start, c.advance()))));
+        shaped.sort_unstable_by_key(|c| c.0);
+        let tightened = self.tightened.borrow();
+        let mut changed = false;
+        for (range, width) in spacing {
+            let first = tightened.partition_point(|t| t.range.start < range.start);
+            let word = || tightened.iter().skip(first).take_while(|t| t.range.start < range.end);
+            let first = shaped.partition_point(|c| c.0 < range.start);
+            let now = shaped.iter().skip(first).take_while(|c| c.0 < range.end).map(|c| c.1).sum::<f32>();
+            let short = word().map(|t| t.advance).sum::<f32>() - now;
+            // Spaces have no tightened characters and keep their spacing.
+            let count = word().count();
+            if count > 0 && short.is_finite() && short.abs() > 0.01 {
+                *width += short / count as f32;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn measure_run(&self, run: &Run<'_, RunBrush>, starts: &[usize], out: &mut Vec<Tightened>, spaces: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
         let clusters: Vec<Cluster<'_, RunBrush>> = run.visual_clusters().collect();
         let style = |c: &Cluster<'_, RunBrush>| env.styles.get(c.first_style().brush.0 as usize);
@@ -172,23 +214,10 @@ impl Para<'_> {
                 let range = c.text_range();
                 // Upright roman characters stand in cells of one em, which only the next shaping gives them.
                 let advance = self.roman_at(range.start).map_or(c.advance(), |(_, track, em, _)| em + track) - cut;
-                let own = || c.glyphs().map(|g| face.width(g.id)).sum::<f32>() + letter_spacing(st, em.max(0.001), env.vertical);
-                let kern = if parts.len() == 1 { c.advance() - own() } else { 0.0 };
                 let joins = i > 0 || self.text_of(range.clone()).chars().next().is_some_and(joins_letters);
-                let starts_word = c.is_word_boundary() && !self.inside_fraction(&range);
-                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 }, kern, joins, starts_word });
+                let starts_word = i == 0 && starts.binary_search(&range.start).is_ok();
+                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 }, joins, starts_word });
             }
-        }
-    }
-
-    /// Whether the character at `range` is the slash of a fraction or the digit after it: no line starts there, and the
-    /// font's fractions need the parts together.
-    fn inside_fraction(&self, range: &Range<usize>) -> bool {
-        let before = self.text_of(0..range.start);
-        let digit = |c: Option<char>| c.is_some_and(char::is_numeric);
-        match self.text_of(range.clone()).chars().next() {
-            Some('/') => digit(before.chars().next_back()),
-            c => digit(c) && before.ends_with('/'),
         }
     }
 
@@ -204,16 +233,15 @@ impl Para<'_> {
     }
 
     /// Adds each word's letter spacing to `out`. Lines are broken on it, so a word ends wherever a line can end: most CJK
-    /// characters are words of their own. Styles that differ in nothing the spacing depends on (a colour) share it, as they
-    /// share a shaping run; joined letters do so with another tsume too. The upright roman characters have their own
-    /// spacing (`Para::roman`).
-    fn word_spacing(&self, tightened: &[Tightened], out: &mut Vec<(Range<usize>, f32)>) {
+    /// characters of a box are words of their own. A word wider than `room` is broken inside. Styles that differ in
+    /// nothing the spacing depends on (a colour) share it, as they share a shaping run; joined letters do so with another
+    /// tsume too. The upright roman characters have their own spacing (`Para::roman`).
+    fn word_spacing(&self, tightened: &[Tightened], room: f32, out: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
         let style = |t: &Tightened| env.styles.get(env.style_at(self.map_offset(t.range.start)));
         let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical));
         let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
-        let room = self.word_room();
         for word in tightened.chunk_by(|a, b| a.range.end == b.range.start && !b.starts_word) {
             // A word too long for a line is broken anywhere, so its characters get their own widths already now.
             let long = word.iter().map(|t| t.advance).sum::<f32>() > room;
@@ -221,16 +249,17 @@ impl Para<'_> {
             for part in parts.filter(|part| !part.first().is_some_and(own)) {
                 let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
                 let Some(base) = base(first) else { continue };
-                let change = (last.kern - part.iter().map(|t| t.cut).sum::<f32>()) / part.len() as f32;
-                out.push((first.range.start..last.range.end, base + change));
+                let cut = part.iter().map(|t| t.cut).sum::<f32>() / part.len() as f32;
+                out.push((first.range.start..last.range.end, base - cut));
             }
         }
     }
 }
 
-/// Whether `c` is of a script whose letters join: Arabic, Syriac, N'Ko, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya and
-/// Adlam.
+/// Whether `c` is of a script whose letters join: Arabic, Syriac, N'Ko, Mandaic, Mongolian, Phags-pa, Manichaean, Psalter
+/// Pahlavi, Hanifi Rohingya, Sogdian, Old Uyghur, Chorasmian and Adlam.
 fn joins_letters(c: char) -> bool {
     matches!(c, '\u{0600}'..='\u{077F}' | '\u{07C0}'..='\u{07FF}' | '\u{0840}'..='\u{08FF}' | '\u{1800}'..='\u{18AF}' | '\u{A840}'..='\u{A87F}'
-        | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}' | '\u{10D00}'..='\u{10D3F}' | '\u{1E900}'..='\u{1E95F}')
+        | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}' | '\u{10AC0}'..='\u{10AFF}' | '\u{10B80}'..='\u{10BAF}'
+        | '\u{10D00}'..='\u{10D3F}' | '\u{10F30}'..='\u{10FDF}' | '\u{1E900}'..='\u{1E95F}')
 }

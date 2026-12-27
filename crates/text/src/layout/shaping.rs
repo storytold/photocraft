@@ -966,9 +966,10 @@ impl<'a> Para<'a> {
         let start = self.tight_state();
         let tsume = self.has_tsume();
         if tsume {
+            let starts = self.line_starts(&mut layout);
             // Without a width every character is on a line, also one an area shape has no room for.
             layout.break_all_lines(None);
-            spacing.tsume = self.measure_tsume(&layout);
+            spacing.tsume = self.measure_tsume(&layout, &starts);
         } else if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
@@ -980,6 +981,12 @@ impl<'a> Para<'a> {
                 *roman -= self.tightened_at(range.start).map_or(0.0, |t| t.cut);
             }
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
+            if tsume {
+                layout.break_all_lines(None);
+                if self.correct_spacing(&layout, &mut spacing.tsume) {
+                    layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
+                }
+            }
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
         if self.env.wraps && !self.tabs.is_empty() {

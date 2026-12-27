@@ -4425,7 +4425,7 @@ fn era_runs(block: &crate::engine_data::Value) -> Vec<(i64, crate::engine_data::
         .unwrap_or_default()
 }
 
-/// Tsume (#32330) that a file holds only in its older named-key objects is read from there, so a save does not take it out.
+/// Tsume (#32330) that a file holds only in its older named-key objects is read from there.
 #[test]
 fn tsume_is_read_from_the_older_objects() {
     use crate::engine_data::Value as E;

@@ -89,7 +89,9 @@ fn a_ligature_stays_joined_with_tsume() {
     // And where the setting changes inside it.
     let part = CharStyle { tsume: 0.5, ..l.runs[0].style.clone() };
     l.runs = vec![TextRun { len: 1, style: l.runs[0].style.clone() }, TextRun { len: 2, style: part }];
-    assert_eq!(e.layout(&l, 72.0).glyphs.len(), 2, "the letters stay joined");
+    let part = e.layout(&l, 72.0);
+    assert_eq!(part.glyphs.len(), 2, "the letters stay joined");
+    assert!((0.0..part.clusters[2].advance).contains(&(ink(&part, 1).0 - part.clusters[2].x)), "the H stands at its caret");
 }
 
 /// A character without tsume keeps its kerning with a tightened one, also when the line is broken.
@@ -108,6 +110,11 @@ fn a_plain_character_keeps_its_kerning_before_a_tightened_one() {
     let line = e.layout(&l, 72.0).lines[0].clone();
     l.shape = TextShape::Box { x: 0.0, y: 0.0, width: line.x1 - line.x0 + 0.5, height: 900.0 };
     assert_eq!(e.layout(&l, 72.0).lines.len(), 1, "a box as wide as the text holds it");
+
+    // Letters that lose the same kerning are shaped together again, and count it once.
+    let l = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 900.0 }, ..layer("TyTyTyTyTyTyTyTyTyTy", 0.1) };
+    let l = e.layout(&l, 72.0);
+    assert!(l.lines.len() > 1 && l.lines.iter().all(|l| l.x1 - l.x0 <= 400.5), "{:?}", l.lines);
 }
 
 /// A line that ends inside a long word stays inside the box, whatever the blank of its letters.

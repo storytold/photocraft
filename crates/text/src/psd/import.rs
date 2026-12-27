@@ -20,7 +20,7 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
 /// glyph alternates single characters are set to ([`txt2_alternate`]), and the hyphenation settings
-/// ([`apply_txt2_hyphenation`]). Only when the layer's
+/// ([`apply_txt2_hyphenation`]). Tsume, which EngineData has too, counts as it stands here. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model

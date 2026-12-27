@@ -1235,12 +1235,15 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
                 })
                 .and_then(|runs| with_modes(runs, &modes))
                 .map(|mut runs| {
-                    // The old tsume would win over the edited one in EngineData on opening.
-                    if !unchanged {
-                        for run in &mut runs {
-                            if let Some(E::Dict(style)) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) {
-                                style.retain(|(key, _)| key != TXT2_TSUME);
-                            }
+                    // The old tsume would win over the edited one in EngineData on opening. The runs are not the
+                    // layer's, so only a value all of it has can stand in them.
+                    let tsume = layer.char_runs().first().map(|r| r.style.tsume).filter(|v| layer.char_runs().iter().all(|r| r.style.tsume == *v));
+                    for run in runs.iter_mut().filter(|_| !unchanged) {
+                        let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { continue };
+                        match (tsume, style) {
+                            (Some(tsume), style) => style.set(TXT2_TSUME, real(tsume)),
+                            (None, E::Dict(style)) => style.retain(|(key, _)| key != TXT2_TSUME),
+                            _ => {}
                         }
                     }
                     runs
