@@ -83,3 +83,28 @@ fn rectangles_that_only_touch_or_are_empty_are_not_shown() {
     assert!(!shows_any_of(&view, &Rect::new(-10, 0, 0, 10)));
     assert!(!shows_any_of(&view, &Rect::new(10, 10, 10, 20)));
 }
+
+/// In a view of a part of the canvas the paste asks to keep its place only where that decides it: with a selection the
+/// recorded step is a plain Paste, which an action file can hold.
+#[test]
+fn a_partial_view_records_keep_position_only_without_a_selection() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 90, "y": 230, "width": 20, "height": 20})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.copy", json!({})).unwrap();
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (4.0, [100.0, 240.0]);
+
+    app.run("actions.record", json!({"name": "Paste"})).unwrap();
+    // The first paste goes onto the selection and drops it.
+    for _ in 0..2 {
+        crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+    }
+    app.run("actions.stop", json!({})).unwrap();
+    let list = &app.session.actions().list;
+    let action = (0..64).filter_map(|i| list.action(i)).find(|a| a.name == "Paste").unwrap();
+    let kept: Vec<bool> = action.steps.iter().map(|step| step.params.get("keepPosition") == Some(&json!(true))).collect();
+    assert_eq!(kept, [false, true]);
+}
