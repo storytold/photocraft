@@ -215,8 +215,7 @@ impl CallbackTrait for CanvasCallback {
         let (origin, scale) = self.placement(info.pixels_per_point);
         let (cx0, cy0) = (clip.left_px as f32, clip.top_px as f32);
         let (cx1, cy1) = (cx0 + clip.width_px as f32, cy0 + clip.height_px as f32);
-        let rot = if self.params.rotation.is_finite() { self.params.rotation } else { 0.0 };
-        let (cos, sin) = if rot.abs() < 1e-8 { (1.0, 0.0) } else { (rot.cos(), rot.sin()) };
+        let [cos, sin] = cos_sin(self.params.rotation);
         let cen = self.params.center;
         pass.set_pipeline(&res.tile_pipeline);
         pass.set_bind_group(2, res.luts.get(&(self.params.doc, self.params.output)).unwrap_or(&res.identity_lut), &[]);
