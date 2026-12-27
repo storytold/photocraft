@@ -1,5 +1,5 @@
 //! #13219: Direct Selection's options bar is the Path Selection bar: the same controls in the same
-//! order, the Path operations button included, instead of a hint. Its operations act on the
+//! order but for Select:, the Path operations button included, instead of a hint. Its operations act on the
 //! components that have selected anchors.
 
 use egui::accesskit::Toggled;
@@ -52,28 +52,22 @@ fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     h.run_steps(3);
 }
 
-/// With a saved path targeted and nothing selected, as measured: the Path operations button with
-/// New Layer greyed and Exclude Overlapping Shapes checked, the Path-mode default (#12905); no
-/// hint text.
+/// With a saved path targeted and nothing selected, as measured: the Path operations button with New Layer greyed and
+/// Exclude Overlapping Shapes checked, the Path-mode default (#12905), here while the Pen is in Shape mode, which is the
+/// Pen's own setting. Both bars show Select: (#13272, #33164; the name predates it), and the bar has no hint text.
 #[test]
-fn the_bar_shows_path_operations_instead_of_the_hint() {
-    let mut h = bar(app(), Tool::DirectSelection);
-    assert!(h.query_by_label_contains("Click: select anchor").is_none(), "no hint text");
-    open_path_operations(&mut h);
-    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Direct Selection makes no shape layer");
-    assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True));
-    assert!(!h.get_by_label("Merge Shape Components").accesskit_node().is_disabled(), "two components to merge");
-}
-
-/// New Layer stays greyed when the Pen was last in Shape mode: that setting is the Pen's.
-#[test]
-fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
+fn the_bar_shows_path_operations_without_new_layer_or_select() {
+    let path_selection = bar(app(), Tool::PathSelection);
+    assert!(path_selection.query_by_label("Select:").is_some());
     let mut app = app();
     app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
     let mut h = bar(app, Tool::DirectSelection);
+    assert!(h.query_by_label("Select:").is_some());
+    assert!(h.query_by_label_contains("Click: select anchor").is_none(), "no hint text");
     open_path_operations(&mut h);
-    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled());
+    assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Direct Selection makes no shape layer");
     assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");
+    assert!(!h.get_by_label("Merge Shape Components").accesskit_node().is_disabled(), "two components to merge");
 }
 
 /// With a saved path targeted both bars show Select: (#13272, #33164) first, at the same place, and Path operations after
