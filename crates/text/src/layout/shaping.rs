@@ -630,8 +630,8 @@ impl<'a> Para<'a> {
             };
             if refused.len() < MAX_REFUSED_LINES
                 && !refused.contains(&li)
-                && let Some(before) = self.before_word(&line, end.at)
-                && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot, rtl) - before.text))
+                && let Some(before) = self.before_word(&line, end.at, rtl)
+                && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot, rtl) - before.text + before.hang))
             {
                 // Wide enough for the text before the word, and no more.
                 let narrower = self.line_room(&line, slot, rtl) - before.with_spaces - HYPHEN_ROOM_SLACK;
@@ -659,15 +659,16 @@ impl<'a> Para<'a> {
 
     /// The text of `line` before the word it hyphenates at layer offset `at`: up to the last place
     /// the line could break without hyphenating. `None` when there is none, so the word fills the line.
-    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize) -> Option<BeforeWord> {
+    /// `rtl`: the paragraph runs right to left.
+    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize, rtl: bool) -> Option<BeforeWord> {
         // In text order; a line's runs are in visual order.
-        let mut clusters: Vec<(Range<usize>, f32, bool)> =
-            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp())).collect::<Vec<_>>()).collect();
+        let mut clusters: Vec<(Range<usize>, f32, bool, bool)> =
+            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp(), c.is_rtl())).collect::<Vec<_>>()).collect();
         clusters.sort_by_key(|c| c.0.start);
-        let (mut width, mut text) = (0.0f32, 0.0f32);
+        let (mut width, mut text, mut hang) = (0.0f32, 0.0f32, 0.0f32);
         let mut before = None;
         let mut previous: Option<char> = None;
-        for (range, advance, space) in clusters {
+        for (range, advance, space, is_rtl) in clusters {
             if self.map_offset(range.start) >= at {
                 break;
             }
@@ -677,13 +678,18 @@ impl<'a> Para<'a> {
                 && range.start > self.lead()
                 && super::block::line_may_break(a, b)
             {
-                before = Some(BeforeWord { text, with_spaces: width });
+                before = Some(BeforeWord { text, with_spaces: width, hang });
             }
             // A hyphenation point is no other place to break.
             previous = drawn.chars().next_back().filter(|_| !self.is_soft_hyphen(&range));
             width += advance;
             if !space {
+                // A mark that starts the line hangs there, not at its end too.
+                let starts = text == 0.0;
                 text = width;
+                if self.hangs_punctuation() && super::hanging::stands(drawn, advance) {
+                    hang = if is_rtl == rtl && !starts { (advance * self.hang_share(range)).max(0.0) } else { 0.0 };
+                }
             }
         }
         before.filter(|b| b.text > 0.0)
@@ -701,7 +707,7 @@ impl<'a> Para<'a> {
                 in_row = 0;
                 continue;
             };
-            if self.over_limit(in_row) && self.before_word(&line, end.at).is_none() {
+            if self.over_limit(in_row) && self.before_word(&line, end.at, layout.is_rtl()).is_none() {
                 return Some(self.map_offset(line.text_range().start)..end.at + 1);
             }
             in_row = in_row.saturating_add(1);
@@ -1049,10 +1055,12 @@ struct TightLine {
     no_room: Option<usize>,
 }
 
-/// The width (shaped px) of a line's text before a word, without and with the spaces after it.
+/// The width (shaped px) of a line's text before a word, without and with the spaces after it,
+/// and how far the mark it ends with would hang off the line.
 struct BeforeWord {
     text: f32,
     with_spaces: f32,
+    hang: f32,
 }
 
 /// Breaks `layout` into lines `max` wide, each line in `tight` (its index and an advance) that

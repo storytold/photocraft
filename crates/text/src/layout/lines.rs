@@ -482,7 +482,8 @@ fn justify_last(
     // which follows its owner in visual order in both directions, and a zero-width one (a
     // zero-width space) is no letter of its own, so it follows the cluster before it. None
     // follows across the start of the final field: that would make it part of the tab.
-    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    // The field can hold nothing but the mark in `trail`; the text before its tab stays then.
+    let start = ids[..ids.len().saturating_sub(trail)].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     let zero_width = |i: usize| slots[i].advance <= 0.0;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {

@@ -185,7 +185,7 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     let l = lay(&mut e, "\u{200B}\u{201C}nn", SIDE, TextAlign::Left, true);
     assert!(near(l.clusters.iter().find(|c| c.range.start == 6).unwrap().x, 0.0), "{:?}", l.clusters);
     // Nor does one that tracking gives an advance, behind the mark or in its cluster.
-    for text in ["nn.\u{2069}", "nn.\u{200D}"] {
+    for text in ["nn.\u{2069}", "nn.\u{200D}", "nn.\u{34F}", "nn.\u{E0100}"] {
         let mut t = layer(text, SIDE, TextAlign::Left, true);
         let style = CharStyle { font_family: "Inter".into(), size_pt: 40.0, tracking: 50.0, ..Default::default() };
         t.runs = vec![TextRun { len: text.len(), style }];
@@ -202,6 +202,9 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     let c = &l.clusters;
     let natural = lay(&mut e, "nn", SIDE, TextAlign::Left, false).lines[0].x1;
     assert!(near(end(&c[1]), natural) && near(end(&c[5]), SIDE) && near(c[6].x, SIDE), "{c:?}");
+    // With only the mark behind the tab, the text before it stays where it is.
+    let l = lay(&mut e, "nn\t.", SIDE, TextAlign::JustifyAll, true);
+    assert!(near(end(&l.clusters[1]), natural), "{:?}", l.clusters);
 }
 
 #[test]
@@ -230,7 +233,7 @@ fn a_hyphen_from_hyphenation_stays_in_the_box() {
 }
 
 /// The space the hyphenation zone is compared with is up to the box's edge: a mark that hangs off
-/// the line's start takes none of it.
+/// either end of the line takes none of it.
 #[test]
 fn the_hyphenation_zone_does_not_count_a_hanging_mark() {
     if !crate::hyphen_tests::has_hyphenation_data() {
@@ -244,7 +247,7 @@ fn the_hyphenation_zone_does_not_count_a_hanging_mark() {
             let mut t = layer(text, 400.0, TextAlign::Left, hanging);
             t.paragraphs[0].style.hyphenate = true;
             t.paragraphs[0].style.hyphenation_zone = *zone as f32;
-            lines(text, &e.layout(&t, 72.0))[0].ends_with("Extraordinary")
+            lines(text, &e.layout(&t, 72.0))[0].trim_end_matches(',').ends_with("Extraordinary")
         };
         (0..400).find(kept).expect("a zone that keeps the word whole")
     };
@@ -252,6 +255,9 @@ fn the_hyphenation_zone_does_not_count_a_hanging_mark() {
     let (inside, hanging) = (zone("\u{201C}Extraordinary international", false), zone("\u{201C}Extraordinary international", true));
     assert!(plain > 0, "the word hyphenates without a zone");
     assert!(quote > 6.0 && hanging.abs_diff(plain) <= 3 && inside + 3 < plain, "{quote}: {plain}, {inside} inside, {hanging} hanging");
+    // The comma the line would end with when the word stays whole.
+    let (inside, hanging) = (zone("Extraordinary, international", false), zone("Extraordinary, international", true));
+    assert!(hanging.abs_diff(plain) <= 3 && inside + 3 < plain, "comma: {plain}, {inside} inside, {hanging} hanging");
 }
 
 #[test]
