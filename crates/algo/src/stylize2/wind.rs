@@ -54,10 +54,6 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
     for y in out.y0..out.y1 {
         best.fill((0.0, 0.0, lmax + 1));
         targets.clear();
-        for x in out.x0..out.x1 {
-            read_px(src, x, y, &mut tmp[..n]);
-            targets.push(luma(ctx, &tmp[..n]));
-        }
         read_px(src, start, y, &mut tmp[..n]);
         let mut source = luma(ctx, &tmp[..n]);
         for step in 0..sources {
@@ -70,6 +66,12 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
             if edge <= 0.0 {
                 continue;
             }
+            if targets.is_empty() {
+                for x in out.x0..out.x1 {
+                    read_px(src, x, y, &mut tmp[..n]);
+                    targets.push(luma(ctx, &tmp[..n]));
+                }
+            }
             let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             for k in 1..=(len.floor() as i32).min(lmax) {
                 let x = s.checked_add(d * k)?;
@@ -80,7 +82,8 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
                 let i = (x - out.x0) as usize;
                 let gain = weight * (bright - *targets.get(i)?);
                 let hit = best.get_mut(i)?;
-                // A streak never darkens. Sources are visited downwind; equal gains prefer the smallest k.
+                // A streak never lowers a pixel's luma. Sources are visited downwind; equal gains prefer
+                // the smallest k.
                 if gain > hit.0 || (gain > 0.0 && gain == hit.0 && k < hit.2) {
                     *hit = (gain, weight, k);
                 }
@@ -92,6 +95,7 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
                 let sx = i32::try_from(i64::from(out.x0) + x as i64 - i64::from(d * k)).ok()?;
                 read_px(src, sx, y, &mut tmp[..n]);
                 let px = res.get_mut(row + x * n..row + (x + 1) * n)?;
+                // Alpha streaks too: transparent pixels take part with their stored colour.
                 for (v, s) in px.iter_mut().zip(&tmp) {
                     *v += (*s - *v) * weight;
                 }
