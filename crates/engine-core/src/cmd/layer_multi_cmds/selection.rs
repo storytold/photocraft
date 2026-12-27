@@ -227,6 +227,8 @@ fn recorded_set_props(s: &Session, mut p: Value, pre_selected: Option<&[LayerId]
         && let Some(fields) = p.as_object_mut()
     {
         fields.remove("layers");
+        // `layers` wins over `layer` in the live call, so `layer` alone must not become the target.
+        fields.remove("layer");
     }
     p
 }

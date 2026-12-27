@@ -145,3 +145,36 @@ fn a_recorded_visibility_change_on_the_selected_layers_still_reaches_them_all() 
     assert!(!layer(&s, ids[1]).visible && !layer(&s, ids[2]).visible, "both are hidden again");
     assert!(layer(&s, ids[0]).visible, "the unselected layer stayed");
 }
+
+#[test]
+fn a_recorded_visibility_change_without_a_target_replays_on_the_layer_it_changed() {
+    let (mut s, ids) = doc();
+    s.execute("layer.select", json!({"layer": ids[1]})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[2], "mode": "add"})).unwrap();
+    let visible = |s: &Session| ids.iter().map(|id| layer(s, *id).visible).collect::<Vec<_>>();
+    let before = visible(&s);
+    s.execute("actions.record", json!({"name": "Hide"})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let live = visible(&s);
+    assert_ne!(live, before, "the live call hid something");
+
+    s.execute("layer.setProps", json!({"layers": ids, "visible": true})).unwrap();
+    let r = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(visible(&s), live, "the replay hides what the live call hid");
+}
+
+#[test]
+fn a_recorded_change_with_both_layer_and_layers_replays_on_the_selection() {
+    let (mut s, ids) = doc();
+    s.execute("layer.select", json!({"layer": ids[1]})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[2], "mode": "add"})).unwrap();
+    s.execute("actions.record", json!({"name": "Dim"})).unwrap();
+    s.execute("layer.setProps", json!({"layer": ids[0], "layers": [ids[1], ids[2]], "opacity": 0.5})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"layers": ids, "opacity": 1.0})).unwrap();
+    let r = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!((layer(&s, ids[0]).opacity, layer(&s, ids[1]).opacity, layer(&s, ids[2]).opacity), (1.0, 0.5, 0.5));
+}
