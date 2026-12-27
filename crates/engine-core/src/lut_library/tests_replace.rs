@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::tests::leftovers;
+use super::tests_more::make_zip;
 use super::*;
 use craft_cms::lutfile::{LutFile, write_cube};
 
@@ -198,46 +199,68 @@ fn the_name_and_the_room_are_checked_again_before_publishing() {
     assert!(race("room", "q", each * 100).is_ok());
 }
 
-/// skylartaylor and FredApps (photocraft#1171): without file locks nothing keeps two writers apart,
-/// so nothing may be written, and what an interrupted replacement left stays where it is.
-#[test]
-fn a_library_that_cannot_be_locked_is_left_as_it_is() {
-    let base = temp("no-locks");
+/// Every change to the library, tried while locking a file fails with the error `error` makes: each is
+/// refused before it reads, unpacks or copies anything, and what is installed or left over stays.
+fn nothing_changes_while_locking_fails(name: &str, error: fn() -> std::io::Error, reason: &str) {
+    let base = temp(name);
     put(&base, "src/a.cube", &cube("a"));
     put(&base, "new/b.cube", &cube("b"));
+    fs::write(base.join("new.zip"), make_zip(&[("b.cube", cube("b").as_bytes(), false)])).unwrap();
     let mut lib = LutLibrary::new(base.join("lib"));
     go(&lib, &base.join("src"), "p", false).unwrap();
     lib.install_with(&base.join("src"), &InstallOptions { pack: Some("q".into()), allow_duplicates: true, ..InstallOptions::default() }, &mut |_, _| true)
         .unwrap();
-    let backup = ".replaced-1-1-q";
-    fs::rename(lib.root().join("q"), lib.root().join(backup)).unwrap();
+    lib.set_favorite("p/a.cube", true).unwrap();
+    // One backup whose pack is gone, which recovery would put back, and one it would delete.
+    let backups = [".replaced-1-1-p", ".replaced-1-1-q"];
+    fs::create_dir(lib.root().join(backups[0])).unwrap();
+    fs::rename(lib.root().join("q"), lib.root().join(backups[1])).unwrap();
 
-    lock::NO_FILE_LOCKS.set(true);
+    lock::LOCK_ERROR.set(Some(error));
     LutLibrary::open(lib.root());
     let mut steps = 0;
-    let mut install = |lib: &LutLibrary, pack: &str, replace| {
-        lib.install(&base.join("new"), Some(pack), replace, &mut |_, _| {
+    let mut install = |lib: &LutLibrary, src: &str, pack: &str, replace| {
+        lib.install(&base.join(src), Some(pack), replace, &mut |_, _| {
             steps += 1;
             true
         })
+        .map(drop)
     };
     let refused = [
-        install(&lib, "new", false).map(drop),
-        install(&lib, "p", true).map(drop),
-        install(&LutLibrary::new(base.join("first")), "new", false).map(drop),
+        install(&lib, "new", "new", false),
+        install(&lib, "new", "p", true),
+        install(&lib, "new.zip", "p", true),
+        // A library that does not exist yet.
+        install(&LutLibrary::new(base.join("first")), "new", "new", false),
+        install(&LutLibrary::new(base.join("first-zip")), "new.zip", "new", false),
         lib.remove_pack("p"),
     ];
     let listed = files(&lib, "p");
-    let left = leftovers(&lib);
-    lock::NO_FILE_LOCKS.set(false);
+    let mut left = leftovers(&lib);
+    lock::LOCK_ERROR.set(None);
 
     for r in refused {
         let e = r.unwrap_err();
-        assert!(e.contains("does not support file locks") && e.contains("Choose a library location"), "{e}");
+        assert!(e.contains(reason) && e.contains("Choose a library location"), "{e}");
     }
+    assert_eq!(steps, 0, "nothing was read, unpacked or copied");
     assert_eq!(listed, ["a.cube"], "listing needs no lock");
-    assert_eq!(left, [backup]);
+    assert!(lib.is_favorite("p/a.cube"));
+    left.sort();
+    assert_eq!(left, backups);
     assert_eq!(lib.list().unwrap().len(), 1);
     // Once the library can be locked, the interrupted replacement is put back.
     assert_eq!(files(&LutLibrary::open(lib.root()), "q"), ["a.cube"]);
+}
+
+/// skylartaylor and FredApps (photocraft#1171): without file locks nothing keeps two writers apart,
+/// so nothing may be written.
+#[test]
+fn a_library_that_cannot_be_locked_is_left_as_it_is() {
+    nothing_changes_while_locking_fails("no-locks", || std::io::ErrorKind::Unsupported.into(), "does not support file locks");
+}
+
+#[test]
+fn a_lock_that_fails_for_another_reason_changes_nothing_either() {
+    nothing_changes_while_locking_fails("lock-fails", || std::io::Error::other("no locks available"), "no locks available");
 }

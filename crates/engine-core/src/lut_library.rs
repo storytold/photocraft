@@ -388,8 +388,6 @@ impl LutLibrary {
         self.recover();
         let pack = self.installed_name(&pack);
         self.may_publish(&pack, opts.replace)?;
-        fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
-        self.check_lockable()?;
         let budget = self.budget_for(&pack, cap)?;
         let known = if opts.allow_duplicates { HashMap::new() } else { self.known_hashes(Some(&pack)) };
         let stage = self.stage_dir();

@@ -22,15 +22,16 @@ pub(super) struct WriterLock(File);
 
 #[cfg(test)]
 thread_local! {
-    /// While set, this thread sees a file system without file locks.
-    pub(super) static NO_FILE_LOCKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While set, locking a file fails on this thread with the error it makes, as on a file system
+    /// without file locks.
+    pub(super) static LOCK_ERROR: std::cell::Cell<Option<fn() -> std::io::Error>> = const { std::cell::Cell::new(None) };
 }
 
-/// `File::try_lock`, which a test can make answer as a file system without file locks does.
+/// `File::try_lock`, which a test can make fail as it does on a file system without file locks.
 fn try_lock_file(file: &File) -> Result<(), TryLockError> {
     #[cfg(test)]
-    if NO_FILE_LOCKS.get() {
-        return Err(TryLockError::Error(ErrorKind::Unsupported.into()));
+    if let Some(error) = LOCK_ERROR.get() {
+        return Err(TryLockError::Error(error()));
     }
     file.try_lock()
 }
@@ -52,18 +53,27 @@ impl LutLibrary {
         match try_lock_file(&file) {
             Ok(()) => Ok(Some(WriterLock(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => Err(format!(
-                "LUT packs cannot be installed or removed in {}: the drive it is on does not support file locks. Choose a library location that does: set PHOTOCRAFT_CONFIG_DIR to a folder on another drive",
-                self.root().display()
-            )),
-            Err(TryLockError::Error(e)) => Err(fail(e)),
+            Err(TryLockError::Error(e)) => {
+                // The system may report missing locks as another error, so every failure says what to do
+                // and keeps the system's own reason.
+                let why = if e.kind() == ErrorKind::Unsupported {
+                    "the drive it is on does not support file locks".into()
+                } else {
+                    format!("locking it failed ({e})")
+                };
+                Err(format!(
+                    "LUT packs cannot be installed or removed in {}: {why}. Choose a library location that supports file locks: set PHOTOCRAFT_CONFIG_DIR to a folder on another drive",
+                    self.root().display()
+                ))
+            }
         }
     }
 
     /// An error where the library's packs cannot be locked, so an install is refused before it copies
-    /// anything. A library that does not exist yet is checked once it does.
+    /// or unpacks anything. Creates the library's directory, because only there can it be told.
     pub(super) fn check_lockable(&self) -> Result<(), String> {
-        if self.root().is_dir() { self.try_lock().map(drop) } else { Ok(()) }
+        std::fs::create_dir_all(self.root()).map_err(|e| format!("{}: {e}", self.root().display()))?;
+        self.try_lock().map(drop)
     }
 
     /// The writer lock, waited for while `keep_waiting` says so.

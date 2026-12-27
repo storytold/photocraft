@@ -23,7 +23,7 @@ fn go(lib: &LutLibrary, src: &Path, pack: Option<&str>) -> Result<InstallReport,
 }
 
 /// A zip archive (stored or deflated entries), written by hand.
-fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     for (name, data, deflate) in entries {
         let packed = if *deflate {
