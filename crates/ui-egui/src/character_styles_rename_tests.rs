@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::type_panels_ui::options_dialog;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
@@ -83,11 +84,11 @@ fn rename(h: &mut AppHarness) {
     h.run_steps(12);
 }
 
-/// The name field open in a row: its accessible name and its text. Style Options below the list has a "Style name" field.
+/// The name field open in a row: its accessible name and its text.
 fn field(h: &AppHarness) -> Option<(String, String)> {
     panel(h).query_all_by_role(Role::TextInput).map(|field| field.accesskit_node()).find_map(|node| {
         let label = node.label().unwrap_or_default();
-        if node.is_hidden() || label == "Style name" {
+        if node.is_hidden() {
             return None;
         }
         assert!(node.is_focused(), "the field has the keyboard focus");
@@ -127,6 +128,9 @@ fn rename_style_is_offered_for_a_named_style_alone() {
     h.run_steps(6);
     click_row(&mut h, "Quiet", 1);
     assert!(offered(&mut h), "a named style, with a layer active that is not type");
+    h.state_mut().run("file.close", json!({"save": false})).unwrap();
+    h.run_steps(6);
+    assert!(!offered(&mut h), "the document closed with the style selected");
     assert!(!offered(&mut harness("characterStyles", false)), "no document");
 }
 
@@ -155,7 +159,7 @@ fn enter_gives_the_style_its_new_name_and_the_list_the_focus_back() {
     assert_eq!(h.state().perf.last_command, "type.characterStyle.rename", "a changed name runs the rename command last");
     assert_eq!(names(&h), ["Loud", "Soft"], "typing replaced the whole name");
     assert_eq!(field(&h), None, "the field closed");
-    assert!(h.state().ui.type_panels.options.is_none(), "Enter in the field opens no Style Options");
+    assert!(options_dialog::current(h.state()).is_none(), "Enter in the field opens no Style Options");
     // Clicking applied the style, whose size the text overrides.
     panel(&h).get_by_role_and_label(Role::ListItem, "Soft, overridden");
     let lead = |h: &AppHarness| h.state().ui.type_panels.style_selection[0].lead;
@@ -182,6 +186,26 @@ fn an_overridden_style_is_renamed_by_its_plain_name_and_an_empty_or_same_name_ch
 }
 
 #[test]
+fn escape_keeps_the_old_name_and_a_click_on_another_row_commits_the_typed_one() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    click_row(&mut h, "Quiet", 1);
+    for (escape, expected) in [(true, ["Loud", "Quiet"]), (false, ["Loud", "Soft"])] {
+        rename(&mut h);
+        h.event(Event::Text("Soft".to_owned()));
+        h.run_steps(2);
+        if escape {
+            h.key_press(Key::Escape);
+            h.run_steps(6);
+        } else {
+            click_row(&mut h, "Loud", 1);
+        }
+        assert_eq!(field(&h), None, "the field closed, Escape: {escape}");
+        assert_eq!(names(&h), expected, "Escape: {escape}");
+    }
+}
+
+#[test]
 fn a_document_switch_closes_the_open_field_and_renames_in_neither_document() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);
@@ -189,6 +213,7 @@ fn a_document_switch_closes_the_open_field_and_renames_in_neither_document() {
     rename(&mut h);
     h.event(Event::Text("Soft".to_owned()));
     h.run_steps(2);
+    assert_eq!(field(&h), Some(("Quiet".to_owned(), "Soft".to_owned())), "the field is open");
     let id = h.state().session.active().unwrap().doc.text_styles.character[1].id;
     let app = h.state_mut();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
@@ -202,6 +227,10 @@ fn a_document_switch_closes_the_open_field_and_renames_in_neither_document() {
     h.run_steps(6);
     assert_eq!(names(&h), ["Wide", "Narrow"]);
     h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(6);
+    assert_eq!(field(&h), None, "the field stays closed back in the first document");
+    h.key_press(Key::Enter);
+    h.run_steps(6);
     assert_eq!(names(&h), ["Loud", "Quiet"]);
 }
 
@@ -210,7 +239,7 @@ fn a_double_click_opens_style_options_and_no_name_field() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);
     click_row(&mut h, "Quiet", 2);
-    assert!(h.state().ui.type_panels.options.is_some());
+    assert!(options_dialog::current(h.state()).is_some());
     assert_eq!(field(&h), None);
 }
 
