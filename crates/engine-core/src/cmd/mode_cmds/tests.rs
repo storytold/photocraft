@@ -580,6 +580,24 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
     assert_eq!(restored, [0.0, 0.0, 1.0, 1.0]);
 }
 
+/// A bad `seed` is refused before dispatch drops a floating selection: no History step, the piece still floats.
+#[test]
+fn a_bad_bitmap_seed_leaves_a_floating_selection_floating() {
+    let mut s = session(32, 32, 8, "rgb");
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = s.active().unwrap().history.past_len();
+    for seed in [json!(-1), json!(1.5), json!(4294967296u64), json!("7")] {
+        let error = s.execute("image.mode.bitmap", json!({"method": "diffusion", "seed": seed})).expect_err("a bad seed is refused").to_string();
+        assert!(error.contains("seed must be an unsigned 32-bit integer"), "{seed}: {error}");
+        assert_eq!(s.active().unwrap().history.past_len(), before, "{seed}: no history state");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{seed}: the piece still floats");
+    }
+    // The other methods ignore the key.
+    s.execute("image.mode.bitmap", json!({"method": "threshold", "seed": -1})).unwrap();
+}
+
 #[test]
 fn bitmap_methods_need_grayscale() {
     let mut s = session(32, 32, 8, "rgb");
@@ -773,11 +791,11 @@ fn bitmap_output_resolution_budgets_the_hidden_pixels() {
 #[test]
 fn bitmap_halftone_screen_is_laid_out_at_the_output_resolution() {
     // The same 10 lines/inch screen has twice the cell (in pixels) at twice the resolution: the
-    // output equals the 72 ppi screen of the image upsampled first.
+    // output equals the 72 ppi screen of the image enlarged pixel for pixel first.
     let mut a = ramp(64, 64, 8, 72.0);
     a.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0, "resolution": 144})).unwrap();
     let mut b = ramp(64, 64, 8, 72.0);
-    b.execute("image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})).unwrap();
+    b.execute("image.imageSize", json!({"resolution": 144, "resample": "nearest", "keepPrintSize": true})).unwrap();
     b.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0})).unwrap();
     let (da, db) = (doc(&a), doc(&b));
     assert_eq!(da.size, db.size);
@@ -909,6 +927,26 @@ fn bitmap_pixels(d: &Document) -> Vec<f32> {
 }
 
 #[test]
+fn bitmap_diffusion_draws_new_grain_but_redo_restores_the_original_dots() {
+    let mut s = session(128, 300, 8, "grayscale");
+    let gray = 128.0 / 255.0;
+    paint(&mut s, |_, _| [gray, gray, gray, 1.0]);
+    let convert = |s: &mut Session| {
+        s.execute("image.mode.bitmap", json!({"method": "diffusion"})).unwrap();
+        let pixels = bitmap_pixels(doc(s));
+        let mean = pixels.iter().sum::<f32>() / pixels.len() as f32;
+        assert!((mean - gray).abs() <= 3.0 / 255.0);
+        pixels
+    };
+    let first = convert(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(bitmap_pixels(doc(&s)) == first);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(convert(&mut s) != first);
+}
+
+#[test]
 fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     // #8477: 300 rows cross a 256-row compositor band. Diffusion carries its error across the
     // band edge, and pattern, halftone and custom
@@ -921,10 +959,11 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     });
     // Three pattern rows do not divide the 256-row band: restarting at its edge changes the result.
     add_pattern(&mut s, "Cells", 3, 3, &[10, 200, 90, 250, 150, 40, 70, 220, 120]);
+    let grain_seed = 37;
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
+        ("diffusion", None, Some(BitmapMethod::SeededGrainDiffusion(grain_seed))),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];
@@ -939,7 +978,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
         if method == "customPattern" {
             p["pattern"] = json!("Cells");
         }
-        bitmap_in_bands(&mut s, &p, 256).unwrap();
+        bitmap_in_bands(&mut s, &p, 256, grain_seed).unwrap();
         let want = match method {
             "halftone" => {
                 let cell = (before.resolution_dpi / 53.0).max(2.0);
@@ -1028,8 +1067,8 @@ fn modes_round_trip_through_pcraft() {
     assert_eq!(back.mode, ColorMode::Indexed);
 }
 
-/// Leaving Duotone for a colour mode keeps the printed look (#2383): the converted pixels are
-/// the displayed ink colours, through the destination profile. Grayscale drops the inks.
+/// Leaving Duotone for a colour mode or Grayscale keeps the printed look (#2383, #29017): the
+/// converted pixels are the displayed ink colours, through the destination profile.
 #[test]
 fn duotone_to_colour_modes_keeps_the_ink_colours() {
     use craft_cms::{Builtin, Transform};
@@ -1049,7 +1088,6 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 });
                 s.execute("image.mode.duotone", cfg.clone()).unwrap();
                 let before = s.active().unwrap().doc.clone();
-                let gray: Vec<f32> = (0..16).map(|x| before.layers[0].surface().unwrap().pixel(x, 1)[0]).collect();
                 let shown = photocraft_compose::render(&display_document(&before).unwrap(), Rect::from_xywh(0, 1, 16, 1)).into_px();
                 s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
                 let d = doc(&s);
@@ -1063,22 +1101,18 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 };
                 assert_eq!(d.mode, target, "{ctx}");
                 let srgb = Builtin::Srgb.profile();
-                let dst = crate::color_cmds::working_profile(target);
+                let dst = s.color().working(target);
                 let t = Transform::new(srgb, &dst, s.color().settings.intent(), s.color().settings.bpc).unwrap();
                 for x in 0..16 {
                     let got = surf.pixel(x, 1);
-                    let want: Vec<f32> = if target == ColorMode::Grayscale {
-                        vec![gray[x as usize]]
-                    } else {
-                        let mut o = [0.0f32; 16];
-                        t.eval(&shown[x as usize][..3], &mut o).unwrap();
-                        o[..target.color_channels()].to_vec()
-                    };
+                    let mut o = [0.0f32; 16];
+                    t.eval(&shown[x as usize][..3], &mut o).unwrap();
+                    let want = &o[..target.color_channels()];
                     // The display's gradient map samples the inks at 33 stops; dark CMYK
                     // separations magnify that a little, more so with the trilinear Lab tables
                     // of craft-libs#4055.
                     let tol = if target == ColorMode::Cmyk { 0.035 } else { 0.02 };
-                    for (g, w) in got.iter().zip(&want) {
+                    for (g, w) in got.iter().zip(want) {
                         assert!((g - w).abs() < tol, "{ctx} x={x}: got {got:?}, want {want:?}");
                     }
                 }
