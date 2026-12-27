@@ -686,6 +686,40 @@ fn smaller_file_follows_what_the_document_can_be_converted_to() {
     assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_none());
 }
 
+/// #30414: Indexed Color is greyed in RGB 16 bit, CMYK and Lab, but Smaller File converts an exported copy to 8-bit RGB first.
+#[test]
+fn smaller_file_exports_a_16_bit_rgb_cmyk_or_lab_document_as_an_indexed_png() {
+    for (mode, depth) in [("rgb", 16), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 20, "mode": mode, "depth": depth, "background": "white", "name": "indexed-source"})).unwrap();
+        let source = (*session.active().unwrap().doc).clone();
+        let profile = photocraft_engine::color_cmds::document_profile(&source);
+        let f = json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none"}).as_object().unwrap().clone();
+        let f = settings_of(&f);
+        let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode} {depth}: {e}"));
+        assert_eq!(out.mode, ColorMode::Indexed, "{mode} {depth}");
+        assert_eq!((source.mode, source.depth), (out_source_mode(mode), source.depth), "the source is untouched");
+        let (mut h, writes) = harness(source);
+        invoke(&mut h, COMMAND);
+        allow_smaller_file(&mut h);
+        click(&mut h, Role::CheckBox, "Smaller File");
+        assert_eq!(fields(&h)["smallerFile"], true, "{mode} {depth}: the dialog still offers it");
+        click(&mut h, Role::Button, "Export");
+        h.run_steps(8);
+        let bytes = writes.borrow();
+        assert_eq!(bytes.len(), 1, "{mode} {depth}: {}", h.state().ui.status);
+        assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some(), "{mode} {depth}: an indexed PNG");
+    }
+}
+
+fn out_source_mode(mode: &str) -> ColorMode {
+    match mode {
+        "cmyk" => ColorMode::Cmyk,
+        "lab" => ColorMode::Lab,
+        _ => ColorMode::Rgb,
+    }
+}
+
 #[test]
 fn sizes_stay_within_what_the_export_can_write() {
     let (mut h, _) = harness(document());

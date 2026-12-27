@@ -877,6 +877,11 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
             return Err(tl!("image is too large for indexed PNG conversion; choose a smaller image size").to_string());
         }
         crate::app::ensure_memory_to_save(&current.doc, "export.png", &settings(f))?;
+        // Indexed Color is greyed in RGB 16 bit, CMYK and Lab (#30414); the copy goes through 8-bit RGB first.
+        if !session.is_enabled("image.mode.indexedColor") {
+            session.execute("image.mode.rgb", json!({})).map_err(|e| e.to_string())?;
+            session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
+        }
         // Reuse the existing bounded Indexed Color conversion, with its existing quantizer defaults.
         // This affects the exported clone only; ordinary and Quick Export maps never carry this flag.
         session
