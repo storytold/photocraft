@@ -431,9 +431,10 @@ mod tests {
         assert_huge_canvas_time(t);
         // Runs split by another edit invert on each side of it; that needs no huge canvas.
         let doc = Document::new("small", photocraft_doc::Size::new(100, 40), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
-        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Clear, SelectionEdit::Invert];
-        let all = apply(&doc, None, Some(small), &split).expect("cleared, then everything");
-        assert!(all.sample_channel(15, 15, 0) > 0.99 && all.sample_channel(70, 3, 0) > 0.99);
+        let erase = SelectionEdit::Brush { points: vec![(70.0, 5.0)], size: 6.0, hardness: 100.0, add: false };
+        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, erase, SelectionEdit::Invert];
+        let s = apply(&doc, None, Some(small), &split).expect("the selection and the erased spot");
+        assert!(s.sample_channel(15, 15, 0) > 0.99 && s.sample_channel(70, 5, 0) > 0.99 && s.sample_channel(50, 30, 0) < 0.01);
     }
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps
