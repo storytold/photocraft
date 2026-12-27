@@ -54,6 +54,9 @@ mod scale_submenu_tests;
 mod count_readout_tests;
 
 #[cfg(test)]
+mod log_panel_menu_tests;
+
+#[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
 mod note_show_on_new_tests;
 
