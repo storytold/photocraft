@@ -542,6 +542,8 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod ntsc_colors_channel_target_tests;
+#[cfg(test)]
 mod raw_develop_list_range_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
