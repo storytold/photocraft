@@ -116,6 +116,9 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why.into()));
         }
+        if difference_clouds_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -182,6 +185,10 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::type_extra_cmds::orientation_lock_refusal(self, id, &run_params)?;
         }
         // Load Default Type Styles refused for its answers, a locked layer, text too large to draw or no free style id likewise (#28285).
         if id == "type.loadDefaultTypeStyles" && crate::float_cmds::drops_for(self, id) {
@@ -252,6 +259,19 @@ impl Session {
         solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
+    /// Whether Difference Clouds (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode,
+    /// which `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_difference_clouds(&self, id: &str, params: &Value) -> bool {
+        difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
+    /// Whether Sharpen Edges, Reduce Noise or Despeckle (or Last Filter repeating one) on `params`' target is refused for an
+    /// RGB 32-bit document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn rgb_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        let params = channel_cmds::inject_target(self, id, params.clone());
+        ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -299,6 +319,10 @@ impl Session {
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
         if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        // Likewise ahead of the colour-channel check (#30233).
+        if difference_clouds_refused(self, spec.id, params) {
+            return Err("not available in Lab mode".into());
         }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
@@ -407,7 +431,7 @@ impl Session {
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
-        if sharpen_edges_refused(self, spec.id, params) {
+        if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -486,6 +510,10 @@ impl Session {
                 Some(_) => Err("the named layer is not a shape layer".into()),
                 None => Err("no such layer".into()),
             };
+        }
+        // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
+        if spec.id == "layer.delete" {
+            return commands::delete_refusal(self, params);
         }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
@@ -800,18 +828,27 @@ fn makes_selection(params: &Value) -> bool {
 
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
 fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
-    const EDGES: &str = "filter.sharpen.sharpenEdges";
-    if !matches!(id, EDGES | "filter.lastFilter")
+    rgb_32_bit_refused(s, id, params, "filter.sharpen.sharpenEdges")
+}
+
+/// Reduce Noise is greyed in RGB 32-bit documents like Sharpen Edges; a grayscale target stays filterable (#31762).
+fn reduce_noise_refused(s: &Session, id: &str, params: &Value) -> bool {
+    rgb_32_bit_refused(s, id, params, "filter.noise.reduceNoise")
+}
+
+/// `filter` (or Last Filter about to repeat it) on RGB pixels of a 32-bit document.
+fn rgb_32_bit_refused(s: &Session, id: &str, params: &Value, filter: &str) -> bool {
+    if !(id == filter || id == "filter.lastFilter")
         || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
     {
         return false;
     }
-    if id == EDGES {
+    if id == filter {
         return channel_cmds::gray_target(params).is_none();
     }
     // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
     crate::filters::repeat_last_filter(s, id, params)
-        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
+        .is_some_and(|(last, p)| last == filter && channel_cmds::gray_target(&channel_cmds::inject_target(s, filter, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
@@ -844,6 +881,22 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted
+/// mask, alpha channel or Quick Mask keeps taking it: the reference was not measured there.
+fn difference_clouds_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DIFFERENCE_CLOUDS: &str = "filter.render.differenceClouds";
+    if !matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter") || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab) {
+        return false;
+    }
+    if id == DIFFERENCE_CLOUDS {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does: a shown filter mask
+    // is followed by Difference Clouds but not by Last Filter.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == DIFFERENCE_CLOUDS && channel_cmds::gray_target(&channel_cmds::inject_target(s, DIFFERENCE_CLOUDS, p)).is_none())
 }
 
 /// The documents the reference application does not offer `filter` for: the colour modes, and the bit depths of RGB

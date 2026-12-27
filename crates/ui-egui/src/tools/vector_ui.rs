@@ -28,9 +28,9 @@ mod pen;
 mod pen_resume;
 pub(crate) mod shapes;
 
-pub(crate) use options::enabled_stroke_width;
 #[cfg(test)]
 use options::{corner_radii_patch, solid_paint};
+pub(crate) use options::{drawing_mode, enabled_stroke_width, shape_tool_paints_channel};
 pub use options::{options_bar, shape_properties};
 #[cfg(test)]
 pub(crate) use overlay::selected_saved_path;
@@ -482,7 +482,8 @@ impl VectorOwner {
 use photocraft_doc::DocId;
 use std::sync::{Arc, Weak};
 
-use path_ops::{selected_document_geometry, targeted_vector_mask_id};
+use path_ops::selected_document_geometry;
+pub(crate) use path_ops::targeted_vector_mask_id;
 use shapes::{fill_param, stroke_param};
 
 /// Whether Edit Undo currently belongs to the active tool's live or refused Freeform draft.

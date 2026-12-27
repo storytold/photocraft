@@ -512,7 +512,7 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
 }
 
 /// Esc (reset a rotated view, else leave Full Screen Mode, else deselect unless the tool keeps the selection), the
-/// Freeform Pen, Add and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
+/// Freeform Pen, Add, Delete and Convert Point and Path Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
@@ -552,9 +552,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move and the Content-Aware Move tool, the marquees and the
-    // Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
-    // #28387, #33338, #33060, #34073).
+    // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move and the Dodge tool, the marquees and
+    // the Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
+    // #28387, #33338, #33060, #34073, #33502).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -562,6 +562,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::SelectionBrush
             | Tool::Move
             | Tool::ContentAwareMove
+            | Tool::Dodge
             | Tool::RectMarquee
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee
@@ -609,14 +610,14 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             return;
         }
     }
-    // Add Anchor Point on the active shape layer's own path (#33102): Esc deselects its anchors, then puts the path away.
-    // Only a bare Esc was measured.
+    // Add Anchor Point (#33102) and Convert Point (#12745) on the active shape layer's own path, and Convert Point on the
+    // Work Path: Esc deselects the anchors, then puts the path away. Only a bare Esc was measured.
     if !esc_taken
         && ctx.input(|i| i.modifiers.is_none())
-        && let Some(id) = crate::direct_select::escape_shape_target(app)
+        && let Some(target) = crate::direct_select::escape_put_away_target(app)
         && crate::window_keys::take_escape(ctx)
     {
-        crate::direct_select::escape_shape(app, id);
+        crate::direct_select::escape_put_away(app, target);
         return;
     }
     // Path Selection (#13287): with components of the saved path targeted in the Paths panel

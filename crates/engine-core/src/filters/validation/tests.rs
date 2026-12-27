@@ -322,7 +322,13 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
             let layer = s.active().unwrap().active_layer.unwrap();
+            // Reduce Noise is refused on the pixels of an RGB 32-bit document (#31762); its alpha target below still runs.
+            let pixels_refused = depth == 32 && id == "filter.noise.reduceNoise";
             for params in [Value::Null, json!({}), json!({"layer":layer.0,"target":"pixels","coalesce":"extended"})] {
+                if pixels_refused {
+                    assert!(s.execute(id, params).unwrap_err().to_string().contains("32-bit"));
+                    continue;
+                }
                 let before = s.active().unwrap().doc.clone();
                 let history = s.active().unwrap().history.past_len();
                 s.execute(id, params).unwrap();
@@ -333,7 +339,9 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
                 s.redo();
                 assert_eq!(*s.active().unwrap().doc, *after);
             }
-            s.execute("filter.lastFilter", json!({})).unwrap();
+            if !pixels_refused {
+                s.execute("filter.lastFilter", json!({})).unwrap();
+            }
             // The session injects this target when editing an alpha channel.
             s.execute("channel.new", json!({"fill":"white"})).unwrap();
             s.execute(id, json!({})).unwrap();

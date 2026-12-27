@@ -106,6 +106,11 @@ fn every_performance_control_has_a_tooltip_and_no_caption_line() {
         }
         seen.push(shown[0].clone());
     }
+    let (description, shown) = hover(&mut h, (Role::CheckBox, "Foreground Composite Caching"));
+    let help = "Cache layers above the active layer, for potentially improved compositing performance.";
+    assert_eq!(description.as_deref(), Some(help));
+    assert_eq!(shown, [help]);
+
     h.hover_at(AWAY);
     h.step();
     advance_clock(&mut h, 0.25);

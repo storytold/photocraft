@@ -277,6 +277,27 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382). Greyed,
+/// by its own state or by the menu gate (an open dialog), it keeps the plain name.
+fn name_equalize_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, crate::equalize_ui::COMMAND)
+        && item.enabled
+        && crate::equalize_ui::asks(app)
+        && super::allows(app, &item.command)
+    {
+        item.label.push('…');
+    }
+}
+
+/// Equalize's `label` translated. The ellipsis goes after the translated name: the catalogues have the name only without it.
+pub(super) fn translated_equalize_label(lang: crate::i18n::Lang, label: &str) -> String {
+    let id = crate::equalize_ui::COMMAND;
+    match label.strip_suffix('…') {
+        Some(name) => translated_menu_label(lang, id, name) + "…",
+        None => translated_menu_label(lang, id, label),
+    }
+}
+
 /// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
 fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
@@ -577,6 +598,7 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 /// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    name_equalize_row(app, &mut rows);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
@@ -834,6 +856,8 @@ fn build(app: &PhotocraftApp) -> Built {
         {
             // The built-in workspace's name is translated here, in the language the menu is built in.
             translated_reset_label(lang, name)
+        } else if row.command.id == crate::equalize_ui::COMMAND {
+            translated_equalize_label(lang, &row.label)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
