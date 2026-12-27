@@ -283,6 +283,7 @@ impl PhotocraftApp {
     /// [`Self::save_as_with`]. `plain_save` marks File › Save that had to ask for a file name
     /// (a flat file): confirming the document's own file is recorded as a `file.save` step,
     /// which writes whichever file the action is played on, not as a Save As to a fixed path.
+    /// With Content Credentials on, replay refuses that step ([`replay_save_file`]).
     /// `from_save` marks any dialog File › Save opened, including a layered file that can't hold
     /// the document (`plain_save` false there): it keeps every type, not Edit › Customize Save
     /// Dialog File Formats' list.
