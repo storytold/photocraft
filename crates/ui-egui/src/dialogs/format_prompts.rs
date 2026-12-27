@@ -100,12 +100,12 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::dialogs::save_all::note_current_save(app);
 }
 
-/// Why `save` may not write the document's file any more: another document was, or may have been, saved over it while the
-/// options were open.
+/// Why `save` may not write the document's file any more: the document's file is no longer the one parked (another document
+/// was saved over it, or it was given another file), or another document may have been saved over it while the options were open.
 fn refused(app: &PhotocraftApp, save: &ParkedSave) -> Option<String> {
     let st = app.session.documents().iter().find(|st| st.doc.id == save.doc).filter(|_| !save.picked)?;
-    if st.path.is_none() {
-        return Some(tl!("another document was saved over this document's file; save it under a new name").into());
+    if st.path.as_deref() != Some(save.path.as_str()) {
+        return Some(tl!("the file being saved is no longer this document's file; save the document again").into());
     }
     st.file_in_question.then(|| crate::app::files::FILE_IN_QUESTION.into())
 }
