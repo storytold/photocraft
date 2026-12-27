@@ -2,9 +2,10 @@
 //! with a unit and a colour, as in Photoshop.
 //!
 //! The dialog reads the position in the ruler unit and takes any unit Photoshop's field takes. OK runs `view.newGuide`
-//! with the position in pixels. A position the engine refuses reopens the dialog with what was typed and the engine's
-//! message, as Photoshop keeps New Guide open on a bad position. The dialog remembers the last guide's values itself
-//! (`remember`), shown in the current ruler unit at the next open.
+//! with the position in pixels, counted from the edge of the one selected artboard, else from the document's
+//! corner. A position the engine refuses reopens the dialog with what was typed and the engine's message, as Photoshop
+//! keeps New Guide open on a bad position. The dialog remembers the last entered values itself (`remember`), shown in the current ruler unit at the
+//! next open.
 //!
 //! Color lists Photoshop's guide colours (Cyan by default) and Custom…, which opens the Color Picker. The guide stores
 //! the chosen colour itself, so changing the preference guide colour later doesn't recolour it.
@@ -53,7 +54,7 @@ fn edit_dialog(app: &PhotocraftApp, guide: Guide) -> HostedNewGuideDialog {
     HostedNewGuideDialog::new(values, move |bind| NewGuideDialog::edit(units, guide.clone(), preference, bind))
 }
 
-/// Opens New Guide: the last guide's orientation, position and colour (in the current ruler unit), else horizontal at
+/// Opens New Guide: the last entered orientation, position and colour (in the current ruler unit), else horizontal at
 /// 0 with the current guide preference.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let color = GuideColor::from_rgba(preference_rgba(app));
@@ -83,8 +84,9 @@ pub fn open_edit(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     Ok(id)
 }
 
-/// The command's parameters for the dialog's values: positions go as pixels. An edit sends the colour only when it
-/// differs from the one the dialog opened with.
+/// The command's parameters for the dialog's values: positions go as pixels, a new guide's from the edge of the one
+/// selected artboard (else the document's corner) and an edited one's from the document's corner. An
+/// edit sends the colour only when it differs from the one the dialog opened with.
 pub(crate) fn params(values: &NewGuideValues, edit: Option<&Target>) -> Value {
     let along = orientation(values.along == Axis::Y);
     match edit {
@@ -95,7 +97,7 @@ pub(crate) fn params(values: &NewGuideValues, edit: Option<&Target>) -> Value {
             }
             p
         }
-        None => json!({"orientation": along, "position": values.position_px, "color": hex(values.color)}),
+        None => json!({"orientation": along, "position": values.position_px, "origin": "artboard", "color": hex(values.color)}),
     }
 }
 
