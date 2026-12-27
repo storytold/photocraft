@@ -101,6 +101,7 @@ fn a_played_action_counts_and_a_refused_run_or_a_cancelled_dialog_does_not() {
     assert_opens_with(&mut app, &confirmed(), "after Cancel");
     app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
     assert!(app.run(COMMAND, scripted()).is_err(), "a locked layer refuses the run");
+    assert!(app.run(COMMAND, json!({"variance": 100, "strength": 9, "seed": 55})).is_err(), "Variance 100 is refused");
     app.run("layer.setProps", json!({"locks": {"all": false}})).unwrap();
     assert_opens_with(&mut app, &confirmed(), "after a refused run");
 
