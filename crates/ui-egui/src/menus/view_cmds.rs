@@ -264,13 +264,14 @@ pub(crate) fn pattern_preview_on(app: &PhotocraftApp) -> bool {
 /// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610), and
 /// [`ViewOptions::pattern_preview`] its Pattern Preview (#32397): the targets of the
 /// document it held go back to that document, if it is still open. A document open but not yet
-/// active is given the targets held now. With no document open it keeps the last ones.
+/// active is given the targets held now. With no document open it keeps the last ones; only the Pattern Preview of
+/// documents no longer open goes, so a document reopened under a closed one's id doesn't take it.
 pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
+    let sources: BTreeMap<u64, u64> = app.session.documents().iter().map(|st| (st.doc.id.0, st.source())).collect();
+    app.ui.view.pattern_preview_docs.retain(|d, (source, _)| sources.get(d) == Some(source));
     let Some(doc) = active_doc(app) else { return };
     let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
-    let sources: BTreeMap<u64, u64> = app.session.documents().iter().map(|st| (st.doc.id.0, st.source())).collect();
     let v = &mut app.ui.view;
-    v.pattern_preview_docs.retain(|d, (source, _)| sources.get(d) == Some(source));
     // A document opened but not yet active (several files opened together) takes the targets held
     // now, so a later change to the active document's targets does not reach it.
     for d in &open {

@@ -369,6 +369,9 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             {
                 return Some(err(format!("no document {d}")));
             }
+            // A file opened next in the same batch, with no frame in between, starts with this document's Snap To
+            // targets and Pattern Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             Reply::from_result(crate::menus::invoke(app, ctx, "window.newWindowForDocument", json!({})))
         }
         "ui.window.close" => {

@@ -95,3 +95,21 @@ fn a_document_reopened_under_a_closed_ones_id_starts_with_the_active_documents()
     app.sync_views();
     assert_eq!(shown(&app), [false, false]);
 }
+
+/// Both documents close in one command, so no sync sees the inactive one missing while another is open.
+#[test]
+fn a_document_reopened_after_every_document_closed_starts_with_the_last_active_ones() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    assert_eq!(shown(&app), [true, false]);
+    let copy = (*app.session.documents()[0].doc).clone();
+    drop(app.session.close(1));
+    drop(app.session.close(0));
+    // The leading sync of the command that opens the file, with no document open.
+    crate::view_cmds::sync_snap_to(&mut app);
+    app.session.add_document(copy, None);
+    assert_eq!(shown(&app), [false]);
+}
