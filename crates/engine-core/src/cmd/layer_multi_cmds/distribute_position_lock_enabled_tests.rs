@@ -1,7 +1,7 @@
 //! #30481: Layer › Distribute is greyed when a selected layer has Lock Position, and the command refuses a selected
 //! layer with Lock Position or Lock All by name, also when that layer would not move. Lock Transparent Pixels and
 //! Lock Image Pixels do not block it. Not measured, so held as they were: the menu state with Lock All, a group
-//! with a position-locked child, a locked layer that is not selected, and a locked layer with a pixel selection.
+//! with a position-locked child, a locked layer that is neither selected nor linked, and one with a pixel selection.
 
 use photocraft_doc::{ColorMode, Document, Layer, LayerId, Locks, PixelFormat, SampleType, Size};
 use photocraft_geom::Rect;

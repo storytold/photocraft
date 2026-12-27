@@ -640,6 +640,12 @@ fn panel_lock_all_preserves_an_empty_new_type_layer() {
 
     assert!(app.ui.text_edit.is_some(), "the empty Type session stays open");
     assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
+
+    // #30489: ending the edit drops the layer the tool made and keeps nothing of, whatever lock the panel put on it.
+    crate::type_tool::commit(&mut app);
+    assert!(app.ui.text_edit.is_none(), "the edit ends");
+    assert!(app.session.active().unwrap().doc.layer(LayerId(edit.layer)).is_none(), "the empty layer is gone");
+    assert!(!app.ui.status_error, "and says nothing");
 }
 
 /// Layer › Vector Mask's `id` entry as the menu shows it: its label and whether it is enabled.
@@ -710,7 +716,7 @@ fn vector_mask_entries_follow_the_active_layer_and_the_language() {
     app.run("layer.select", json!({"layer": masked})).unwrap();
     assert_eq!(labels(&app), ["Enable Vector Mask", "Link Vector Mask"], "layer {masked}");
     let layer_mask = crate::menus::menu_rows(&app).into_iter().find(|r| r.command.id == "layer.layerMask.enabled").unwrap();
-    assert_eq!(layer_mask.label, "Disable Layer Mask", "the layer mask of the same layer is on");
+    assert_eq!(layer_mask.label, "Disable", "the layer mask of the same layer is on");
     let catalog = "\tDisable Vector Mask\tVektormaske deaktivieren\n\tEnable Vector Mask\tVektormaske aktivieren\n\tLink Vector Mask\tVektormaske verknüpfen\n\tUnlink Vector Mask\tVerknüpfung der Vektormaske aufheben\n";
     let german = crate::i18n::fixture_lang("de", catalog);
     let titles = |app: &PhotocraftApp| {

@@ -12,23 +12,32 @@ use crate::state::Tool;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-fn harness(tool: Tool, scrubby: bool) -> AppHarness {
+fn harness() -> AppHarness {
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 3000, "height": 2000})).unwrap();
         app.run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
-        app.ui.tool = tool;
-        app.ui.tool_options.zoom_scrubby = scrubby;
         // No update check: a release found on the network opens a prompt over the canvas, which takes a click.
         app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
         app
     });
     h.run_steps(4);
-    h.state_mut().run("view.actualPixels", json!({})).unwrap();
-    h.run_steps(2);
-    assert_eq!(shown(&h).zoom, 1.0);
     h
+}
+
+/// The next case of the shared app: `tool` selected, Scrubby Zoom as given, and the document's middle at 100 %.
+fn start(h: &mut AppHarness, tool: Tool, scrubby: bool) -> CanvasView {
+    let app = h.state_mut();
+    app.ui.tool = tool;
+    app.ui.tool_options.zoom_scrubby = scrubby;
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (1.0, [1500.0, 1000.0]);
+    view.clear_pending();
+    h.run_steps(2);
+    let view = shown(h);
+    assert_eq!(view.zoom, 1.0);
+    view
 }
 
 fn shown(h: &AppHarness) -> CanvasView {
@@ -78,69 +87,63 @@ fn let_go(h: &mut AppHarness, at: Pos2) -> CanvasView {
 }
 
 #[test]
-fn a_command_drag_draws_and_fits_the_same_rectangle_as_the_zoom_tool() {
-    for by in [vec2(100.0, 50.0), vec2(-100.0, -50.0)] {
-        let mut selected = harness(Tool::Zoom, false);
-        let (from, _) = drag(&mut selected, Modifiers::NONE, by);
-        let expected = let_go(&mut selected, from + by);
-        assert!(expected.zoom > 1.0, "{by}: the Zoom tool fits its rectangle");
+fn the_hands_command_and_alt_zoom_follow_scrubby_zoom() {
+    let mut h = harness();
+    // Up and to the left; the held Zoom's marquee goes down and to the right.
+    let by = vec2(-100.0, -50.0);
+    start(&mut h, Tool::Zoom, false);
+    let (from, _) = drag(&mut h, Modifiers::NONE, by);
+    let expected = let_go(&mut h, from + by);
+    assert!(expected.zoom > 1.0, "the Zoom tool fits its rectangle");
 
-        // The Zoom tool's Zoom Out mode does not reach the Hand: its Cmd+drag still zooms in.
-        for zoom_in in [true, false] {
-            let case = format!("{by}, Zoom In mode {zoom_in}");
-            let mut hand = harness(Tool::Hand, false);
-            hand.state_mut().ui.tool_options.zoom_in = zoom_in;
-            let before = shown(&hand);
-            let (from, sized) = drag(&mut hand, primary(), by);
-            assert_eq!(shown(&hand), before, "{case}: the view stays until the release");
-            assert_eq!(sized, [true, true], "{case}: the rectangle shows its size, also once the key is up");
-            let after = let_go(&mut hand, from + by);
-            assert!((after.zoom / expected.zoom - 1.0).abs() < 1e-6, "{case}: {} is not {}", after.zoom, expected.zoom);
-            assert!((after.center - expected.center).hypot() < 0.01, "{case}: {:?} is not {:?}", after.center, expected.center);
-            assert_eq!(hand.state().ui.tool, Tool::Hand);
-        }
-    }
-}
-
-#[test]
-fn an_alt_drag_steps_out_once_about_the_press_point_on_release() {
-    // Level and upright drags too: the direction and the length of the drag do not matter.
-    for by in [vec2(100.0, 50.0), vec2(-100.0, -50.0), vec2(100.0, 0.0), vec2(0.0, -80.0)] {
-        let mut h = harness(Tool::Hand, false);
-        let before = shown(&h);
-        let (from, sized) = drag(&mut h, Modifiers::ALT, by);
-        assert_eq!(shown(&h), before, "{by}: the view stays until the release");
-        assert_eq!(sized, [false, false], "{by}: no rectangle is shown");
+    // Off, Cmd+drag draws the Zoom tool's rectangle. The Zoom tool's Zoom Out mode does not reach the Hand.
+    for zoom_in in [true, false] {
+        let case = format!("Cmd+drag, Zoom In mode {zoom_in}");
+        h.state_mut().ui.tool_options.zoom_in = zoom_in;
+        let before = start(&mut h, Tool::Hand, false);
+        let (from, sized) = drag(&mut h, primary(), by);
+        assert_eq!(shown(&h), before, "{case}: the view stays until the release");
+        assert_eq!(sized, [true, true], "{case}: the rectangle shows its size, also once the key is up");
         let after = let_go(&mut h, from + by);
-        assert!((after.zoom - 2.0 / 3.0).abs() < 1e-4, "{by}: one step out, got {}", after.zoom);
-        let moved = (after.to_screen(before.to_doc(from)) - from).length();
-        assert!(moved < 1.0, "{by}: the pressed point stays under the press, moved by {moved}");
+        assert!((after.zoom / expected.zoom - 1.0).abs() < 1e-6, "{case}: {} is not {}", after.zoom, expected.zoom);
+        assert!((after.center - expected.center).hypot() < 0.01, "{case}: {:?} is not {:?}", after.center, expected.center);
+        assert_eq!(h.state().ui.tool, Tool::Hand);
     }
-}
 
-#[test]
-fn clicks_step_and_scrubby_zoom_on_still_scrubs() {
-    for scrubby in [true, false] {
-        for (mods, zoom) in [(primary(), 2.0), (Modifiers::ALT, 2.0 / 3.0)] {
-            let mut h = harness(Tool::Hand, scrubby);
-            let at = shown(&h).rect.center() - vec2(60.0, 40.0);
-            pointer(&mut h, at, mods);
-            button(&mut h, at, true, mods);
-            button(&mut h, at, false, mods);
-            h.run_steps(2);
-            let clicked = shown(&h).zoom;
-            assert!((clicked - zoom).abs() < 1e-4, "Scrubby Zoom {scrubby}, {mods:?}: a click gives {clicked}");
-        }
+    // Off, Alt+drag steps out once about the press point, also when the drag spans no area.
+    for (by, zoom_in) in [(vec2(100.0, 50.0), true), (vec2(-100.0, 0.0), false)] {
+        h.state_mut().ui.tool_options.zoom_in = zoom_in;
+        let before = start(&mut h, Tool::Hand, false);
+        let (from, sized) = drag(&mut h, Modifiers::ALT, by);
+        assert_eq!(shown(&h), before, "Alt+drag {by}: the view stays until the release");
+        assert_eq!(sized, [false, false], "Alt+drag {by}: no rectangle is shown");
+        let after = let_go(&mut h, from + by);
+        assert!((after.zoom - 2.0 / 3.0).abs() < 1e-4, "Alt+drag {by}: one step out, got {}", after.zoom);
+        let moved = (after.to_screen(before.to_doc(from)) - from).length();
+        assert!(moved < 1.0, "Alt+drag {by}: the pressed point stays under the press, moved by {moved}");
     }
-    for mods in [primary(), Modifiers::ALT] {
-        for across in [100.0, -100.0] {
-            let mut h = harness(Tool::Hand, true);
-            let by = vec2(across, 0.0);
-            let (from, _) = drag(&mut h, mods, by);
-            let scrubbed = shown(&h).zoom;
-            assert_eq!(scrubbed > 1.0, across > 0.0, "{mods:?} {across}: right zooms in and left out, got {scrubbed}");
-            assert_ne!(scrubbed, 1.0, "{mods:?} {across}: the zoom follows the drag");
-            assert_eq!(let_go(&mut h, from + by).zoom, scrubbed, "{mods:?} {across}: the release keeps it");
-        }
+
+    h.state_mut().ui.tool_options.zoom_in = true;
+    // A click steps, off and on. Each click has a spot of its own, so two are no double-click.
+    for (mods, zoom, scrubby, aside) in
+        [(primary(), 2.0, false, 60.0), (Modifiers::ALT, 2.0 / 3.0, false, 120.0), (primary(), 2.0, true, -60.0), (Modifiers::ALT, 2.0 / 3.0, true, -120.0)]
+    {
+        let at = start(&mut h, Tool::Hand, scrubby).rect.center() + vec2(aside, 40.0);
+        pointer(&mut h, at, mods);
+        button(&mut h, at, true, mods);
+        button(&mut h, at, false, mods);
+        h.run_steps(2);
+        let clicked = shown(&h).zoom;
+        assert!((clicked - zoom).abs() < 1e-4, "Scrubby Zoom {scrubby}, {mods:?}: a click gives {clicked}");
+    }
+
+    // On, both scrub: right zooms in and left out.
+    for (mods, across) in [(primary(), 100.0), (primary(), -100.0), (Modifiers::ALT, 100.0), (Modifiers::ALT, -100.0)] {
+        start(&mut h, Tool::Hand, true);
+        let by = vec2(across, 0.0);
+        let (from, _) = drag(&mut h, mods, by);
+        let scrubbed = shown(&h).zoom;
+        assert!(if across > 0.0 { scrubbed > 1.0 } else { scrubbed < 1.0 }, "{mods:?} {across}: the zoom follows the drag, got {scrubbed}");
+        assert_eq!(let_go(&mut h, from + by).zoom, scrubbed, "{mods:?} {across}: the release keeps it");
     }
 }

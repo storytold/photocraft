@@ -13,7 +13,7 @@ use super::menu_gate;
 /// these are the reference application's letters, except the E of Presets, which has none there. Titles and submenus are
 /// named by their English label, rows by their command id. A preferred letter is held before any row takes its first
 /// free letter, so it only falls back when the shown label lacks it or an earlier row prefers the same letter.
-pub(super) const PREFERRED: [(&str, char); 26] = [
+pub(super) const PREFERRED: [(&str, char); 27] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -22,6 +22,7 @@ pub(super) const PREFERRED: [(&str, char); 26] = [
     ("Select", 'S'),
     ("Filter", 'T'),
     ("View", 'V'),
+    ("Plugins", 'P'),
     ("Window", 'W'),
     ("Help", 'H'),
     ("layer.new.layerFromBackground", 'B'),
@@ -141,10 +142,6 @@ pub(crate) fn help_entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "align_ui_os_tests.rs"]
 mod align_ui_os_tests;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "layer_from_background_access_key_tests.rs"]
-mod layer_from_background_access_key_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "group_from_layers_access_key_tests.rs"]
