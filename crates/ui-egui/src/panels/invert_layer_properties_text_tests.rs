@@ -15,6 +15,26 @@ fn a_new_invert_adjustment_shows_its_properties_before_an_explicit_mask_target()
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "new Invert shows its Adjustment page");
 }
 
+/// #34496: targeting the mask of an Invert or Posterize layer shows the plain mask editor under the
+/// layer's name header, not the kind header that belongs to the Adjustment/Mask tabs.
+#[test]
+fn a_targeted_mask_of_a_tabbed_layer_keeps_the_layer_name_header() {
+    for kind in ["invert", "posterize"] {
+        let mut h = app_harness(kind, "rgb", 8);
+        let id = layer(&h).0;
+        let name = h.state().session.active().unwrap().doc.layer(id).unwrap().name.clone();
+        h.state_mut().run("channel.target.composite", json!({})).unwrap();
+        h.state_mut().ui.properties_layer = None;
+        h.state_mut().ui.mask_target = true;
+        h.state_mut().ui.vector_mask_target = false;
+        h.run_steps(2);
+        let labels: Vec<String> = h.query_all(egui_kittest::kittest::by().include_labels()).filter_map(|n| n.accesskit_node().label()).collect();
+        assert!(labels.iter().any(|l| l == &name), "{kind}: the layer-name header is shown: {labels:?}");
+        assert!(!labels.iter().any(|l| l == "Adjustment"), "{kind}: the tabs' Adjustment kind header is not: {labels:?}");
+        assert!(h.query_all_by_label("Layer Mask").next().is_some(), "{kind}: the mask editor shows");
+    }
+}
+
 #[test]
 fn invert_properties_header_uses_the_locale_translation() {
     let lang = crate::i18n::fixture_lang("fr", "\tInvert\tInversion\n");
