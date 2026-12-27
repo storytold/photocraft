@@ -3169,7 +3169,7 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
-        EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
+        EDIT_CLEAR if app.ui.text_edit.is_some() => crate::type_tool::edit_selection(app, ctx, command)?,
         // #19579: the alternates popup under the selection; the edit stays live.
         SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
@@ -3205,15 +3205,6 @@ pub(crate) fn paste_text_attributes_key(app: &mut PhotocraftApp, ctx: &Context) 
         return Ok(());
     }
     choose_type(app, ctx, PASTE_TEXT_ATTRIBUTES, true)
-}
-
-/// Deletes the running edit's selected characters, one `type.edit` in the edit's history state.
-fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
-    let [start, end] = crate::type_tool::selected_range(app).ok_or_else(|| tl!("No characters are selected").to_string())?;
-    let layer = photocraft_doc::LayerId(app.ui.text_edit.as_ref().ok_or_else(|| tl!("No text is being edited").to_string())?.layer);
-    use craft::text::ui::editor::{EditKind, TextEditorHost};
-    let cleared = crate::type_tool::LayerHost::new(app, layer).replace(start..end, "", EditKind::Deleted).is_some();
-    if cleared { Ok(()) } else { Err(app.ui.status.clone()) }
 }
 
 /// Serializes a copied `CharStyle` for `type.pasteTextAttributes`, dropping imported metrics

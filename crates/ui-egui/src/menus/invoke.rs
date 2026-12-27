@@ -185,7 +185,8 @@ fn tell_missing_revert_file(app: &mut PhotocraftApp) {
 /// greyed on. A selection made in another document, not dropped yet by `sync_views`, doesn't count.
 fn clears_work_path(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    app.ui.selected_path.as_deref() == Some("work")
+    app.ui.text_edit.is_none()
+        && app.ui.selected_path.as_deref() == Some("work")
         && app.session.active().is_some_and(|st| {
             app.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
                 && st.doc.work_path.is_some()
@@ -1457,14 +1458,17 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Copy/Cut/Paste while the type editor holds the keyboard: the editor takes the framework's `EditCommands` itself
-        // (its copy hook keeps the character runs, #18251). Without the editor's focus (an options-bar combo, a panel) the
-        // engine paths below stay in charge, so an image or a copied layer still pastes.
+        // A focused editor takes the framework's clipboard commands itself, keeping the character runs (#18251).
         "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
+        }
+        // The menu can take focus while the Type selection stays live. Keep these rows on the selected characters
+        // so Cut and Clear cannot fall through to a layer or path (#11234).
+        "edit.copy" | "edit.cut" | "edit.clear" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            Some(crate::type_tool::edit_selection(app, ctx, id).map(|()| Value::Null))
         }
         // Only a bare Paste: one with parameters (such as `as`) stays on the engine path. The clipboard text reaches the
         // editor once the window answers its paste request, a frame later, so the reply says a text paste is under way
