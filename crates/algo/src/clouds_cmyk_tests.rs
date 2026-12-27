@@ -33,7 +33,10 @@ fn render(ctx: &Ctx, fg: [f32; 4], bg: [f32; 4], difference: bool, under: [f32; 
         set_rgba(ctx, px, under);
     }
     let params = FilterParams::Clouds { seed: 7, difference, foreground: fg, background: bg };
-    kernel(&params, &src, ctx.bounds, ctx)
+    let out = kernel(&params, &src, ctx.bounds, ctx);
+    // The tests compare pixel by pixel, so a short result would leave pixels unchecked.
+    assert_eq!(out.len(), src.data.len(), "one output pixel per input pixel");
+    out
 }
 
 #[test]
