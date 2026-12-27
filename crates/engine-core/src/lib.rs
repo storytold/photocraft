@@ -581,6 +581,8 @@ mod stylize_32_bit_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tiles_modes_tests;
+#[cfg(test)]
 mod wave_script_clamp_tests;
 
 #[cfg(test)]
