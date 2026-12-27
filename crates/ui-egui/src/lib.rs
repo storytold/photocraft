@@ -1291,9 +1291,14 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_buttons_tests;
+#[cfg(test)]
 mod character_styles_modifier_click_tests;
 #[cfg(test)]
 mod character_styles_new_in_edit_tests;
+#[cfg(test)]
+mod paragraph_styles_new_in_edit_tests;
+
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
@@ -1470,6 +1475,8 @@ mod transform_several_tests;
 #[cfg(test)]
 mod transform_selection_rules_tests;
 
+#[cfg(test)]
+mod content_credentials_save_tests;
 #[cfg(test)]
 mod psd_open_tests;
 #[cfg(test)]

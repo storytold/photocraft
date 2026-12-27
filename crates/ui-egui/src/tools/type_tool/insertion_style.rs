@@ -217,6 +217,17 @@ fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &pho
     style.variations.clone_from(&chosen.variations);
 }
 
+/// Runs a command that changes no character at the caret, so the style chosen there for the characters typed next stays.
+pub(crate) fn run_keeping_caret_style(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> Result<(), String> {
+    let kept = pending(app).cloned();
+    app.run(command, params)?;
+    if let (Some(mut kept), Some(st)) = (kept, app.session.active()) {
+        kept.revision = st.revision;
+        app.ui.type_insertion_style = Some(kept);
+    }
+    Ok(())
+}
+
 /// Keeps pending choices after a character change at the same caret. Metrics just written to the
 /// document are inherited from it, and pending overrides for other metrics stay in the layer's own units.
 pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
@@ -306,9 +317,10 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
+    let paragraph = Some(photocraft_engine::type_cmds::shown_paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph });
 }
 
 /// The in-app styled copy while `text`, just read from the clipboard, is still that copy; a replaced copy is forgotten.
@@ -332,8 +344,11 @@ pub(crate) fn paste_attributes_enabled(app: &PhotocraftApp) -> bool {
 
 /// The style Paste Text Attributes applies: the first one of the styled copy, while that copy is on the clipboard
 /// (#28245). `None` for text from elsewhere, which carries no attributes. A host without a clipboard reader (the web
-/// build) can check a copy only during a paste event, so there the last styled copy counts whatever replaced it.
-pub(crate) fn copied_attributes(app: &mut PhotocraftApp) -> Result<Option<photocraft_doc::text::CharStyle>, String> {
+/// build) can check a copy only during a paste event, so there the last styled copy counts whatever replaced it. With
+/// it, the paragraph style of the copy's first character (#28246).
+pub(crate) fn copied_attributes(
+    app: &mut PhotocraftApp,
+) -> Result<Option<(photocraft_doc::text::CharStyle, Option<photocraft_doc::text::ParagraphStyle>)>, String> {
     if app.ui.styled_text_clipboard.is_none() {
         return Ok(None);
     }
@@ -344,7 +359,7 @@ pub(crate) fn copied_attributes(app: &mut PhotocraftApp) -> Result<Option<photoc
         }
         None => app.ui.styled_text_clipboard.as_ref(),
     };
-    Ok(clip.and_then(|clip| clip.runs.first()).map(|(_, style)| style.clone()))
+    Ok(clip.and_then(|clip| clip.runs.first().map(|(_, style)| (style.clone(), clip.paragraph.clone()))))
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.

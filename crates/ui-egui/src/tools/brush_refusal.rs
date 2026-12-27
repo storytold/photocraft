@@ -27,8 +27,8 @@ pub const CONTENT: &str = "Could not use the {tool} because the content of the l
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
-/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264) and the History
-/// Brush's (#33975) alert when more than one layer is selected.
+/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264), the History
+/// Brush's (#33975) and the Healing Brush's (#33978) alert when more than one layer is selected.
 pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
@@ -105,16 +105,18 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
 }
 
 /// The alert of a tool that cannot work on the edit target, whatever layer is behind it.
-fn target_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
+fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
     if tool == Tool::ColorReplacement
         && let Some(why) = photocraft_engine::hidden_target::color_replacement_target(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
     {
         return Some(tl!(why).to_owned());
     }
-    // The Magic Eraser has nothing to erase in Quick Mask (#31477), whatever layer is behind it.
+    // The Magic Eraser has nothing to erase in Quick Mask (#31477) or on an alpha channel (#34062), whatever layer is
+    // behind it, nor on a layer mask. A hidden layer's mask was not measured and keeps the hidden alert, as in the engine.
     if tool == Tool::MagicEraser
         && let Some(why) = photocraft_engine::eraser_cmds::magic_eraser_press_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+        && !(hidden && why == photocraft_engine::eraser_cmds::MAGIC_ERASER_MASK_ERROR)
     {
         return Some(crate::eraser_ui::alert_text(why).to_owned());
     }
@@ -220,7 +222,7 @@ fn press_alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressCont
     if hidden && spot_healing_quiet(app, tool) {
         return None;
     }
-    if let Some(message) = target_alert(app, tool) {
+    if let Some(message) = target_alert(app, tool, hidden) {
         return Some(message);
     }
     // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
@@ -293,8 +295,8 @@ fn press_alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressCont
     if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_first(app) {
         return Some(tl!(photocraft_engine::hidden_target::ART_HISTORY_BITS16).to_owned());
     }
-    // A group the Healing Brush does not sample (`named_group_alert`) is the no-source alert's case (#12109): it keeps
-    // today's messages (the status bar for a hidden one, `refuse_group`'s alert for a shown one).
+    // With one layer selected, a group the Healing Brush does not sample (`named_group_alert`) is the no-source alert's
+    // case (#12109): it keeps today's messages (the status bar for a hidden one, `refuse_group`'s alert for a shown one).
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
         return None;
     }
@@ -428,11 +430,11 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
 }
 
-/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264) and the History
-/// Brush's (#33975) alert when more than one layer is selected: there is no single layer to paint, so it comes before the
-/// alerts about the active layer, a group's included. The History Brush's comes after its hidden, group, source and lock
-/// alerts (`alert_for_press`). An alpha channel, the Quick Mask or a filter mask as the target keeps each tool's own
-/// behaviour.
+/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264), the History
+/// Brush's (#33975) and the Healing Brush's (#33978) alert when more than one layer is selected: there is no single layer
+/// to paint, so it comes before the alerts about the active layer, a group's included. The History Brush's comes after its
+/// hidden, group, source and lock alerts (`alert_for_press`). An alpha channel, the Quick Mask or a filter mask as the
+/// target keeps each tool's own behaviour.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         // #33526: measured with two pixel layers only; the order and the mask target follow the Brush.
@@ -444,6 +446,7 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
         Tool::BackgroundEraser => tl!("background eraser"),
         Tool::CloneStamp => tl!("clone stamp tool"),
         Tool::HistoryBrush => tl!("history brush"),
+        Tool::Healing => tl!("healing brush"),
         _ => return None,
     };
     let target = crate::canvas::paint_target(app);

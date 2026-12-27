@@ -8,7 +8,7 @@ use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyle
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_doc::text::CharStyle;
+use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
@@ -115,13 +115,21 @@ fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize,
     })
 }
 
-/// Whether a running text edit has characters selected that all have the same formatting (whatever character style
-/// they are in; the new style replaces it). What New does with mixed
-/// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
-/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
-/// that stays in a background document is not one: the command applies in the active document, where its layer id
-/// is missing or names another layer.
-fn edits_one_look(app: &PhotocraftApp) -> bool {
+/// Whether New puts its style on the text selected in a running text edit: characters that all have the same
+/// formatting, whatever character style they are in. What New does with mixed formatting was not measured (#27573,
+/// #31488).
+///
+/// - A character style holds the difference to the defaults of one paragraph style: on a paragraph in another style it
+///   could change how the text looks, so the paragraphs have to be in the same one.
+/// - A paragraph style is measured with all of the text selected only. All paragraphs take it, so all of them have to be
+///   alike, an empty last one too.
+///
+/// A selection that holds no character once cut to the text (history steps can shorten the text under an edit) names no
+/// text, so nothing takes the style.
+///
+/// An edit that stays in a background document is not one: the command applies in the active document, where its layer
+/// id is missing or names another layer.
+fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
     let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
     if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
         return false;
@@ -130,9 +138,21 @@ fn edits_one_look(app: &PhotocraftApp) -> bool {
     let Some(text) = crate::type_tool::target_text(app) else { return false };
     let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
     let (start, end) = (byte(start), byte(end));
-    // The character style the characters are in is no part of their look: the new style replaces it.
-    alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end)
-        && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
+    // History steps can shorten the text under a running edit: a selection past its end names no text.
+    if start >= end {
+        return false;
+    }
+    // The style itself is no part of the look: a new character style replaces it, a new paragraph style leaves it on.
+    let one_look = alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end);
+    let paragraphs = text.paragraph_runs().into_iter();
+    one_look
+        && if paragraph {
+            let mut looks = paragraphs.map(|run| ParagraphStyle { style_sheet: None, ..run.style });
+            let first = looks.next();
+            (start, end) == (0, text.text.len()) && looks.all(|look| Some(&look) == first.as_ref())
+        } else {
+            alike(paragraphs.map(|run| (run.len, run.style.style_sheet)), start, end)
+        }
 }
 
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
@@ -192,6 +212,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
+        .four_button_footer(!paragraph)
         .pick_several(!paragraph)
         .empty(tl!("No document"));
     let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
@@ -221,15 +242,19 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
-            // The reference application starts a character style empty while no text is edited (#27572).
-            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
+            // The reference application starts a style empty while no text is edited (#27572, #31487).
+            let from_selection = from_selection && app.ui.text_edit.is_some();
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
-            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // The text the style is made from takes it, as in the reference application (#27573, #31488). A style
             // not made from the selection (no target in the active document) is not put on any text.
-            let applied = !paragraph && from_selection && edits_one_look(app);
+            let applied = from_selection && new_style_applies(app, paragraph);
             if applied {
                 p["apply"] = json!(true);
+                // All of the text is selected. A range would leave out an empty last paragraph.
+                if paragraph && let Some(p) = p.as_object_mut() {
+                    p.remove("range");
+                }
             }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
