@@ -486,12 +486,13 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
-    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    /// History as the last stroke left it, which ends the Eraser's and the Pencil's ⇧-click line once it moves (#28495, #33044).
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
+    /// Its pen tilt is `Stylus::stroke_end_tilt`.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
@@ -1017,6 +1018,8 @@ mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_list_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -1035,7 +1038,17 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_dialogs_follow_scripts_tests;
+#[cfg(test)]
+mod filter_other_menu_order_tests;
+#[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
+mod gaussian_blur_radius_rounding_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod guide_color_picker_title_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
 #[cfg(test)]
@@ -1043,11 +1056,15 @@ mod layer_harmonize_enable_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod load_selection_operation_labels_tests;
+#[cfg(test)]
 mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
+mod motion_blur_angle_fold_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
@@ -1057,11 +1074,15 @@ mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod panel_tab_menu_tests;
 #[cfg(test)]
+mod paragraph_styles_flyout_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
+#[cfg(test)]
+mod path_blur_row_name_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
@@ -1076,6 +1097,10 @@ mod pencil_pressure_toggles_tests;
 mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
+#[cfg(test)]
+mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
@@ -1285,6 +1310,8 @@ mod type_missing_font_edit_alert_tests;
 
 #[cfg(test)]
 mod type_manage_missing_fonts_dialog_tests;
+#[cfg(test)]
+mod type_paste_attributes_shortcut_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -1360,6 +1387,10 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod smart_object_transform_preview_method_tests;
+#[cfg(test)]
+mod trace_contour_range_alert_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
@@ -1395,6 +1426,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
+#[cfg(test)]
+mod notice_auto_hide_tests;
 #[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]
@@ -1552,6 +1585,9 @@ mod hidden_layer_tests;
 mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
+mod lock_layers_initial_state_tests;
+
+#[cfg(test)]
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
@@ -1571,6 +1607,8 @@ mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;
 
+#[cfg(test)]
+mod options_bar_edit_greyed_tests;
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
 
@@ -1649,10 +1687,16 @@ mod single_line_marquee_move_tests;
 mod guide_cursor_tests;
 
 #[cfg(test)]
+mod guide_flip_selection_tests;
+
+#[cfg(test)]
 mod guide_lock_deselect_tests;
 
 #[cfg(test)]
 mod canvas_menu_tests;
+
+#[cfg(test)]
+mod clone_source_scale_range_tests;
 
 #[cfg(test)]
 mod nudge_bundle_tests;
@@ -1802,6 +1846,8 @@ mod mixer_reset_transfer_flow_tests;
 #[path = "tools/quick_selection_reset_tests.rs"]
 mod quick_selection_reset_tests;
 #[cfg(test)]
+mod radial_blur_slider_integer_tests;
+#[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
@@ -1897,7 +1943,13 @@ mod view_pixel_aspect_correction_state_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;

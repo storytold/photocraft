@@ -67,17 +67,6 @@ fn the_reset_entry_names_the_active_workspace() {
     assert_eq!(reset(&app), "Reset Essentials", "without the default mark");
 }
 
-/// A saved workspace stands in its own block above the built-in list (#29132); how its name reads in the reset entry was not measured, so
-/// the entry keeps "Reset Workspace".
-#[test]
-fn a_saved_workspace_stands_above_the_built_in_ones() {
-    let mut app = new_app();
-    crate::workspace_ui::save(&mut app, "My Layout").unwrap();
-    let labels: Vec<String> = entries(&app).into_iter().map(|(_, label)| label).collect();
-    assert_eq!(labels[..3], ["My Layout", "---", "Essentials (Default)"]);
-    assert_eq!(labels[7..10], ["Pixel Art", "---", "Reset Workspace"]);
-}
-
 /// The Keyboard Shortcuts and Menus lists name commands, not the state of the window.
 #[test]
 fn the_command_lists_keep_the_plain_reset_name() {
@@ -116,5 +105,14 @@ fn a_workspace_named_workspace_is_translated_around_its_name() {
 fn a_saved_workspace_named_workspace_keeps_the_generic_reset_label() {
     let mut app = new_app();
     crate::workspace_ui::save(&mut app, "Workspace").unwrap();
+    assert_eq!(reset(&app), "Reset Workspace");
+}
+
+/// A saved workspace with an ordinary name gets the generic label too, not `Reset {name}`; with "Workspace" the two
+/// read the same, so only a name like this one tells them apart.
+#[test]
+fn a_saved_workspace_with_an_ordinary_name_keeps_the_generic_reset_label() {
+    let mut app = new_app();
+    crate::workspace_ui::save(&mut app, "My Layout").unwrap();
     assert_eq!(reset(&app), "Reset Workspace");
 }

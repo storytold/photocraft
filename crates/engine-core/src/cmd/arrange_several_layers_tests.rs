@@ -135,9 +135,14 @@ fn the_background_and_artboards_keep_their_place() {
     assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
 
     let (boards, swapped) = ("Right{ R } Left{ L } Background", "Left{ L } Right{ R } Background");
-    for (select, to_back) in [(["L", "R"], boards), (["Left", "Right"], swapped), (["L", "Right"], swapped), (["Left", "L"], boards)] {
+    // A layer at the end of its artboard leaves it, as one in a group does (#27025).
+    let (r_back, r_front) = ("Right{  } Left{ L } R Background", "R Right{  } Left{ L } Background");
+    let (l_back, l_front) = ("Right{ R } Left{  } L Background", "L Right{ R } Left{  } Background");
+    for (select, to_back, to_front) in
+        [(["L", "R"], r_back, r_front), (["Left", "Right"], swapped, boards), (["L", "Right"], swapped, boards), (["Left", "L"], l_back, l_front)]
+    {
         assert_only_the_active_layer_moves(two_artboards, &select, "sendToBack", to_back);
-        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", boards);
+        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", to_front);
     }
     assert_only_the_active_layer_moves(two_artboards, &["R", "Left"], "bringToFront", swapped);
 }

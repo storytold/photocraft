@@ -11,6 +11,8 @@
 //! `paint_mouse::sync_tool_brush`) is kept the same way in `Preferences::tool_brushes` (#6212),
 //! with the tool that owns the session brush (that brush itself is `Preferences::last_brush`).
 //! Reset Tool and Reset All Tools change both, so the next save forgets what they reset.
+//! `toolBrushes` also holds, as `resetPattern`, the library pattern Reset Tool gave the Brush
+//! (`UiState::brush_reset_pattern`), so it lasts across restarts as the Brush's texture does.
 //!
 //! The tools used last (`UiState::group_tools`) are kept the same way in
 //! `Preferences::group_tools` (#3569), so a tool picked from a flyout stays on its toolbar slot
@@ -28,8 +30,9 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 use crate::state::{Tool, ToolOptions};
 
-/// The tool whose brush the session brush is, and the other painting tools' brushes.
-pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>);
+/// The tool whose brush the session brush is, the other painting tools' brushes, and the pattern Reset Tool gave the
+/// Brush.
+pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>, Option<String>);
 
 /// The sRGB stand-ins and exact inks of recently picked CMYK colours, oldest first.
 pub(crate) type CmykPicks = Vec<([f32; 3], [f32; 4])>;
@@ -68,12 +71,15 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
 /// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
-/// point, not a line from the earlier click (#17669).
+/// point, not a line from the earlier click (#17669). And it brings back a shape path Escape put away (#33102) at once,
+/// so it returns even when Add Anchor Point is chosen again before the next frame.
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
-    if tool != Tool::AdjustmentBrush {
+    // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
+    if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
     app.last_stroke_end = None;
+    app.ui.put_away_shape = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -151,7 +157,7 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Keep pixel and mask swatches separately, even when the app exits with a mask targeted. The
-/// Quick Mask pair is not kept (#17490): in Quick Mask the pair it put aside is stored.
+/// pairs of Quick Mask (#17490) and of every ink together (#28469) are not kept: the pair put aside is stored.
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
     let current = t.outer_pair().0;
@@ -168,7 +174,7 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
 /// Keep an accepted profile write attached to its swatch when the active pair is swapped.
 pub(crate) fn colors_swapped(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
-    if tools.quick_mask_on {
+    if tools.session_pair_shown() {
         return;
     }
     let pair = usize::from(tools.mask_swatches_active());
@@ -405,8 +411,9 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
     }
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
-    // The stored pairs are the ones outside Quick Mask.
+    // The stored pairs are the ones outside Quick Mask and every ink together.
     let quick_mask = app.session.tools.quick_mask(false);
+    let several = app.session.tools.several_channels(false);
     let saved = app.session.prefs().tool_colors.clone();
     let mut pairs = colors(app);
     let [[foreground, background], [mask_foreground, mask_background]] = &mut pairs;
@@ -500,6 +507,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     app.prefs_rt.tool_cmyk_profiles_dirty = false;
     app.prefs_rt.tool_cmyk_profile_write_roles = [None, None, None, None];
     app.prefs_rt.tool_colors = Some(pairs);
+    app.session.tools.several_channels(several);
     app.session.tools.quick_mask(quick_mask);
 }
 
@@ -525,8 +533,8 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
 /// tip bitmaps are shared, so equal brushes compare by pointer). A brush that can't be remembered
 /// yet (a sampled tip too big to embed, before the preset store takes it) keeps what was saved.
 fn persist_brushes(app: &mut PhotocraftApp) {
-    let (owner, brushes) = (saved_owner(app), &app.ui.tool_brushes);
-    if app.prefs_rt.tool_brushes.as_ref().is_some_and(|(o, b)| *o == owner && b == brushes) {
+    let (owner, brushes, reset) = (saved_owner(app), &app.ui.tool_brushes, &app.ui.brush_reset_pattern);
+    if app.prefs_rt.tool_brushes.as_ref().is_some_and(|(o, b, r)| *o == owner && b == brushes && r == reset) {
         return;
     }
     let old = app.session.prefs().tool_brushes.get("brushes").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -541,12 +549,19 @@ fn persist_brushes(app: &mut PhotocraftApp) {
             saved.insert(key, v);
         }
     }
-    // Nothing to remember while the Brush owns the session brush and no other tool has its own.
+    // Nothing to remember while the Brush owns the session brush, no other tool has its own and no reset gave the
+    // Brush a pattern.
     let now = match serde_json::to_value(owner) {
-        Ok(o) if !saved.is_empty() || owner != Tool::Brush => json!({"owner": o, "brushes": saved}),
+        Ok(o) if !saved.is_empty() || owner != Tool::Brush || reset.is_some() => {
+            let mut now = json!({"owner": o, "brushes": saved});
+            if let Some(id) = reset {
+                now["resetPattern"] = json!(id);
+            }
+            now
+        }
         _ => Value::Null,
     };
-    app.prefs_rt.tool_brushes = Some((owner, brushes.clone()));
+    app.prefs_rt.tool_brushes = Some((owner, brushes.clone(), reset.clone()));
     if app.session.prefs().tool_brushes != now {
         app.session.prefs.remember(|p| p.tool_brushes = now);
     }
@@ -595,7 +610,13 @@ fn restore_brushes(app: &mut PhotocraftApp) {
         }
     }
     app.ui.tool_brushes = brushes;
-    app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone()));
+    // The pattern Reset Tool gave counts only while the restored Brush's texture still names it. The stored one is
+    // noted as last remembered, so the next save drops one that no longer counts.
+    let reset = saved.get("resetPattern").and_then(Value::as_str).map(str::to_string);
+    let brush =
+        if owner == Tool::Brush { Some(&*app.session.tools.brush) } else { app.ui.tool_brushes.iter().find(|(t, _)| *t == Tool::Brush).map(|(_, b)| b) };
+    app.ui.brush_reset_pattern = reset.clone().filter(|id| brush.is_some_and(|b| b.texture.pattern_id.as_ref() == Some(id)));
+    app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone(), reset));
     if owner == Tool::Remove && crate::bg_eraser_popup::size_control(&app.session.tools.brush) != crate::bg_eraser_popup::OFF {
         crate::bg_eraser_popup::set_size_control(&mut app.session.tools.brush, crate::bg_eraser_popup::OFF);
         app.session.tools.brush_changed();
@@ -697,6 +718,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_magnetic(o);
     upgrade_transform(o);
     upgrade_shared_fill(o);
+    upgrade_shared_strength(o);
     upgrade_selection_edges(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
@@ -833,6 +855,15 @@ fn upgrade_shared_fill(o: &mut Map<String, Value>) {
     }
 }
 
+/// Blur, Sharpen and Smudge shared one Strength (#33405): each takes the old value.
+fn upgrade_shared_strength(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("strength").filter(Value::is_number) {
+        for key in ["blur_strength", "sharpen_strength", "smudge_strength"] {
+            put(o, &[], key, v.clone());
+        }
+    }
+}
+
 fn upgrade_eyedropper(o: &mut Map<String, Value>) {
     let size = o.remove("eyedropper_size").and_then(|v| v.as_u64()).and_then(|px| u32::try_from(px).ok()).and_then(SampleSize::from_pixels);
     if let Some(size) = size.and_then(|s| serde_json::to_value(s).ok()) {
@@ -961,6 +992,8 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
     fit(&mut o.exposure, 1.0, 100.0, d.exposure);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
+    fit(&mut o.sharpen_strength, 1.0, 100.0, d.sharpen_strength);
+    fit(&mut o.smudge_strength, 1.0, 100.0, d.smudge_strength);
     fit(&mut o.stroke_width, 0.0, 288.0, d.stroke_width);
     fit(&mut o.corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.corner_radius);
     // The framework's `LINE_WEIGHT_RANGE` is the one source of the weight bounds.
@@ -1101,6 +1134,8 @@ mod tests {
                 "eyedropper_size": 5,
                 "eyedropper_sample": "current",
                 "magnetic_width": 30.0,
+                "strength": 80.0,
+                "smudge_strength": 20.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
             }
@@ -1119,6 +1154,7 @@ mod tests {
         assert_eq!(o.perspective_crop, o.crop.size, "Perspective Crop took the fields the two tools shared");
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
+        assert_eq!((o.strength, o.sharpen_strength, o.smudge_strength), (80.0, 80.0, 20.0), "the shared Strength fills the tools without their own");
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
 
@@ -1128,7 +1164,8 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
+        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"]
+        {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());

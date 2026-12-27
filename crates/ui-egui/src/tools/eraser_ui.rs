@@ -171,7 +171,7 @@ pub(crate) fn background_eraser_sample(stylus: &crate::stylus::Stylus, i: usize,
     sp
 }
 
-/// Whether a Background Eraser stroke comes from a mouse: neither a pen pointer nor a pen
+/// Whether a paint stroke comes from a mouse: neither a pen pointer nor a pen
 /// reading from the tablet feed (which a pen gives where the pointer itself reads as a mouse).
 pub(crate) fn mouse_stroke(stylus: &crate::stylus::Stylus, pen: bool) -> bool {
     !pen && stylus.feed.get().is_none()
@@ -575,3 +575,7 @@ mod eraser_block_mode_keys_tests;
 #[cfg(test)]
 #[path = "bg_eraser_tolerance_pose_tests.rs"]
 mod bg_eraser_tolerance_pose_tests;
+
+#[cfg(test)]
+#[path = "eraser_preset_mode_tests.rs"]
+mod eraser_preset_mode_tests;
