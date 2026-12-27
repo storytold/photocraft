@@ -364,6 +364,31 @@ fn shape_add_to_with_path_ops() {
     assert!((alpha_sum(&merged) - 5400.0).abs() < 20.0, "{}", alpha_sum(&merged));
 }
 
+/// #33964: merging curves keeps them, so the outline has the ellipses' own anchors and the crossings,
+/// not a trace of the pixels with an anchor every few of them.
+#[test]
+fn merging_ellipses_keeps_their_anchors_and_box() {
+    // An ellipse, then a circle over its lower right or clear of it.
+    for (circle, components, knots) in [([50, 25, 50, 50], 1, 5..=9), ([150, 25, 50, 50], 2, 8..=8)] {
+        let mut s = session(220, 100, 8);
+        let id = s.execute("shape.create", json!({"kind": "ellipse", "rect": [0, 0, 100, 50]})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("shape.create", json!({"kind": "ellipse", "rect": circle, "addTo": id, "op": "combine"})).unwrap();
+        let before = alpha_sum(&shape(&s, id));
+        s.execute("layer.combineShapes.mergeShapeComponents", json!({"layer": id})).unwrap();
+        let merged = shape(&s, id);
+        assert!((alpha_sum(&merged) - before).abs() < 0.1, "{circle:?}: covers {} px, not {before}", alpha_sum(&merged));
+        assert_eq!(merged.path.subpaths.len(), components, "{circle:?}");
+        let anchors: Vec<_> = merged.path.subpaths.iter().flat_map(|sp| &sp.knots).map(|k| k.anchor).collect();
+        assert!(knots.contains(&anchors.len()), "{circle:?}: {} anchors", anchors.len());
+        // The extremes of both ellipses are anchors, so the anchors span the box.
+        let right = f64::from(circle[0] + circle[2]);
+        let span = |v: fn(&photocraft_geom::Point) -> f64| anchors.iter().map(v).fold((f64::MAX, f64::MIN), |b, c| (b.0.min(c), b.1.max(c)));
+        for (got, want) in [(span(|p| p.x), (0.0, right)), (span(|p| p.y), (0.0, 75.0))] {
+            assert!((got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01, "{circle:?}: spans {got:?}, not {want:?}");
+        }
+    }
+}
+
 #[test]
 fn shape_rasterize_keeps_pixels() {
     let mut s = session(64, 64, 16);
