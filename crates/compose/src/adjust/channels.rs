@@ -14,7 +14,7 @@ const LEGACY_CUT_SLOPE: f32 = 1e9;
 fn legacy_linear_params(brightness: f32, contrast: f32, pivot: f32) -> [f32; 4] {
     let b = brightness / 255.0;
     let c = contrast.clamp(-100.0, 99.0);
-    let k = if c >= 0.0 { 1.0 / (1.0 - c / 100.0) } else { 1.0 + c / 100.0 };
+    let k = legacy_gain(c);
     let (pre, post) = if c >= 0.0 { (b, 0.0) } else { (0.0, b) };
     [pre, k, pivot, post]
 }
@@ -68,6 +68,27 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32, depth: 
         None => legacy_linear_params(brightness, contrast, LEGACY_PIVOT),
     };
     move |v: f32| legacy_line(line, v).clamp(0.0, 1.0)
+}
+
+/// The legacy curve of the destructive command on 8-bit RGB (#14346): contrast about `pivot`,
+/// the mean luma of the pixels being adjusted. Brightness is added before contrast, including
+/// at the contrast 100 threshold.
+pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
+    let threshold = contrast >= 100.0;
+    // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
+    let brightness = brightness.round();
+    let gain = if threshold { 0.0 } else { legacy_gain(contrast.max(-100.0)) };
+    // Subtract in whole 8-bit levels. Near contrast 100 the gain would amplify even a
+    // rounding error from adding the normalized brightness to a pixel exactly at the pivot.
+    let pivot_level = (pivot * 255.0).round();
+    move |v: f32| {
+        let delta = (v * 255.0).round() + brightness - pivot_level;
+        if threshold { if delta >= 0.0 { 1.0 } else { 0.0 } } else { ((delta * gain + pivot_level) / 255.0).clamp(0.0, 1.0) }
+    }
+}
+
+fn legacy_gain(contrast: f32) -> f32 {
+    if contrast >= 0.0 { 1.0 / (1.0 - contrast / 100.0) } else { 1.0 + contrast / 100.0 }
 }
 
 /// [`legacy_brightness_contrast`] on Lab lightness. Only the pivot and the cut of 8- and 16-bit

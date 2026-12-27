@@ -45,6 +45,8 @@ pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
+mod brightness_contrast_legacy_pivot_tests;
+#[cfg(test)]
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
