@@ -56,13 +56,16 @@ fn cancel_keeps_the_last_ok_choice() {
     let ctx = app.ctx().clone();
     let id = open(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(SELECTED)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let id = open(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(ENTIRE)).unwrap();
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     let id = open(&mut app);
-    assert_eq!(shown(&app, id), json!(ENTIRE), "Cancel remembers nothing");
+    assert_eq!(shown(&app, id), json!(SELECTED), "Cancel neither stores nor clears a choice");
 }
 
 /// A smart object takes only the selected area: the dialog opens on it, so OK unchanged records the smart filter, and
-/// the entire image, refused there, is not remembered.
+/// OK with the entire image is refused with the dialog still open and nothing remembered.
 #[test]
 fn a_smart_object_opens_on_the_choice_it_can_run() {
     let mut app = setup();
@@ -81,10 +84,12 @@ fn a_smart_object_opens_on_the_choice_it_can_run() {
     };
     let id = open(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(ENTIRE)).unwrap();
-    let _ = crate::dialogs::confirm(&mut app, &ctx, id);
-    assert_eq!(filters(&app), 0, "the engine refuses the entire image");
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "the entire image is refused");
+    assert_eq!(shown(&app, id), json!(ENTIRE), "the dialog stays open to choose again");
+    assert_eq!(filters(&app), 0);
     let last = app.ctx().data(|d| d.get_temp::<bool>(last_choice_id()));
     assert_eq!(last, Some(true), "a refused choice is not remembered");
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     // The entire image was the last choice on a pixel layer.
     app.ctx().data_mut(|d| d.insert_temp(last_choice_id(), false));
     let id = open(&mut app);
@@ -112,6 +117,9 @@ fn an_action_step_opens_on_its_own_choice() {
     let id = open_step(&mut app, &json!({ KEY: false }));
     assert_eq!(shown(&app, id), json!(ENTIRE));
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    let id = open(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(ENTIRE)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let id = open_step(&mut app, &json!({}));
     assert_eq!(shown(&app, id), json!(SELECTED), "a step without the key uses the command's default");
 }
@@ -140,7 +148,7 @@ fn ok_over_the_control_channel_is_remembered() {
 
 type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
-/// The whole app drawing frames, with [`setup`]'s document.
+/// The whole app drawing frames, with a selection on a partly filled layer.
 fn harness() -> H {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -166,8 +174,8 @@ fn label(choice: &str) -> &'static str {
     if choice == SELECTED { "Equalize Selected Area Only" } else { "Equalize Entire Image Based On Selected Area" }
 }
 
-/// The drawn dialog, not only its values: the first opening shows the entire image checked, a click on a choice and
-/// OK reopen it with that choice checked.
+/// The drawn dialog, not only its values: the first opening shows the entire image checked, a value set by automation
+/// is drawn, a click on a choice and OK reopen it with that choice checked.
 #[test]
 fn the_drawn_dialog_shows_the_remembered_choice() {
     use egui_kittest::kittest::Queryable;
@@ -177,6 +185,9 @@ fn the_drawn_dialog_shows_the_remembered_choice() {
     h.run_steps(4);
     assert!(checked(&h, label(ENTIRE)) && !checked(&h, label(SELECTED)), "the first opening");
     let id = crate::new_layer_ui::testing::top(h.state());
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, KEY, json!(SELECTED)).unwrap();
+    h.run_steps(3);
+    assert!(checked(&h, label(SELECTED)) && !checked(&h, label(ENTIRE)), "drawn after automation set it");
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     for choice in [SELECTED, ENTIRE] {

@@ -6,10 +6,12 @@
 //!
 //! The first opening in an app run is on Equalize Entire Image Based On Selected Area; after OK the
 //! dialog reopens on the choice that was used, until the app quits (#30381). The command's own default
-//! (`selectedAreaOnly` true) is unchanged, and an Action step's editor opens on the step's value.
+//! (`selectedAreaOnly` true) is unchanged, and an Action step's editor opens on the step's value. By
+//! hand, a smart object's pixels open it on Equalize Selected Area Only, the only choice that runs on them.
 //!
 //! The dialog is a hosted parameter dialog whose OK is held: [`check`] refuses it while the
-//! document, layer or selection it was opened for is no longer the active one.
+//! document, layer or selection it was opened for is no longer the active one, or the entire image is
+//! chosen by hand on a smart object.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -36,8 +38,9 @@ fn last_choice_id() -> egui::Id {
 }
 
 /// Keeps the choice an OK ran with, in the app's own context, which `open` reads: a confirm over the control channel
-/// can pass another one.
-fn remember_choice(app: &PhotocraftApp, only: bool) {
+/// can pass another one. `None`: the dialog asked for no choice.
+fn remember_choice(app: &PhotocraftApp, only: Option<bool>) {
+    let Some(only) = only else { return };
     app.ctx().data_mut(|d| {
         d.insert_temp(last_choice_id(), only);
     });
@@ -143,17 +146,26 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
     if captured.get("selection") != Some(&selection_fingerprint(st).map(Value::String).unwrap_or(Value::Null)) {
         return Err("the selection changed while the Equalize dialog was open".into());
     }
+    // An Action step runs as recorded, on the layer it names, and ends the Action when it is refused.
+    if result.fields.text(KEY) == Some(ENTIRE)
+        && crate::actions::token_of(app, result.id).is_none()
+        && photocraft_engine::extra_cmds::equalize_needs_selected_area_only(&app.session, &app.with_mask_target(COMMAND, json!({}))).unwrap_or(false)
+    {
+        return Err("Equalize Entire Image Based On Selected Area is not available on a smart object yet".into());
+    }
     Ok(())
 }
 
 /// OK: equalizes with the chosen scope and, once that worked, keeps the choice for the next opening in
 /// this app run. An Action paused at the dialog goes on with its next step, or ends when Equalize failed.
-/// Record Again's editor also replaces its step's choice.
+/// Record Again's editor also replaces its step's choice. Without a selection a step's editor is the command's plain
+/// form, whose check box holds the setting itself and is no choice to remember.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let only = result.fields.text(KEY) != Some(ENTIRE);
+    let choice = result.fields.text(KEY).map(|choice| choice != ENTIRE);
+    let only = choice.or_else(|| result.fields.bool(KEY)).unwrap_or(true);
     if crate::actions::record_again::owns_dialog(app, result.id) {
         match crate::actions::record_again::confirm(app, result.id, COMMAND, json!({ KEY: only })) {
-            Ok(_) => remember_choice(app, only),
+            Ok(_) => remember_choice(app, choice),
             Err(e) => crate::dialogs::alerts::report_error(app, e),
         }
         return;
@@ -161,7 +173,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let token = crate::actions::token_of(app, result.id);
     match crate::actions::run_step_dialog(app, result.id, COMMAND, json!({ KEY: only })) {
         Ok(_) => {
-            remember_choice(app, only);
+            remember_choice(app, choice);
             if let Some(token) = token
                 && let Err(e) = crate::actions::resume(app, token)
             {

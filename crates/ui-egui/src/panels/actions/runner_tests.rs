@@ -1490,14 +1490,63 @@ fn record_again_on_an_equalize_step_stores_the_new_choice() {
     add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
     let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
     for (ok, choice, expected) in [(false, "entire", true), (true, "entire", false), (true, "selected", true)] {
+        let recorded = if stored(&app) == true { "selected" } else { "entire" };
+        let revision = app.session.active().unwrap().revision;
         let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], recorded, "the editor opens on the step's choice");
         set_field(&mut app, id, "selectedAreaOnly", json!(choice)).unwrap();
         if ok { answer_ok(&mut app, id) } else { answer_cancel(&mut app, id) }.unwrap();
         assert_eq!(stored(&app), expected);
+        assert_eq!(app.session.active().unwrap().revision != revision, ok, "only OK runs Equalize");
         assert!(app.held_record_again.is_none(), "the editor holds no step any more");
     }
     let id = crate::equalize_ui::open(&mut app).value();
     assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the dialog opens on the choice Record Again ran");
+}
+
+/// Without a selection Record Again shows the command's plain form: OK unchanged keeps the recorded setting (#30381).
+#[test]
+fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
+    for only in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only }))]));
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        answer_ok(&mut app, id).unwrap();
+        assert_eq!(app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"], only);
+        assert!(app.held_record_again.is_none(), "OK recorded the step");
+    }
+}
+
+/// A step the engine refuses (the entire image on a smart object) ends its Action at OK, and its choice is not
+/// remembered.
+#[test]
+fn a_refused_equalize_step_ends_its_action() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let used = crate::equalize_ui::open(&mut app).value();
+    set_field(&mut app, used, "selectedAreaOnly", json!("selected")).unwrap();
+    answer_ok(&mut app, used).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let mut action = new_action(
+        "Equalize",
+        vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": false})), ("layer.new.layer".into(), json!({"name": "After"}))],
+    );
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let layer = app.session.active().unwrap().active_layer;
+    let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+    let _ = answer_ok(&mut app, result["paused"]["dialog"].as_u64().unwrap());
+    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after the refusal");
+    assert_eq!(app.session.active().unwrap().active_layer, layer, "the next step did not run");
+    app.run("layer.new.layer", json!({})).unwrap();
+    let id = crate::equalize_ui::open(&mut app).value();
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the refused choice is not remembered");
 }
 
 /// An 8×6 document, a Child action whose first step (a blur) shows its dialog and whose

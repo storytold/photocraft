@@ -184,7 +184,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 }
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command, Batch and Layer Comps to Files open on `values`; the other editors take theirs from
+/// command, Batch, Layer Comps to Files and Equalize open on `values`; the other editors take theirs from
 /// [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
