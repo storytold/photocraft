@@ -164,7 +164,7 @@ struct UiRuleFacts<'a> {
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
     /// Edit: the Paths panel's selected path takes Free Transform and greys Content-Aware Scale and Puppet Warp (#29673).
-    /// Then whether Rotate and Flip take that path too (#29734), and whether Free Transform takes the selected anchors.
+    /// Then whether Rotate and Flip take that path too, which needs points (#29734), and whether Free Transform takes the selected anchors.
     panel_path: (bool, bool, bool),
     pin_warp: bool,
 }
@@ -331,7 +331,7 @@ impl<'a> RuleFacts<'a> {
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 panel_path: (
                     crate::vector_ui::panel_path(app).is_some(),
-                    crate::vector_ui::selected_work_path(app).is_some(),
+                    crate::vector_ui::selected_work_path(app).is_some_and(|path| path.control_bounds().is_some()),
                     crate::vector_ui::free_transform_points(app),
                 ),
                 pin_warp: app.distort.puppet.is_some(),

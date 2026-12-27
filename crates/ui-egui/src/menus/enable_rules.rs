@@ -332,10 +332,11 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
 
 /// Whether `id`, Free Transform or a Transform submenu item, acts on the path selected in the Paths panel instead of the
 /// layer, whatever the tool: the items that open a box take a work or saved path (#29673), Rotate and Flip a work path
-/// (#29734), Again none.
+/// (#29734), Again none. Like the box items, Rotate and Flip count it only while the path has points: an empty work
+/// path keeps the layer's rules (a hidden layer greys them) and is refused by the engine when run.
 fn takes_panel_path(app: &crate::PhotocraftApp, id: &str) -> bool {
     if crate::transform_tool::preset_for_command(id).is_some() {
-        return crate::vector_ui::selected_work_path(app).is_some();
+        return crate::vector_ui::selected_work_path(app).is_some_and(|path| path.control_bounds().is_some());
     }
     id != "edit.transform.again" && crate::vector_ui::panel_path(app).is_some()
 }
