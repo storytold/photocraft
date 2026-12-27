@@ -81,7 +81,8 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
-        // With a group and a layer selected, Position goes to the layer only (#30764).
+        // With a group and a layer selected, Position goes to the layer only (#30764); taking it
+        // off still reaches the group.
         let roots = top_level(doc, &sel);
         let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
         let position_skipped: HashSet<LayerId> =
@@ -90,7 +91,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let skip_position = position_skipped.contains(id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             for (k, v) in &given {
-                if !(skip_position && *k == "position") {
+                if !(skip_position && *k == "position" && *v) {
                     l.locks.set(k, *v);
                 }
             }

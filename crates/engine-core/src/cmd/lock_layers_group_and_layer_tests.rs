@@ -110,3 +110,17 @@ fn ctrl_slash_with_a_group_and_a_layer_keeps_toggling_all_on_both() {
     assert_eq!(locks(&f.session, f.layer), Locks::default());
     assert_eq!(locks(&f.session, f.group), Locks::default());
 }
+
+#[test]
+fn unlocking_position_still_reaches_the_group() {
+    for params in [json!({"position": false}), json!({"transparency": false, "pixels": false, "position": false, "artboard": false, "all": false})] {
+        let mut f = fixture();
+        select(&mut f.session, &[f.group]);
+        f.session.execute("layer.lockLayers", json!({"position": true})).unwrap();
+        assert_eq!(locks(&f.session, f.group), position());
+        select(&mut f.session, &[f.group, f.layer]);
+        f.session.execute("layer.lockLayers", params.clone()).unwrap();
+        assert_eq!(locks(&f.session, f.group), Locks::default(), "{params}");
+        assert_eq!(locks(&f.session, f.layer), Locks::default(), "{params}");
+    }
+}
