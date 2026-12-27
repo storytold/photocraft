@@ -749,9 +749,26 @@ fn keeps_pixels(p: &Value) -> bool {
     keys.peek().is_some() && keys.all(|k| matches!(k, "kinsoku" | "mojikumi"))
 }
 
+/// Whether the `type.edit` call `p` only picks a kinsoku or mojikumi set: an empty replacement at one place, with
+/// `paragraph` keys the layout does not follow, and nothing else that changes the text or its layout.
+fn edit_keeps_pixels(p: &Value) -> bool {
+    let only_known =
+        p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "layer" | "replace" | "paragraph" | "coalesce") || k.starts_with("__")));
+    let empty_replace = p.get("replace").is_some_and(|r| {
+        let (start, end) = (r.get("start").and_then(Value::as_u64).unwrap_or(0), r.get("end").and_then(Value::as_u64));
+        end == Some(start) && r.get("text").and_then(Value::as_str).is_none_or(str::is_empty)
+    });
+    only_known && empty_replace && p.get("paragraph").is_some_and(keeps_pixels)
+}
+
 /// Adds to the result `out` that a kinsoku or mojikumi set chosen by `p` is stored but not laid out yet.
 pub fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
-    let chosen = |key: &str| p.get(key).and_then(Value::as_str).is_some_and(|name| !name.eq_ignore_ascii_case("none"));
+    // A name, or a model form such as `{"Other": "name"}`: any value but null and "none" chooses a set.
+    let chosen = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(name)) => !name.eq_ignore_ascii_case("none"),
+        Some(_) => true,
+    };
     if !chosen("kinsoku") && !chosen("mojikumi") {
         return;
     }
@@ -1191,6 +1208,17 @@ pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
 /// `name`), which is applied in the same step; otherwise an auto-named layer follows its text.
 /// `f` gets the document's resolution (dpi).
 fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut TextLayer, f32, &mut Option<String>) -> Result<R>) -> Result<R> {
+    with_text_layer_keeping(s, p, label, false, f)
+}
+
+/// [`with_text_layer`]; with `keep_pixels` the layer's pixels stay as they are ([`refresh_undrawn`]) instead of being drawn again.
+fn with_text_layer_keeping<R>(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    keep_pixels: bool,
+    f: impl FnOnce(&mut TextLayer, f32, &mut Option<String>) -> Result<R>,
+) -> Result<R> {
     let id = layer_id(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
@@ -1213,7 +1241,11 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         followed = auto_named;
         let mut rename = None;
         let r = f(t, dpi, &mut rename)?;
-        refresh_at(dpi, format, t);
+        if keep_pixels {
+            refresh_undrawn(dpi, format, t);
+        } else {
+            refresh_at(dpi, format, t);
+        }
         // Only this layer's pixels changed: the canvas recomposites their old and new area
         // instead of the whole document (#124). Unknown old pixels mean a full refresh.
         let damage = before.zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|(a, b)| a.union(&b));
@@ -1846,7 +1878,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 };
                 let label = if kern_pair.is_some() { "Kerning" } else { "Edit Type Layer" };
-                with_text_layer(s, p, label, |t, dpi, rename| {
+                with_text_layer_keeping(s, p, label, edit_keeps_pixels(p), |t, dpi, rename| {
                     if let Some((at, by)) = kern_pair {
                         // Photoshop's Alt+←/→: the pair before the caret becomes manually kerned,
                         // starting from what it shows now (its metrics/optical or manual value).

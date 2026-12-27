@@ -249,3 +249,41 @@ fn a_kinsoku_pick_keeps_the_pixels_of_the_file() {
     let t = text(&s, id);
     assert!(t.cache_from_file == Some(false) && !marked(&t));
 }
+
+/// #31542: a character style has no paragraph attributes: `type.characterStyle.new` refuses a set as `.set` does, rather than
+/// answer success for a value it does not store; a set in the model form of a paragraph style gets the layout note too.
+#[test]
+fn a_character_style_refuses_a_set_and_a_model_form_set_is_noted() {
+    let (mut s, id) = fixture();
+    let before = s.execute("type.characterStyle.list", json!({})).unwrap();
+    for attrs in [json!({"kinsoku": "jisWeak"}), json!({"mojikumi": "set1"}), json!({"align": "center"})] {
+        let err = s.execute("type.characterStyle.new", json!({"attrs": attrs, "fromSelection": false})).unwrap_err().to_string();
+        assert!(err.contains("no paragraph attributes"), "{err}");
+    }
+    assert_eq!(s.execute("type.characterStyle.list", json!({})).unwrap(), before);
+    let named = s.execute("type.paragraphStyle.new", json!({"name": "House", "attrs": {"kinsoku": {"Other": "House rules"}}, "layer": id})).unwrap();
+    assert!(named["warnings"].to_string().contains("kinsoku"), "{named}");
+    let none = s.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"kinsoku": "none"}, "layer": id})).unwrap();
+    assert!(none.get("warnings").is_none(), "{none}");
+}
+
+/// #31542: a pick through `type.edit` with an empty replacement keeps the pixels the file came with.
+#[test]
+fn an_edit_that_only_picks_a_set_keeps_the_pixels_of_the_file() {
+    let (mut s, id) = fixture();
+    let mark = photocraft_geom::Rect::new(300, 200, 305, 205);
+    s.edit("file pixels", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().content else { panic!("not type") };
+        t.cache_from_file = Some(true);
+        t.cache.as_mut().unwrap().fill_rect(mark, &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    let pick = json!({"layer": id, "replace": {"start": 0, "end": 0, "text": ""}, "paragraph": {"kinsoku": "jisWeak"}});
+    s.execute("type.edit", pick).unwrap();
+    let t = text(&s, id);
+    assert!(t.cache_from_file == Some(true) && t.cache.as_ref().unwrap().content_bounds().contains_rect(&mark));
+    // A replacement with text, or a key the layout follows, draws the text.
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "x"}, "paragraph": {"kinsoku": "none"}})).unwrap();
+    assert_eq!(text(&s, id).cache_from_file, Some(false));
+}

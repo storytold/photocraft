@@ -956,7 +956,9 @@ fn default_paragraph_runs(text: &str) -> E {
 fn is_native(block: &E) -> bool {
     let only = |v: Option<&E>, keys: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
     let sheet = match block.path(&["0", "6", "0"]).and_then(E::as_array) {
-        Some(sheets) => sheets.len() == 1 && sheets.iter().all(|s| only(Some(s), &["0"]) && only(s.get("0"), &["0", "5"])),
+        // The sheet is rebuilt as the native one on a save: only a block that has exactly it (as written, so reals round
+        // alike) loses nothing by that. Another sheet, with word spacing of its own, say, keeps the file's block.
+        Some(sheets) => sheets.len() == 1 && sheets.iter().all(|s| ed::write(s) == ed::write(&native_paragraph_sheet())),
         None => block.path(&["0", "1"]).is_some(),
     };
     sheet
@@ -974,7 +976,13 @@ fn is_native_object(object: &E) -> bool {
     only(Some(object), &["0", "1"])
         && only(object.get("0"), &["0", "5", "6"])
         && only(object.get("1"), &["0"])
-        && runs.iter().all(|run| only(run.path(&["0", "0", "5"]), &NATIVE_PARAGRAPH_KEYS))
+        && runs.iter().all(|run| {
+            // Nothing beside the length and the sheet's name and properties: the rebuild would drop it.
+            only(Some(run), &["0", "1"])
+                && only(run.get("0"), &["0"])
+                && only(run.path(&["0", "0"]), &["0", "5"])
+                && only(run.path(&["0", "0", "5"]), &NATIVE_PARAGRAPH_KEYS)
+        })
 }
 
 /// The paragraph keys a block written from nothing has.
@@ -1029,14 +1037,15 @@ fn fresh_text_object(frame: usize, text: &str, layer: &TextLayer, dpi: f32) -> E
 }
 
 /// The document's `Txt2` block for `objects`: `(TextIndex, layer)` pairs, one text object each
-/// at the slot its `TextIndex` names (see [`set_text_index`] and [`text_index`]; unused slots are
-/// empty dictionaries), carrying the automatic kerning mode of every pair (`/11`: 0 manual,
-/// 1 metrics, 2 optical) — the one thing EngineData can't say (`AutoKerning true` covers Metrics
+/// at the slot its `TextIndex` names (see [`set_text_index`] and [`text_index`]; an unused slot of a
+/// block PhotoCraft wrote holds an empty text, one of a file's own block stays an empty dictionary),
+/// carrying the automatic kerning mode of every pair (`/11`: 0 manual, 1 metrics, 2 optical) — the one thing EngineData can't say (`AutoKerning true` covers Metrics
 /// and Optical alike). PSD export writes this block for the type layers it writes `TySh` data
 /// for; [`apply_txt2`] reads it back. Numbers outside `0..=`[`MAX_TEXT_INDEX`] are skipped: the
 /// slot array is sized by real text objects, never by a file's numbers.
 ///
-/// `previous` is the block this replaces (the file's own). A kept object — one whose text is
+/// `previous` is the block this replaces. One PhotoCraft wrote ([`is_native`]) counts as no previous
+/// block: it is rebuilt whole on every save, so it follows later edits. For a file's own block, a kept object — one whose text is
 /// unchanged — keeps everything the file held beyond the two regenerated keys (its model's text
 /// and style runs): Photoshop stores glyph pen positions under `/21 /1` there, and a save with
 /// no text edit must not drop them. Its own style runs keep every style key too: only their
@@ -1183,9 +1192,10 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
     let td_fonts_before = td_fonts.len();
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
-    // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
+    // A PhotoCraft-native block: the document had no `Txt2` of its own, or its block is one PhotoCraft wrote
+    // ([`is_native`]; it counts as no previous block and is rebuilt whole, #10308). Only such a
     // block gets the fresh objects, minimal style runs, seeded font list and frame
-    // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
+    // list below, and an empty text in each unused slot; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
     let native = prev.is_none();
     let mut line_sets = Txt2Sets::read(prev.as_ref());
     line_sets.plan(objects.iter().map(|(_, layer)| *layer));
@@ -1643,7 +1653,12 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
 
     for key in ["ResourceDict", "DocumentResources"] {
         if key == "DocumentResources" && e.get(key).is_none() {
-            let rd = e.get("ResourceDict").cloned().unwrap_or_else(E::dict);
+            // A copy of the finished `ResourceDict` has the sets. Without one, the paragraphs' indices need their lists here.
+            let copy = e.get("ResourceDict").cloned();
+            let mut rd = copy.clone().unwrap_or_else(E::dict);
+            if copy.is_none() {
+                sets.store(&mut rd);
+            }
             e.set(key, rd);
             continue;
         }

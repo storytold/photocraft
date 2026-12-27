@@ -265,7 +265,7 @@ impl Txt2Sets {
             at = at.saturating_add(paragraph.len);
         }
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
-        let utf16 = |from: usize, to: usize| E::Int(text.get(from..to).map_or(0, |t| t.encode_utf16().count()) as i64);
+        let count = |from: usize, to: usize| text.get(from..to).map_or(0, |t| t.encode_utf16().count() as i64);
         let breaks = |i: usize| i.checked_sub(1).and_then(|i| text.as_bytes().get(i)) == Some(&b'\r');
         let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
         let lens = run_lengths(runs, &text);
@@ -308,12 +308,16 @@ impl Txt2Sets {
                 continue;
             }
             left -= cuts.len();
+            // The run's length is counted once; each piece takes its own off it, so no cut scans the rest of the text again.
+            let mut remaining = count(at, end);
             for (cut, following) in cuts {
                 let mut piece = run.clone();
-                piece.set("1", utf16(at, cut));
+                let head = count(at, cut);
+                piece.set("1", E::Int(head));
                 self.set_run(&mut piece, style);
                 out.push(piece);
-                run.set("1", utf16(cut, end));
+                remaining = (remaining - head).max(0);
+                run.set("1", E::Int(remaining));
                 (at, style) = (cut, following);
             }
             self.set_run(&mut run, style);

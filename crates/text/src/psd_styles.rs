@@ -365,6 +365,14 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             sets.store(rd);
         }
     }
+    if e.get("ResourceDict").is_none() && e.get("DocumentResources").is_none() {
+        // The paragraphs' indices need their lists somewhere: a template without a resource dictionary gets one for them.
+        let mut rd = E::dict();
+        sets.store(&mut rd);
+        if matches!(&rd, E::Dict(items) if !items.is_empty()) {
+            e.set("DocumentResources", rd);
+        }
+    }
     let raw = crate::engine_data::write(&e);
     {
         let item = t.text.items.iter_mut().find(|(k, _)| k.is("EngineData"))?;

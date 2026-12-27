@@ -222,3 +222,63 @@ fn a_pick_reaches_its_own_paragraph_only() {
         assert_eq!(sets(&open), want);
     }
 }
+
+/// A run over many paragraphs with alternating sets is cut at each one, and the pieces' lengths (in UTF-16 units, so a
+/// character outside the basic plane counts twice) add up to the run's.
+#[test]
+fn a_run_cut_at_many_paragraphs_keeps_exact_lengths() {
+    let words = ["あ😀", "x", "😀😀い", "う", "😀", "え"];
+    let paragraphs = |kinsoku: &dyn Fn(usize) -> Kinsoku| {
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| ParagraphRun { len: w.len() + 1, style: ParagraphStyle { kinsoku: kinsoku(i), ..Default::default() } })
+            .collect::<Vec<_>>()
+    };
+    let text = words.join("\n");
+    let plain = TextLayer { text: text.clone(), paragraphs: paragraphs(&|_| Kinsoku::None), ..Default::default() };
+    let alternating = TextLayer { text, paragraphs: paragraphs(&|i| if i % 2 == 0 { Kinsoku::JisWeak } else { Kinsoku::None }), ..Default::default() };
+    // Each paragraph's length with its break; the last one also has the text's final break.
+    let lens: Vec<i64> = words.iter().map(|w| w.encode_utf16().count() as i64 + 1).collect();
+    let mut e = parse_txt2(&build_txt2(&[(0, &plain)], None)).unwrap();
+    {
+        let Some(E::Array(runs)) = e
+            .get_mut("1")
+            .and_then(|o| o.get_mut("1"))
+            .and_then(|o| match o {
+                E::Array(objects) => objects.get_mut(0),
+                _ => None,
+            })
+            .and_then(|o| o.get_mut("0"))
+            .and_then(|m| m.get_mut("5"))
+            .and_then(|p| p.get_mut("0"))
+        else {
+            panic!("runs")
+        };
+        runs.truncate(1);
+        runs[0].set("1", E::Int(lens.iter().sum()));
+    }
+    // A key PhotoCraft does not write: the block is a file's own.
+    e.set("97", E::Int(0));
+    let E::Dict(items) = e else { panic!("block") };
+    let file = crate::engine_data::write_bare(&items);
+    let saved = parse_txt2(&build_txt2(&[(0, &alternating)], Some(&file))).unwrap();
+    let runs = saved.path(&["1", "1"]).and_then(E::as_array).and_then(|o| o.first()).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array).unwrap();
+    let got: Vec<i64> = runs.iter().filter_map(|r| r.get("1").and_then(E::as_i64)).collect();
+    assert_eq!(got, lens);
+}
+
+/// A block that looks like ours but whose paragraph sheet has other values (a word spacing of its own) is a file's, and an
+/// unedited save keeps it as it is.
+#[test]
+fn a_block_with_other_sheet_values_is_kept_as_it_is() {
+    let set = layer([(Kinsoku::JisWeak, Mojikumi::None), (Kinsoku::None, Mojikumi::None), (Kinsoku::None, Mojikumi::None)]);
+    let own = build_txt2(&[(0, &set)], None);
+    assert_eq!(build_txt2(&[(0, &set)], Some(&own)), own, "ours is rebuilt the same");
+    let mut e = parse_txt2(&own).unwrap();
+    let Some(E::Array(sheets)) = e.get_mut("0").and_then(|r| r.get_mut("6")).and_then(|s| s.get_mut("0")) else { panic!("sheets") };
+    sheets[0].get_mut("0").and_then(|s| s.get_mut("5")).unwrap().set("17", E::Array(vec![E::Int(0), E::Int(1), E::Int(2)]));
+    let E::Dict(items) = e else { panic!("block") };
+    let file = crate::engine_data::write_bare(&items);
+    assert_eq!(build_txt2(&[(0, &set)], Some(&file)), file);
+}

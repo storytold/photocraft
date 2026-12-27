@@ -268,7 +268,10 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
 /// nothing and adds no History step.
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
-        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        let (_, pa) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        if id == "type.characterStyle.new" {
+            refuse_paragraph_attrs(id, &pa)?;
+        }
     }
     Ok(())
 }
@@ -668,10 +671,19 @@ fn list(s: &Session, p: &Value, paragraph: bool) -> Result<Value> {
     })
 }
 
+/// A character style stores no paragraph attribute (`kinsoku`, `align`, …): `type.characterStyle.set` refuses
+/// them, and so does `type.characterStyle.new`, rather than answer success for a value it drops.
+fn refuse_paragraph_attrs(cmd: &str, pa: &StyleAttrs) -> Result<()> {
+    if pa.is_empty() { Ok(()) } else { Err(bad(cmd, "character styles have no paragraph attributes")) }
+}
+
 fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.new" } else { "type.characterStyle.new" };
     let mut st = styles(s)?;
     let (mut ca, mut pa) = parse_attrs(cmd, p.get("attrs").unwrap_or(&Value::Null))?;
+    if !paragraph {
+        refuse_paragraph_attrs(cmd, &pa)?;
+    }
     // With a type layer targeted, the style starts from the text's formatting (as Photoshop).
     let from_text = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     if from_text {
@@ -875,9 +887,7 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
             d.name = n;
         }
     } else {
-        if !pa.is_empty() {
-            return Err(bad(cmd, "character styles have no paragraph attributes"));
-        }
+        refuse_paragraph_attrs(cmd, &pa)?;
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
         if let Some(n) = name {
