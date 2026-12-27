@@ -45,6 +45,7 @@ pub use navigate::{
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
+pub use shaping::list_item_hangs;
 use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes};
 use style::SmallCapsMode;
 pub(crate) use style::effective_horizontal_scale;
@@ -442,6 +443,7 @@ impl Layouter {
     /// Breaks one paragraph and stacks its lines below the previous paragraph's.
     fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
+        para.hang_list(&mut self.lcx, &mut fonts.fcx);
         let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
         // A soft hyphen inside a ligature (the letters of "of-fice" in a font with an "ff"
         // ligature) is skipped by the shaper, so the letters still join: the line could not end
@@ -458,8 +460,19 @@ impl Layouter {
         // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that
         // ends one (`break_lines`). Shape again with those hyphens' advances in the text, until
         // the lines end where the advances went.
-        let mut passes = 0;
+        let (mut passes, mut refused) = (0, 0);
         while !para.hyphens.points.is_empty() {
+            // A word that fills its line and may not hyphenate there (too many hyphens in a row)
+            // has nowhere to go: it is shaped without its points and breaks where the line is full.
+            if refused < hyphen::MAX_REFUSED_WORDS
+                && let Some(word) = para.refused_word(&layout, &area_slots)
+            {
+                refused += 1;
+                let next = para.hyphens.without_word(&word);
+                para = para.with_hyphens(next);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+                continue;
+            }
             let ends = para.hyphen_ends(&layout, &area_slots);
             let Some(mut next) = para.hyphens.next(&ends) else { break };
             passes += 1;

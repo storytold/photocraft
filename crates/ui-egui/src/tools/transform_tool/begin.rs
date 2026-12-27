@@ -292,7 +292,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
-    let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
+    let (mut doc, document_path) = (st.doc.clone(), st.link_path().map(str::to_string));
     let target_params = json!({ "target": target });
     let lone = lone_surface(st, &target_params)?.cloned();
     if let Some(surf) = lone {
@@ -635,7 +635,7 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
     use photocraft_engine::transform_cmds as tc;
     let b = tc::transform_frame_of(&doc, &ids);
-    let path = app.session.active().and_then(|state| state.path.clone());
+    let path = app.session.active().and_then(|state| state.link_path().map(str::to_string));
     let authorize = super::preview_authorization(app);
     let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
     let top = *ids.last().ok_or("no layer")?;
@@ -865,7 +865,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
-        canvas_focus_pending: false,
+        canvas_focus_pending: true,
     });
     Ok(())
 }
@@ -1460,7 +1460,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let (id, session) = (LayerId(t.layer), t.id);
     let doc = st.doc.clone();
     let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
-    let Some(plain) = without_smart_warp(&doc, id, st.path.as_deref(), authorize) else { return false };
+    let Some(plain) = without_smart_warp(&doc, id, st.link_path(), authorize) else { return false };
     let b = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
     if b.is_empty() {
         return false;
@@ -1550,9 +1550,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
-    // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
-    // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
-    // shape the commit gives. The box `begin` framed stays the session's outside Warp.
+    // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
+    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
+    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
     let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();

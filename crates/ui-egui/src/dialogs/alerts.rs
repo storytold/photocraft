@@ -125,7 +125,7 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<
 
 /// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
 pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
-    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+    let prompt = StandardPrompt::custom(tl!("Are you sure you want to reset preferences when quitting PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
@@ -163,8 +163,12 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
         Some(convert_layers_filters_prompt::PREF)
+    } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
+        Some(super::convert_smart_filters_info::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
+    } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {
+        Some(super::purge_prompt::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
@@ -294,7 +298,7 @@ pub(crate) fn open_prompt(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Re
 
 /// [`open_prompt`] with the prompt opened as a child of `parent` ([`DialogHost::open_child`]), so the
 /// host answers it before its parent and closes it with that parent.
-fn open_prompt_under(app: &mut PhotocraftApp, prompt: StandardPrompt, parent: Option<DialogId>) -> Result<DialogId, DialogId> {
+pub(crate) fn open_prompt_under(app: &mut PhotocraftApp, prompt: StandardPrompt, parent: Option<DialogId>) -> Result<DialogId, DialogId> {
     let host = &mut app.framework.dialogs;
     match host.get::<StandardPrompt>().map(StackDialog::id) {
         Some(open) => Err(open),

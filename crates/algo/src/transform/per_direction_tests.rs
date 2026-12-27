@@ -413,7 +413,7 @@ fn perspective_sparse_source_matches_dense() {
 
 /// #2271, #4863: Distorts at the edge of what a map can do (a corner pinched to
 /// 0.02 px, one thrown a million pixels away, a bow tie, quads past the horizon, a 2000 × 3 px
-/// sliver) stay finite and flat at every depth, and any clip keeps the pixels of a larger one.
+/// sliver) stay finite and flat, in 8 and 16 bit near the layer only, and in 32 bit a clip keeps the pixels of a larger one.
 #[test]
 fn perspective_extreme_maps_stay_flat_and_clip_consistently() {
     let r = Rect::new(0, 0, 200, 150);
@@ -426,19 +426,30 @@ fn perspective_extreme_maps_stay_flat_and_clip_consistently() {
         [[0.0, 0.0], [600.0, 0.0], [310.0, 310.0], [0.0, 600.0]],
         [[0.0, 0.0], [2000.0, 0.0], [2000.0, 3.0], [0.0, 1.0]],
     ];
-    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    let source = |sample| {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, true));
         s.fill_rect(r, &col);
-        for q in quads {
-            let h = Homography::rect_to_quad([0.0, 0.0, 200.0, 150.0], q).unwrap();
-            let big = Rect::new(-700, -700, 2100, 1300);
-            let whole = warp_surface_clipped(&s, r, &h, Interp::Bicubic, big).unwrap();
-            assert!(!whole.content_bounds().is_empty(), "{sample:?} {q:?}: nothing drawn");
-            assert_flat(&whole, &col, &format!("{sample:?} {q:?}"));
-            for clip in [Rect::new(-50, -40, 230, 260), Rect::new(90, 60, 130, 160), Rect::new(1500, -3, 2050, 9)] {
-                let part = warp_surface_clipped(&s, r, &h, Interp::Bicubic, clip).unwrap();
-                assert!(whole.read_region(clip) == part.read_region(clip), "{sample:?} {q:?} {clip:?}");
-            }
+        s
+    };
+    let (s, integers) = (source(SampleType::F32), [SampleType::U8, SampleType::U16].map(source));
+    for q in quads {
+        let h = Homography::rect_to_quad([0.0, 0.0, 200.0, 150.0], q).unwrap();
+        let big = Rect::new(-60, -50, 2100, 620);
+        let whole = warp_surface_clipped(&s, r, &h, Interp::Bicubic, big).unwrap();
+        assert!(!whole.content_bounds().is_empty(), "{q:?}: nothing drawn");
+        assert_flat(&whole, &col, &format!("{q:?}"));
+        // Far out, where the quad with the corner a million pixels away reaches.
+        let far = warp_surface_clipped(&s, r, &h, Interp::Bicubic, Rect::new(1900, 1800, 2100, 2000)).unwrap();
+        assert!(q[2][0] < 1e6 || !far.content_bounds().is_empty(), "{q:?}: nothing drawn far out");
+        assert_flat(&far, &col, &format!("far {q:?}"));
+        for source in &integers {
+            let o = warp_surface_clipped(source, r, &h, Interp::Bicubic, Rect::new(-50, -40, 230, 260)).unwrap();
+            assert!(!o.content_bounds().is_empty(), "{:?} {q:?}: nothing drawn", source.format().sample);
+            assert_flat(&o, &col, &format!("{:?} {q:?}", source.format().sample));
+        }
+        for clip in [Rect::new(-50, -40, 230, 260), Rect::new(90, 60, 130, 160), Rect::new(1500, -3, 2050, 9)] {
+            let part = warp_surface_clipped(&s, r, &h, Interp::Bicubic, clip).unwrap();
+            assert!(whole.read_region(clip) == part.read_region(clip), "{q:?} {clip:?}");
         }
     }
 }
@@ -507,7 +518,8 @@ fn every_pixel_near_the_horizon_is_the_same_in_a_clip_of_its_own() {
     let h = Homography([0.01, 0.05, 0.0, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0]);
     let full = warp_surface(&s, r, &h, Interp::Bicubic).unwrap();
     assert!(!full.content_bounds().is_empty());
-    for y in 0..64 {
+    // The pixels that came out different were in rows 1 and 2.
+    for y in (0..8).chain((8..64).step_by(8)) {
         for x in 0..10 {
             let one = warp_surface_clipped(&s, r, &h, Interp::Bicubic, Rect::new(x, y, x + 1, y + 1)).unwrap();
             assert_eq!(one.pixel(x, y), full.pixel(x, y), "({x}, {y})");

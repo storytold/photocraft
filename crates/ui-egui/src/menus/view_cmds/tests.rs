@@ -161,6 +161,23 @@ fn place_embedded_enablement_does_not_require_native_doc() {
     }
 }
 
+/// #30968: with a picker at hand the menu greys both place entries by colour mode.
+#[test]
+fn place_entries_are_greyed_in_indexed_and_bitmap_documents() {
+    for (steps, enabled) in
+        [(&["image.mode.grayscale"][..], true), (&["image.mode.indexedColor"][..], false), (&["image.mode.grayscale", "image.mode.bitmap"][..], false)]
+    {
+        let (mut app, _) = app_with(1);
+        app.services.files = Some(std::sync::Arc::new(craft::host::ScriptedFiles::new()));
+        for step in steps {
+            app.session.execute(step, json!({})).unwrap();
+        }
+        for id in ["file.placeEmbedded", "file.placeLinked"] {
+            assert_eq!(super::super::is_enabled(&app, id), enabled, "{id} after {steps:?}");
+        }
+    }
+}
+
 /// Menu ids that open a form: the hosted form's key is the command, a refusal says why, and nothing edits the
 /// document before OK.
 #[test]
@@ -428,15 +445,22 @@ fn opentype_rows_follow_the_runs_language() {
     photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
     let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
     let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
-    let rows =
-        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
-    // No language: the rows stay as they were, Swash included.
-    for id in rows {
-        assert!(enabled(&app, id), "{id} without a language");
-    }
+    let rows = ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language, as in an opened PSD: every feature the face lists, and no other (#32343).
+    let without_language = |app: &PhotocraftApp| {
+        for id in rows {
+            assert!(enabled(app, id), "{id} without a language");
+        }
+        for id in ["type.openType.swash", "type.openType.standardLigatures", "type.openType.numerals.tabular", "type.openType.stylisticSets.set18"] {
+            assert!(!enabled(app, id), "{id}: the face does not list it");
+        }
+        assert_eq!(checked(app, "type.openType.standardLigatures"), Some(true), "a greyed row keeps its check");
+        assert_eq!(opentype_submenu_enabled(app), Some(true));
+    };
+    without_language(&app);
     // English has no entry of its own in the face: its default language system decides.
     app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
-    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+    for id in rows {
         assert!(enabled(&app, id), "{id} in English");
     }
     assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
@@ -451,10 +475,9 @@ fn opentype_rows_follow_the_runs_language() {
     }
     // The native menu reads only the submenu's own state, so the submenu itself must be greyed too.
     assert_eq!(opentype_submenu_enabled(&app), Some(false), "the OpenType submenu in Dutch");
-    // Back to no language: today's rows again.
+    // Back to no language: the face's whole feature list again.
     app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
-    assert!(enabled(&app, "type.openType.swash"));
-    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+    without_language(&app);
 }
 
 /// The held menu model follows the font engine: a run whose face is not registered yet leaves the rows to the
@@ -689,11 +712,12 @@ fn submenu_enabled_in(bar: &craft::menu::MenuBar) -> Option<bool> {
 #[test]
 fn numerals_checkmark_follows_the_selection() {
     let (mut app, ctx) = app_with(1);
-    let id = "type.openType.numerals.tabularLining";
+    // The default font has tabular figures, but no lining ones.
+    let id = "type.openType.numerals.tabular";
     assert!(!crate::menus::is_enabled(&app, id));
     assert_eq!(checked(&app, id), None, "no type layer");
     app.run("type.create", json!({"x": 10, "y": 50, "text": "Type", "size": 24})).unwrap();
-    assert!(crate::menus::is_enabled(&app, id));
+    assert!(settled(|| crate::menus::is_enabled(&app, id)));
     assert_eq!(checked(&app, "type.openType.numerals.default"), Some(true));
     assert_eq!(checked(&app, id), Some(false));
     menu(&mut app, &ctx, id, json!({})).unwrap();
@@ -1649,7 +1673,7 @@ fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
     press_esc(&mut app, &ctx);
     assert!(app.ui.transform.is_none());
     assert_mode(&app, "fullScreen");
-    // A selection stays while Esc leaves full screen; the next Esc deselects.
+    // A selection stays while Esc leaves full screen.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
     assert!(app.session.active().unwrap().doc.selection.is_some());
@@ -1659,7 +1683,8 @@ fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
 #[test]
 fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
     let (mut app, ctx) = app_with(1);
-    app.ui.tool = crate::Tool::RectMarquee;
+    // A marquee and the Lasso keep the selection on an idle Esc (#33060, #34073); the Eyedropper still deselects.
+    app.ui.tool = crate::Tool::Eyedropper;
     app.run("select.all", json!({})).unwrap();
     screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
     press_esc(&mut app, &ctx);
