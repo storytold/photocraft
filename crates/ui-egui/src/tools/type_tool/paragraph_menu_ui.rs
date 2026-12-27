@@ -108,7 +108,12 @@ fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
 
 /// Runs a fired composer row; false for the rows without a command and for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    invoke(app, command.id.as_str(), &command.params).is_some()
+    let Some(result) = invoke(app, command.id.as_str(), &command.params) else { return false };
+    if let Err(message) = result {
+        app.ui.status = message;
+        app.ui.status_error = true;
+    }
+    true
 }
 
 /// Runs the composer row `id`, clicked or by `ui.menu.invoke`; an error while the rows are greyed and for parameters, which

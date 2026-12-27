@@ -203,6 +203,10 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     assert_eq!(rows(&h), [(false, false), (false, true)], "a text edit");
     let greyed = crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({}));
     assert!(greyed.is_err(), "a greyed row does not report success");
+    // A click that arrives once the row is greyed says why nothing happened.
+    let clicked = craft::ui::runtime::commands::CommandRef::new(single_line.as_str());
+    assert!(super::run_fired(h.state_mut(), &ctx, &clicked));
+    assert_eq!(h.state().ui.status, greyed.unwrap_err());
 }
 
 /// A framework command row of another panel with a state of its own (Layers › Clip Thumbnails to Layer Bounds) is listed as the dock
