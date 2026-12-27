@@ -510,6 +510,22 @@ mod tests {
         }
     }
 
+    /// The canvas keeps its LUT until the signature changes: a depth conversion that changes the picture must change it.
+    #[test]
+    fn legacy_mac_is_drawn_anew_after_a_depth_conversion() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+        let now = |s: &Session| {
+            let d = s.active().unwrap().doc.clone();
+            (s.color().display_signature(&d), s.color().canvas_lut(&d, 5).unwrap())
+        };
+        let before = now(&s);
+        s.execute("image.mode.bits16", json!({})).unwrap();
+        let after = now(&s);
+        assert!(before.1 != after.1, "the picture changes");
+        assert_ne!(before.0, after.0, "so the canvas builds it again");
+    }
+
     /// #32405: 16 and 32-bit documents and other monitors weren't measured. They keep the gamma alone, so pure red stays pure.
     #[test]
     fn legacy_mac_keeps_the_gamma_alone_where_it_was_not_measured() {
