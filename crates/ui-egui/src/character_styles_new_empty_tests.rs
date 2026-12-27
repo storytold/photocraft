@@ -45,12 +45,13 @@ fn click_new(h: &mut AppHarness) {
     h.run_steps(4);
 }
 
-/// New Style from the menu of the panel named `panel`. The Character Styles menu may name the entry New Character
-/// Style, as the reference application does (#27590).
+/// New Style from the menu of the panel named `panel`. The menu may name the entry New Character Style or New
+/// Paragraph Style, as the reference application does (#27590).
 fn choose_new_style(h: &mut AppHarness, panel: &str) {
     h.get_by_role_and_label(Role::TabPanel, panel).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
-    h.query_by_role_and_label(Role::MenuItem, "New Character Style").unwrap_or_else(|| h.get_by_role_and_label(Role::MenuItem, "New Style")).click();
+    let named = ["New Character Style", "New Paragraph Style"].into_iter().find_map(|label| h.query_by_role_and_label(Role::MenuItem, label));
+    named.unwrap_or_else(|| h.get_by_role_and_label(Role::MenuItem, "New Style")).click();
     h.run_steps(12);
 }
 
