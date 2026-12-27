@@ -580,6 +580,15 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
             hit(true);
         }
     }
+    // One setting in a PSD holds both, so the one set last ends the other.
+    if p.get("rotateRoman").and_then(Value::as_bool) == Some(true) {
+        s.tate_chu_yoko = false;
+    }
+    if let Some(v) = p.get("tateChuYoko").and_then(Value::as_bool) {
+        s.tate_chu_yoko = v;
+        s.rotate_roman &= !v;
+        hit(true);
+    }
     match p.get("kerning") {
         // A number is Photoshop's manual kerning: no automatic pair kerning plus the value.
         Some(v) if v.is_number() => {
@@ -665,6 +674,8 @@ struct PastedCharStyle {
     features: Vec<FontFeature>,
     variations: Vec<FontVariation>,
     rotate_roman: bool,
+    #[serde(default)]
+    tate_chu_yoko: bool,
     style_sheet: Option<photocraft_doc::text_styles::CharacterStyleDef>,
 }
 
@@ -675,6 +686,7 @@ impl PastedCharStyle {
         style.features.clone_from(&self.features);
         style.variations.clone_from(&self.variations);
         style.rotate_roman = self.rotate_roman;
+        style.tate_chu_yoko = self.tate_chu_yoko;
         style.style_sheet = destination_sheet;
     }
 }
@@ -1601,7 +1613,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column, ends tateChuYoko; false = upright unless tateChuYoko is on),"tateChuYoko":bool (vertical type: the characters side by side in one cell of the column; ends rotateRoman),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

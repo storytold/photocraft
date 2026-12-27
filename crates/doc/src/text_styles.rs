@@ -137,6 +137,37 @@ fn apply_or_keep<T: Serialize + serde::de::DeserializeOwned>(op: &str, id: Optio
     }
 }
 
+/// Adds the character attributes `new` to a style's `attrs`; a vertical setting it turns on ends the
+/// other (see [`apply_char`]).
+pub fn merge_char_attrs(attrs: &mut StyleAttrs, new: StyleAttrs) {
+    let on = |key: &str| new.get(key) == Some(&Value::Bool(true));
+    let ended = if on("tate_chu_yoko") {
+        Some("rotate_roman")
+    } else if on("rotate_roman") {
+        Some("tate_chu_yoko")
+    } else {
+        None
+    };
+    attrs.extend(new);
+    if let Some(key) = ended {
+        attrs.remove(key);
+    }
+}
+
+/// [`apply_or_keep`] for characters. One PSD value holds tate-chu-yoko and turned roman text, so the
+/// one `attrs` turns on ends the other, as when it is set on the type itself.
+fn apply_char(op: &str, id: Option<u32>, base: CharStyle, attrs: &StyleAttrs) -> CharStyle {
+    let mut s = apply_or_keep(op, id, base, attrs);
+    if s.rotate_roman && s.tate_chu_yoko {
+        if attrs.get("tate_chu_yoko") == Some(&Value::Bool(true)) {
+            s.rotate_roman = false;
+        } else {
+            s.tate_chu_yoko = false;
+        }
+    }
+    s
+}
+
 /// Attributes of `style` that differ from `base` (the style reference is ignored).
 pub fn diff_attrs<T: Serialize>(style: &T, base: &T) -> StyleAttrs {
     let (a, b) = (object(style), object(base));
@@ -218,13 +249,13 @@ impl TextStyles {
     /// references `chr`.
     pub fn resolve_char(&self, para: Option<u32>, chr: Option<u32>, default_family: &str) -> CharStyle {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
-        let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
+        let mut s = apply_char("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
         if let Some(def) = para.and_then(|id| self.para_style(id)).filter(|d| d.id != 0) {
-            s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
+            s = apply_char("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
         }
         let chr = chr.filter(|id| self.char_style(*id).is_some());
         if let Some(def) = chr.and_then(|id| self.char_style(id)) {
-            s = apply_or_keep("resolve_char.character", Some(def.id), s, &def.attrs);
+            s = apply_char("resolve_char.character", Some(def.id), s, &def.attrs);
         }
         s.style_sheet = chr;
         s
@@ -254,7 +285,7 @@ impl TextStyles {
     ) -> CharStyle {
         let overrides = old.char_overrides(run, old_para, family);
         let base = self.resolve_char(new_para, new_chr, family);
-        apply_or_keep("restyle_char.overrides", new_chr, base, &overrides)
+        apply_char("restyle_char.overrides", new_chr, base, &overrides)
     }
 
     /// Re-resolves a paragraph against (possibly changed) styles, keeping its overrides.
@@ -290,6 +321,25 @@ mod tests {
         let msg = failure_message("restyle_para", None, &err);
         assert!(!msg.contains("SECRET-KEY"), "{msg}");
         assert!(msg.contains("restyle_para") && msg.contains("None") && msg.contains("unknown_attribute"), "{msg}");
+    }
+
+    /// #32333: of tate-chu-yoko and turned roman text, the style applied last keeps its own.
+    #[test]
+    fn a_character_style_ends_the_other_vertical_setting() {
+        let mut s = TextStyles::default();
+        for (id, on, other) in [(1, "rotate_roman", "tate_chu_yoko"), (2, "tate_chu_yoko", "rotate_roman")] {
+            s.paragraph.push(ParagraphStyleDef { id, name: other.into(), char_attrs: attrs(json!({other: true})), ..Default::default() });
+            s.character.push(CharacterStyleDef { id, name: on.into(), attrs: attrs(json!({on: true})) });
+        }
+        let set = |id| {
+            let r = s.resolve_char(Some(id), Some(id), "F");
+            (r.rotate_roman, r.tate_chu_yoko)
+        };
+        assert_eq!((set(1), set(2)), ((true, false), (false, true)));
+        // Turned on in a style that holds the other, it replaces it.
+        let mut a = attrs(json!({"tate_chu_yoko": true}));
+        merge_char_attrs(&mut a, attrs(json!({"rotate_roman": true})));
+        assert_eq!(a, attrs(json!({"rotate_roman": true})));
     }
 
     fn styles() -> TextStyles {

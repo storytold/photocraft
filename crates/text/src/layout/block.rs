@@ -17,7 +17,7 @@ use skrifa::{FontRef, MetadataProvider};
 use super::style::ascender_height;
 use super::{
     CharStyle, ClusterInfo, FORCED_LINE_BREAK, FontDb, GlyphFace, GlyphOrient, Layouter, Orientation, ParagraphStyle, Range, TextLayer, TextLayout, TextShape,
-    run_index_at, running_starts, split_paragraphs,
+    cell_at, run_index_at, running_starts, split_paragraphs,
 };
 
 /// Sizes a line may take (pt), the range of the type size field.
@@ -604,7 +604,11 @@ impl<'a> Words<'a> {
         for c in self.clusters[from..].iter().take_while(|c| c.range.start < range.end) {
             let piece = self.text.get(c.range.clone()).unwrap_or("");
             let advance = if c.advance.is_finite() { c.advance } else { 0.0 };
-            if !piece.is_empty() && piece.chars().all(breaking_space) {
+            // Tate-chu-yoko characters stay together, their spaces included.
+            let cell = cell_at(&self.layout.cells, c.range.start);
+            let in_cell = cell.is_some() && cell_at(&self.layout.cells, c.range.end) == cell;
+            let after_cell = cell.is_some() && open && c.range.start.checked_sub(1).is_some_and(|b| cell_at(&self.layout.cells, b) == cell);
+            if !in_cell && !piece.is_empty() && piece.chars().all(breaking_space) {
                 spaces += advance;
                 open = false;
                 continue;
@@ -613,7 +617,7 @@ impl<'a> Words<'a> {
             let before = self.text.get(..c.range.start).and_then(|t| t.chars().next_back());
             let next = piece.chars().next();
             // A mark the shaper split from its space can't start a line.
-            let glued = next.is_some_and(extends) || (open && !before.zip(next).is_some_and(|(a, b)| breaks_between(a, b)));
+            let glued = after_cell || next.is_some_and(extends) || (open && !before.zip(next).is_some_and(|(a, b)| breaks_between(a, b)));
             match words.last_mut() {
                 Some(w) if glued => {
                     w.width += spaces + advance;
@@ -653,7 +657,7 @@ fn glyph_extents(l: &TextLayout) -> impl Iterator<Item = Extent> {
         let e = Extent { bottom: glyph_bottom(l, g.face, g.id), ..face };
         // Vertical scale stretches the drawn glyph, not the face. An upright glyph in a column stretches along it.
         let stretch = l.styles.get(g.style as usize).map_or(1.0, |s| s.vertical_scale);
-        let across = g.orient != GlyphOrient::Upright && stretch.is_finite() && stretch > 0.0;
+        let across = (g.orient == GlyphOrient::Rotated || !l.vertical) && stretch.is_finite() && stretch > 0.0;
         let e = if across { e.scaled(stretch) } else { e };
         // Baseline shift draws it further up (in a column, further right).
         let shift = l.run_shift(g.style as usize);
@@ -727,7 +731,8 @@ fn widen_spaces(l: &mut TextLayout, text: &str, spacing: f32) {
     // Only between the line's words: not before the first one or after the last.
     let inked = |c: &&ClusterInfo| text.get(c.range.clone()).is_some_and(|t| !t.chars().all(char::is_whitespace));
     let (first, last) = l.clusters.iter().filter(inked).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| (a.min(c.x), b.max(c.x)));
-    let widens = |c: &ClusterInfo| matches!(text.get(c.range.clone()), Some(" " | "\u{a0}")) && c.x > first && c.x < last;
+    let widens =
+        |c: &ClusterInfo| matches!(text.get(c.range.clone()), Some(" " | "\u{a0}")) && c.x > first && c.x < last && cell_at(&l.cells, c.range.start).is_none();
     // The middle of each space, and how far it moves what comes after it.
     let mut spaces: Vec<(f32, f32)> = l.clusters.iter().filter(|c| widens(c)).map(|c| (c.x + c.advance / 2.0, c.advance * (spacing - 1.0))).collect();
     spaces.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -794,6 +799,7 @@ fn append(out: &mut TextLayout, l: TextLayout, paragraph: usize, offset: usize, 
     }));
     out.faces.extend(l.faces);
     out.glyph_ranges.extend(l.glyph_ranges.into_iter().map(shifted));
+    out.cells.extend(l.cells.into_iter().map(shifted));
     out.styles.extend(l.styles);
     out.run_starts.extend(l.run_starts.into_iter().map(|s| s + offset));
 }

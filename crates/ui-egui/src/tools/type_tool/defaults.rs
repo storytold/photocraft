@@ -341,6 +341,12 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
                 }
             }
             _ => {
+                // The two end each other (`type.setStyle`), so the one chosen last is the only one kept.
+                if key == "tateChuYoko" && value == &json!(true) {
+                    o.type_style_defaults.remove("rotateRoman");
+                } else if key == "rotateRoman" && value == &json!(true) {
+                    o.type_style_defaults.remove("tateChuYoko");
+                }
                 o.type_style_defaults.insert(key.clone(), value.clone());
             }
         }

@@ -118,6 +118,7 @@ fn perturbed_char() -> CharStyle {
         language: Some("\u{1}".into()),
         digits: Digits::Malayalam,
         rotate_roman: true,
+        tate_chu_yoko: true,
         style_sheet: None,
     }
 }
@@ -658,7 +659,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         if paragraph {
             let base_c = st.resolve_char(None, None, FAMILY);
             let mut c = ts::diff_attrs(&CharStyle { style_sheet: None, ..run }, &base_c);
-            c.extend(ca);
+            ts::merge_char_attrs(&mut c, ca);
             ca = c;
             let mut pp = ts::diff_attrs(&para, &st.resolve_para(None));
             pp.extend(pa);
@@ -666,7 +667,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         } else {
             let base_c = st.resolve_char(para.style_sheet, None, FAMILY);
             let mut c = ts::diff_attrs(&run, &base_c);
-            c.extend(ca);
+            ts::merge_char_attrs(&mut c, ca);
             ca = c;
         }
     }
@@ -830,7 +831,7 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         if replace {
             dst.clear();
         }
-        dst.extend(src);
+        ts::merge_char_attrs(dst, src);
         for k in &clear {
             dst.remove(k);
         }
@@ -1061,7 +1062,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let base_para = st.resolve_para(Some(id));
         let p_over = ts::diff_attrs(&para, &base_para);
         let d = st.para_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
-        d.char_attrs.extend(c_over);
+        ts::merge_char_attrs(&mut d.char_attrs, c_over);
         d.para_attrs.extend(p_over);
     } else {
         // Against the style in use: `id` can name another one, which the text may differ from without any override.

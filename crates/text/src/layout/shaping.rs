@@ -10,10 +10,11 @@ use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
+use super::lines::round_to;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
-    proportional_metrics, small_caps_mode, style_props,
+    proportional_metrics, small_caps_mode, style_props, vertical_stretch,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -221,6 +222,8 @@ struct VerticalPiece<'a> {
     small_caps: SmallCapsMode,
     /// Offset of the piece in the paragraph text.
     start: usize,
+    /// Set in tate-chu-yoko.
+    cross: bool,
 }
 
 impl VerticalPiece<'_> {
@@ -228,10 +231,12 @@ impl VerticalPiece<'_> {
         if cls == VClass::Rotate || from >= to {
             return;
         }
-        let mut feats = feature_list(self.style, self.small_caps);
-        feats.push("\"vert\" 1".into());
         let r = (self.start + from)..(self.start + to);
-        b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), r.clone());
+        if cls != VClass::Cross {
+            let mut feats = feature_list(self.style, self.small_caps);
+            feats.push("\"vert\" 1".into());
+            b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), r.clone());
+        }
         b.push(StyleProperty::Brush(RunBrush(self.run as u32, cls as u8)), r);
     }
 
@@ -240,6 +245,7 @@ impl VerticalPiece<'_> {
         let mut seg: Option<(usize, VClass)> = None;
         for (i, ch) in piece.char_indices() {
             let cls = match vertical_class(ch) {
+                _ if self.cross => VClass::Cross,
                 VClass::Rotate if !self.style.rotate_roman && upright_roman(ch) => VClass::Upright,
                 cls => cls,
             };
@@ -366,6 +372,17 @@ pub(super) fn is_no_break_glue(c: char) -> bool {
     matches!(c, '\u{A0}' | '\u{F08}' | '\u{F0C}' | '\u{F12}' | '\u{180E}' | '\u{200D}' | '\u{2007}' | '\u{2011}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}')
 }
 
+/// One cell of tate-chu-yoko: characters side by side across the column (#32333).
+pub(super) struct CrossCell {
+    /// Where its characters are in the paragraph text.
+    pub(super) range: Range<usize>,
+    /// Where its trailing whitespace starts, which takes none of its length (its end if it is all whitespace).
+    pub(super) ink_end: usize,
+    /// How much of the column it takes: the em of its largest character up to the last ink, vertical scale
+    /// included (px); whole document pixels with fractional widths off.
+    pub(super) len: f32,
+}
+
 /// What line placement needs of one paragraph: its text, styles, indents and the extents its lines
 /// break at.
 pub(super) struct Para<'a> {
@@ -390,6 +407,10 @@ pub(super) struct Para<'a> {
     si0: usize,
     si_end: usize,
     roman: Vec<(Range<usize>, f32, f32, usize)>,
+    pub(super) cross: Vec<CrossCell>,
+    /// The advance of each tate-chu-yoko cluster as shaped side by side (px), by its start in the
+    /// paragraph text. The layout that is placed gives each only its share of the cell.
+    cross_advances: RefCell<Vec<(usize, f32)>>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
     indent_end: f32,
@@ -439,7 +460,11 @@ impl<'a> Para<'a> {
         // Box and area text hyphenate; point text has no width to break at.
         let hyphens = if ps.hyphenate && env.wraps {
             let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
-            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, &ps, language), ends: Vec::new() }
+            let mut points = super::hyphen::points(&env.text[range.start..content_end], range.start, &ps, language);
+            // A word breaks neither inside a tate-chu-yoko cell nor next to one.
+            let crossed = |at: usize| env.vertical && env.styles.get(env.style_at(at)).is_some_and(|s| s.tate_chu_yoko);
+            points.retain(|&at| !crossed(at) && !crossed(at.saturating_sub(1)));
+            Hyphens { points, ends: Vec::new() }
         } else {
             Hyphens::default()
         };
@@ -474,6 +499,8 @@ impl<'a> Para<'a> {
             si0,
             si_end,
             roman: Vec::new(),
+            cross: Vec::new(),
+            cross_advances: RefCell::new(Vec::new()),
             fallback,
             indent_start,
             indent_end,
@@ -488,8 +515,72 @@ impl<'a> Para<'a> {
             split_hyphens: false,
         };
         para.break_scale = para.horizontal_break_scale();
+        para.cross = para.cross_cells();
         para.roman = para.roman_ranges();
         para
+    }
+
+    /// The stretches of vertical type set in tate-chu-yoko. A tab or a line break ends one.
+    fn cross_cells(&self) -> Vec<CrossCell> {
+        let env = self.env;
+        let mut cells: Vec<CrossCell> = Vec::new();
+        // The largest em of the whitespace after the last cell's ink so far.
+        let mut blank = 0.0f32;
+        if !env.vertical {
+            return cells;
+        }
+        for (ri, st) in env.styles.iter().enumerate().take(self.si_end).skip(self.si0) {
+            let rs = env.run_starts[ri];
+            let (a, z) = (rs.max(self.start), (rs + env.runs[ri].len).min(self.content_end));
+            if a >= z || !st.tate_chu_yoko {
+                continue;
+            }
+            let (base, len) = (self.to_ptext(a), st.size_pt * env.k * vertical_stretch(st));
+            for (i, ch) in self.text_of(base..self.to_ptext(z)).char_indices() {
+                let at = base + i;
+                let ends_line = matches!(ch, '\n' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+                if ends_line || self.tabs.binary_search(&at).is_ok() {
+                    continue;
+                }
+                if cells.last().is_none_or(|c| c.range.end != at) {
+                    cells.push(CrossCell { range: at..at, ink_end: 0, len });
+                    blank = 0.0;
+                }
+                let Some(cell) = cells.last_mut() else { continue };
+                cell.range.end += ch.len_utf8();
+                if !ch.is_whitespace() {
+                    cell.ink_end = cell.range.end;
+                    cell.len = cell.len.max(len).max(blank);
+                    blank = 0.0;
+                } else if cell.ink_end == 0 {
+                    cell.len = cell.len.max(len);
+                } else {
+                    blank = blank.max(len);
+                }
+            }
+        }
+        for cell in &mut cells {
+            if cell.ink_end == 0 {
+                cell.ink_end = cell.range.end;
+            }
+            // Fractional widths off: a whole number of document pixels, as its neighbours take.
+            if let Some(px) = env.whole_pixel {
+                cell.len = round_to(cell.len, px).max(px);
+            }
+        }
+        cells
+    }
+
+    /// The tate-chu-yoko cell of the character at `at` in the paragraph text.
+    pub(super) fn cross_cell(&self, at: usize) -> Option<usize> {
+        let i = self.cross.partition_point(|c| c.range.start <= at).checked_sub(1)?;
+        self.cross.get(i).is_some_and(|c| at < c.range.end).then_some(i)
+    }
+
+    /// The side-by-side advance of the tate-chu-yoko cluster at `at` (px, tracking included).
+    pub(super) fn cross_advance(&self, at: usize) -> Option<f32> {
+        let advances = self.cross_advances.borrow();
+        advances.binary_search_by_key(&at, |a| a.0).ok().and_then(|i| advances.get(i)).map(|a| a.1)
     }
 
     /// The upright roman characters of vertical type, which are set one per em: the range in the
@@ -512,7 +603,7 @@ impl<'a> Para<'a> {
             for (ri, st) in env.styles.iter().enumerate().take(self.si_end).skip(self.si0) {
                 let rs = env.run_starts[ri];
                 let (a, z) = (rs.max(self.start), (rs + env.runs[ri].len).min(self.content_end));
-                if a >= z || st.rotate_roman {
+                if a >= z || (st.rotate_roman && !st.tate_chu_yoko) {
                     continue;
                 }
                 let base = self.to_ptext(a);
@@ -520,8 +611,11 @@ impl<'a> Para<'a> {
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
                     let at = base + i..base + i + ch.len_utf8();
-                    // An inserted soft hyphen is no character of its own: it takes no em.
-                    if upright_roman(ch) && !ch.is_whitespace() && !self.is_soft_hyphen(&at) {
+                    if self.cross_cell(at.start).is_some() {
+                        // Spaced as horizontal type first; `cell_spacing` then gives each its share of the cell.
+                        roman.push((at, letter_spacing(st, px, false), 0.0, ri));
+                    } else if upright_roman(ch) && !ch.is_whitespace() && !self.is_soft_hyphen(&at) {
+                        // An inserted soft hyphen is no character of its own: it takes no em.
                         roman.push((at, st.tracking / 1000.0 * px, px, ri));
                     }
                 }
@@ -551,6 +645,7 @@ impl<'a> Para<'a> {
             paragraph_text(self.env, &lead, &(self.start..self.content_end), self.content_end, &hyphens.points);
         (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
         // They are offsets in the paragraph text, which the soft hyphens move.
+        self.cross = self.cross_cells();
         self.roman = self.roman_ranges();
         // Each shaping of the paragraph gets the area passes of a first break: hyphenation can't
         // hide text that lays out without it.
@@ -668,10 +763,11 @@ impl<'a> Para<'a> {
             if self.map_offset(range.start) >= at {
                 break;
             }
-            // Not at the line's start, nor between the list marker and the text.
+            // Not at the line's start, between the list marker and the text, nor inside a tate-chu-yoko cell.
             let drawn = self.text_of(range.clone());
             if let (Some(a), Some(b)) = (previous, drawn.chars().next())
                 && range.start > self.lead()
+                && self.cross_cell(range.start).and_then(|c| self.cross.get(c)).is_none_or(|c| c.range.start == range.start)
                 && super::block::line_may_break(a, b)
             {
                 before = Some(BeforeWord { text, with_spaces: width });
@@ -763,7 +859,10 @@ impl<'a> Para<'a> {
                 let end = rs.saturating_add(env.runs.get(ri).map_or(0, |r| r.len));
                 ri == self.si0 || (rs.max(self.start) < end.min(self.content_end))
             })
-            .filter_map(|ri| env.styles.get(ri))
+            .filter_map(|ri| Some((ri, env.styles.get(ri)?)))
+            // It widens tate-chu-yoko across the column, not along it; a list marker in that style is in no cell.
+            .filter(|(ri, st)| !(env.vertical && st.tate_chu_yoko) || (*ri == self.si0 && !self.marker.is_empty()))
+            .map(|(_, st)| st)
             .map(effective_horizontal_scale)
             .fold(0.0f32, f32::max);
         if scale > 0.0 { scale } else { 1.0 }
@@ -799,7 +898,7 @@ impl<'a> Para<'a> {
         // sets its text.
         if env.vertical && !self.marker.is_empty() {
             let range = self.prefix.len()..self.lead();
-            let piece = VerticalPiece { style: &env.styles[self.si0], run: self.si0, small_caps: env.small_caps[self.si0], start: range.start };
+            let piece = VerticalPiece { style: &env.styles[self.si0], run: self.si0, small_caps: env.small_caps[self.si0], start: range.start, cross: false };
             piece.push_all(&mut b, self.text_of(range));
         }
         // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
@@ -837,8 +936,18 @@ impl<'a> Para<'a> {
         for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), range.clone());
             let mut feats = feature_list(&env.styles[*ri], env.small_caps[*ri]);
-            feats.extend(["kern", "liga", "clig", "dlig"].map(|f| format!("\"{f}\" 0")));
+            // Tate-chu-yoko characters are neighbours along a line, so they keep their kerning.
+            let off: &[&str] = if self.cross_cell(range.start).is_some() { &["liga", "clig", "dlig"] } else { &["kern", "liga", "clig", "dlig"] };
+            feats.extend(off.iter().map(|f| format!("\"{f}\" 0")));
             b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), range.clone());
+        }
+        // A cell stays on one line. A break before a character follows the wrap mode of the one
+        // before it, so the cell's last character keeps its own.
+        for cell in &self.cross {
+            let last = self.text_of(cell.range.clone()).chars().next_back().map_or(0, char::len_utf8);
+            if cell.range.start < cell.range.end - last {
+                b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), cell.range.start..cell.range.end - last);
+            }
         }
         b.build(&self.ptext)
     }
@@ -856,7 +965,8 @@ impl<'a> Para<'a> {
             b.push(p, range.clone());
         }
         if env.vertical {
-            let piece = VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start };
+            let piece =
+                VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start, cross: env.styles[ri].tate_chu_yoko };
             piece.push_all(b, self.text_of(range));
         } else if proportional_metrics(&env.styles[ri]) {
             push_proportional(b, feature_list(&env.styles[ri], env.small_caps[ri]), range.start, self.text_of(range));
@@ -956,7 +1066,10 @@ impl<'a> Para<'a> {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
             let advances = cluster_advances(&layout, &self.roman);
+            *self.cross_advances.borrow_mut() =
+                self.roman.iter().zip(&advances).filter(|(r, _)| self.cross_cell(r.0.start).is_some()).filter_map(|(r, a)| Some((r.0.start, (*a)?))).collect();
             roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
+            self.cell_spacing(&advances, &mut roman_spacing);
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
@@ -972,6 +1085,23 @@ impl<'a> Para<'a> {
             }
         }
         (layout, slots, full)
+    }
+
+    /// The letter spacing with which lines break as if the characters of a tate-chu-yoko cell, of the
+    /// given side-by-side `advances`, shared its length: the same shares `fill_cross_cells` places.
+    fn cell_spacing(&self, advances: &[Option<f32>], spacing: &mut [f32]) {
+        let cell_of = |start: usize| self.cross_cell(start).and_then(|c| Some((c, self.cross.get(c)?)));
+        let mut clusters = vec![0usize; self.cross.len()];
+        for ((range, ..), a) in self.roman.iter().zip(advances) {
+            if let Some((c, _)) = cell_of(range.start).filter(|(_, cell)| a.is_some() && range.start < cell.ink_end) {
+                clusters[c] += 1;
+            }
+        }
+        for (((range, track, ..), a), spacing) in self.roman.iter().zip(advances).zip(spacing) {
+            let (Some((c, cell)), Some(a)) = (cell_of(range.start), a) else { continue };
+            let share = if range.start < cell.ink_end { cell.len / clusters[c].max(1) as f32 / self.break_scale } else { 0.0 };
+            *spacing = share - (a - track);
+        }
     }
 
     /// The points found without room for their hyphen and the re-breaks left (see `break_lines`).

@@ -332,7 +332,7 @@ impl TextEditorHost for LayerHost<'_> {
         let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let pending_shift = insertion_style::pending(self.app)
             .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
-            .map(|p| g.l.typing_shift(byte, upstream.is_some(), p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
+            .map(|p| g.l.typing_shift(byte, upstream.is_some(), p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt), p.style.tate_chu_yoko));
         let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
         let (x, top, bot, line) = if g.l.lines.is_empty() {
             let shift = pending_shift.unwrap_or(0.0);

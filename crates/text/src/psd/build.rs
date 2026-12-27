@@ -66,7 +66,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
                 FontBaseline::Subscript => 2,
             }),
         ),
-        ("BaselineDirection".into(), E::Int(if s.rotate_roman { 2 } else { 1 })),
+        ("BaselineDirection".into(), E::Int(direction_code(s))),
         ("Underline".into(), E::Bool(s.underline)),
         ("Strikethrough".into(), E::Bool(s.strikethrough)),
         ("Ligatures".into(), E::Bool(s.ligatures)),
@@ -234,7 +234,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 19;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -282,6 +282,10 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
         style.set("11", E::Int(txt2_mode(s)));
+        // Horizontal type draws none: it needs the value only where the base run has one, or for tate-chu-yoko.
+        if layer.orientation == Orientation::Vertical || s.tate_chu_yoko || style.get(TXT2_DIRECTION).is_some() {
+            style.set(TXT2_DIRECTION, E::Int(direction_code(s)));
+        }
         run.set("1", E::Int(n));
         out.push(run);
     }
@@ -317,11 +321,19 @@ impl std::error::Error for Txt2Error {}
 /// italic, leading, scales, tracking, fill colour and the OpenType keys. A key the file's run
 /// lacks, or holds as another type, is no evidence of an edit and is skipped, so an unedited
 /// save still gets the file's block back byte for byte (#2374); a key that disagrees means the
-/// layer's style was edited since the file was written (#8415).
+/// layer's style was edited since the file was written (#8415). The direction is compared apart
+/// ([`txt2_direction_agrees`]).
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_style_agrees(s, style, fonts, k))
+    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_direction_agrees(s, style) && txt2_style_agrees(s, style, fonts, k))
+}
+
+/// Whether the direction (key 35) of a `Txt2` style dictionary says as `s` does whether the text is
+/// set in tate-chu-yoko. Unlike the other keys, a missing one says that it isn't. The other two
+/// values aren't compared: EngineData leaves them to a default that can differ from the one here.
+fn txt2_direction_agrees(s: &CharStyle, style: &E) -> bool {
+    (style.get(TXT2_DIRECTION).and_then(E::as_i64) == Some(3)) == s.tate_chu_yoko
 }
 
 /// [`txt2_style_matches`] for the older Photoshop's object at `/DocumentObjects /TextObjects`
@@ -421,6 +433,19 @@ fn caps_code(s: &CharStyle) -> i64 {
         Caps::AllCaps => 2,
     }
 }
+
+/// The code of a style's setting in vertical type, in EngineData (`BaselineDirection`) and `Txt2`
+/// ([`TXT2_DIRECTION`]) alike: 1 upright, 2 roman text turned along the column, 3 tate-chu-yoko.
+fn direction_code(s: &CharStyle) -> i64 {
+    match (s.tate_chu_yoko, s.rotate_roman) {
+        (true, _) => 3,
+        (false, true) => 2,
+        (false, false) => 1,
+    }
+}
+
+/// The `Txt2` key of [`direction_code`].
+const TXT2_DIRECTION: &str = "35";
 
 /// EngineData's `FontBaseline` code of a style: 0 normal, 1 superscript, 2 subscript.
 fn baseline_code(s: &CharStyle) -> i64 {

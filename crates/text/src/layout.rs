@@ -11,7 +11,8 @@
 //! right to left. Within a column, CJK characters stay upright (centred on the column, placed with
 //! the font's vertical metrics: `VORG`, `vhea`/`vmtx`, else the ideographic em box) and use the
 //! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
-//! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
+//! letters stand upright one per em unless the run sets `rotate_roman`; a `tate_chu_yoko` run
+//! stands side by side in one cell. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
 //!
 //! **Dynamic Text** in its Block layout sizes every line to span its box (`block`).
@@ -69,7 +70,7 @@ pub struct RunBrush(pub u32, pub u8);
 /// How a placed glyph's outline is oriented in text space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlyphOrient {
-    /// Horizontal type: origin on the baseline, outline upright.
+    /// Horizontal type, and tate-chu-yoko in vertical type: origin on the baseline, outline upright.
     #[default]
     Horizontal,
     /// Vertical type, upright: the origin is the glyph's horizontal origin (left end of its
@@ -156,6 +157,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
+    /// The layer-text ranges set side by side in one cell of a column (tate-chu-yoko), in order.
+    pub(crate) cells: Vec<Range<usize>>,
     /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
     /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
@@ -168,6 +171,12 @@ pub struct TextLayout {
     /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
     /// ordinary type.
     pub(crate) fitted: Vec<f32>,
+}
+
+/// The one of `cells` (in order) the character at byte `at` is in.
+pub(crate) fn cell_at(cells: &[Range<usize>], at: usize) -> Option<usize> {
+    let i = cells.partition_point(|c| c.start <= at).checked_sub(1)?;
+    cells.get(i).is_some_and(|c| at < c.end).then_some(i)
 }
 
 impl TextLayout {
@@ -313,7 +322,9 @@ impl TextLayout {
     /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
     /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
     pub(crate) fn run_shift(&self, run: usize) -> f32 {
-        let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
+        // It moves tate-chu-yoko along the column instead.
+        let across = self.styles.get(run).filter(|st| !(self.vertical && st.tate_chu_yoko));
+        let px = across.map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
         if px.is_finite() { px } else { 0.0 }
     }
 
@@ -332,8 +343,12 @@ impl TextLayout {
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
     /// Superscript and subscript come from the character the new text inherits from. `upstream` is for a caret shown
-    /// at the end of the line a soft wrap ends.
-    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+    /// at the end of the line a soft wrap ends; `tate_chu_yoko` says whether the character is set in it.
+    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>, tate_chu_yoko: bool) -> f32 {
+        // It moves tate-chu-yoko along the column (see `run_shift`).
+        if self.vertical && tate_chu_yoko {
+            return 0.0;
+        }
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
         // The settings are the layer's; a fitted line draws them at its own scale.
         let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
@@ -498,6 +513,7 @@ impl Layouter {
             }
         }
         layout.align(para.alignment(), para.align_options());
+        out.cells.extend(para.cross.iter().map(|c| para.map_offset(c.range.start)..para.map_offset(c.range.end)));
         if flow.prev_baseline.is_some() {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }

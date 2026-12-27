@@ -79,9 +79,27 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     (chars, paras)
 }
 
-/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
-/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
-type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
+/// How every character of the targeted vertical type is set.
+#[derive(Clone, Copy)]
+pub(crate) struct VerticalMarks {
+    /// Its roman text turned along the column.
+    pub roman_turned: bool,
+    /// Side by side in one cell of the column.
+    pub tate_chu_yoko: bool,
+}
+
+impl VerticalMarks {
+    fn of<'a>(chars: impl IntoIterator<Item = &'a CharStyle>) -> Self {
+        chars.into_iter().fold(Self { roman_turned: true, tate_chu_yoko: true }, |m, s| Self {
+            roman_turned: m.roman_turned && s.rotate_roman && !s.tate_chu_yoko,
+            tate_chu_yoko: m.tate_chu_yoko && s.tate_chu_yoko,
+        })
+    }
+}
+
+/// The target's character and paragraph styles, and how the vertical type among them is set; `None` where only
+/// horizontal type is targeted. Of selected type layers, only the vertical ones count.
+type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<VerticalMarks>);
 
 /// What the controls describe without a target, or with a preset in force: the next type layer, from the tool defaults `(c, p)`.
 fn new_type_styles(app: &PhotocraftApp, (mut c, p): (CharStyle, ParagraphStyle)) -> TargetStyles {
@@ -92,9 +110,9 @@ fn new_type_styles(app: &PhotocraftApp, (mut c, p): (CharStyle, ParagraphStyle))
     (vec![c], vec![p], roman)
 }
 
-/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
-fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
-    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+/// How all of `chars` are set, for a target of one orientation; `None` for horizontal type.
+fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<VerticalMarks> {
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| VerticalMarks::of(chars))
 }
 
 /// The styles of the target; `None` without one, and while a chosen preset describes the next text instead (#31404).
@@ -135,11 +153,14 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
         return Some((vec![c], vec![p], roman));
     }
     let mut chars: Vec<CharStyle> = Vec::new();
-    let mut roman = None;
+    let mut roman: Option<VerticalMarks> = None;
     for t in &texts {
         let runs = t.char_runs();
         if t.orientation == photocraft_doc::text::Orientation::Vertical {
-            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+            let own = VerticalMarks::of(runs.iter().map(|r| &r.style));
+            roman = Some(
+                roman.map_or(own, |m| VerticalMarks { roman_turned: m.roman_turned && own.roman_turned, tate_chu_yoko: m.tate_chu_yoko && own.tate_chu_yoko }),
+            );
         }
         chars.extend(runs.into_iter().map(|r| r.style));
     }
@@ -244,11 +265,11 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
     entries
 }
 
-/// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
-/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+/// [`character_values`], with the state of the Character panel menu's vertical type rows (#16375, #32333) from
+/// the same styles: how the targeted vertical type is set, `None` where no vertical type is targeted.
 /// The menu shows no font, and its states are read every frame from the first one on, so without a target the font is
 /// not looked up: that alone would build the text engine.
-pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<VerticalMarks>) {
     let (chars, _, roman) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
     let missing = fonts_missing(app, &chars);
     let mut values = shown_character_values(app, &chars, missing);

@@ -65,6 +65,11 @@ pub(crate) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
     if st.horizontal_scale.is_finite() && st.horizontal_scale >= 0.0 { st.horizontal_scale } else { 1.0 }
 }
 
+/// How far a style's vertical scale stretches it; 100 % where it isn't a size, as it is drawn.
+pub(super) fn vertical_stretch(st: &CharStyle) -> f32 {
+    if st.vertical_scale.is_finite() && st.vertical_scale > 0.0 { st.vertical_scale } else { 1.0 }
+}
+
 /// OpenType feature settings of a character style (CSS `font-feature-settings` items).
 pub(super) fn feature_list(st: &CharStyle, small_caps: SmallCapsMode) -> Vec<String> {
     let mut feats: Vec<String> = Vec::new();
@@ -190,8 +195,15 @@ fn is_opening(c: char) -> bool {
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
-/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
+/// squeezed characters keep whole-pixel spacing. Characters in one of `cells` (tate-chu-yoko) don't
+/// stand after each other along the column: nothing is cut there. Returns the total length removed.
+pub(crate) fn squeeze_punctuation(
+    text: &str,
+    cells: &[std::ops::Range<usize>],
+    clusters: &mut [ClusterInfo],
+    glyphs: &mut [PlacedGlyph],
+    whole_pixel: Option<f32>,
+) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -199,11 +211,12 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
     let mut total = 0.0f32;
     for i in 1..clusters.len() {
         let (Some(prev), Some(cur)) = (clusters.get(i - 1), clusters.get(i)) else { continue };
-        if prev.rtl || cur.rtl {
-            continue;
-        }
-        let (Some(a), Some(b)) = (last(prev), first(cur)) else { continue };
-        let cut = if is_closing(a) && (is_opening(b) || is_closing(b)) {
+        let in_cell = |c: &ClusterInfo| super::cell_at(cells, c.range.start).is_some();
+        // Text that can't be read cuts nothing, but moves back with the rest.
+        let (a, b) = (last(prev).unwrap_or(' '), first(cur).unwrap_or(' '));
+        let cut = if prev.rtl || cur.rtl || in_cell(prev) || in_cell(cur) {
+            0.0
+        } else if is_closing(a) && (is_opening(b) || is_closing(b)) {
             prev.advance * 0.5
         } else if is_opening(a) && is_opening(b) {
             cur.advance * 0.5
