@@ -47,18 +47,24 @@ fn facet_and_fragment_are_one_step_that_one_undo_takes_back_and_every_ink_stays_
     }
 }
 
-/// Not changed by the fix: one targeted channel is filtered alone.
+/// Not changed by the fix: one channel that is targeted or named is filtered alone.
 #[test]
-fn facet_and_fragment_on_one_targeted_channel_change_only_that_channel() {
+fn facet_and_fragment_on_one_targeted_or_named_channel_change_only_that_channel() {
     for (id, _) in FILTERS {
         // Not the alpha channel: its one hard edge doesn't change under these filters, so it can't show which channel ran.
         for channel in [0, 1] {
-            let mut s = converted(8);
-            let before = channels(&s);
-            s.execute("channel.target", json!({"channel": channel})).unwrap();
-            s.execute(id, json!({})).unwrap();
-            let changed: Vec<usize> = channels(&s).iter().zip(&before).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
-            assert_eq!(changed, [channel], "{id} channel {channel}");
+            for named in [false, true] {
+                let mut s = converted(8);
+                let before = channels(&s);
+                if named {
+                    s.execute(id, json!({"target": {"channel": channel}})).unwrap();
+                } else {
+                    s.execute("channel.target", json!({"channel": channel})).unwrap();
+                    s.execute(id, json!({})).unwrap();
+                }
+                let changed: Vec<usize> = channels(&s).iter().zip(&before).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+                assert_eq!(changed, [channel], "{id} channel {channel}, named: {named}");
+            }
         }
     }
 }
