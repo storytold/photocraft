@@ -2118,4 +2118,8 @@ mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
 #[cfg(test)]
+mod reduce_noise_jpeg_tests;
+#[cfg(test)]
 mod reduce_noise_sharpen_tests;
+#[cfg(test)]
+mod ripple_pattern_tests;

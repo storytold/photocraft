@@ -37,6 +37,10 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
+    /// The active shape layer whose anchors a path tool has drawn (`direct_select::undrawn_shape`). Kept apart from the
+    /// anchor selection, which an undo drops. Its document is kept as an instance, so a document reopened under the
+    /// same id does not take it.
+    pub(crate) drawn_shape: Option<(crate::view_cmds::DocInstance, u64)>,
 }
 
 impl Default for VectorTools {
@@ -47,6 +51,7 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
+            drawn_shape: None,
         }
     }
 }
