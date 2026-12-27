@@ -135,13 +135,24 @@ fn a_video_layer_is_written_as_one_frame_with_a_warning() {
         let with = export(&video, name, &layered).expect("export").warnings;
         assert!(with.len() > without.len(), "{name}: {with:?}, without the video layer {without:?}");
     }
-    // Multichannel and the other modes without a layer section are written by paths of their own.
-    for d in [&mut plain, &mut video] {
-        d.mode = photocraft_doc::ColorMode::Multichannel;
+    // Multichannel and the other modes without a layer section are written by paths of their own, which leave out
+    // what a smart object holds.
+    let smart = |contents: &Document| {
+        let bytes = std::sync::Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = plain.clone();
+        d.layers
+            .push(Layer::new("smart", photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None))));
+        d
+    };
+    let warnings = |mut d: Document| {
+        d.mode = ColorMode::Multichannel;
+        export(&d, "x.psd", &layered).expect("export").warnings
+    };
+    for (without, with) in [(plain.clone(), video.clone()), (smart(&plain), smart(&video)), (smart(&smart(&plain)), smart(&smart(&video)))] {
+        let (without, with) = (warnings(without), warnings(with));
+        assert!(with.len() > without.len(), "without a layer section: {with:?}, without the video layer {without:?}");
     }
-    let without = export(&plain, "x.psd", &layered).expect("export").warnings;
-    let with = export(&video, "x.psd", &layered).expect("export").warnings;
-    assert!(with.len() > without.len(), "without a layer section: {with:?}, without the video layer {without:?}");
 }
 
 #[test]

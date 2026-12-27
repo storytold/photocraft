@@ -72,8 +72,23 @@ fn document_to_psd_sized_with_patterns(
     // without a layer section, in the merged image. The timeline is still written.
     if doc.walk().iter().any(|(_, _, l)| l.video.is_some()) {
         warnings.push("video layers are saved as their current frame; save as .pcraft to keep every frame".into());
+    } else if !layered && contents_hold_video(doc, depth) {
+        // The layered writer converts the contents of a smart object, which warns; these modes write only its pixels.
+        warnings.push("video layers inside smart objects are saved as their current frame; save as .pcraft to keep every frame".into());
     }
     Ok((file, warnings))
+}
+
+/// Whether native contents embedded in a smart object of `doc`, itself `depth` smart objects deep, have a video layer.
+fn contents_hold_video(doc: &Document, depth: u32) -> bool {
+    depth < super::MAX_NESTING
+        && doc.walk().iter().any(|(_, _, l)| {
+            let LayerContent::Smart(sm) = &l.content else { return false };
+            let photocraft_doc::SmartSource::Embedded { bytes, .. } = &sm.source else { return false };
+            photocraft_format::is_pcraft(bytes)
+                && photocraft_format::load_from_bytes(bytes)
+                    .is_ok_and(|inside| inside.walk().iter().any(|(_, _, l)| l.video.is_some()) || contents_hold_video(&inside, depth + 1))
+        })
 }
 
 /// The PSD model of `doc`, its warnings, and whether it has a layer section (the Indexed, Bitmap
