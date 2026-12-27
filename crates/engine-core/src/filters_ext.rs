@@ -583,6 +583,8 @@ const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
             ("maskIncompleteBlocks", Remembered::Flag(false)),
         ],
     ),
+    // #31661
+    ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
 ];
 
 /// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the

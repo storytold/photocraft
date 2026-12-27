@@ -580,4 +580,6 @@ mod vanishing_point_modes_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
 #[cfg(test)]
+mod pointillize_last_size_tests;
+#[cfg(test)]
 mod vector_mask_load_empty_tests;
