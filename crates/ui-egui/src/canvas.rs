@@ -31,6 +31,7 @@ pub mod channel_view;
 pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
+mod dock_fit;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 #[cfg(test)]

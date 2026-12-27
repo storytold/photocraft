@@ -225,6 +225,29 @@ fn each_panel_uses_a_preset_its_own_way() {
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 
+/// Full Screen Mode With Menu Bar lays the docks over the canvas: a preset released on one is not dropped on the document
+/// beneath it (#32065).
+#[test]
+fn a_preset_dropped_on_a_dock_over_the_canvas_does_nothing() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 3000, "height": 1500})).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    h.run_steps(8);
+    let app = h.state();
+    let dock = app.dock_model.over_canvas_rects().next().expect("a dock lies over the canvas").center();
+    let bare = app.last_canvas_rect.center();
+    for (panel, key) in [(PATTERNS, "p"), (STYLES, "s"), (GRADIENTS, "g"), (SHAPES, "Star")] {
+        let dropped = |at| panel_act(app, panel, &PresetEvent::drop_at(item(key), at, Mods::default()));
+        assert!(dropped(bare).is_some(), "{}: the bare canvas takes the drop", panel.id);
+        assert_eq!(dropped(dock), None, "{}: the dock takes none", panel.id);
+    }
+}
+
 /// #12868: the Patterns panel changes the stamp's own choice only for Pattern Stamp; other tools
 /// keep that choice while their shared selection still follows the panel.
 #[test]

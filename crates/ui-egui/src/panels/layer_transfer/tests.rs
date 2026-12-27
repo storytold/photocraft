@@ -369,6 +369,93 @@ fn a_layers_panel_drag_onto_a_tab_drops_the_layer_where_it_is_released() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2);
 }
 
+/// Full Screen Mode With Menu Bar: the toolbar and the panels lie over the canvas rect (#32065). A point on the
+/// toolbar's Move Tool button, a dock point inside it.
+fn dock_over_canvas(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Pos2 {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    h.run_steps(8);
+    let tools: Vec<Pos2> = h.query_all_by_label_contains("Move Tool").map(|n| n.rect().center()).collect();
+    let at = *tools.iter().find(|at| h.state().dock_model.covers(**at)).unwrap_or_else(|| panic!("a tool of the toolbar lies over the canvas: {tools:?}"));
+    assert!(h.state().last_canvas_rect.contains(at), "the canvas rect reaches under the dock");
+    at
+}
+
+/// This mode shows no tabs, so the drag takes the other document in as a tab's hover does ([`over_tab`]).
+#[test]
+fn a_layers_panel_drag_released_over_a_dock_that_lies_over_the_canvas_copies_nothing() {
+    for on_dock in [true, false] {
+        let (mut h, _) = harness();
+        let dock = dock_over_canvas(&mut h);
+        let release = if on_dock { dock } else { h.state().last_canvas_rect.center() };
+        let row = crate::layers_panel_nodes::row(&h, "paint").center();
+        h.event(egui::Event::PointerMoved(row));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: row, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        for k in 1..=4 {
+            h.event(egui::Event::PointerMoved(row + vec2(-20.0, 5.0) * k as f32));
+            h.run_steps(1);
+        }
+        let (ctx, dest) = (h.ctx.clone(), crate::canvas::document_windows::front_key(h.state(), 1).expect("the destination has a view"));
+        super::over_tab(h.state_mut(), &ctx, dest);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().doc.name, "dest-doc", "the destination shows during the drag");
+        h.event(egui::Event::PointerMoved(release));
+        h.run_steps(2);
+        release_at(&mut h, release);
+        let copies = usize::from(!on_dock);
+        assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1 + copies, "only the bare canvas takes a copy (on the dock: {on_dock})");
+        assert_eq!(h.state().session.documents()[0].doc.layers.len(), 2, "the source keeps its layers");
+    }
+}
+
+#[test]
+fn a_layer_row_reordered_over_a_filled_frame_beneath_the_dock_keeps_the_frame_content() {
+    // One 3000 × 1500 document at 100 %, so its frame, which fills it, lies under the dock as well.
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 3000, "height": 1500, "name": "framed"})).unwrap();
+    let painted = |s: &mut photocraft_engine::Session, name: &str, x: u32| {
+        let id = s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 200, "height": 200})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        id
+    };
+    let old = painted(&mut s, "Old", 0);
+    painted(&mut s, "Dragged", 300);
+    painted(&mut s, "Other", 600);
+    let frame = s.execute("layer.new.frame", json!({"name": "Frame", "x": 0, "y": 0, "width": 3000, "height": 1500})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.frame.setContent", json!({"layer": frame, "content": old})).unwrap();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.run_steps(8);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.actualPixels", json!({})).unwrap();
+    let dock = dock_over_canvas(&mut h);
+    let view = crate::canvas::active_view(h.state()).expect("the canvas shows");
+    let doc_at = view.to_doc(dock);
+    assert!((0.0..3000.0).contains(&doc_at.x) && (0.0..1500.0).contains(&doc_at.y), "the frame lies beneath the dock point: {doc_at:?}");
+    let order = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+    let content = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let st = h.state().session.active().unwrap();
+        st.doc.layer(LayerId(frame)).and_then(|l| l.children().map(|c| c.iter().map(|c| c.id).collect::<Vec<_>>())).unwrap_or_default()
+    };
+    let (before, held) = (order(&h), content(&h));
+    assert_eq!(held, [LayerId(old)], "the frame holds Old");
+    // The row goes to the top of the "Other" row, which is above it: a reorder among the root layers, released on a row
+    // of the dock.
+    let row = crate::layers_panel_nodes::row(&h, "Dragged");
+    let top = crate::layers_panel_nodes::row(&h, "Other");
+    let release = egui::pos2(top.center().x, top.top() + 2.0);
+    assert!(h.state().dock_model.covers(release), "the Layers panel lies over the canvas, where the frame is");
+    drag_along(&mut h, &[row.center(), release], Modifiers::NONE);
+    assert_eq!(content(&h), held, "the frame keeps its content");
+    assert_ne!(order(&h), before, "the stacking order changed");
+}
+
 #[test]
 fn shift_centres_the_copy_when_the_documents_differ_in_size() {
     let (mut h, _) = harness();
@@ -1196,6 +1283,32 @@ fn drop_target_at_prefers_main_canvas_over_native_floating_window_behind_root() 
     // When ROOT is raised in front of the native floating window, the main canvas wins instead.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
     assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(0));
+}
+
+/// A dock over the canvas (Full Screen Mode With Menu Bar, #32065) keeps a drop from a floating window hidden behind the
+/// main window, as the canvas itself does.
+#[test]
+fn drop_target_at_stops_at_a_dock_over_the_canvas_in_front_of_a_native_floating_window() {
+    let (mut h, _) = harness();
+    let ctx = h.ctx.clone();
+    let dest_id = h.state().session.documents()[1].doc.id;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": dest_id.0})).unwrap();
+    let dock = dock_over_canvas(&mut h);
+    let group_id = h.state().ui.document_windows.floating[0].0.id;
+
+    let vp = egui::ViewportId::from_hash_of(("test-behind-dock-vp", group_id));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("floating document viewport", group_id)), vp));
+    let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(window), ..Default::default() });
+    viewports.insert(vp, egui::ViewportInfo { inner_rect: Some(window), outer_rect: Some(window), native_pixels_per_point: Some(1.0), ..Default::default() });
+    let _ = h.ctx.run_ui(egui::RawInput { viewport_id: egui::ViewportId::ROOT, viewports: viewports.clone(), ..Default::default() }, |_| {});
+    let _ = h.ctx.run_ui(egui::RawInput { viewport_id: vp, viewports, ..Default::default() }, |_| {});
+
+    crate::canvas::document_windows::raise_in_stacking(&ctx, None);
+    assert_eq!(super::target_at(h.state(), dock).map(|(_, d, _)| d), None, "the hidden window behind the dock takes no drop");
+    crate::canvas::document_windows::raise_in_stacking(&ctx, Some(group_id));
+    assert_eq!(super::target_at(h.state(), dock).map(|(_, d, _)| d), Some(1), "in front of the main window it takes the drop");
 }
 
 /// Two flat documents, "source-doc" (40×30) and "dest-doc" (60×50), each with only a Background, the Move tool active.

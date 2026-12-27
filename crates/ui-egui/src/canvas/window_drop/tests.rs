@@ -102,6 +102,30 @@ fn a_file_dropped_on_the_canvas_is_placed_in_the_document() {
 }
 
 #[test]
+fn a_file_dropped_on_the_dock_over_the_canvas_opens_instead_of_being_placed() {
+    // Full Screen Mode With Menu Bar lays the toolbar and the panels over the canvas rect, so a drop on them lands inside
+    // it, but not on the visible canvas (#32065).
+    let (dir, file) = png_file("dock-over-canvas");
+    let mut h = harness(1);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    h.run_steps(8);
+    let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+    let button = egui_kittest::kittest::Queryable::query_all_by_label_contains(&h, "Create a new layer").next().expect("the dock shows").rect();
+    assert!(canvas.contains(button.center()), "the dock lies over the canvas");
+    let layers = h.state().session.active().unwrap().doc.layers.len();
+    drop_at(&mut h, &file, button.center());
+    let t = std::time::Instant::now();
+    while doc_names(&h).len() < 2 && t.elapsed() < std::time::Duration::from_secs(30) {
+        h.step();
+    }
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "the file opens as a document of its own");
+    let first = &h.state().session.documents()[0].doc;
+    assert_eq!(first.layers.len(), layers, "and the document under the dock gains no layer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_dropped_on_a_tab_opens_once_at_its_slot() {
     let (dir, file) = png_file("tab");
     let mut h = harness(2);
