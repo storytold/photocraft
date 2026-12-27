@@ -770,6 +770,11 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
     view.quick_mask_inactive || view.quick_mask_hidden_by_alpha
 }
 
+/// The change gives channels other indices.
+fn moves_channels(change: &RedoView) -> bool {
+    matches!(change, RedoView::DeleteAlpha(_))
+}
+
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363), and a channel
 /// move, the layer mask a new layer took the target over to, and the entry into and end of Quick Mask are taken back or
@@ -777,8 +782,11 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
-/// between); the step's own saved view, if any, then applies on top. `doc` is the document the step reached, whose
-/// channels a redone change to the view reads.
+/// between); the step's own saved view, if any, then applies on top. A step that moved channels to other
+/// indices (Delete Channel, Multichannel to Grayscale) keeps the channels' identity, so a
+/// target or eye does not land on the channel that took the index: going back brings the saved view
+/// back, going forward makes the step's change to the view, as Undo and Redo do. `doc` is the document
+/// the step reached, whose channels a redone change to the view reads.
 pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
@@ -797,15 +805,21 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
             RedoView::ActivateColors | RedoView::TargetNewMask(_) | RedoView::Show(_) => true,
             _ => false,
         };
+        let moves = redo.iter().any(moves_channels);
         if let Some(before) = before
-            && redo.iter().any(leaves)
+            && (moves || redo.iter().any(leaves))
         {
             v.clone_from(before);
+            if moves {
+                // An eye switched off from here on is the user's choice, which the redo keeps.
+                v.alpha_hidden_by_user.clear();
+            }
         }
         return;
     }
     for change in redo {
         match change {
+            RedoView::DeleteAlpha(_) => change.apply(v, doc),
             RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),
@@ -817,10 +831,10 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
                 change.apply(v, doc);
             }
             // Made again as Redo makes it, in the order the steps made them: entering Quick Mask takes the target from
-            // a mask, and a new spot channel shows. The other changes (a deleted or new channel, a mode change) stay with
+            // a mask, and a new spot channel shows. The other changes (a new channel, a mode change) stay with
             // the document, as their undo does not give the view back; a moved channel keeps its eye and target.
             RedoView::Show(_) | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
-            RedoView::Whole(_) | RedoView::DeleteAlpha(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
+            RedoView::Whole(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
         }
     }
 }
