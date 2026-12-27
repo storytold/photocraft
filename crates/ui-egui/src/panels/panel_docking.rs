@@ -115,7 +115,7 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     if show.is_none() && (panel == TRANSIENT_PANEL || registry::STYLE_GROUP.contains(&panel)) && is_front(app, panel) {
         // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
         let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
-        hide(app, owned)?;
+        hide(app, owned, false)?;
         if in_flyout {
             app.ui.flyout = None;
         }
@@ -137,23 +137,25 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         app.dock_model.hides.retain(|hidden| *hidden != owned);
         apply_during(app, vec![Action::open(owned.clone(), None)], false, Some(owned))?;
     } else {
-        hide(app, owned)?;
+        hide(app, owned, false)?;
     }
     Ok(show)
 }
 
 /// Closes `panel` for [`show_panel`], whether or not the workspace is locked. A close from the panel's tab or menu, or
-/// by `window.panel.close`, goes through [`apply`], which the lock refuses.
-fn hide(app: &mut PhotocraftApp, panel: String) -> Result<(), String> {
+/// by `window.panel.close`, goes through [`apply`], which the lock refuses. A hide that a button in a panel asked for
+/// during a divider drag or window move (`dragging`) leaves the layout unsaved, as the same close does unlocked: the
+/// end of the drag saves it ([`show`]).
+fn hide(app: &mut PhotocraftApp, panel: String, dragging: bool) -> Result<(), String> {
     if !app.workspaces.set.locked {
-        return apply(app, vec![Action::close(panel)]).map(drop);
+        return apply_during(app, vec![Action::close(panel)], dragging, None).map(drop);
     }
     let (next, closed) = planned(app, &[Action::close(panel.clone())], false)?;
     // An empty request only asks whether the dock pass runs: it then hides the panel when it ends ([`show`]).
     if request_actions(app.ctx(), Vec::<Action<String>>::new()).is_ok() {
         app.dock_model.hides.push(panel);
     } else {
-        commit(app, next, &closed, false);
+        commit(app, next, &closed, dragging);
     }
     Ok(())
 }
@@ -1100,7 +1102,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     for panel in std::mem::take(&mut app.dock_model.hides) {
         if is_shown(app, &panel)
-            && let Err(error) = hide(app, panel)
+            && let Err(error) = hide(app, panel, dragging)
         {
             app.ui.status = error;
         }
