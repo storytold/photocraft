@@ -177,6 +177,11 @@ impl CharacterStyleOptions {
         &self.pending.attrs
     }
 
+    /// Whether Preview is on.
+    pub(super) fn previews(&self) -> bool {
+        self.preview
+    }
+
     /// Sets the pending colour the picker gave: `params` as [`color_picker`] builds them for the command.
     pub(super) fn set_color(&mut self, params: Value) -> Result<(), String> {
         edit(&self.styles, &mut self.pending, params)
@@ -322,8 +327,16 @@ impl StackDialog for CharacterStyleOptions {
                 self.preview = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
-            "attrs" if value.is_object() => edit(&self.styles, &mut self.pending, json!({ "attrs": value, "replace": true })),
-            "attrs" => Err(FieldRefusal::Rejects(&value).message(field)),
+            "attrs" => {
+                let Value::Object(mut attrs) = value else { return Err(FieldRefusal::Rejects(&value).message(field)) };
+                // A value sent back as it was read is kept as it is: this build may not know the attribute (a newer file's).
+                let kept: StyleAttrs =
+                    self.pending.attrs.iter().filter(|(key, value)| attrs.get(*key) == Some(value)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                attrs.retain(|key, _| !kept.contains_key(key));
+                edit(&self.styles, &mut self.pending, json!({ "attrs": attrs, "replace": true }))?;
+                self.pending.attrs.extend(kept);
+                Ok(())
+            }
             _ => Err(FieldRefusal::Unknown.message(field)),
         }
     }
@@ -353,7 +366,8 @@ pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Valu
 pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no active document")?;
     let opening = st.doc.text_styles.char_style(id).ok_or("no such character style")?.clone();
-    let (document, styles) = (st.doc.id, st.doc.text_styles.clone());
+    // Without the file's own style records: the dialog resolves a style on every pass and never reads them.
+    let (document, styles) = (st.doc.id, TextStyles { psd_raw: None, ..st.doc.text_styles.clone() });
     if let Some(open) = current(app).filter(|open| open.document == document && open.style() == id) {
         return Ok(open.id());
     }

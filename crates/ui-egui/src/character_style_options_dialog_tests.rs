@@ -167,8 +167,30 @@ fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
                 assert!(refused.is_err(), "{id} {key}: not a boolean: {refused:?}");
                 assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "{id} {key}: no options open");
             }
+            crate::panel_docking::show_panel(h.state_mut(), panel, Some(true)).unwrap();
+            for options in [json!("1"), json!(-1), json!(1.5)] {
+                assert!(crate::menus::invoke(h.state_mut(), &ctx, &id, json!({"options": options})).is_err(), "{id}: {options} is no style's id");
+                assert!(crate::panel_docking::is_front(h.state(), panel), "{id}: a refused {options} leaves the panel");
+            }
         }
     }
+}
+
+/// A newer file's style can hold an attribute this build cannot read: `attrs` sent back as it was read keeps it.
+#[test]
+fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
+    let (mut h, _, style) = window(false);
+    let mut doc = (*h.state().session.active().unwrap().doc).clone();
+    doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
+    h.state_mut().session.active_mut().unwrap().doc = std::sync::Arc::new(doc);
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(SETTLE);
+    let mut attrs = fields(&h)["attrs"].clone();
+    attrs["size_pt"] = json!(44.0);
+    set(&mut h, "attrs", attrs.clone()).unwrap();
+    assert_eq!(fields(&h)["attrs"], attrs);
+    attrs["fromTheFuture"] = json!(8);
+    assert!(set(&mut h, "attrs", attrs).is_err(), "a new value of it is refused");
 }
 
 /// A style panel's reveal that follows the dialog's opening can be refused: the dialog opened for that call then closes

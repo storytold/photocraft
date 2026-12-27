@@ -80,10 +80,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "type.panels.paragraphStyles" | "window.panel.paragraphStyles" => true,
         _ => return None,
     };
-    let style = params.get("options").and_then(Value::as_u64)?;
+    let style = params.get("options").filter(|value| !value.is_null())?;
     if !matches!(crate::panel_docking::show_param(params), Ok(None | Some(true))) {
         return None;
     }
+    let Some(style) = style.as_u64() else { return Some(Err("options must be the id of a style".into())) };
     if !paragraph {
         let was_open = options_dialog::current(app).is_some();
         let opened = u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| options_dialog::open(app, style));

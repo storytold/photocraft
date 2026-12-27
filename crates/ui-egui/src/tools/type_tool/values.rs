@@ -431,25 +431,27 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 /// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
 ///
 /// Read every frame, so it never waits for the shared text engine: while a background job sets type with it (the
-/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands.
+/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands. A preview's
+/// answer is kept beside the document's: both are read in one frame.
 fn fonts_missing(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle]) -> bool {
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<[Option<(u64, Vec<CharStyle>, bool)>; 2]> = const { std::cell::RefCell::new([None, None]) };
     }
     if target(app).is_none() || in_force_in(app, preview) {
         return false;
     }
+    let at = usize::from(preview.is_some());
     let Some(engine) = photocraft_text::try_shared() else { return false };
     let generation = photocraft_text::fonts::shared_generation();
     let mut engine = match engine.try_lock() {
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            return LAST.with_borrow(|last| last.as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
+            return LAST.with_borrow(|last| last[at].as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
         }
     };
     let missing = chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c));
-    LAST.with_borrow_mut(|last| *last = Some((generation, chars.to_vec(), missing)));
+    LAST.with_borrow_mut(|last| last[at] = Some((generation, chars.to_vec(), missing)));
     missing
 }
 

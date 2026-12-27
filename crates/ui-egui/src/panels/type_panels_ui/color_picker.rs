@@ -186,7 +186,11 @@ fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
     let target = app.ui.type_panels.color_target.as_ref().filter(|t| valid(app, t));
     let picked = target.and_then(|t| {
         let color = app.framework.dialogs.get_by_id::<ColorPickerDialog>(t.dialog)?.current()?.color;
-        (!t.domain.same_rgb(color, t.color)).then(|| (t, t.color_params(color)))
+        // With Preview off the canvas has the document's colour, not the pending one the picker opened on.
+        let hidden = options_dialog::current(app).is_some_and(|open| !open.previews());
+        let under = if hidden { app.session.active().and_then(|st| self::color(&st.doc, t.kind, t.id).ok()) } else { None };
+        let same = if hidden { under.is_some_and(|c| t.domain.same_rgb(color, Srgba::from_rgb_array(c.to_rgb()))) } else { t.domain.same_rgb(color, t.color) };
+        (!same).then(|| (t, t.color_params(color)))
     });
     let pending = options_dialog::current(app)
         .filter(|open| options_dialog::holds(app, open.document(), open.style()))
@@ -208,13 +212,13 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
 
 /// What the Properties panel shows of [`pending_doc`], for its version (`region_versions::panel`).
 pub(crate) fn pending_key(app: &PhotocraftApp) -> Option<String> {
-    options_dialog::current(app).and_then(|_| canvas_key(app))
+    options_dialog::current(app).filter(|open| open.previews()).and_then(|_| canvas_key(app))
 }
 
 /// The active document as the canvas shows it while the options dialog of a character style previews its pending style,
 /// for the Properties panel.
 pub(crate) fn pending_doc(app: &mut PhotocraftApp) -> Option<Arc<Document>> {
-    options_dialog::current(app)?;
+    options_dialog::current(app).filter(|open| open.previews())?;
     let active = app.session.active_index()?;
     display_doc(app, active).map(|(doc, _)| doc)
 }
