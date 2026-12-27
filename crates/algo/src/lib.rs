@@ -1966,6 +1966,9 @@ mod wave_wrap_seam_tests;
 #[cfg(test)]
 mod wave_triangle_square_tests;
 
+#[cfg(test)]
+mod wind_step_edge_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
