@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(settle_one(&mut files), (DocId(3), Some("c".into())), "a file that can be read is not kept back by one that cannot");
 
         READABLE.store(true, SeqCst);
-        let _ = ctx.run_ui(egui::RawInput { time: Some(1e6), ..Default::default() }, |_| {});
+        ctx.run_ui(egui::RawInput { time: Some(1e6), ..Default::default() }, |_| {}).textures_delta.clear();
         assert_eq!(settle_one(&mut files), (DocId(1), None), "asked again: another file");
     }
 

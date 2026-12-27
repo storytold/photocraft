@@ -328,7 +328,8 @@ fn save_applied_to_all_waits_for_a_document_whose_file_has_not_answered() {
             w.borrow_mut().push(path.to_string());
             Ok(())
         }));
-        for (i, path) in ["/pics/a.psd", "/share/b.psd"].into_iter().enumerate() {
+        // Close All starts with the document opened last.
+        for (i, path) in ["/share/b.psd", "/pics/a.psd"].into_iter().enumerate() {
             make_dirty(&mut app, i);
             app.session.active_mut().unwrap().path = Some(path.into());
         }
