@@ -166,6 +166,10 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        // Diffuse on an empty pixel layer likewise (#29484).
+        if id == crate::filters::DIFFUSE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::diffuse_empty_refusal(self, &run_params)?;
+        }
         // A Levels pick in a CMYK or Lab document that cannot move its target refuses likewise (#25748).
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
             crate::adjust_params::levels_pick_refusal(self, &run_params)?;
