@@ -403,7 +403,6 @@ fn birds_eye_h_hold_from_brush_keeps_old_display_zoom_and_restores_after_mouse()
 #[test]
 fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distance() {
     const DRAG: f32 = 100.0;
-    // H tracks a hold even with Hand selected.
     let mut h = harness_sized(Tool::Hand, 3000, 2000);
     // Without Overscroll the canvas keeps a document that is wholly in view centred.
     h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = true);
@@ -412,6 +411,7 @@ fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distanc
     let original = h.state().ui.views[0].clone();
     let at = screen(&mut h, 1500.0, 1000.0);
     down(&mut h, Key::H);
+    assert!(h.state().ui.spring.is_some(), "H tracks a hold even with Hand selected");
     button(&mut h, at, true, Modifiers::NONE);
     h.run_steps(2);
     let fit = h.state().ui.views[0].zoom;
@@ -429,6 +429,8 @@ fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distanc
     button(&mut h, to, false, Modifiers::NONE);
     h.run_steps(3);
     up(&mut h, Key::H);
+    assert_eq!(h.state().ui.tool, Tool::Hand);
+    assert_eq!(h.state().ui.spring, None);
     let restored = &h.state().ui.views[0];
     assert_eq!(restored.zoom, original.zoom);
     let moved = restored.center[0] - original.center[0];
