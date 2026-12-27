@@ -141,6 +141,18 @@ fn enter_into_a_vector_mask_keeps_the_work_path_selected() {
     assert!(work_path_shown(h.state()));
 }
 
+/// ↩ deselects the Work Path it wrote even when the new path is the same as the one it replaced.
+#[test]
+fn enter_deselects_a_new_work_path_identical_to_the_one_it_replaced() {
+    let mut h = harness(Tool::CurvaturePen);
+    for round in ["first", "identical"] {
+        draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
+        assert_eq!(work_anchors(&h), [[[20.0, 20.0], [120.0, 20.0]]], "{round}");
+        assert_eq!(h.state().ui.selected_path, None, "{round}: not selected");
+        assert_eq!(overlaid(&h), 0, "{round}: no outline on the canvas");
+    }
+}
+
 /// #33412: ↩ with the Curvature Pen hides the Work Path as the Pen's does, and the next path replaces it.
 #[test]
 fn enter_with_the_curvature_pen_deselects_the_work_path_and_the_next_path_replaces_it() {

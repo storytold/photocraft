@@ -780,11 +780,9 @@ fn end_for_other_tool(app: &mut PhotocraftApp) {
 /// listed in the Paths panel, but not drawn, and the next path replaces it instead of joining it (#12892). Esc
 /// ([`end_keeping`]) keeps it selected. The Curvature Pen, which shares the draft, does the same (#33412).
 fn submit(app: &mut PhotocraftApp) {
-    let work_path = |app: &PhotocraftApp| app.session.active().and_then(|st| st.doc.work_path.clone());
-    // A live Work Path (#12890) already holds the finished path: ↩ adds no step, so the change to compare with is none.
+    // A live Work Path (#12890) already holds the finished path, down to a single anchor the commit does not write.
     let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
-    let before = work_path(app);
-    if pen::pen_commit(app, false) && (live || work_path(app) != before) {
+    if pen::try_pen_commit(app, false).is_ok_and(|into_work_path| live || into_work_path) {
         pen::deselect_finished_work_path(app);
     }
 }
