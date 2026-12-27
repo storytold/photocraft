@@ -133,6 +133,8 @@ struct UiRuleFacts<'a> {
     dropped_patch: Option<u64>,
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
+    /// View › Compare with Original: whether it is on, which holds most rows back, and whether it can start.
+    compare: (bool, bool),
     /// Remove strokes waiting for Apply grey most rows.
     remove_strokes: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
@@ -152,7 +154,8 @@ struct UiRuleFacts<'a> {
     services: (bool, bool, bool),
     /// File › Save is greyed with nothing to save; an open transform box with a change or a file changed on disk counts (#29977).
     nothing_to_save: bool,
-    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    /// Paste's rows read what the OS clipboard holds: (text, an image to paste), probed on focus gain and own copies;
+    /// a purge changes it too.
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,
@@ -324,6 +327,7 @@ impl<'a> RuleFacts<'a> {
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 dropped_patch: ui.cam_transform.as_ref().map(|t| t.session.revision()),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
+                compare: (crate::canvas::compare_split::on(app), crate::canvas::compare_split::available(app)),
                 remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),

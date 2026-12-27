@@ -2098,6 +2098,8 @@ mod artistic_highlights_tests;
 #[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
+mod custom_transparent_edge_tests;
+#[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
@@ -2115,6 +2117,8 @@ mod extrude_grid_tests;
 mod extrude_level_height_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
+#[cfg(test)]
+mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
@@ -2145,6 +2149,8 @@ mod paint_bucket_alpha_edge_tests;
 mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
+#[cfg(test)]
+mod polar_non_square_tests;
 #[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
