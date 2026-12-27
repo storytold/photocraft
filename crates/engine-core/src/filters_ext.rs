@@ -638,13 +638,6 @@ pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
     }
 }
 
-/// Crystallize's size alone, for a step recorded again (#27720).
-pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
-    if id == "filter.pixelate.crystallize" {
-        supply_last_values(s, id, p);
-    }
-}
-
 /// A flattened document (or one of its layers, alone) over the canvas, laid over white, as an opaque
 /// map image, and whether it is 8-bit. Displace shifts by the map's first two channels: a CMYK or Lab
 /// document's own, red and green otherwise. On an 8-bit document, partly transparent pixels are
