@@ -403,8 +403,9 @@ pub(crate) struct DockModel {
     flyout_focus: Option<(&'static str, DocKey)>,
     toolbar_extra: u16,
     /// The rects of the dock columns the last real pass laid over the canvas (Full Screen Mode With Menu Bar, #32065);
-    /// empty while the docks take their own room. The canvas rect then reaches under them: a drop or a hit test on the
-    /// canvas skips these points, and the fit commands leave their width bare.
+    /// empty while the docks take their own room, as they do beside a panel group outside the docks
+    /// ([`docks_over_canvas`]). The canvas rect then reaches under them: a drop or a hit test on the canvas skips
+    /// these points, and the fit commands leave their width bare.
     over_canvas: Vec<OverCanvas>,
     /// Whether [`Self::over_canvas`] was measured by a pass that laid the docks over the canvas.
     over_canvas_known: bool,
@@ -438,9 +439,23 @@ struct OverCanvas {
 }
 
 /// Whether the toolbar and the panels lie over the canvas, which then fills the window (#32065): in Full Screen Mode With
-/// Menu Bar, while one document shows. Documents arranged side by side keep their room beside the docks.
+/// Menu Bar, while one document shows. Documents arranged side by side keep their room beside the docks, and so does a
+/// workspace with a panel group beside the canvas outside the docks (the Timeline below it): the dock area would lay
+/// that group over the canvas too, which the model does not measure, so the group keeps its own room.
 pub(crate) fn docks_over_canvas(app: &PhotocraftApp) -> bool {
-    app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar && crate::canvas::document_area::pane_views(app, app.last_canvas_rect).is_none()
+    app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar
+        && crate::canvas::document_area::pane_views(app, app.last_canvas_rect).is_none()
+        && !app.ui.docking.layout().root.as_ref().is_some_and(group_beside_canvas)
+}
+
+/// Whether a tab group or an accordion other than the canvas alone lies in `node` outside every dock.
+fn group_beside_canvas(node: &Node<String>) -> bool {
+    match node {
+        Node::Split { first, second, .. } => group_beside_canvas(first) || group_beside_canvas(second),
+        Node::Dock { .. } => false,
+        Node::Tabs { panels, .. } => !matches!(panels.as_slice(), [panel] if panel == CANVAS),
+        _ => true,
+    }
 }
 
 impl DockModel {

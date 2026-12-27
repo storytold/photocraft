@@ -201,6 +201,33 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     assert_ne!(canvas_and_views(&mut h).1, standard.1, "the same wheel over the bare canvas moves the view");
 }
 
+/// A panel group beside the canvas outside the docks (the Timeline of the Motion workspace, below it) would lie over the
+/// canvas too, with a rect the app does not measure: with it, the docks keep their own room, and a file dropped on the
+/// Timeline opens instead of landing in the document (#32065).
+#[test]
+fn the_timeline_keeps_its_room_with_the_menu_bar() {
+    let mut h = app_window();
+    run(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.motion"}));
+    rest(&mut h, on_canvas(), 0.5);
+    let timeline: Vec<Pos2> = h.query_all_by_label_contains("Timeline").map(|node| node.rect().center()).collect();
+    assert!(!timeline.is_empty(), "the Motion workspace shows the Timeline");
+    let standard = canvas_and_views(&mut h);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.5);
+    assert!(h.state().dock_model.over_canvas_rects().next().is_none(), "the docks take their own room beside the Timeline");
+    let (canvas, views) = canvas_and_views(&mut h);
+    let sides = |rect: &Value| (rect[0].as_f64().unwrap(), rect[2].as_f64().unwrap());
+    assert_eq!(sides(&canvas), sides(&standard.0), "the canvas stays between the toolbar and the dock");
+    assert_eq!(views, standard.1, "zoom and view centre stay");
+    let ctx = h.ctx.clone();
+    let canvas = h.state().drop_canvas_rect.expect("the canvas shows");
+    let below: Vec<Pos2> = timeline.into_iter().filter(|at| at.y > canvas.bottom()).collect();
+    assert!(!below.is_empty(), "the Timeline lies below the canvas: {canvas:?}");
+    for at in below {
+        assert!(!matches!(h.state().drop_to(&ctx, Some(at)), crate::file_open::DropTo::Canvas { .. }), "a drop on the Timeline at {at:?} opens");
+    }
+}
+
 /// The real app window with one 6000 × 300 document, Overscroll as `overscroll` says.
 fn wide_window(overscroll: bool) -> AppHarness {
     let mut s = photocraft_engine::Session::new();
