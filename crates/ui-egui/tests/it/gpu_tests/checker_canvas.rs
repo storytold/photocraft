@@ -404,10 +404,10 @@ fn pixel_grid_is_solid_and_visible_cpu_2x() {
 
 /// Renders a transparent document at 200 % with the view turned by `degrees` and checks the cells along the document's
 /// own axes: a light cell at its top-left corner, and neighbours along either axis alternate (#34342).
-fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
+fn cells_turn_with_the_view(gpu: bool, ppp: f32, degrees: f32) {
     use craft::behavior::kurbo::Point;
     let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut h) = harness_with(gpu) else { return };
+    let Some(mut h) = harness_with_scale(gpu, ppp) else { return };
     h.run_steps(4);
     let doc = 64;
     open_document(&mut h, doc, false, false);
@@ -436,7 +436,9 @@ fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
     assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
     let (at, view) = corner(&h);
     if quarter {
-        assert!(at.x.rem_euclid(1.0) == 0.5 && at.y.rem_euclid(1.0) == 0.5, "the document's corner lies on a pixel centre, at {at:?}");
+        // Within the f32 rounding a fractional interface scale leaves; the shader snaps it as the rasterizer does.
+        let centred = |v: f32| (v.rem_euclid(1.0) - 0.5).abs() < 1e-3;
+        assert!(centred(at.x) && centred(at.y), "the document's corner lies on a pixel centre, at {at:?}");
     }
     let off = (view.rotation - f64::from(degrees)).rem_euclid(360.0);
     assert!(off.min(360.0 - off) < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
@@ -481,12 +483,15 @@ fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
 
 #[test]
 fn checker_cells_turn_with_the_view() {
-    cells_turn_with_the_view(true, 30.0);
+    cells_turn_with_the_view(true, 1.0, 30.0);
 }
 
 #[test]
 fn checker_cells_turn_with_a_quarter_turned_view() {
-    for degrees in [90.0, 180.0, 270.0] {
-        cells_turn_with_the_view(true, degrees);
+    // 175 %: the cell side and the corner are not whole points, so both carry f32 rounding.
+    for ppp in [1.0, 1.75] {
+        for degrees in [90.0, 180.0, 270.0] {
+            cells_turn_with_the_view(true, ppp, degrees);
+        }
     }
 }

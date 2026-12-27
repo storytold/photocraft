@@ -103,7 +103,10 @@ impl CanvasCallback {
         let (cell, at, light, dark) = match self.checker {
             Some(c) if c.cell > 0.0 && c.origin.is_finite() => {
                 let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
-                (c.cell, [c.origin.x * ppp, c.origin.y * ppp], rgb(c.light), rgb(c.dark))
+                // On the rasterizer's 1/256 px grid, so a rounding error (a fraction of that) can't move a cell edge off a
+                // pixel centre it shares with the document's edge.
+                let snap = |v: f32| (v * 256.0).round() / 256.0;
+                (c.cell, [snap(c.origin.x * ppp), snap(c.origin.y * ppp)], rgb(c.light), rgb(c.dark))
             }
             _ => (0.0, [0.0; 2], [0.0; 3], [0.0; 3]),
         };
