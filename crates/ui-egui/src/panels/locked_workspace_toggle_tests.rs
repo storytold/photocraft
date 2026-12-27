@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
-use super::{PhotocraftApp, is_front, is_shown, show};
+use super::{PhotocraftApp, is_front, is_shown, show, show_panel};
 use crate::app::framework::BuildApp;
 
 fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
@@ -43,6 +43,7 @@ fn a_toggle_hides_and_shows_a_panel_under_the_lock_and_a_close_is_still_refused(
 fn a_toggle_from_a_panel_body_hides_a_panel_under_the_lock() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     for (panel, x) in [("gradientEditor", 100), ("gradients", 700)] {
+        show_panel(&mut app, panel, Some(true)).unwrap();
         invoke(&mut app, "window.panel.float", json!({"panel": panel, "x": x, "y": 100})).unwrap();
     }
     invoke(&mut app, "workspace.lock", json!({})).unwrap();
