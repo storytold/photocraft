@@ -156,6 +156,10 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            // Reduce Noise is refused in RGB 32-bit documents (#31762); reduce_noise_modes_tests covers it.
+            if id == "filter.noise.reduceNoise" && depth == 32 && mode == "rgb" {
+                continue;
+            }
             // Refused in these documents (#30255 and the like); `filter_document_modes_tests` checks where.
             let refused = match id {
                 "filter.stylize.extrude" => depth > 8,
