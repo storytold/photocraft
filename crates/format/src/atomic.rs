@@ -222,10 +222,10 @@ impl AtomicFs for RealFs {
     }
 }
 
-/// Whether `path` is in the document portal's mount: `/run/user/<uid>/doc/…` on the host and in a
-/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox. Only Linux has the portal.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn in_document_portal(path: &Path) -> bool {
+/// Whether `path` has the form of a Linux document portal path: `/run/user/<uid>/doc/…` on
+/// the host and in a Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox. This checks
+/// the spelling only. It does not establish that the portal granted access to a file.
+pub fn in_document_portal(path: &Path) -> bool {
     use std::path::Component;
     // `..` would lead out of the mount while the path still starts in it.
     if path.components().any(|c| c == Component::ParentDir) {
