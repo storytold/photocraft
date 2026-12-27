@@ -886,6 +886,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard,
+            effects_hidden: false,
             canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing

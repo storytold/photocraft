@@ -166,9 +166,12 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
         return true;
     }
     if id.starts_with("layer.layerStyle.") {
-        // Global Light and Hide All Effects are document-wide (the engine greys Global Light when the
+        // Global Light and Hide / Show All Effects are document-wide (the engine greys Global Light when the
         // Background is the only layer, #14681).
-        return !matches!(id, "layer.layerStyle.globalLight" | "layer.layerStyle.hideAllEffects" | "layer.layerStyle.copyLayerStyle");
+        return !matches!(
+            id,
+            "layer.layerStyle.globalLight" | "layer.layerStyle.hideAllEffects" | "layer.layerStyle.showAllEffects" | "layer.layerStyle.copyLayerStyle"
+        );
     }
     // Transforms and Content-Aware Scale need a selection on the Background (they then move the
     // selected pixels).
