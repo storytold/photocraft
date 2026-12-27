@@ -334,6 +334,19 @@ fn layer_style_picker_control_binds_previews_confirms_and_cancels() {
     call(&mut app, &ctx, "ui.dialog.open", json!({"kind":"colorPicker","parent":parent,"effect":"fx1","field":"stops","stop":1}));
     assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":parent}))["ok"], true);
     assert!(dialogs(&mut app, &ctx).is_empty());
+
+    let reopened = call(&mut app, &ctx, "ui.dialog.open", json!({"kind":"layerStyle","effect":"gradientOverlay"}))["result"]["dialog"].clone();
+    assert_ne!(reopened, parent);
+    let picker = |app: &mut PhotocraftApp, target: &Value| {
+        call(app, &ctx, "ui.dialog.open", json!({"kind":"colorPicker","parent":target,"effect":"fx1","field":"stops","stop":0}))
+    };
+    assert_eq!(picker(&mut app, &parent)["ok"], false, "the old parent cannot open a picker");
+    let child = picker(&mut app, &reopened);
+    assert_eq!(child["ok"], true, "{child}");
+    let row = top_dialog(&mut app, &ctx);
+    assert_eq!(row["id"], child["result"]["dialog"]);
+    assert_eq!(row["parent"], reopened);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":reopened}))["ok"], true);
 }
 
 #[test]
@@ -427,6 +440,54 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
         }
         assert_eq!(ok(&mut app, "ui.dialog.cancel", json!({"dialog": prompt})), false, "nothing left to cancel");
     }
+}
+
+/// #34294: the same filter on another document reuses the host id. A delayed request for the
+/// first document must neither edit the second preview nor answer it.
+#[test]
+fn a_closed_dialog_id_cannot_control_the_next_opening_on_another_document() {
+    let (mut app, ctx) = app_with_document();
+    let command = "filter.blur.gaussianBlur";
+    let first = call(&mut app, &ctx, "ui.dialog.open", json!({"kind":"command", "command":command}))["result"]["dialog"].clone();
+    let host_id = app.framework.dialogs.stack().top().unwrap();
+    let original = top_dialog(&mut app, &ctx);
+    assert!(first.is_string(), "{first}");
+    assert_eq!(original["id"], first);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":first}))["ok"], true);
+    app.run("file.new", json!({"width":24,"height":24})).unwrap();
+    let second = invoked_dialog(&mut app, &ctx, command);
+    let listed = top_dialog(&mut app, &ctx);
+    assert_eq!(app.framework.dialogs.stack().top(), Some(host_id), "the host reused its layout id");
+    assert_eq!(super::inspect::dialog_key(&app, host_id), second.as_str().unwrap(), "rects uses the listed id");
+    assert_eq!(listed["key"], original["key"]);
+    assert_eq!(listed["id"], second);
+    assert_ne!(first, second);
+    let number = |id: &Value| id.as_str().unwrap().parse::<u64>().unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":number(&first)}))["ok"], false);
+    let revision = app.session.active().unwrap().revision;
+    for method in ["ui.dialog.set", "ui.dialog.confirm", "ui.dialog.cancel", "ui.dialog.apply"] {
+        let refused = call(&mut app, &ctx, method, json!({"dialog":first,"field":"radius","value":7.5}));
+        assert_eq!(refused["ok"], false, "{method}: {refused}");
+        assert!(refused["error"].as_str().is_some_and(|e| e.contains("no dialog")), "{method}: {refused}");
+        assert_eq!(top_dialog(&mut app, &ctx), listed, "{method} left the new opening and fields intact");
+        assert_eq!(app.session.active().unwrap().revision, revision);
+    }
+    for (target, radius) in [(listed["key"].clone(), 4.5), (json!("top"), 5.5), (json!(number(&second)), 6.5)] {
+        let set = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog":target,"field":"radius","value":radius}));
+        assert_eq!(set["ok"], true, "{target}: {set}");
+        let current = top_dialog(&mut app, &ctx);
+        assert_eq!(current["id"], second);
+        assert_eq!(current["fields"]["radius"], radius);
+    }
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":second}))["ok"], true);
+    // A third opening must also reject the first *replacement* id, not just the raw layout id.
+    let third = invoked_dialog(&mut app, &ctx, command);
+    assert_ne!(third, first);
+    assert_ne!(third, second);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog":second}))["ok"], false);
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], third);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":third}))["ok"], true);
+    assert!(dialogs(&mut app, &ctx).is_empty());
 }
 
 /// `"top"` names the topmost hosted dialog in `ui.dialog.*` (dl.K9), and a field keyed as the
@@ -1253,6 +1314,8 @@ fn ui_set_rejects_brush_size_overflow_before_applying_other_fields() {
 fn preferences_apply_is_available_over_control_without_closing() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
+    let previous = invoked_dialog(&mut app, &ctx, "edit.preferences.interface");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": previous}))["ok"], true);
     let r = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "edit.preferences.interface"}));
     // The Preferences window is held by the app; control addresses it by the id `ui.inspect` lists,
     // and the reply names it by that id (#15544).
@@ -1260,9 +1323,13 @@ fn preferences_apply_is_available_over_control_without_closing() {
     let window = listed.iter().find(|d| d["key"] == "preferences").expect("the Preferences window is listed");
     assert_eq!(r["result"]["dialog"], window["id"], "{r}");
     let id = window["id"].clone();
+    assert_ne!(previous, id);
     let mut values = window["fields"]["values"].clone();
     values["interface"]["uiScale"] = json!("200");
     assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    let saved = app.session.prefs().interface.ui_scale;
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": previous}))["ok"], false, "stale Apply");
+    assert_eq!(app.session.prefs().interface.ui_scale, saved, "the draft was not saved");
     assert_eq!(call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}))["ok"], true);
     assert_eq!(app.session.prefs().interface.ui_scale, photocraft_engine::prefs::UiScale::P200);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}))["ok"], true, "Apply left the window open");

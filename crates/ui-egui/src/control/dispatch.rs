@@ -143,9 +143,9 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
     )
 }
 
-/// The id of the top hosted dialog as `ui.inspect` lists it (a decimal string).
+/// The id of the top reachable dialog as `ui.inspect` lists it.
 fn top_dialog(app: &PhotocraftApp) -> Option<String> {
-    app.framework.dialogs.stack().top().map(|id| id.value().to_string())
+    craft::automation::dialogs::open_ids(&app.framework.dialogs).last().map(|&id| super::inspect::dialog_key(app, id))
 }
 
 fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
@@ -321,7 +321,16 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         let previous = std::mem::replace(&mut app.control_invoked, true);
         let result = crate::menus::invoke_typed(app, ctx, id, params);
         app.control_invoked = previous;
-        result
+        result.map(|mut reply| {
+            // Only a menu's own dialog result names a host id. Never walk arbitrary command output.
+            if let Some(field) = reply.get_mut("dialog")
+                && let Some(raw) = super::dialogs::decimal(field)
+                && let Some(id) = craft::automation::dialogs::open_ids(&app.framework.dialogs).into_iter().find(|id| id.value() == raw)
+            {
+                *field = Value::String(super::inspect::dialog_key(app, id));
+            }
+            reply
+        })
     })
 }
 

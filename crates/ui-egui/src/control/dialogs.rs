@@ -4,7 +4,7 @@
 //! (`craft::automation::dialogs::dialog_id`). Production's field and choice names map to the framework's field ids
 //! through [`FIELD_KEYS`], in one place for every dialog type.
 
-use craft::automation::dialogs::dialog_id;
+use craft::automation::dialogs::open_ids;
 use craft::ui::dialog::DialogId;
 use serde_json::{Value, json};
 
@@ -84,10 +84,11 @@ fn open_color_picker(app: &mut PhotocraftApp, _ctx: &egui::Context, p: &Value) -
     }
     if p.get("parent").is_some() {
         // The parent is the dialog id `ui.inspect` lists (a string of its number).
-        let parent = p.get("parent").and_then(|id| id.as_u64().or_else(|| id.as_str().and_then(|id| id.parse().ok())));
+        let parent = p.get("parent").and_then(decimal);
         let (Some(parent), Some(effect), Some(field)) = (parent, s("effect"), s("field")) else {
             return Err("need the Layer Style dialog's id as `parent` and string `effect` and `field`".into());
         };
+        let parent = resolve_opening(app, parent)?.value();
         let stop = match p.get("stop") {
             None | Some(Value::Null) => None,
             Some(v) => match v.as_u64().and_then(|i| usize::try_from(i).ok()) {
@@ -110,6 +111,43 @@ fn open_color_picker(app: &mut PhotocraftApp, _ctx: &egui::Context, p: &Value) -
 
 fn host(app: &PhotocraftApp) -> &craft::ui::dialog::DialogHost {
     &app.framework.dialogs
+}
+
+pub(super) fn decimal(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+/// The host reuses its layout id on reopen. Keep the original decimal id for the first opening
+/// named over control, then mix in the opening serial. Remember just one serial per host id, not
+/// every closed dialog. Like the host's by-id methods, address the first opening sharing an id.
+pub(super) fn opening_id(app: &PhotocraftApp, id: DialogId) -> u64 {
+    let Some(opening) = host(app).openings().into_iter().find(|opening| opening.id == id) else { return id.value() };
+    let first = app.ctx().data_mut(|data| *data.get_temp_mut_or_insert_with(id.with("control.firstOpening"), || opening.serial));
+    if first == opening.serial { id.value() } else { id.with(("control.opening", opening.serial)).value() }
+}
+
+fn resolve_opening(app: &PhotocraftApp, number: u64) -> Result<DialogId, String> {
+    open_ids(host(app))
+        .into_iter()
+        .find(|&id| opening_id(app, id) == number)
+        .ok_or_else(|| format!("no dialog {number} is open; use the current id from ui.inspect"))
+}
+
+fn resolve(app: &PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    let value = params.get("dialog").ok_or("missing `dialog`")?;
+    if let Some(number) = decimal(value) {
+        return resolve_opening(app, number);
+    }
+    let name = value.as_str().ok_or("expected a dialog id, key or `top`")?;
+    if name == "top" {
+        return craft::automation::dialogs::dialog_id(host(app), params);
+    }
+    let dialogs = host(app).open_dialogs();
+    open_ids(host(app))
+        .into_iter()
+        .rev()
+        .find(|&id| dialogs.iter().find(|d| d.id == id).and_then(|d| d.key.as_deref()) == Some(name))
+        .ok_or_else(|| format!("no open dialog has key `{name}`"))
 }
 
 fn fields_of(app: &PhotocraftApp, id: DialogId) -> Value {
@@ -507,7 +545,7 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             None => return Some(err("no unsaved-changes prompt is open")),
         }
     } else {
-        match dialog_id(host(app), p) {
+        match resolve(app, p) {
             Ok(id) => id,
             Err(e) => return Some(err(e)),
         }
@@ -534,7 +572,7 @@ fn open(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     let normal: String = chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default();
     let Some((_, opener)) = KINDS.iter().find(|(name, _)| *name == normal) else { return err(format!("unknown dialog kind `{kind}`")) };
     match opener(app, ctx, p) {
-        Ok(id) => ok(json!({"dialog": id.value().to_string()})),
+        Ok(id) => ok(json!({"dialog": super::inspect::dialog_key(app, id)})),
         Err(e) => err(e),
     }
 }
@@ -642,7 +680,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
         Ok(match question {
             _ if unsaved => json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}),
-            Some(question) => json!({"dialog": question.value().to_string()}),
+            Some(question) => json!({"dialog": super::inspect::dialog_key(app, question)}),
             None => Value::Null,
         })
     })
