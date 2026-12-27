@@ -1204,15 +1204,34 @@ fn invert_desaturate_equalize_mode_refusal(s: &Session, id: &str, label: &str) -
     }
 }
 
+/// Why the pixel layer Invert, Desaturate or Equalize would edit (the active one or the one
+/// `"layer"` names) greys them (#30384), as measured in the reference application: it is hidden,
+/// or its image pixels or everything are locked (a group's Lock All included, as when the command
+/// runs). A transparency or position lock passes. A layer inside a hidden group and a hidden or
+/// locked smart object were not measured and pass.
+fn invert_desaturate_equalize_layer_refusal(s: &Session, p: &Value, label: &str) -> Option<String> {
+    let d = s.active()?;
+    let id = crate::commands::layer_param(s, p).ok()?;
+    let layer = d.doc.layer(id)?;
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    if !layer.visible {
+        return Some(format!("{label} is not available because the layer \"{}\" is hidden", layer.name));
+    }
+    crate::commands::check_pixels_unlocked(&d.doc, id).err().map(|e| e.to_string())
+}
+
 /// Invert's, Desaturate's and Equalize's precondition for a call with `p`, its target filled in
-/// from the Channels panel. On the image's pixels (a single colour channel included) the document's
-/// mode and depth grey them ([`invert_desaturate_equalize_mode_refusal`], #30388). Desaturate and
-/// Equalize are also greyed when they would edit a smart object's pixels (the active one or the one
-/// `"layer"` names), as in the reference application (#30386); Invert records a smart filter there. Smart filters a document already
-/// holds still render through [`adjust_as_filter`]. Other pixel targets keep [`has_adjustable`]'s
-/// layer check, on the layer the call names; an alpha channel or Quick Mask keeps
-/// [`has_adjustable`]. `None` for any other command, and for a layer mask or a filter mask (not
-/// measured), which keep their own checks.
+/// from the Channels panel. On the image's pixels (a single colour channel included) the
+/// document's mode and depth grey them ([`invert_desaturate_equalize_mode_refusal`], #30388), and
+/// so does a hidden or locked pixel layer ([`invert_desaturate_equalize_layer_refusal`], #30384).
+/// Desaturate and Equalize are also greyed when they would edit a smart object's pixels (the
+/// active one or the one `"layer"` names), as in the reference application (#30386); Invert
+/// records a smart filter there. Smart filters a document already holds still render through
+/// [`adjust_as_filter`]. Other pixel targets keep [`has_adjustable`]'s layer check, on the layer
+/// the call names; an alpha channel or Quick Mask keeps [`has_adjustable`]. `None` for any other
+/// command, and for a layer mask or a filter mask (not measured), which keep their own checks.
 pub(crate) fn invert_desaturate_equalize_enabled_with(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     let label = match id {
@@ -1225,9 +1244,11 @@ pub(crate) fn invert_desaturate_equalize_enabled_with(s: &Session, id: &str, p: 
         Target::Mask | Target::FilterMask => None,
         Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
         Target::Pixels if let Some(why) = invert_desaturate_equalize_mode_refusal(s, id, label) => Some(Err(why)),
-        // Otherwise Invert keeps its own checks on the pixels, as before.
-        Target::Pixels if id == INVERT_ID => None,
-        Target::Pixels if matches!(smart_pixel_target(s, p), Ok(Some(_))) => Some(Err(format!("{label} is not available on a smart object"))),
+        Target::Pixels if let Some(why) = invert_desaturate_equalize_layer_refusal(s, p, label) => Some(Err(why)),
+        // Invert records a smart filter on a smart object.
+        Target::Pixels if id != INVERT_ID && matches!(smart_pixel_target(s, p), Ok(Some(_))) => {
+            Some(Err(format!("{label} is not available on a smart object")))
+        }
         Target::Pixels => Some(adjustable_layer_ok(s, crate::commands::layer_param(s, p).ok())),
     }
 }
@@ -2047,6 +2068,9 @@ mod adjust_match_color_ignore_selection_tests;
 #[cfg(test)]
 #[path = "desaturate_equalize_smart_object_tests.rs"]
 mod desaturate_equalize_smart_object_tests;
+#[cfg(test)]
+#[path = "invert_desaturate_equalize_layer_state_tests.rs"]
+mod invert_desaturate_equalize_layer_state_tests;
 #[cfg(test)]
 #[path = "invert_desaturate_equalize_mode_tests.rs"]
 mod invert_desaturate_equalize_mode_tests;

@@ -463,8 +463,9 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
-    // Invert, Desaturate and Equalize grey some modes and depths (#30388); Desaturate and Equalize
-    // also a smart object, a named one included (#30386).
+    // Invert, Desaturate and Equalize grey some modes and depths (#30388) and a hidden or locked
+    // pixel layer (#30384); Desaturate and Equalize also a smart object (#30386); a named layer
+    // included.
     if let Some(r) = invert_desaturate_equalize_target_enabled(s, id, p) {
         return Some(r);
     }
