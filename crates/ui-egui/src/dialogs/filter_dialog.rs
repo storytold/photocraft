@@ -557,7 +557,8 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
-/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+/// Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846), Lens Flare
+/// (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.distort.displace",
@@ -565,6 +566,11 @@ const STICKY_RUNS: &[&str] = &[
     "filter.distort.ripple",
     "filter.distort.spherize",
     "filter.distort.twirl",
+    "filter.distort.wave",
+    "filter.render.lensFlare",
+    "filter.render.fibers",
+    "filter.distort.zigZag",
+    "filter.distort.shear",
     super::stroke_ui::COMMAND,
 ];
 
@@ -613,6 +619,10 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         let value = match &param.kind {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
             ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
+            // Lens Flare's centre can be passed outside the image, which its dialog cannot hold (#30718).
+            ParamKind::Range { .. } if command == "filter.render.lensFlare" && matches!(param.key.as_str(), "centerX" | "centerY") => {
+                v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(0.0, 1.0)))
+            }
             ParamKind::Range { .. } => v.as_f64().map(FieldValue::Number),
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,

@@ -1128,7 +1128,11 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod fibers_scripted_run_tests;
+#[cfg(test)]
 mod filter_range_alert_tests;
+#[cfg(test)]
+mod lens_flare_remembered_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
@@ -1137,6 +1141,8 @@ mod new_brush_include_pattern_tests;
 mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
+#[cfg(test)]
+mod shear_scripted_values_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
