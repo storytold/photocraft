@@ -7,7 +7,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{RecentSort, RecentView};
 use craft::ui::text::InvalidZoom;
-use photocraft_doc::{Document, LayerContent};
+use photocraft_doc::{ColorMode, Document, LayerContent};
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -134,14 +134,27 @@ pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues 
         let doc: &Document = &st.doc;
         let mut values = StatusValues::default();
         values.document_sizes = Some(document_sizes(doc));
-        values.document_profile = Some(format!("{} ({}bpc)", profile_name(doc), doc.depth.bits()));
+        // A Bitmap document has one bit per pixel although it is edited as 8-bit, so without a profile no depth is shown.
+        let name = profile_name(doc);
+        values.document_profile =
+            Some(if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Bitmap { name } else { format!("{name} ({}bpc)", doc.depth.bits()) });
         values.document_dimensions = Some(PixelSize::new(doc.size.width, doc.size.height));
         values.document_resolution = Some(f64::from(doc.resolution_dpi));
         values.layer_count = Some(doc.layer_count());
         values
     });
     values.current_tool = Some(super::tool_commands::command_of(app.ui.tool).into());
+    // Outside the cache: the decimal mark is not part of its key.
+    values.measurement_scale = Some(measurement_scale(app, &st.doc));
     values
+}
+
+/// The status bar's Measurement Scale text; a scale other than the default reads `Custom (...)`.
+fn measurement_scale(app: &PhotocraftApp, doc: &Document) -> String {
+    let scale = &doc.measurement.scale;
+    let decimal = Env::of_root(app.ctx()).format().separators().0;
+    let text = crate::tools::analysis::dialogs::scale_text(scale.pixel_length, scale.logical_length, &scale.units, decimal);
+    if scale.is_default() { text } else { format!("{} ({text})", tl!("Custom")) }
 }
 
 /// Opens the Invalid zoom alert for a zoom entry the field cut to its range. The status bar, the options bar and the
@@ -168,22 +181,42 @@ pub fn fmt_bytes(b: u64) -> String {
 pub fn document_sizes(doc: &Document) -> (u64, u64) {
     let bpc = (doc.depth.bits() / 8).max(1) as u64;
     let channels = doc.mode.color_channels().max(1) as u64;
-    let flat = doc.size.width as u64 * doc.size.height as u64 * channels * bpc;
+    let (width, height) = (doc.size.width as u64, doc.size.height as u64);
+    // Indexed and Bitmap are stored expanded for editing; flattened, they are one index byte or one bit per pixel.
+    // Bitmap widths that are not a multiple of 8 were not measured, so they keep the general formula.
+    let flat = match doc.mode {
+        ColorMode::Bitmap if width.is_multiple_of(8) => (width / 8) * height,
+        ColorMode::Indexed => width * height,
+        _ => width * height * channels * bpc,
+    };
+    let background = doc.background().map(|l| l.id);
     let mut layered = 0u64;
     for (_, _, l) in doc.walk() {
-        if let LayerContent::Raster(s) = &l.content {
+        if Some(l.id) == background {
+            continue;
+        }
+        let surface = match &l.content {
+            LayerContent::Raster(s) => Some(s),
+            LayerContent::Smart(s) => s.cache.as_ref(),
+            _ => None,
+        };
+        if let Some(s) = surface {
             // Layers carry transparency on top of the colour channels; clip to the canvas.
             let r = s.tile_bounds().intersect(&doc.bounds());
             layered += r.width() as u64 * r.height() as u64 * (channels + 1) * bpc;
         }
     }
-    (flat, layered.max(flat))
+    (flat, layered)
 }
 
 /// The document's colour profile as the status bar names it.
 pub(crate) fn profile_name(doc: &Document) -> String {
     let mode = crate::canvas::mode_label(doc);
     let Some(bytes) = doc.icc_profile.as_ref() else {
+        // Lab values need no profile, so a Lab document without one is not called untagged.
+        if doc.mode == photocraft_doc::ColorMode::Lab {
+            return tl!("Lab Color").to_string();
+        }
         return crate::i18n::fmt(tl!("Untagged {mode}"), &[("mode", tl!(mode))]);
     };
     let Ok(profile) = photocraft_engine::color_cmds::profile_from_bytes(bytes) else {
@@ -354,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn document_sizes_match_photoshop_rounding() {
-        // 2400 x 1500 x 3 bytes = 10.3M flattened, as Photoshop shows.
+    fn document_sizes_use_compact_units() {
+        // 2400 x 1500 x 3 bytes = 10.3M flattened; a lone Background adds nothing to the layered size.
         let (flat, layered) = document_sizes(&doc());
-        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "13.7M".to_owned()));
+        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "0.0K".to_owned()));
         assert_eq!(fmt_bytes(512 * 1024), "512.0K");
     }
 
@@ -432,9 +465,17 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "status_bar_measurement_scale_tests.rs"]
+mod status_bar_measurement_scale_tests;
+
+#[cfg(test)]
 #[path = "../home_auto_show_pref_tests.rs"]
 mod home_auto_show_pref_tests;
 
 #[cfg(test)]
 #[path = "../home_latch_between_frames_tests.rs"]
 mod home_latch_between_frames_tests;
+
+#[cfg(test)]
+#[path = "status_bar_document_sizes_values_tests.rs"]
+mod status_bar_document_sizes_values_tests;

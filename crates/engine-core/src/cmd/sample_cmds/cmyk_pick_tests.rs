@@ -32,6 +32,25 @@ fn cmyk_picks_preserve_all_four_pure_inks_at_every_depth() {
     }
 }
 
+/// A single channel reads as the grey its channel view shows, from the stored inks or Lab values (#32967).
+#[test]
+fn channel_picks_read_the_stored_values() {
+    let pick = |doc: &Document, x: f64, channel| sample_channel_at(doc, None, [x, 3.0], 1, None, SampleLayers::All, channel);
+    let doc = chart(SampleType::U8);
+    assert_eq!((pick(&doc, 3.0, 0), pick(&doc, 11.0, 0)), (Some(0.0), Some(1.0)), "cyan ink is dark, no cyan ink is white");
+    assert_eq!(pick(&doc, 3.0, 4), None, "no fifth colour channel");
+
+    let mut doc = Document::new("Lab", Size::new(8, 8), ColorMode::Lab, SampleType::U8);
+    let mut layer = Layer::raster("Lab", doc.pixel_format());
+    let stored = [51.0 / 255.0, 230.0 / 255.0, 26.0 / 255.0];
+    layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 8, 8), &[stored[0], stored[1], stored[2], 1.0]);
+    doc.layers.push(layer);
+    for (channel, want) in stored.into_iter().enumerate() {
+        let got = pick(&doc, 3.0, channel).unwrap();
+        assert!((got - want).abs() < 1e-3, "channel {channel}: {got} for {want}");
+    }
+}
+
 #[test]
 fn cmyk_picks_follow_layer_selection_and_no_adjustments() {
     let mut doc = chart(SampleType::U8);

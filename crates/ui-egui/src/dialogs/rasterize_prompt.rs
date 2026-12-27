@@ -12,11 +12,13 @@
 //! A filter on a type layer asks the same question (#4303), with Photoshop's Convert to Smart
 //! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
 //! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
-//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion.
+//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
+//! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
-//! user guide's page about painting on a Smart Object (#12584).
+//! user guide's page about painting on a Smart Object (#12584). A painting tool's question about a type
+//! layer or a Smart Object has the same Learn More between OK and Cancel (#28508).
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
@@ -56,6 +58,14 @@ pub(crate) struct Rasterize {
     cam: Option<Mutex<CamDrop>>,
 }
 
+impl Rasterize {
+    /// Whether this is a filter's question, the only one whose Alternate converts to a Smart Object; on a painting
+    /// tool's question Alternate is Learn More (#28508).
+    pub(crate) fn is_filter(&self) -> bool {
+        self.filter.is_some()
+    }
+}
+
 impl Kind {
     pub const ALL: [Kind; 5] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill, Kind::Generative];
 
@@ -68,6 +78,16 @@ impl Kind {
             Kind::Fill => "layer.rasterize.fillContent",
             // Rasterize › Layer keeps the pixels showing and drops the other variations.
             Kind::Generative => "layer.rasterize.layer",
+        }
+    }
+
+    /// The user guide's page that Learn More opens from a painting tool's question about this kind (#28508). `None`: the
+    /// question has no Learn More.
+    fn help(self) -> Option<&'static str> {
+        match self {
+            Kind::Type => Some(crate::links::TYPE_LAYER_HELP),
+            Kind::SmartObject => Some(crate::links::SMART_OBJECT_HELP),
+            Kind::Shape | Kind::Fill | Kind::Generative => None,
         }
     }
 
@@ -100,16 +120,19 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
 /// type, shape, Smart Object, fill or generative layer that isn't locked.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
+    let (kind, id) = target(app)?;
+    let locks = app.session.active()?.doc.effective_locks(id);
+    (!locks.all && !locks.pixels).then_some((kind, id))
+}
+
+/// [`needed`] for a layer with any locks.
+fn target(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
     }
     let st = app.session.active()?;
     let id = st.active_layer?;
     let l = st.doc.layer(id)?;
-    let locks = st.doc.effective_locks(id);
-    if locks.all || locks.pixels {
-        return None;
-    }
     use photocraft_doc::LayerContent as C;
     let kind = match &l.content {
         _ if l.generative.is_some() => Kind::Generative,
@@ -137,10 +160,10 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     if !paints_pixels(app, tool) {
         return false;
     }
-    let Some((kind, layer)) = needed(app) else { return false };
-    if paints_new_layer(app, tool, kind) {
+    if press_paints_new_layer(app, tool) {
         return !brush_on_new_layer(app);
     }
+    let Some((kind, layer)) = needed(app) else { return false };
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -164,15 +187,19 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     true
 }
 
-/// Whether a press of `tool` on a layer of `kind` paints a new layer above it instead of asking to rasterize:
-/// Preferences › General › Create new layer when brushing (#25924).
-fn paints_new_layer(app: &PhotocraftApp, tool: Tool, kind: Kind) -> bool {
-    tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing
-}
-
-/// Whether a press of `tool` now would paint a new layer above the active one, so its cursor is not refused (#28282).
+/// Whether a press of `tool` now would paint a new layer above the active Smart Object or type layer instead of asking
+/// to rasterize: Preferences › General › Create new layer when brushing (#25924). Its cursor is then not refused
+/// (#28282). The layer's own locks do not matter, as it stays as it is (#31702); a lock on a group around it does, as
+/// the new layer would be in that group too.
 pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
-    needed(app).is_some_and(|(kind, _)| paints_new_layer(app, tool, kind))
+    if tool != Tool::Brush || !app.session.prefs().general.create_new_layer_when_brushing {
+        return false;
+    }
+    let Some((Kind::SmartObject | Kind::Type, layer)) = target(app) else { return false };
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return false };
+    let Some(path) = doc.path_of(layer) else { return false };
+    let around = path.split_last().map_or_else(photocraft_doc::Locks::default, |(_, group)| doc.locks_at(group));
+    !around.all && !around.pixels
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
@@ -284,22 +311,44 @@ struct CamDrop {
 }
 
 /// A Content-Aware Move drag released with non-zero `offset`: when Sample All Layers is off and
-/// the active type layer must be rasterized first, open the prompt and return true (#12187). A
-/// second drop while that prompt is open replaces its offset and selection.
+/// the active type layer or Smart Object must be rasterized first, open the prompt and return true
+/// (#12187, #33348). A locked or hidden one gets the tool's alert instead of the question, as OK would
+/// rasterize it for a move that is then refused. Shape, fill and generative layers were not measured
+/// and keep the engine's refusal. A second drop on the layer while that prompt is open replaces its offset and
+/// selection; behind any other open question it can't be asked about and says so.
 pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     if app.ui.tool_options.sample_all.content_aware_move {
         return false;
     }
-    let Some((kind @ Kind::Type, layer)) = needed(app) else { return false };
+    let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = target(app) else { return false };
+    if let Some(message) = cam_refusal(app) {
+        let _ = alerts::alert(app, message);
+        return true;
+    }
     let Some(selection) = app.session.active().and_then(super::equalize_ui::selection_fingerprint) else { return false };
     let drop = CamDrop { offset, selection };
     if let Some(open) = alerts::prompt_tag::<Rasterize>(app) {
-        let Some(pending) = &open.cam else { return false };
-        // The tag of an open prompt is read-only, so the pending drop is swapped in place.
-        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = drop;
+        if let Some(pending) = open.cam.as_ref().filter(|_| (open.kind, open.doc, open.layer) == (kind, active_doc(app), layer.0)) {
+            // The tag of an open prompt is read-only, so the pending drop is swapped in place.
+            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = drop;
+            return true;
+        }
+    } else if open_cam(app, kind, active_doc(app), layer, drop, None).is_some() {
         return true;
     }
-    open_cam(app, kind, active_doc(app), layer, drop, None).is_some()
+    alerts::report_error(app, tl!("Answer the open question first."));
+    true
+}
+
+/// The Content-Aware Move tool's alert when its target, a type layer or Smart Object ([`target`]), is hidden or locked.
+fn cam_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    if photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &json!({"target": "pixels"})).is_some() {
+        Some(tl!("Could not use the Content-Aware Move tool because the target layer is hidden."))
+    } else if needed(app).is_none() {
+        Some(tl!("Could not use the Content-Aware Move tool because the layer is locked."))
+    } else {
+        None
+    }
 }
 
 /// Opens the Content-Aware Move prompt for `layer`; OK rasterizes it and then drops the selection by
@@ -319,14 +368,23 @@ fn open_cam(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: photocraft_doc
 }
 
 /// Opens the prompt for `layer`; OK rasterizes it, and the id of the prompt already open comes back
-/// when there is one. `tool` and `at` (x, y, pressure) name the press that opened it; the press is
+/// when there is one. A type layer's and a Smart Object's prompt has Learn More between OK and Cancel
+/// (#28508). `tool` and `at` (x, y, pressure) name the press that opened it; the press is
 /// never replayed, so they change nothing.
 pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId, _tool: Tool, _at: [f64; 3]) -> DialogId {
-    let prompt = StandardPrompt::custom(tl!(kind.message()).to_owned())
-        .title(tl!("PhotoCraft").to_owned())
-        .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: None, cam: None });
+    let mut prompt =
+        StandardPrompt::custom(tl!(kind.message()).to_owned()).title(tl!("PhotoCraft").to_owned()).button(PromptChoice::Proceed, tl!("OK").to_owned());
+    if kind.help().is_some() {
+        prompt = prompt.button(PromptChoice::Alternate, tl!("Learn More").to_owned());
+    }
+    let prompt = prompt.button(PromptChoice::Cancel, tl!("Cancel").to_owned()).tag(Rasterize {
+        kind,
+        doc: active_doc(app),
+        layer: layer.0,
+        filter: None,
+        patch: None,
+        cam: None,
+    });
     alerts::open_prompt(app, prompt).unwrap_or_else(|open| open)
 }
 
@@ -344,6 +402,11 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     }
     let locks = st.doc.effective_locks(layer);
     if locks.all || locks.pixels {
+        return None;
+    }
+    // A hidden layer refuses every filter (#10476): the item stays
+    // grey and no prompt opens, so the layer is not rasterized for a filter that is then refused.
+    if photocraft_engine::hidden_target::refusal(&app.session, id, &json!({})).is_some() {
         return None;
     }
     // Last Filter checks the layer before the journal: with no filter to repeat it stays grey.
@@ -381,10 +444,10 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     Some(Ok(json!({"dialog": dialog.value()})))
 }
 
-/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt
-/// only), Cancel does nothing. The filter of a filter prompt runs at once, as the menu would, now
-/// that the layer can take it. A patch prompt's Proceed runs `paint.patch` on the layer it just
-/// rasterized (#12121). Every answer that writes first refuses when the active document is not the
+/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
+/// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
+/// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
+/// Proceed runs `paint.patch` on the layer it just rasterized (#12121). Every answer that writes first refuses when the active document is not the
 /// one the question was opened for ([`stale_document`]). The Classic gradient's Smart Object alert
 /// changes nothing on OK, and its Learn More only opens the help page (#12584). `false` for another
 /// family's answer.
@@ -406,6 +469,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         (PromptChoice::Proceed | PromptChoice::Alternate, Some((filter, params)), None) => {
             convert_for_filter(app, ctx, answer.choice == PromptChoice::Alternate, &filter, params, doc, layer)
         }
+        // Learn More on a painting tool's prompt (#28508): the page opens, the document stays as it is.
+        (PromptChoice::Alternate, None, None) => {
+            if let Some(url) = kind.help() {
+                let _ = crate::links::open(app, ctx, url);
+            }
+            return true;
+        }
         _ => return true,
     };
     alerts::report(app, result);
@@ -419,16 +489,13 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
-    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
-    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
-    if kind != Kind::Shape
-        && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
-    {
+    // A painting tool's prompt names its step "Rasterize Layer" for every layer kind (#12888, #17562,
+    // #27756); Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
-    // next click paints (#8806).
+    // next click paints (#8806). A Patch or Content-Aware Move drop goes on in the caller.
     Ok(json!({ "rasterized": r }))
 }
 
@@ -461,16 +528,29 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
 }
 
 /// OK on the Content-Aware Move prompt: rasterize the layer, then drop the selection by the offset the
-/// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
-/// selection) refuses the answer before anything is rasterized and asks the question again with the
-/// reason. A move that fails afterwards, with Transform On Drop off, is undone with the rasterizing so
-/// the type layer stays as it was.
+/// drag worked out (#12187). A change of the active layer or the selection since the drop refuses the
+/// answer before anything is rasterized and asks the question again with the reason. Another document in front, or
+/// a layer whose pixels the move no longer works on, ends it with an error, and a layer hidden or locked meanwhile
+/// gets the tool's alert. A move the engine refuses right away, without the box, is undone with the
+/// rasterizing so the layer stays as it was. One refused later (in its background job, or at Enter in the box)
+/// keeps the layer rasterized, as cancelling it does: Undo brings it back.
 fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
     }
     let layer_id = photocraft_doc::LayerId(layer);
-    let changed = if app.session.active().and_then(|st| st.active_layer) != Some(layer_id) {
+    let still_active = app.session.active().and_then(|st| st.active_layer) == Some(layer_id);
+    if still_active {
+        // Asking again would not help here: the question is about this layer's pixels as the target.
+        if target(app) != Some((kind, layer_id)) || app.ui.tool_options.sample_all.content_aware_move {
+            return Err("the layer or what the tool works on changed, so nothing was rasterized".into());
+        }
+        if let Some(message) = cam_refusal(app) {
+            let _ = alerts::alert(app, message);
+            return Ok(json!({ "refused": message }));
+        }
+    }
+    let changed = if !still_active {
         Some("the active layer changed")
     } else if app.session.active().and_then(super::equalize_ui::selection_fingerprint).as_deref() != Some(drop.selection.as_str()) {
         Some("the selection changed")
@@ -478,21 +558,32 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         None
     };
     if let Some(why) = changed {
-        open_cam(app, kind, doc, layer_id, drop, Some(why));
+        if app.session.active().is_some_and(|st| st.doc.layer(layer_id).is_some()) {
+            open_cam(app, kind, doc, layer_id, drop, Some(why));
+        }
         return Err(why.to_owned());
     }
-    let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
-    app.ui.tool = Tool::ContentAwareMove;
-    let before = app.session.active().map(|st| st.history.past_len());
-    crate::retouch_ui::apply_content_aware_move(app, drop.offset);
-    let painted = app.session.active().map(|st| st.history.past_len()) != before;
-    if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
-        let err = app.ui.status.clone();
-        app.session.undo();
+    let rasterized = rasterize(app, kind, doc, layer)?;
+    let tool = std::mem::replace(&mut app.ui.tool, Tool::ContentAwareMove);
+    let before = app.session.active().map(|st| st.history.current_id());
+    let moved = crate::retouch_ui::apply_content_aware_move(app, drop.offset);
+    if let Err(err) = moved {
+        app.ui.tool = tool;
+        let told = !app.ui.status_error;
+        // Not an Undo: in non-linear history that lands on a later state the rasterize step moved below itself, and
+        // Toggle Last State would grey out (#29663). A recorded action doesn't keep the step either.
+        if app.session.rollback() && app.session.journal.last().is_some_and(|(id, _)| id == kind.command()) {
+            app.session.journal.pop();
+        }
+        if told {
+            // The refusal is on screen as an alert already.
+            return Ok(json!({ "refused": err }));
+        }
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
     }
+    let painted = app.session.active().map(|st| st.history.current_id()) != before;
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
@@ -510,6 +601,8 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 #[cfg(test)]
 #[path = "gradient_rasterize_alert_tests.rs"]
 mod gradient_rasterize_alert_tests;
+#[cfg(test)]
+mod learn_more_tests;
 #[cfg(test)]
 mod tests;
 
@@ -544,3 +637,7 @@ mod remove_smart_object_tests;
 #[cfg(test)]
 #[path = "gradient_smart_object_learn_more_tests.rs"]
 mod gradient_smart_object_learn_more_tests;
+
+#[cfg(test)]
+#[path = "shape_rasterize_history_tests.rs"]
+mod shape_rasterize_history_tests;

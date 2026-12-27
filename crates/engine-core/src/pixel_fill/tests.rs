@@ -22,7 +22,8 @@ fn opaque_fill_matches_an_unproven_mask_and_preserves_a_hole() {
         let mut layer = Surface::new(format(ColorMode::Rgb, depth, true));
         layer.fill_rect(bounds, &initial);
         let fill = |surface: &mut Surface, selection: &Surface| {
-            let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false };
+            let blend =
+                Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false };
             blend_into(surface, bounds, &Source::Color(color), Some(selection), blend).unwrap();
         };
 

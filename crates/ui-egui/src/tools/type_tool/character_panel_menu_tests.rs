@@ -203,11 +203,13 @@ fn the_menu_lists_the_reference_entries_in_order() {
         row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
-    // The menu's own rows, then the dock's (`the_menu_ends_with_only_close_and_close_tab_group`).
     let own: Vec<Shown> = want.iter().filter(|r| **r != Shown::Separator).cloned().collect();
     let mine = &shown[..own.len().min(shown.len())];
     assert_eq!(labels(mine), labels(&own), "the entries in the measured order");
     assert_eq!(mine, own.as_slice(), "with their greyed, checked and submenu marks");
+    // Then only the dock's Close and Close Tab Group: its other rows (Float, Move Panel To, Float Tab Group, Maximize
+    // Frame …) stay out of the Character panel's menu.
+    assert_eq!(&shown[mine.len()..], [row("Close"), row("Close Tab Group")], "only the live closing rows follow Reset Character");
     // The separators where the reference has them.
     let kinds: Vec<Option<bool>> = want
         .iter()
@@ -217,26 +219,6 @@ fn the_menu_lists_the_reference_entries_in_order() {
         })
         .collect();
     assert_eq!(row_kinds(&rows(h.state())), kinds, "the separators and the submenu in the measured places");
-}
-
-/// The reference's menu ends with Close and Close Tab Group after Reset Character: the dock's other rows (Float, Move
-/// Panel To, Float Tab Group, Maximize Frame …) stay out of the Character panel's menu.
-#[test]
-fn the_menu_ends_with_only_close_and_close_tab_group() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let h = open_character_menu();
-    let shown = shown_rows(&h);
-    let reset = shown.iter().position(|r| matches!(r, Shown::Row { label, .. } if label == "Reset Character")).expect("the menu lists Reset Character");
-    let dock = &shown[reset + 1..];
-    let labels: Vec<&str> = dock
-        .iter()
-        .filter_map(|r| match r {
-            Shown::Row { label, .. } => Some(label.as_str()),
-            Shown::Separator => None,
-        })
-        .collect();
-    assert_eq!(labels, ["Close", "Close Tab Group"], "only the closing rows follow Reset Character");
-    assert!(dock.iter().all(|r| matches!(r, Shown::Row { greyed: false, .. })), "and both are live: {dock:?}");
 }
 
 #[test]
@@ -375,6 +357,32 @@ fn entries_without_a_command_are_greyed_and_change_nothing() {
         fire(&mut app, label);
         assert_eq!(app.session.active().unwrap().revision, revision, "{label:?} changes nothing");
     }
+}
+
+fn set_fractional_widths(app: &mut PhotocraftApp, id: LayerId, on: bool) {
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("a type layer") };
+    t.fractional_widths = on;
+}
+
+/// #29630: the greyed Fractional Widths row is checked while a selected type layer has the setting on, also when the
+/// others have it off, as Faux Bold and Underline show a mixed selection; without a type layer it shows new type's.
+#[test]
+fn fractional_widths_shows_the_selected_layers_setting() {
+    let (mut app, ids) = app();
+    let label = C::FractionalWidths;
+    for (first, second) in [(true, true), (false, true), (true, false), (false, false)] {
+        set_fractional_widths(&mut app, ids[0], first);
+        set_fractional_widths(&mut app, ids[1], second);
+        assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(first || second), "layers set to {first} and {second}");
+    }
+    set_fractional_widths(&mut app, ids[0], true);
+    app.run("layer.select", json!({"layer": ids[1].0, "mode": "replace"})).unwrap();
+    assert!(!checked(&app, label), "a layer that is not selected does not count");
+
+    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    empty.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert_eq!(state(&empty, label), state(&empty, label).enabled(false).checked(true), "new type has the setting on");
 }
 
 /// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text

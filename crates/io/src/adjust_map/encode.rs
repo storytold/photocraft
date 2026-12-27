@@ -37,6 +37,34 @@ pub(super) fn brightness_contrast(brightness: f32, contrast: f32, legacy: bool) 
     vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
 }
 
+/// The Light layer's blocks: those of [`brightness_contrast`] with `brightnessMode` set to Light and
+/// the other settings in the descriptor. `settings`: Contrast, Highlights, Shadows, Whites, Blacks.
+/// The `brit` record holds Contrast alone, for a reader that knows no `CgEd`.
+pub(super) fn light(exposure: f32, settings: [f32; 5]) -> Vec<([u8; 4], Vec<u8>)> {
+    let [contrast, highlights, shadows, whites, blacks] = settings;
+    let mut v = Vec::new();
+    push_i16(&mut v, 0.0);
+    push_i16(&mut v, contrast);
+    put16(&mut v, 127);
+    v.push(0);
+    let whole = |v: f32| Value::Integer(v.round() as i32);
+    let d = Descriptor::new("null")
+        .with("Vrsn", Value::Integer(1))
+        .with("brightnessExposure", Value::Double(f64::from(exposure)))
+        .with("Brgh", Value::Integer(0))
+        .with("Cntr", whole(contrast))
+        .with("brightnessWhites", whole(whites))
+        .with("brightnessBlacks", whole(blacks))
+        .with("brightnessHighlights", whole(highlights))
+        .with("brightnessShadows", whole(shadows))
+        .with("means", Value::Integer(127))
+        .with("Lab ", Value::Boolean(false))
+        .with("brightnessMode", Value::Enumerated { type_id: Id::new("brightnessModeType"), value: Id::new("brightnessModeLight") })
+        .with("useLegacy", Value::Boolean(false))
+        .with("Auto", Value::Boolean(false));
+    vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
+}
+
 /// Hue/Saturation payload: the colorize and master values, then the six hue ranges. `hsl` is
 /// the active set, `inactive` the other one (`None`: at its defaults).
 pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6], inactive: Option<[f32; 3]>) -> Vec<u8> {
@@ -192,20 +220,26 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
     Value::Integer(i32::from(clamp_i16(x.clamp(lo, hi))))
 }
 
-/// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
-/// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
-/// A layer on the current method carries `useLegacy` false (#18837); a legacy layer has no
-/// `useLegacy` key at all, the layout older files have, so its bytes stay as before.
+/// Vibrance payload, as Photoshop writes it (#28978): a key whose stored value is 0 is left out (also one that becomes
+/// 0 once rounded), and the keys come in the order `temperature`, `tint`, `useLegacy`, `vibrance`, `Strt`. A layer on
+/// the current method carries `useLegacy` false (#18837); a legacy layer has no `useLegacy` key at all, the layout
+/// older files have, so an all-zero legacy layer is an empty descriptor.
 pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
-    let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
-    if temperature != 0.0 {
-        d = d.with("temperature", percent(temperature, -100.0, 100.0));
-    }
-    if tint != 0.0 {
-        d = d.with("tint", percent(tint, -100.0, 100.0));
+    // A NaN is no stored value: it is left out like a 0.
+    let nonzero = |x: f32| (!x.is_nan() && x.clamp(-100.0, 100.0).round() != 0.0).then(|| percent(x, -100.0, 100.0));
+    let mut d = Descriptor::new("null");
+    for (key, value) in [("temperature", nonzero(temperature)), ("tint", nonzero(tint))] {
+        if let Some(value) = value {
+            d = d.with(key, value);
+        }
     }
     if !use_legacy {
         d = d.with("useLegacy", Value::Boolean(false));
+    }
+    for (key, value) in [("vibrance", nonzero(vibrance)), ("Strt", nonzero(saturation))] {
+        if let Some(value) = value {
+            d = d.with(key, value);
+        }
     }
     VersionedDescriptor::new(d).to_bytes()
 }
