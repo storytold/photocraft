@@ -43,14 +43,41 @@ fn every_number_field_shows_its_name_over_its_icon_and_its_value() {
     }
 }
 
+/// Whether the name of `field` shows as a tooltip once the tooltip delay has passed on the harness clock.
+fn shows(h: &mut Harness<'static, Box<PhotocraftApp>>, field: &str) -> bool {
+    h.run_steps(45);
+    h.query_all_by_role(Role::Tooltip).any(|node| node.accesskit_node().label().is_some_and(|tip| tip == field))
+}
+
 #[test]
 fn no_tooltip_shows_while_a_value_is_typed() {
     let mut h = panel();
-    let field = h.get_by_label(FIELDS[3]);
-    field.click();
+    h.get_by_label(FIELDS[3]).click();
     h.run_steps(3);
     h.get_by_label(FIELDS[3]).type_text("5");
-    h.run_steps(45);
-    let tips: Vec<String> = h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).collect();
-    assert!(!tips.iter().any(|tip| tip == FIELDS[3]), "no tooltip covers the field while typing: {tips:?}");
+    assert!(!shows(&mut h, FIELDS[3]), "with the pointer on the field");
+}
+
+#[test]
+fn no_tooltip_shows_while_a_value_is_typed_after_the_pointer_left() {
+    let mut h = panel();
+    h.get_by_label(FIELDS[3]).click();
+    h.run_steps(3);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(3);
+    h.get_by_label(FIELDS[3]).type_text("5");
+    assert!(!shows(&mut h, FIELDS[3]), "with the pointer away from the field");
+}
+
+#[test]
+fn no_tooltip_shows_while_a_value_is_typed_after_tab() {
+    let mut h = panel();
+    h.get_by_label(FIELDS[0]).click();
+    h.run_steps(3);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.key_press(egui::Key::Tab);
+    assert!(shows(&mut h, FIELDS[1]), "Tab brings the keyboard to the next field, which shows its name");
+    // Typed at the focus: the shown tooltip has the field's name too, so the name finds two nodes.
+    h.event(egui::Event::Text("5".to_owned()));
+    assert!(!shows(&mut h, FIELDS[1]), "typing hides it");
 }
