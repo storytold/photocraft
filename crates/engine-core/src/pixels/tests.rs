@@ -628,9 +628,59 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     let (a, b) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
     s.write_pixel(-500_000, 3, &from_rgba(&fmt, a));
     s.write_pixel(500_000, 9, &from_rgba(&fmt, b));
-    let out = remap_surface(&s, |x, y| (-x - 1, y));
+    let out = remap_surface(&s, |x, y| (-x - 1, y)).unwrap();
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
+}
+
+/// Every flip and right-angle turn puts each pixel where the map says, for every mode, depth and
+/// alpha, with content over tile borders before and after it, at negative coordinates and past the
+/// canvas, and a default that is not transparent (a mask's white outside).
+#[test]
+fn remap_surface_puts_each_pixel_where_the_map_says() {
+    use ColorMode::*;
+    let (w, h) = (270, 262);
+    let maps: [&dyn Fn(i32, i32) -> (i32, i32); 5] =
+        [&|x, y| (w - 1 - x, y), &|x, y| (x, h - 1 - y), &|x, y| (w - 1 - x, h - 1 - y), &|x, y| (h - 1 - y, x), &|x, y| (y, w - 1 - x)];
+    let area = Rect::new(-20, -9, 30, 20);
+    for mode in [Bitmap, Grayscale, Indexed, Rgb, Cmyk, Lab, Multichannel, Duotone] {
+        for (sample, alpha) in SampleType::ALL.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let fmt = PixelFormat::new(mode, sample, alpha);
+            let n = fmt.channels();
+            let mut s = Surface::with_default(fmt, &vec![1.0; n]);
+            let data: Vec<f32> = (0..area.width() as usize * area.height() as usize * n).map(|i| (i * 7919 % 251) as f32 / 251.0).collect();
+            s.write_region(area, &data);
+            for (i, map) in maps.iter().enumerate() {
+                let out = remap_surface(&s, map).unwrap();
+                // One pixel of margin, which reads as the default.
+                for y in area.y0 - 1..=area.y1 {
+                    for x in area.x0 - 1..=area.x1 {
+                        let (nx, ny) = map(x, y);
+                        assert_eq!(out.pixel(nx, ny), s.pixel(x, y), "{fmt:?}, map {i}: ({x}, {y}) to ({nx}, {ny})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Content near the ends of the coordinate range turns when it stays inside it, and is refused, not
+/// dropped or wrapped to the other side, when it would land past it.
+#[test]
+fn remap_surface_refuses_content_that_would_leave_the_plane() {
+    let fmt = PixelFormat::RGBA8;
+    let red = from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+    let flip = |x: i32, y: i32| (99 - x, y);
+    let mut s = Surface::new(fmt);
+    s.write_pixel(i32::MIN + 100, 3, &red);
+    assert_eq!(remap_surface(&s, flip).unwrap().pixel(i32::MAX, 3), red);
+    s.write_pixel(i32::MIN + 99, 3, &red);
+    assert!(remap_surface(&s, flip).is_err());
+    // A tile index no pixel coordinate reaches.
+    let mut s = Surface::new(fmt);
+    let tile = s.solid_tile(&red);
+    s.put_tiles([(photocraft_geom::TileCoord::new(i32::MIN, 0), tile)]);
+    assert!(remap_surface(&s, flip).is_err());
 }
 
 /// A merge area one row tall but far wide (two small layers far apart) crosses whole tiles all

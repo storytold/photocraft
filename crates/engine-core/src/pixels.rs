@@ -604,23 +604,152 @@ fn edit_tiles(
     Ok(())
 }
 
-/// Remap a surface through a pixel-coordinate mapping (used for flips/rotations).
-pub fn remap_surface(s: &Surface, map: impl Fn(i32, i32) -> (i32, i32)) -> Surface {
-    let r = s.content_bounds();
-    let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let n = s.channels();
-    // Tile by tile: unstored pixels read as the default `out` already has, and the content
-    // bounds of a sparse surface can span a grid of mostly nothing.
-    for tr in s.tiles().map(|(c, _)| c.rect().intersect(&r)).filter(|t| !t.is_empty()) {
-        let raw = s.read_region(tr);
-        let w = tr.width() as usize;
-        for (i, px) in raw.chunks_exact(n).enumerate() {
-            let (x, y) = (tr.x0 + (i % w) as i32, tr.y0 + (i / w) as i32);
-            let (nx, ny) = map(x, y);
-            out.write_pixel(nx, ny, px);
+/// `s` with every pixel moved through `map`, a flip or a right-angle turn. The encoded pixels are
+/// copied tile by tile, in parallel; a tile holding one colour throughout stays shared where it
+/// lands on one tile's worth of itself.
+pub fn remap_surface(s: &Surface, map: impl Fn(i32, i32) -> (i32, i32)) -> crate::Result<Surface> {
+    use rayon::prelude::*;
+    let turn = PixelTurn::of(map);
+    // The stored tiles each new tile gets pixels from (up to four). Unstored pixels read as the
+    // default there too, and the bounds of a sparse surface can span a grid of mostly nothing.
+    let mut sources: std::collections::BTreeMap<(i64, i64), Vec<SourceTile>> = std::collections::BTreeMap::new();
+    for (tc, tile) in s.tiles() {
+        let origin = (i64::from(tc.tx) * TS, i64::from(tc.ty) * TS);
+        let (x0, y0, x1, y1) = turn.tile_area(origin);
+        for ty in y0.div_euclid(TS)..=(y1 - 1).div_euclid(TS) {
+            for tx in x0.div_euclid(TS)..=(x1 - 1).div_euclid(TS) {
+                sources.entry((tx, ty)).or_default().push((origin, tile));
+            }
         }
     }
-    out
+    let tiles = sources
+        .into_par_iter()
+        .map(|((tx, ty), from)| {
+            let Some(tile) = turn.tile(s, (tx * TS, ty * TS), &from)? else { return Ok(None) };
+            // Content at the far end of the plane can land past the last pixel coordinate.
+            let plane = i64::from(i32::MIN) / TS..=i64::from(i32::MAX) / TS;
+            if !plane.contains(&tx) || !plane.contains(&ty) {
+                return Err(crate::EngineError::Other("a layer reaches too far from the canvas to turn it; the document was not changed".into()));
+            }
+            Ok(Some((photocraft_geom::TileCoord::new(tx as i32, ty as i32), tile)))
+        })
+        .collect::<crate::Result<Vec<_>>>()?;
+    let mut out = Surface::with_default(s.format(), &s.default_pixel());
+    out.put_tiles(tiles.into_iter().flatten());
+    Ok(out)
+}
+
+const TS: i64 = TILE_SIZE as i64;
+
+/// A stored tile and the coordinates of its first pixel.
+type SourceTile<'a> = ((i64, i64), &'a std::sync::Arc<photocraft_raster::Tile>);
+
+/// A flip or right-angle turn of the pixel grid.
+struct PixelTurn {
+    /// Where pixel (0, 0) goes.
+    origin: (i64, i64),
+    /// The step on the result that one source pixel to the right makes, and one down: a single
+    /// pixel along an axis each, so the way back is the transposed matrix.
+    right: (i64, i64),
+    down: (i64, i64),
+}
+
+impl PixelTurn {
+    fn of(map: impl Fn(i32, i32) -> (i32, i32)) -> Self {
+        let at = |x, y| {
+            let (x, y) = map(x, y);
+            (i64::from(x), i64::from(y))
+        };
+        let origin = at(0, 0);
+        let step = |(x, y): (i64, i64)| (x - origin.0, y - origin.1);
+        let (right, down) = (step(at(1, 0)), step(at(0, 1)));
+        let unit = |(x, y): (i64, i64)| x.abs() + y.abs() == 1;
+        debug_assert!(unit(right) && unit(down) && right.0 * down.0 + right.1 * down.1 == 0, "not a flip or right-angle turn: {right:?}, {down:?}");
+        Self { origin, right, down }
+    }
+
+    fn forth(&self, x: i64, y: i64) -> (i64, i64) {
+        (self.origin.0 + x * self.right.0 + y * self.down.0, self.origin.1 + x * self.right.1 + y * self.down.1)
+    }
+
+    fn back(&self, x: i64, y: i64) -> (i64, i64) {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
+        (x * self.right.0 + y * self.right.1, x * self.down.0 + y * self.down.1)
+    }
+
+    /// Where the tile starting at `(x, y)` goes: `(x0, y0, x1, y1)`, half-open.
+    fn tile_area(&self, (x, y): (i64, i64)) -> (i64, i64, i64, i64) {
+        let (a, b) = (self.forth(x, y), self.forth(x + TS - 1, y + TS - 1));
+        (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0) + 1, a.1.max(b.1) + 1)
+    }
+
+    /// The part of the new tile starting at `to` that the tile starting at `from` covers.
+    fn part(&self, from: (i64, i64), to: (i64, i64)) -> (i64, i64, i64, i64) {
+        let (x0, y0, x1, y1) = self.tile_area(from);
+        (x0.max(to.0), y0.max(to.1), x1.min(to.0 + TS), y1.min(to.1 + TS))
+    }
+
+    /// The new tile starting at `to`, made from the tiles of `s` in `from`; `None` when it is blank.
+    fn tile(&self, s: &Surface, to: (i64, i64), from: &[SourceTile]) -> crate::Result<Option<std::sync::Arc<photocraft_raster::Tile>>> {
+        let unreadable = |e| crate::EngineError::Other(format!("could not read pixels while turning the image: {e}"));
+        let bpp = s.format().bytes_per_pixel();
+        if let Some(same) = self.same_tile(bpp, to, from) {
+            let blank = same.try_bytes().map_err(unreadable)?.starts_with(s.default_bytes());
+            return Ok((!blank).then(|| same.clone()));
+        }
+        let mut tile = s
+            .try_default_tile()
+            .map_err(|e| crate::EngineError::Other(format!("not enough memory while turning the image ({e}); the document was not changed")))?;
+        // How far apart two neighbours in a row of the new tile are in the old one.
+        let stride = (self.right.0 + self.down.0 * TS) * bpp as i64;
+        let mut out = tile.bytes_mut();
+        for (origin, source) in from {
+            let source = source.try_bytes().map_err(unreadable)?;
+            let (x0, y0, x1, y1) = self.part(*origin, to);
+            for y in y0..y1 {
+                let (sx, sy) = self.back(x0, y);
+                let first = ((sy - origin.1) * TS + sx - origin.0) * bpp as i64;
+                let row = ((y - to.1) * TS + x0 - to.0) as usize * bpp;
+                let Some(row) = out.get_mut(row..row + (x1 - x0) as usize * bpp) else { continue };
+                copy_strided(&source, first, stride, bpp, row);
+            }
+        }
+        let blank = out.chunks_exact(bpp).all(|p| p == s.default_bytes());
+        drop(out);
+        // The new tile can go to the scratch disk before it is written to. If it then could not be
+        // read back, the writes above went to a placeholder, and `blank` says nothing.
+        tile.scratch_health().map_err(unreadable)?;
+        Ok((!blank).then(|| std::sync::Arc::new(tile)))
+    }
+
+    /// The one tile `from` repeats, when it holds a single colour and fills the new tile at `to`.
+    fn same_tile<'a>(&self, bpp: usize, to: (i64, i64), from: &[SourceTile<'a>]) -> Option<&'a std::sync::Arc<photocraft_raster::Tile>> {
+        let (_, tile) = *from.first()?;
+        let covered: i64 = from.iter().map(|(c, _)| self.part(*c, to)).map(|(x0, y0, x1, y1)| (x1 - x0) * (y1 - y0)).sum();
+        if covered != TS * TS || !from.iter().all(|(_, t)| std::sync::Arc::ptr_eq(t, tile)) {
+            return None;
+        }
+        let bytes = tile.try_bytes().ok()?;
+        let colour = bytes.get(..bpp)?;
+        bytes.chunks_exact(bpp).all(|p| p == colour).then_some(tile)
+    }
+}
+
+/// Fills `row` with the `bpp`-byte pixels of `source` that start at `first`, `stride` bytes apart.
+fn copy_strided(source: &[u8], first: i64, stride: i64, bpp: usize, row: &mut [u8]) {
+    if stride == bpp as i64 {
+        if let Some(px) = source.get(first as usize..first as usize + row.len()) {
+            row.copy_from_slice(px);
+        }
+        return;
+    }
+    let mut at = first;
+    for dst in row.chunks_exact_mut(bpp) {
+        if let Some(px) = source.get(at as usize..at as usize + bpp) {
+            dst.copy_from_slice(px);
+        }
+        at += stride;
+    }
 }
 
 /// Merge `upper` onto `lower` producing a raster layer (Layer → Merge Down), or the refusal of
