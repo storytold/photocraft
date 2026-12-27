@@ -656,6 +656,17 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
     }
     load_keys_give_way(app, rows, &mut overrides);
     legacy_channel_keys(app, rows, &taken, &mut overrides);
+    // The runtime's Delete defaults precede the app's menu rows. A key explicitly
+    // assigned to Edit › Clear must never fall through to deleting the layer (#11885).
+    let delete = EditCommands::Delete.id();
+    if overrides.get(delete).is_none()
+        && let Some(clear) = overrides.get("edit.clear")
+    {
+        let remaining: Vec<_> = ["Delete", "Backspace"].into_iter().filter(|key| !clear.iter().any(|c| c == *key)).map(str::to_owned).collect();
+        if remaining.len() < 2 {
+            overrides.insert(delete, remaining);
+        }
+    }
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
         overrides.insert(crate::tool_shortcuts::id(tool), Vec::new());

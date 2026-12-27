@@ -12,6 +12,35 @@ use crate::input::shortcut_dispatch::delete_key_command;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
+/// #11885: an explicit Delete binding to Edit › Clear must follow the menu even
+/// when Clear is disabled. The independent Backspace binding still deletes layers.
+#[test]
+fn explicit_delete_binding_to_clear_keeps_the_active_layer() {
+    let mut app = white_background();
+    app.run("layer.new.layer", json!({"name": "Keep me"})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("edit.clear".into(), "Delete".into());
+    });
+    testing::shown(&mut app);
+    assert!(!crate::menus::is_enabled(&app, "edit.clear"));
+    testing::key(&mut app, Key::Delete, Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(id));
+    assert_eq!(st.doc.layers.len(), 2);
+    assert_eq!(st.doc.layer(id).unwrap().surface().unwrap().rgba(10, 10)[3], 1.0);
+
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
+    testing::key(&mut app, Key::Delete, Modifiers::NONE);
+    let surface = app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(10, 10)[3], 0.0);
+    assert_eq!(surface.rgba(60, 60)[3], 1.0);
+    app.run("select.deselect", json!({})).unwrap();
+    testing::key(&mut app, Key::Backspace, Modifiers::NONE);
+    assert!(app.session.active().unwrap().doc.layer(id).is_none());
+}
+
 /// What a press of Delete or Backspace fires, run without a drawn window.
 pub(super) fn press_delete(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
