@@ -74,8 +74,8 @@ fn relief_scales_and_reverses() {
     let eight = spread(&changes([0.5; 3], &[("relief", 8.0)]));
     let ratio = eight / spread(&four);
     assert!((1.8..=2.2).contains(&ratio), "Relief 8 is {ratio} times Relief 4");
-    // Light choice 4 is "bottom", the opposite of the default "top".
-    let bottom = changes([0.5; 3], &[("light", 4.0)]);
+    // Light choice 0 is "bottom", the opposite of the default "top".
+    let bottom = changes([0.5; 3], &[("light", 0.0)]);
     assert_same(&bottom, &four, -1.0);
     assert_same(&changes([0.5; 3], &[("invert", 1.0)]), &bottom, 1.0);
 }

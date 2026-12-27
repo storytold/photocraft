@@ -763,13 +763,14 @@ mod tests {
                 assert!(keys.iter().any(|k| k.param() == p.key), "{id}: {} has no key", p.key);
             }
             for k in keys.iter() {
-                let kind = schema.iter().find(|p| p.key == k.param()).map(|p| &p.kind);
+                let p = schema.iter().find(|p| p.key == k.param());
+                let kind = p.map(|p| &p.kind);
                 match (k, kind) {
                     (G::Int(_, param, min, max, default), Some(GalleryParamKind::Range { min: lo, max: hi, default: d })) => {
                         assert_eq!((*min as f32, *max as f32, *default as f32), (*lo, *hi, *d), "{id} {param}");
                     }
                     (G::Enum(_, param, table, default), Some(GalleryParamKind::Choice(choices))) => {
-                        assert_eq!(lookup(table, default), choices.first().copied(), "{id} {param}");
+                        assert_eq!(lookup(table, default), p.map(|p| choices[p.default_choice]), "{id} {param}");
                         assert!(table.iter().all(|(_, ours)| choices.contains(ours)), "{id} {param}");
                     }
                     (G::Bool(_, param, default), Some(GalleryParamKind::Bool(d))) => assert_eq!(default, d, "{id} {param}"),
