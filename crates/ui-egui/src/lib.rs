@@ -1427,6 +1427,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
