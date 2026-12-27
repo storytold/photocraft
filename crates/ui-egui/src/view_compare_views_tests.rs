@@ -160,7 +160,17 @@ fn the_level_line_drags_up_and_down_and_starts_at_the_centre_again() {
         press(&mut h, key);
         assert!(if down { position(&h) > before } else { position(&h) < before }, "{key:?}");
     }
-    compare(&mut h, json!({"on": false})).unwrap();
+    // So do the steps assistive technology asks for, in both splits.
+    for view in ["topBottom", "leftRight"] {
+        compare(&mut h, json!({"view": view, "position": 0.5})).unwrap();
+        for (action, more) in [(Action::Increment, true), (Action::Decrement, false)] {
+            let before = position(&h);
+            h.event(Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: id, data: None }));
+            h.run_steps(3);
+            assert!(if more { position(&h) > before } else { position(&h) < before }, "{view} {action:?}");
+        }
+    }
+    compare(&mut h, json!({"on": false, "view": "topBottom"})).unwrap();
     compare(&mut h, json!({})).unwrap();
     assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "starting again puts it back at the centre");
 }

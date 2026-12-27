@@ -33,6 +33,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, KeyUse};
 use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
+use egui::accesskit::Action;
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
@@ -469,20 +470,24 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The View dropdown, and whether it had the keyboard when the last pass ended.
+/// The View dropdown, whether it had the keyboard when the last pass ended, and the window it is in.
 #[derive(Clone, Copy)]
-struct ViewFocus(egui::Id, bool);
+struct ViewFocus(egui::Id, bool, egui::ViewportId);
 
 fn view_focus_key() -> egui::Id {
     egui::Id::unique("pc-compare-view-focus")
 }
 
-/// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.
+/// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for. A
+/// document's own window has a focus of its own, which says nothing about the dropdown.
 fn view_had_focus(ctx: &egui::Context) -> bool {
-    let Some(ViewFocus(id, had)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
+    let Some(ViewFocus(id, had, window)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
+    if ctx.viewport_id() != window {
+        return false;
+    }
     let has = focus::has(ctx, id);
     if has != had {
-        ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(id, has)));
+        ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(id, has, window)));
     }
     had
 }
@@ -523,8 +528,9 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
     let select =
         Select::new(tl!("View").to_owned(), Bind::bound(&mut picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
-    let had = ui.ctx().data(|data| data.get_temp(view_focus_key())).is_some_and(|ViewFocus(_, had)| had);
-    ui.ctx().data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(select.response.id, had)));
+    let had = ui.ctx().data(|data| data.get_temp(view_focus_key())).is_some_and(|ViewFocus(_, had, _)| had);
+    let window = ui.ctx().viewport_id();
+    ui.ctx().data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(select.response.id, had, window)));
     show_as(app, picked);
     Divider::vertical().show(ui);
     for tool in [Tool::Zoom, Tool::Hand] {
@@ -834,6 +840,14 @@ impl Component for CompareLine<'_> {
         }
         if let Some(set) = cx.intents().take_set_value_at(LINE) {
             cx.set(set.clamp(0.0, 1.0));
+        } else if let Some(request) = cx.intents().take_access() {
+            // Before the moves, which would read Increment as Forward: no move of a level line, and the way back of an
+            // upright one in a right-to-left interface.
+            match request.action {
+                Action::Increment => cx.set((self.given + Self::STEPS.0).min(1.0)),
+                Action::Decrement => cx.set((self.given - Self::STEPS.0).max(0.0)),
+                _ => {}
+            }
         } else if cx.active_part().is_some_and(|part| part.key == LINE)
             && let Some((step, mods)) = cx.intents().take_move()
         {
