@@ -704,14 +704,15 @@ fn custom_hint_follows_fill_area_changes_under_the_strokes() {
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "custom"})).unwrap();
     settle(&mut app, hint);
-    // A stroke inside the fill area (90..110) samples nothing.
+    // A wide stroke centred in the fill area (90..110 by 70..90), its brush (about 94..106 by 71..89) inside it too,
+    // samples nothing. Contract 5 (area 95..105 by 75..85) leaves its centre line inside but uncovers its brush edge.
     let before = runs(&app);
-    ui(&mut app, json!({"stroke": {"points": [[92.0, 76.0], [92.0, 84.0]], "size": 2}})).unwrap();
+    ui(&mut app, json!({"stroke": {"points": [[100.0, 77.0], [100.0, 83.0]], "size": 12}})).unwrap();
     let d = settle_after(&mut app, before, |_| true);
     assert!(hint(&d) && d["previewError"].is_null(), "{d}");
     ui(&mut app, json!({"contract": 5})).unwrap();
     let d = settle(&mut app, |d| !hint(d) && d["previewReady"] == json!(true));
-    assert!(d["error"].is_null() && d["previewError"].is_null(), "contracted off the stroke: {d}");
+    assert!(d["error"].is_null() && d["previewError"].is_null(), "contracted off the stroke's brush edge: {d}");
     ui(&mut app, json!({"undo": true})).unwrap();
     let d = settle(&mut app, hint);
     assert_eq!(d["strokes"].as_u64(), Some(1), "the stroke is kept: {d}");
