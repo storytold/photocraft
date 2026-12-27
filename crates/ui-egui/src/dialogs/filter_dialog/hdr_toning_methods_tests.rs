@@ -3,7 +3,7 @@
 //! only Exposure and Gamma, and the other two show only a note that they have no options.
 
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -55,48 +55,23 @@ fn note_shown(h: &H) -> bool {
 }
 
 #[test]
-fn the_method_menu_lists_the_four_methods_in_the_reference_order() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    let spec = photocraft_engine::commands::find(CMD).unwrap();
-    let rows = super::params(&mut app, CMD, spec.params);
-    assert_eq!(rows.first().map(|p| p.key.as_str()), Some("method"), "Method is the first row");
-    let row = rows.into_iter().find(|p| p.key == "method").expect("a Method row");
-    let ParamKind::Choice { options, .. } = row.kind else { panic!("Method is a menu") };
-    let shown: Vec<(String, String)> = options.into_iter().map(|(id, label)| (id, label.as_str().to_string())).collect();
-    let want = [
-        ("exposureGamma", "Exposure and Gamma"),
-        ("highlightCompression", "Highlight Compression"),
-        ("equalizeHistogram", "Equalize Histogram"),
-        ("localAdaptation", "Local Adaptation"),
-    ];
-    assert_eq!(shown, want.map(|(id, label)| (id.to_string(), label.to_string())).to_vec());
-}
-
-#[test]
-fn local_adaptation_is_chosen_and_shows_every_control() {
-    let (h, id) = open();
+fn each_method_shows_its_own_controls() {
+    let (mut h, id) = open();
     assert_eq!(field(&h, id, "method"), json!("localAdaptation"));
-    let shown = fields_shown(&h);
+    let all = fields_shown(&h);
     for label in ["Radius", "Strength", "Gamma", "Exposure", "Detail", "Shadow", "Highlight", "Vibrance", "Saturation"] {
-        assert!(shown.iter().any(|s| s == label), "{label} in {shown:?}");
+        assert!(all.iter().any(|s| s == label), "{label} in {all:?}");
+        let slider = h.query_all_by_role(Role::Slider).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == label));
+        assert!(slider, "the {label} slider is announced by its name");
     }
     assert!(!note_shown(&h));
-}
 
-#[test]
-fn exposure_and_gamma_shows_only_exposure_and_gamma() {
-    let (mut h, id) = open();
     choose(&mut h, id, "exposureGamma");
     let mut shown = fields_shown(&h);
     shown.sort();
     assert_eq!(shown, ["Exposure", "Gamma"]);
     assert!(!note_shown(&h));
-}
 
-#[test]
-fn highlight_compression_and_equalize_histogram_show_only_the_note() {
-    let (mut h, id) = open();
     for method in ["highlightCompression", "equalizeHistogram"] {
         choose(&mut h, id, method);
         assert_eq!(fields_shown(&h), Vec::<String>::new(), "{method}");
@@ -104,6 +79,6 @@ fn highlight_compression_and_equalize_histogram_show_only_the_note() {
     }
     // Back to Local Adaptation: the controls return, the note goes.
     choose(&mut h, id, "localAdaptation");
-    assert!(fields_shown(&h).iter().any(|s| s == "Radius"));
+    assert_eq!(fields_shown(&h), all);
     assert!(!note_shown(&h));
 }

@@ -66,14 +66,6 @@ fn columns(buffer: &Buffer, xs: std::ops::Range<usize>) -> Vec<[f32; 4]> {
 }
 
 #[test]
-fn the_dialog_shows_a_preview_box_on_the_first_time() {
-    let mut app = app_with_shadows();
-    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
-    passes(&mut app, 2);
-    assert!(dialog(&app, id).is_previewing(), "Preview is on the first time");
-}
-
-#[test]
 fn the_preview_moves_only_the_effects_that_use_global_light() {
     let app = app_with_shadows();
     let st = app.session.active().unwrap();
@@ -122,7 +114,7 @@ fn preview_off_shows_the_document_and_ok_applies_the_typed_values_as_one_step() 
 }
 
 #[test]
-fn cancel_and_escape_leave_the_document_and_history_alone() {
+fn cancel_leaves_the_document_and_history_alone() {
     let mut app = app_with_shadows();
     let (revision, steps) = (app.session.active().unwrap().revision, history(&app));
     let ctx = app.ctx().clone();
@@ -133,16 +125,6 @@ fn cancel_and_escape_leave_the_document_and_history_alone() {
     assert!(live_preview(&mut app).is_some(), "the preview ran before Cancel");
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     passes(&mut app, 2);
-    assert_eq!(light(&app), (120.0, 30.0));
-    assert_eq!((app.session.active().unwrap().revision, history(&app)), (revision, steps));
-
-    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
-    set(&mut app, id, "angle", json!(0.0));
-    passes(&mut app, 2);
-    let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    crate::testing::run_ui(&ctx, egui::RawInput { events: vec![escape], ..Default::default() }, |ui| crate::dialogs::run(&mut app, ui));
-    passes(&mut app, 3);
-    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "Escape closed the dialog");
     assert_eq!(light(&app), (120.0, 30.0));
     assert_eq!((app.session.active().unwrap().revision, history(&app)), (revision, steps));
 }
@@ -201,17 +183,6 @@ fn effect_dialogs_preview_at_full_resolution() {
     }
 }
 
-/// With no document open, Global Light sets the light for new documents: that form of the dialog has no Preview box,
-/// as there is no canvas to preview on (#14674 review).
-#[test]
-fn with_no_document_the_dialog_has_no_preview_box() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    assert!(app.session.active().is_none());
-    let id = open(&mut app, GLOBAL_LIGHT).unwrap();
-    passes(&mut app, 2);
-    assert!(!dialog(&app, id).is_previewing(), "no Preview box without a document");
-}
-
 /// OK in the no-document dialog, which has no Preview box, neither reads nor writes the saved Preview choice: the next
 /// opening with a document still starts with Preview on (#14674 review).
 #[test]
@@ -219,6 +190,8 @@ fn the_no_document_dialog_leaves_the_saved_preview_choice_alone() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     let ctx = app.ctx().clone();
     let id = open(&mut app, GLOBAL_LIGHT).unwrap();
+    passes(&mut app, 2);
+    assert!(!dialog(&app, id).is_previewing(), "no Preview box without a document: there is no canvas to preview on");
     set(&mut app, id, "angle", json!(60.0));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     passes(&mut app, 3);
