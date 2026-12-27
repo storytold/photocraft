@@ -206,15 +206,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
-    // in the document they were made in (#27582).
-    let document = app.session.active_tracked().map(|st| st.source()).filter(|_| !paragraph);
-    if !paragraph && app.ui.type_panels.style_selection_document != document {
-        app.ui.type_panels.style_selection_document = document;
+    // Two documents share style ids, so a selection and the list's keyboard row count only in the
+    // document they were made in (#27582, #31492).
+    let document = app.session.active_tracked().map(|st| st.source());
+    if app.ui.type_panels.style_selection_document[kind_index] != document {
+        app.ui.type_panels.style_selection_document[kind_index] = document;
         selection = Default::default();
     }
     // Deleted styles no longer count as selected (#27582).
-    if !paragraph && list.is_some() && !selection.items.is_empty() {
+    if list.is_some() && !selection.items.is_empty() {
         selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
         if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
             selection.lead = selection.items.last().copied();
@@ -229,9 +229,13 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .target(has_target)
         .text_selected(text_selected)
         .four_button_footer(!paragraph)
-        .pick_several(!paragraph)
+        .pick_several(true)
         .empty(tl!("No document"));
-    let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
+    // The runtime's events also hold a key it gave to the list, which egui's input does not.
+    let delete_key = craft::ui::runtime::keys::pass_events(ui.ctx())
+        .iter()
+        .any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Delete | egui::Key::Backspace, pressed: true, .. }));
+    let output = ui.push_id(document, |ui| list_panel.show(ui)).inner;
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
 
@@ -239,7 +243,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
     }
-    match output.action {
+    // After a delete the list's keyboard row moves to a neighbour that nobody selected: the next Delete key leaves it alone
+    // (#31492), unless the text uses it. A Delete from a row's menu acts on that row, selected or not.
+    let deletable = |id: u64| !delete_key || highlighted.contains(&id) || (highlighted.is_empty() && cur_id == Some(id));
+    match output.action.filter(|action| !matches!(action, TextStyleAction::Delete(id) if !deletable(*id))) {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
             let mut p = tgt.clone();
             p["id"] = json!(id);
