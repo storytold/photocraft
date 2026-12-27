@@ -69,7 +69,7 @@ pub fn register(install: &mut Install) {
     // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
     // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
     hooks.admit.push(|s, id, params| {
-        // The Magic Eraser in Quick Mask (#31477), likewise.
+        // The Magic Eraser in Quick Mask (#31477), on a layer mask or an alpha channel (#34062), likewise.
         if id == "paint.magicEraser"
             && let Some(why) = crate::eraser_cmds::magic_eraser_press_refusal(s, params)
         {
