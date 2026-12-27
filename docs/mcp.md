@@ -139,7 +139,7 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu`, `--no-system-fonts` and `--help`/`-h` take no
 value. Value options take one non-empty value each; `--automation-read-root` may repeat to
 add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
@@ -220,8 +220,13 @@ are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
 `"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
-the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
-it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+the filter, as two history steps (#8490). `filter.lastFilter` on a type layer is one step named
+after the filter, and a job of it that is cancelled or fails brings the type layer back, unless the
+document was closed or changed meanwhile, a history step was recorded on it meanwhile (even one that
+leaves the pixels as they are, such as `view.colorSamplers.add`), or the action being recorded took in
+the rasterize step meanwhile (an edit of its steps, or stopping the recording): then the layer stays
+rasterized, in the history, the journal and the action. A filter refused before it starts leaves the layer as
+it was; any other filter's job cancelled or failing after it started leaves the rasterize step, which
 `edit.undo` takes back.
 
 `file.printOneCopy`, while another print is in the printer driver, may wait for it inside

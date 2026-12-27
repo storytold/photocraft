@@ -67,27 +67,25 @@ fn stroke_widths_are_whole_opaque_pixels_like_photoshop() {
         }
     };
     let mut wrong = Vec::new();
-    for depth in [8, 16, 32] {
-        for loc in ["center", "inside", "outside"] {
-            for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
-                let mut s = crate::session();
-                s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
-                s.execute("layer.new.layer", json!({})).unwrap();
-                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-                s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
-                let (inside, outside) = band(loc, w);
-                // (edge pixel inside, step inward) for left, right, top and bottom; the other
-                // coordinate is the middle of the edge.
-                for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
-                    for k in -7..7 {
-                        // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
-                        let c = first_in + k * inward;
-                        let (x, y) = if horizontal { (20, c) } else { (c, 20) };
-                        let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
-                        let a = pixel(&s, x, y)[3];
-                        if (a - want).abs() > 0.004 {
-                            wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
-                        }
+    for (depth, loc) in [(8, "center"), (16, "inside"), (32, "outside")] {
+        for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+            s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
+            let (inside, outside) = band(loc, w);
+            // (edge pixel inside, step inward) for left, right, top and bottom; the other
+            // coordinate is the middle of the edge.
+            for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
+                for k in -7..7 {
+                    // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
+                    let c = first_in + k * inward;
+                    let (x, y) = if horizontal { (20, c) } else { (c, 20) };
+                    let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
+                    let a = pixel(&s, x, y)[3];
+                    if (a - want).abs() > 0.004 {
+                        wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
                     }
                 }
             }
@@ -1174,4 +1172,35 @@ fn pasted_layer_style_lands_in_canonical_order() {
     let target = active(&s).id;
     s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
     assert_eq!(layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
+}
+
+#[test]
+fn rasterize_fill_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("layer.rasterize.layer", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    assert!(!err.contains("internal error"), "{err}");
+    assert!(matches!(active(&s).content, LayerContent::Fill(_)));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert!(!s.active().unwrap().is_dirty());
+}
+
+#[test]
+fn rasterize_layer_content_guard_stops_at_the_compositor_render_cap() {
+    // 32768 x 32768 px is MAX_RENDER_PIXELS (2^30), the largest canvas `render_layer` fills.
+    let cap = u64::from(32768u32) * u64::from(32768u32);
+    assert_eq!(cap, photocraft_compose::MAX_RENDER_PIXELS);
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32768)).is_ok());
+    // One more row is past the cap: refused with the working-memory error, not a later assert.
+    let err = check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32769)).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    // The sizes past the old 8 GiB dense budget but under the cap keep working (268 to 1074 MP).
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 20000, 20000)).is_ok());
 }

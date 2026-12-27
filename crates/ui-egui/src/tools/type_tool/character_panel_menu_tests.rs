@@ -203,11 +203,13 @@ fn the_menu_lists_the_reference_entries_in_order() {
         row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
-    // The menu's own rows, then the dock's (`the_menu_ends_with_only_close_and_close_tab_group`).
     let own: Vec<Shown> = want.iter().filter(|r| **r != Shown::Separator).cloned().collect();
     let mine = &shown[..own.len().min(shown.len())];
     assert_eq!(labels(mine), labels(&own), "the entries in the measured order");
     assert_eq!(mine, own.as_slice(), "with their greyed, checked and submenu marks");
+    // Then only the dock's Close and Close Tab Group: its other rows (Float, Move Panel To, Float Tab Group, Maximize
+    // Frame …) stay out of the Character panel's menu.
+    assert_eq!(&shown[mine.len()..], [row("Close"), row("Close Tab Group")], "only the live closing rows follow Reset Character");
     // The separators where the reference has them.
     let kinds: Vec<Option<bool>> = want
         .iter()
@@ -217,26 +219,6 @@ fn the_menu_lists_the_reference_entries_in_order() {
         })
         .collect();
     assert_eq!(row_kinds(&rows(h.state())), kinds, "the separators and the submenu in the measured places");
-}
-
-/// The reference's menu ends with Close and Close Tab Group after Reset Character: the dock's other rows (Float, Move
-/// Panel To, Float Tab Group, Maximize Frame …) stay out of the Character panel's menu.
-#[test]
-fn the_menu_ends_with_only_close_and_close_tab_group() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let h = open_character_menu();
-    let shown = shown_rows(&h);
-    let reset = shown.iter().position(|r| matches!(r, Shown::Row { label, .. } if label == "Reset Character")).expect("the menu lists Reset Character");
-    let dock = &shown[reset + 1..];
-    let labels: Vec<&str> = dock
-        .iter()
-        .filter_map(|r| match r {
-            Shown::Row { label, .. } => Some(label.as_str()),
-            Shown::Separator => None,
-        })
-        .collect();
-    assert_eq!(labels, ["Close", "Close Tab Group"], "only the closing rows follow Reset Character");
-    assert!(dock.iter().all(|r| matches!(r, Shown::Row { greyed: false, .. })), "and both are live: {dock:?}");
 }
 
 #[test]
@@ -289,6 +271,17 @@ fn the_japanese_opentype_rows_follow_the_type_menu() {
     let ja = LayerId(made["layer"].as_u64().unwrap());
     app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "Japanese text in a font with both features");
+    // A pixel layer selected beside it greys the Type menu's rows, not these (#32344).
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "add"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "type.openType.kana"), "the Type menu's row is greyed");
+    assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "beside a pixel layer");
+    fire(&mut app, C::Kana);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana runs beside a pixel layer");
+    fire(&mut app, C::Kana);
+    assert!(!photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana off again beside a pixel layer");
+    app.run("layer.delete", json!({"layer": pixel})).unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics stays greyed and checked");
     assert!(!checked(&app, C::Kana));
     fire(&mut app, C::Kana);
@@ -375,6 +368,32 @@ fn entries_without_a_command_are_greyed_and_change_nothing() {
         fire(&mut app, label);
         assert_eq!(app.session.active().unwrap().revision, revision, "{label:?} changes nothing");
     }
+}
+
+fn set_fractional_widths(app: &mut PhotocraftApp, id: LayerId, on: bool) {
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("a type layer") };
+    t.fractional_widths = on;
+}
+
+/// #29630: the greyed Fractional Widths row is checked while a selected type layer has the setting on, also when the
+/// others have it off, as Faux Bold and Underline show a mixed selection; without a type layer it shows new type's.
+#[test]
+fn fractional_widths_shows_the_selected_layers_setting() {
+    let (mut app, ids) = app();
+    let label = C::FractionalWidths;
+    for (first, second) in [(true, true), (false, true), (true, false), (false, false)] {
+        set_fractional_widths(&mut app, ids[0], first);
+        set_fractional_widths(&mut app, ids[1], second);
+        assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(first || second), "layers set to {first} and {second}");
+    }
+    set_fractional_widths(&mut app, ids[0], true);
+    app.run("layer.select", json!({"layer": ids[1].0, "mode": "replace"})).unwrap();
+    assert!(!checked(&app, label), "a layer that is not selected does not count");
+
+    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    empty.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert_eq!(state(&empty, label), state(&empty, label).enabled(false).checked(true), "new type has the setting on");
 }
 
 /// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
@@ -478,13 +497,38 @@ fn reset_character_is_greyed_during_an_inline_type_edit() {
 }
 
 #[test]
-fn without_a_type_layer_whole_layer_commands_are_greyed() {
+fn without_a_type_layer_change_text_orientation_is_greyed() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    for command in [C::ChangeTextOrientation, C::ResetCharacter] {
-        assert_eq!(state(&app, command), state(&app, command).enabled(false));
-    }
+    let command = C::ChangeTextOrientation;
+    assert_eq!(state(&app, command), state(&app, command).enabled(false));
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
+}
+
+/// #32336
+#[test]
+fn without_a_type_layer_reset_character_resets_the_next_types_character_settings() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(false), "greyed without a document");
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let new_type = |app: &PhotocraftApp| super::super::defaults::default_style_params(app, &app.ui.tool_options);
+    let kept = json!({"size": 33, "align": "center", "firstLineIndent": 7, "language": "de-DE"});
+    super::super::apply(&mut app, kept, None);
+    super::super::set_new_type_color(&mut app, [1.0, 0.0, 0.0, 1.0]);
+    let fresh = new_type(&app);
+    let changed = json!({"font": "Other", "fontStyle": "Bold", "digits": "persian", "tracking": 90, "fauxBold": true, "features": {"swsh": true}});
+    super::super::apply(&mut app, changed.clone(), None);
+    let set = new_type(&app);
+    assert!(changed.as_object().unwrap().iter().all(|(key, value)| set[key] == *value), "new type takes the changes: {set}");
+    app.ui.tool_options.type_aa = "none".into();
+    let states = app.session.active().unwrap().history.past_len();
+
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(true));
+    fire(&mut app, C::ResetCharacter);
+
+    assert_eq!(new_type(&app), fresh, "the size, language, colour and paragraph settings stay, the rest is reset");
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    assert_eq!(app.session.active().unwrap().history.past_len(), states);
 }
 
 #[test]

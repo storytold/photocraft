@@ -6,12 +6,12 @@
 //! (a `dialogs::TAKERS` entry) takes its answer: OK writes the save through the format's `finish`
 //! and journals it, Cancel drops it.
 
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{FormatOptions, HostedFormatOptions};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
-use super::{dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use super::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
 use crate::{ExportSettings, PhotocraftApp};
 
 /// A save waiting on a format's options.
@@ -20,7 +20,8 @@ pub struct ParkedSave {
     pub doc: DocId,
     /// Where the document goes.
     pub path: String,
-    /// Save a Copy: the document keeps its path and unsaved changes.
+    /// The document keeps its path and unsaved changes: Save a Copy, or a format that can't hold its
+    /// layers. Content Credentials aren't counted here; the write asks about them itself.
     pub copy: bool,
     /// The step the answered save is recorded as, so an action being recorded keeps it:
     /// `file.saveAs` for Save As (#2032), `file.saveACopy` for Save a Copy (#4373), and
@@ -40,14 +41,30 @@ pub enum ParkedFormat {
     Targa,
     /// DDS Options.
     Dds,
+    /// Save as PDF, a dialog of its own ([`pdf_options_ui`]).
+    Pdf(Box<pdf_options_ui::Parked>),
 }
 
 impl ParkedSave {
     /// The save settings of the waiting document (its path resolves linked smart objects), even
     /// if another tab is active now. Closed meanwhile, the active tab's, and the write reports
-    /// the closed document.
+    /// the closed document. Save a Copy is not a document save, so it gets no Content Credentials
+    /// warning (#16838).
     pub fn settings(&self, app: &mut PhotocraftApp) -> ExportSettings {
-        app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings())
+        let settings = app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings());
+        ExportSettings { document_save: self.record != "file.saveACopy", ..settings }
+    }
+
+    /// Whether the answered save is a copy, decided again now: a save that was a copy only because its
+    /// file couldn't hold the document adopts the file once that has changed meanwhile, however
+    /// the change was made (a script step, an action, the control channel). Only Save a Copy is a copy by choice, which
+    /// stays; a save parked as not a copy stays not a copy here (`write_document` adds what the Content Credentials setting makes of it).
+    /// A document closed meanwhile keeps the parked answer: the write reports it.
+    pub fn copy_now(&self, app: &mut PhotocraftApp) -> bool {
+        if !self.copy || self.record == "file.saveACopy" {
+            return self.copy;
+        }
+        app.with_document(self.doc, |app| app.saves_copy(&self.path, None)).unwrap_or(self.copy)
     }
 
     /// The params the answered save is recorded with before the format adds its own: the path,
@@ -59,7 +76,7 @@ impl ParkedSave {
 
 /// Parks `save` behind `dialog` and opens it; the id of the dialog. Refuses while another save
 /// waits.
-pub fn park(app: &mut PhotocraftApp, save: ParkedSave, dialog: HostedFormatOptions) -> Result<DialogId, String> {
+pub fn park<D: StackDialog>(app: &mut PhotocraftApp, save: ParkedSave, dialog: D) -> Result<DialogId, String> {
     if app.parked_save.is_some() {
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
@@ -89,7 +106,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// The save was canceled: nothing is written.
-fn canceled(app: &mut PhotocraftApp) {
+pub(super) fn canceled(app: &mut PhotocraftApp) {
     app.ui.status = tl!("Save canceled").into();
     app.ui.status_error = false;
 }
@@ -97,18 +114,27 @@ fn canceled(app: &mut PhotocraftApp) {
 /// The `formatOptions` dialog of the control API: parks a save of `params.path` as Save As
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
 /// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
-/// path's extension.
+/// path's extension. Save as PDF isn't offered: it reads and embeds profile files with the user's
+/// authority, and `app.save` takes its choices within the client's own. The path being drawn goes
+/// into the document first, as for Save As (#33131).
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Result<DialogId, String> {
     let format = params.get("format").and_then(Value::as_str).ok_or("formatOptions: `format` must be a string")?;
     let path = params.get("path").and_then(Value::as_str).ok_or("formatOptions: `path` must be a string")?.to_owned();
     let record = "file.saveAs";
-    match format {
-        "jpeg" => jpeg_options_ui::park_dialog(app, path, false, record),
-        "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
-        "targa" => targa_options_ui::park_dialog(app, path, false, record),
-        "dds" => dds_options_ui::park_dialog(app, path, false, record),
-        other => Err(format!("unknown format options `{other}`")),
+    let park = match format {
+        "jpeg" => jpeg_options_ui::park_dialog,
+        "tiff" => tiff_options_ui::park_dialog,
+        "targa" => targa_options_ui::park_dialog,
+        "dds" => dds_options_ui::park_dialog,
+        "pdf" => return Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
+        other => return Err(format!("unknown format options `{other}`")),
+    };
+    // [`park`] refuses while another save waits: before the drawing goes in.
+    if app.parked_save.is_some() {
+        return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
+    crate::vector_ui::save_draft(app)?;
+    park(app, path, false, record)
 }
 
 /// OK on the open dialog, then [`take`], as the button and the next pass do.

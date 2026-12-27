@@ -381,6 +381,63 @@ fn another_tool_commits_a_drawn_frame_at_8_and_16_bit() {
     assert_eq!(crop_ui::frame(&app), None);
 }
 
+/// The frame hidden after a drawn crop ended through its key: Escape, or Enter, which crops to 40 × 30 first.
+fn ended_by_key(key: egui::Key, classic: bool) -> Box<PhotocraftApp> {
+    let mut app = app(SampleType::U8);
+    app.ui.tool_options.crop.shield.classic_mode = classic;
+    drag(&mut app, &[[10.0, 10.0], [50.0, 40.0]], NONE);
+    assert!(crop_ui::pending(&app));
+    crate::canvas::testing::key(&mut app, key, NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(app.canvas_tools.crop.tool.session().dismissed(), "{key:?}, classic {classic}: the frame is hidden");
+    app
+}
+
+/// Clicks the canvas and checks that the frame is back around the whole canvas, untouched, and that the document is as
+/// it was.
+fn click_shows_the_whole_canvas(app: &mut PhotocraftApp, case: &str) {
+    let (size, before) = (doc_size(app), app.session.active().unwrap().history.past_len());
+    let revision = app.session.active().unwrap().revision;
+    drag(app, &[[20.0, 15.0], [20.0, 15.0]], NONE);
+    crate::canvas::testing::frame(app);
+    assert!(!app.canvas_tools.crop.tool.session().dismissed(), "{case}: the frame shows");
+    let whole = boxed(0.0, 0.0, f64::from(size.width), f64::from(size.height), 0.0);
+    assert_eq!(crop_ui::frame(app), Some(whole), "{case}");
+    assert!(!crop_ui::pending(app), "{case}: nothing to apply yet");
+    let st = app.session.active().unwrap();
+    assert_eq!((st.doc.size, st.history.past_len(), st.revision), (size, before, revision), "{case}: the document is untouched");
+    // Its handles work: the right edge dragged in.
+    let (right, middle) = (f64::from(size.width), f64::from(size.height) / 2.0);
+    drag(app, &[[right, middle], [right - 5.0, middle], [right - 10.0, middle]], NONE);
+    let resized = crop_ui::frame(app).unwrap().rect;
+    assert!(crop_ui::pending(app) && resized.width() < right && resized.height() == whole.rect.height(), "{case}: {resized:?}");
+}
+
+/// #27080: after Escape a click on the canvas brings the frame back; a drag still draws a new one.
+#[test]
+fn a_click_after_escape_shows_the_frame_again() {
+    for classic in [true, false] {
+        let mut app = ended_by_key(egui::Key::Escape, classic);
+        assert_eq!(doc_size(&app), Size::new(200, 100));
+        click_shows_the_whole_canvas(&mut app, &format!("classic {classic}"));
+
+        let mut app = ended_by_key(egui::Key::Escape, classic);
+        drag(&mut app, &[[20.0, 20.0], [40.0, 30.0], [80.0, 60.0]], NONE);
+        let drawn = crop_ui::frame(&app).unwrap().rect;
+        assert!(crop_ui::pending(&app) && drawn.width() < 200.0, "classic {classic}: a drag draws a new frame: {drawn:?}");
+    }
+}
+
+/// #27080: after an applied crop a click shows the frame around the cropped canvas.
+#[test]
+fn a_click_after_enter_shows_the_frame_around_the_cropped_canvas() {
+    for classic in [true, false] {
+        let mut app = ended_by_key(egui::Key::Enter, classic);
+        assert_eq!(doc_size(&app), Size::new(40, 30), "classic {classic}");
+        click_shows_the_whole_canvas(&mut app, &format!("classic {classic}"));
+    }
+}
+
 /// A layer 300..350 × 200..260 on a 400 × 300 canvas: the snap target of the two snap trials.
 fn board() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -447,7 +504,7 @@ fn the_grown_area_previews_in_the_background_colour_the_crop_fills_it_with() {
     app.ui.tool_options.crop.delete_pixels = true;
 
     app.ui.tool_options.crop.fill = CropFill::ContentAware;
-    assert_eq!(crop_ui::grown_fill(&app, &doc), None, "Content-Aware Fill makes its own pixels");
+    assert_eq!(crop_ui::grown_fill(&app, &doc), Some(red), "Content-Aware Fill makes its pixels on commit only");
     app.ui.tool_options.crop.fill = CropFill::Background;
 
     let mut hidden = doc.clone();
