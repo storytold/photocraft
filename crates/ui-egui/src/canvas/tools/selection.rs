@@ -1007,8 +1007,20 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
-            if run(app, "select.lasso", params) && line && op == SelectionOperation::New {
-                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+            match app.run("select.lasso", params) {
+                Ok(_) if line && op == SelectionOperation::New => {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+                }
+                // Only the Lasso's own drag warns of a selection too weak to show its edges (#34064); the other
+                // tools that draw with this command were not measured.
+                Ok(reply) if tool == Tool::Lasso && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+                }
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                _ => {}
             }
         }
         // `SelectionShape` is `#[non_exhaustive]`: a shape the app has no engine command for commits nothing.

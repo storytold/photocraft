@@ -536,6 +536,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
     super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     // A save dialog a closed window left out is not this window's to answer: its answer would land on a draft that
     // never asked for the file.
     super::custom_rows::drop_stray_log_file_pick(app.ctx(), app.framework.host().files(), false);
@@ -750,7 +751,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
         && let Some(doc) = dialog.doc.as_mut()
     {
-        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
+        use super::custom_rows::{grid_color_picked, grid_pair_for, screen_mode_canvas};
 
         let next = match grid_pair_for(doc.draft(), &key) {
             Some(shown) => {
@@ -762,9 +763,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
                 let [r, g, b, _] = Rgba::from(color).0;
                 doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
-                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
-                if key == CANVAS_CUSTOM {
-                    doc.draft_mut().set(CANVAS_COLOR, &"custom");
+                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and that row chooses Custom.
+                if let Some(slot) = screen_mode_canvas::slot_of_custom(&key) {
+                    doc.draft_mut().set(slot.color_key(), &"custom");
                 }
                 None
             }

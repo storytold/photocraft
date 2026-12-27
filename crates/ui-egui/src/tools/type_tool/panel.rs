@@ -49,13 +49,14 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
+/// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
+/// rows (#32344).
 fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
             let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
-            if crate::menus::is_enabled(app, id) {
+            if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
                 row.disabled(tl!("Proportional Metrics is always on"))
@@ -201,7 +202,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;

@@ -233,6 +233,34 @@ impl PhotocraftApp {
         })
     }
 
+    /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
+    /// a pick calls this when its step ends: a command, an action step of any kind, the script events the shell fires
+    /// (Start Application, Open Document, Save Document), and a background job's finishing step (Print fires its script
+    /// event there), whether a frame or a resumed action applies it. These scripts run on the session. A value left
+    /// pending would apply at a later command, under whatever tool is active then (#28230, #28241).
+    pub(crate) fn apply_picked_preset_captures(&mut self) {
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again. Another tool leaves
+        // the Pattern Stamp's choice alone (#28230). The pick checked that the library had the pattern. A script that
+        // deleted it since leaves the ID, as separate commands would, and the stroke falls back.
+        if let Some(pattern) = self.session.tools.picked_pattern.take()
+            && self.ui.tool == state::Tool::PatternStamp
+        {
+            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
+        }
+        // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        let switched = std::mem::take(&mut self.session.tools.picked_eraser_mode_switched);
+        if let Some(mode) = self.session.tools.picked_eraser_mode.take()
+            && self.ui.tool == state::Tool::Eraser
+            && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
+        {
+            // Picks of both modes changed it on the way, which ends the Shift-click line as separate picks would.
+            if switched {
+                self.last_stroke_end = None;
+            }
+            crate::canvas::strokes::set_eraser_mode(self, mode.name());
+        }
+    }
+
     /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
     /// with their parameters from `journal_start` on, so setting the color it already had counts
     /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
@@ -320,17 +348,12 @@ impl PhotocraftApp {
         // A close here follows the layout as it is now, also when an earlier request of the same control drain,
         // or an earlier step of an action, rearranged the windows without a sync in between.
         self.refresh_neighbour_closes();
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
-        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
-        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
-        if let Some(pattern) = self.session.tools.picked_pattern.take()
-            && self.ui.tool == state::Tool::PatternStamp
-            && self.session.patterns.items.iter().any(|p| p.id == pattern)
-        {
-            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
-        }
+        self.apply_picked_preset_captures();
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;
@@ -377,6 +400,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
@@ -734,6 +758,10 @@ impl PhotocraftApp {
         // Showing an overlay from View › Show turns Extras back on.
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
+        }
+        // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
+        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+            self.reveal_slices();
         }
         // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
         // what else it hides stay off (#21684).

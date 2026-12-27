@@ -256,6 +256,60 @@ pub(crate) fn active_shape_path(app: &PhotocraftApp) -> Option<(u64, Path)> {
     }
 }
 
+/// What ⌫ / Delete does with the Curvature Pen's selected anchors when the key reaches the app and not the path
+/// overlay.
+pub(crate) enum CurvatureDelete {
+    /// Remove these anchors `[subpath, knot]` of the path.
+    Anchors(PathRef, Vec<[usize; 2]>),
+    /// Every anchor of a vector mask is selected: the mask's path goes as a whole, with this command.
+    Command(&'static str, Value),
+    /// Every anchor of the Work Path or of the active shape layer's path is selected: the whole path, or that layer by
+    /// its ID, goes in one step. The caller deletes it itself, never through the generic Delete, which could pick a
+    /// pixel selection's Clear, a targeted mask or every selected layer.
+    Whole(PathRef),
+    /// Every anchor is selected on a path that cannot go as a whole (a Type Path, or a shape layer that is not the
+    /// active one): nothing changes, and this is said on the status bar.
+    Refused(&'static str),
+}
+
+/// What ⌫ / Delete does with `anchors` selected on `target` with the Curvature Pen. With every anchor selected the
+/// path goes as a whole: one by one, the last anchor is refused and a one-anchor path stays. A saved path may stay
+/// empty, so its anchors go one by one. The app's key route and the path overlay's own key both ask this.
+pub(crate) fn curvature_delete_of(app: &PhotocraftApp, target: PathRef, anchors: &[[usize; 2]]) -> CurvatureDelete {
+    let mut selected = anchors.to_vec();
+    selected.sort_unstable();
+    selected.dedup();
+    let whole = crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.iter().flat_map(|sp| &sp.knots).count() <= selected.len());
+    if !whole {
+        return CurvatureDelete::Anchors(target, anchors.to_vec());
+    }
+    match target {
+        PathRef::Work => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if active_shape_path(app).is_some_and(|(shape, _)| shape == id) => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => CurvatureDelete::Command("path.delete", json!({"name": "layer", "layer": id})),
+        PathRef::Layer(_) => CurvatureDelete::Refused("Select the shape layer to delete it with all of its anchors"),
+        PathRef::TypePath(_) => CurvatureDelete::Refused("Can't delete every anchor of a Type Path"),
+        PathRef::Saved(_) | PathRef::Pen => CurvatureDelete::Anchors(target, anchors.to_vec()),
+    }
+}
+
+/// What ⌫ / Delete removes when the key reaches the app and not the path overlay: the Curvature Pen's selected
+/// anchors. An anchor a click on a segment just added is selected but does not have the keyboard, so the overlay
+/// never sees the key (#33124). With every anchor of the Work Path or of the active shape layer's path selected the
+/// whole path or layer goes ([`CurvatureDelete::Whole`]).
+pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<CurvatureDelete> {
+    let ds = &app.ui.direct_selection;
+    let usable = app.ui.tool == Tool::CurvaturePen
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && ds.editing.is_none()
+        && !ds.anchors.is_empty()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::direct_select::still_valid(app, ds);
+    let target = ds.target.filter(|target| usable && crate::direct_select::writable(app, target))?;
+    Some(curvature_delete_of(app, target, &ds.anchors))
+}
+
 /// Does ⌫ / Delete delete the work path? With the Pen, Freeform Pen, Curvature Pen or Path
 /// Selection tool, no path being drawn and the work path the one these tools show and edit (no
 /// shape layer or targeted vector mask in front of it), as in Photoshop (#5702, #12695). It was
@@ -269,18 +323,50 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
+/// What ⌫ / Delete does with a shape tool in Path mode and the Work Path selected, as a drag leaves it (#33236): the
+/// shape just drawn goes, and the next press deletes the rest of the path. Only where the key would delete the layer: a
+/// pixel selection, a targeted mask or channel, Quick Mask and a selected smart filter keep their own Delete.
+fn delete_key_after_path_drag(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
+    let usable = super::is_shape_tool(app.ui.tool)
+        && super::options::draws_path(&app.ui.tool_options)
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::panels::listed_filter(app).is_none()
+        && crate::shortcut_dispatch::delete_key_command(app, "edit.clear".into()) == "layer.delete";
+    usable.then_some(())?;
+    let doc = &app.session.active()?.doc;
+    let path = doc.work_path.as_ref()?;
+    // Any other change of the path (an edit, Undo) leaves no shape just drawn on it.
+    let drawn = app.ui.drawn_work_path.as_ref().filter(|(id, left, _)| *id == doc.id.0 && left == path);
+    Some(match drawn {
+        Some(&(.., first)) if first > 0 => {
+            // A custom shape can add more than one component.
+            let heads: Vec<usize> = path.components().iter().map(|c| c.start).filter(|start| *start >= first).collect();
+            ("path.deleteComponents", json!({"name": "work", "subpaths": heads}))
+        }
+        Some(_) => ("path.delete", json!({"name": "work", "historyName": "Delete Selection"})),
+        None => ("path.delete", json!({"name": "work"})),
+    })
+}
+
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
-/// With Direct Selection, Add or Delete Anchor Point (#33040), a clicked segment (`[subpath, knot]`
+/// With Direct Selection, Add or Delete Anchor Point (#33040) or Convert Point (#33113), a clicked segment (`[subpath, knot]`
 /// it leaves) and no selected anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
 /// Photoshop (#13203). With nothing selected, the path these tools target is deleted: a
 /// saved path, the work path or a vector mask. The work path with the Pen, Freeform Pen,
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. On a shape layer with nothing selected these tools delete the layer (#13291).
+/// stays. On a shape layer with nothing selected Direct Selection and the anchor tools delete the layer (#13291). A
+/// shape tool in Path mode is [`delete_key_after_path_drag`].
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
+    }
+    if let Some(edit) = delete_key_after_path_drag(app) {
+        return Some(edit);
     }
     if app.ui.tool == Tool::PathSelection
         && app.ui.pen.is_none()
@@ -302,7 +388,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         };
     }
     let ds = &app.ui.direct_selection;
-    let usable = matches!(app.ui.tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
+    let usable = matches!(app.ui.tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
@@ -1314,10 +1400,10 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
     [snap(bounds.x0, offset[0]), snap(bounds.y0, offset[1])]
 }
 
-/// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
+/// Selects the layer a Path Selection or Direct Selection click picked. With Select: Active Layers a pick of one of several selected layers
 /// makes it the active layer and keeps the others selected, so their shapes stay pickable (#13272); otherwise it
 /// becomes the only selected layer.
-fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
+pub(crate) fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let keep = !app.ui.tool_options.path_select_all_layers
         && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
