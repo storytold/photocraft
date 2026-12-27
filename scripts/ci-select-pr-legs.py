@@ -19,8 +19,8 @@ follow the files changed between `base` and HEAD:
 - `windows` follows the paths the Windows legs are built from (the same rule as before, in this
   file's regexes).
 - `windows_gpu`, `windows_skip` and `linux_skip` come from ci-windows-gpu-tests.py.
-- `without_heif` runs unless the pull request changes nothing photocraft-io depends on (main runs
-  it anyway).
+- `without_heif` runs unless the pull request changes nothing photocraft-io depends on (the
+  nightly's full run, nightly-full-ci.yml, runs it anyway).
 
 When `base` is absent from a shallow checkout (`fetch-depth: 2`), a merge commit falls back to
 diffing against `HEAD^1`. When neither `base` nor a merge parent is available, or if the
@@ -138,7 +138,7 @@ def main(argv):
     diff_base, changed = resolve_diff_base(base, gpu_select)
     if diff_base is None:
         print(f"::notice::cannot diff against {base} (shallow checkout without it or merge parent); "
-              f"running every job (main runs them all anyway)")
+              f"running every job (the nightly's full run has them all anyway)")
         emit(all_legs())
         return 0
     try:
@@ -161,10 +161,10 @@ def main(argv):
               "nothing they are built from (the Linux gate still runs them).")
     if linux_skip:
         print(f"::notice::Tests of packages the pull request does not reach are skipped on Linux "
-              f"(main runs them all): {' '.join(linux_skip)}")
+              f"(the nightly's full run has them all): {' '.join(linux_skip)}")
     if not legs['without_heif']:
         print("::notice::test (without heif) is skipped: this pull request changes nothing "
-              "photocraft-io depends on (main runs it).")
+              "photocraft-io depends on (the nightly's full run has it).")
     if windows_skip:
         print(f"::notice::Tests of platform-neutral packages the pull request does not reach are "
               f"skipped on Windows (the Linux gate still runs them): {windows_skip}")

@@ -2,11 +2,12 @@
 //! one (#31490): asks for a PSD or PSB file and runs `type.characterStyle.load` or `type.paragraphStyle.load` on it. When
 //! the file has styles whose names the document already uses, a `StandardPrompt` states both counts first: Replace (the
 //! default) takes the file's versions, Skip keeps the document's, Cancel loads nothing. The held load travels in the
-//! prompt's tag. Automation that answers the question is judged as the load it runs ([`held_command`]).
+//! prompt's tag; when the file changed before the answer, the question comes again. Automation that answers the question
+//! is judged as the load it runs ([`held_command`]).
 
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{PromptAnswer, PromptChoice};
 use photocraft_doc::DocId;
-use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, LOAD_PARAGRAPH_STYLES, styles_to_load};
+use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, LOAD_PARAGRAPH_STYLES, StylesToLoad, styles_to_load};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -19,6 +20,8 @@ struct HeldLoad {
     /// Whether it loads paragraph styles, else character styles.
     paragraph: bool,
     params: Value,
+    /// What the question counted: the answer is about these styles only.
+    asked: Option<StylesToLoad>,
 }
 
 impl HeldLoad {
@@ -48,31 +51,28 @@ fn pick(app: &mut PhotocraftApp, paragraph: bool) -> Result<Value, String> {
             PickedFile::Path(path) => json!({"path": path}),
             PickedFile::Contents(_, bytes) => json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}),
         };
-        app.with_document(document, move |app| load_or_ask(app, HeldLoad { document, paragraph, params }))
+        app.with_document(document, move |app| load_or_ask(app, HeldLoad { document, paragraph, params, asked: None }))
     })
 }
 
 /// Loads at once when every name is new, else opens the question.
-fn load_or_ask(app: &mut PhotocraftApp, held: HeldLoad) -> Result<Value, String> {
-    let (unique, duplicates) = styles_to_load(&app.session, &held.params, held.paragraph).map_err(|e| e.to_string())?;
+fn load_or_ask(app: &mut PhotocraftApp, mut held: HeldLoad) -> Result<Value, String> {
+    let found = styles_to_load(&app.session, &held.params, held.paragraph).map_err(|e| e.to_string())?;
+    let (unique, duplicates) = (found.unique(), found.duplicates());
     if duplicates == 0 {
         return load(app, held);
     }
     let lang = crate::i18n::current();
     let title = if held.paragraph { tl!("Load Paragraph Styles") } else { tl!("Load Character Styles") };
-    let prompt = StandardPrompt::custom(crate::i18n::trn(
+    let text = crate::i18n::trn(
         lang,
         duplicates as u64,
         "{n} style in this file is a duplicate: the document already has a style with its name.",
         "{n} styles in this file are duplicates: the document already has styles with their names.",
-    ))
-    .title(title.to_owned())
-    .paragraph(crate::i18n::trn(lang, unique as u64, "{n} style is unique and will be added.", "{n} styles are unique and will be added."))
-    .paragraph(tl!("Replace gives the document's styles the settings from the file. Skip leaves them as they are.").to_owned())
-    .button(PromptChoice::Proceed, tl!("Replace").to_owned())
-    .button(PromptChoice::Alternate, tl!("Skip").to_owned())
-    .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-    .tag(held);
+    );
+    let effect = tl!("Replace gives the document's styles the settings from the file. Skip leaves them as they are.");
+    held.asked = Some(found);
+    let prompt = crate::dialogs::type_styles_clash_prompt::question(title, text, unique, effect).tag(held);
     alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first, then load the styles again.").to_owned())?;
     Ok(Value::Null)
 }
@@ -90,12 +90,20 @@ pub(crate) fn held_command(app: &PhotocraftApp, id: craft::ui::dialog::DialogId)
 /// The `PROMPTS` entry. `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(mut held) = answer.take_tag::<HeldLoad>() else { return false };
-    held.params["duplicates"] = match answer.choice {
-        PromptChoice::Proceed => json!("replace"),
-        PromptChoice::Alternate => json!("skip"),
+    let choice = match answer.choice {
+        PromptChoice::Proceed => "replace",
+        PromptChoice::Alternate => "skip",
         _ => return true,
     };
-    let result = app.with_document(held.document, move |app| load(app, held));
+    let result = app.with_document(held.document, move |app| {
+        // The file or the document can have changed while the question was open: then it is asked again with what is there.
+        let found = styles_to_load(&app.session, &held.params, held.paragraph).map_err(|e| e.to_string())?;
+        if held.asked.as_ref() != Some(&found) {
+            return load_or_ask(app, held);
+        }
+        held.params["duplicates"] = json!(choice);
+        load(app, held)
+    });
     alerts::report(app, result);
     true
 }

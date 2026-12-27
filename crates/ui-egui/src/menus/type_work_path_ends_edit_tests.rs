@@ -106,10 +106,10 @@ fn create_work_path_finds_a_new_layer_by_its_name_before_the_commit() {
 
 #[test]
 fn refused_params_leave_the_edit_open() {
+    let (mut app, _) = editing();
     for params in
         [json!([1]), json!("x"), json!({"layer": "no such layer"}), json!({"layer": u32::MAX}), json!({"layer": {"background": true}}), json!({"foo": 1})]
     {
-        let (mut app, _) = editing();
         assert!(menu_with(&mut app, "type.createWorkPath", params.clone()).is_err(), "{params}");
         assert!(app.ui.text_edit.is_some(), "{params}");
     }

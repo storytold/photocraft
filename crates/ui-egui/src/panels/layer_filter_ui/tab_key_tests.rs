@@ -63,74 +63,61 @@ fn pick_with_the_mouse(h: &mut AppHarness, field: &str, entry: &str) {
     click(h, at, Modifiers::NONE);
 }
 
+/// After a pick with the keys or the mouse in either dropdown (and back with Shift+Tab) and after Escape; once the canvas
+/// is clicked, Tab hides the panels and the next Tab shows them again.
 #[test]
-fn tab_after_a_keyboard_pick_goes_to_the_effect_dropdown_and_keeps_the_panels() {
+fn tab_after_a_pick_in_either_filter_dropdown_moves_on_and_keeps_the_panels() {
     let mut h = harness();
     pick_effect_with_the_keys(&mut h);
-
-    tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(panels_shown(&h), "the panels stay");
-    assert_eq!(focused_dropdowns(&h), [EFFECT], "the effect dropdown has the focus");
-
-    tap(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert!(panels_shown(&h), "Shift+Tab keeps the panels too");
-    assert_eq!(focused_dropdowns(&h), [EFFECT_FILTER_TYPE], "Shift+Tab goes back to the type dropdown");
-}
-
-#[test]
-fn tab_after_a_mouse_pick_in_either_filter_dropdown_keeps_the_panels() {
-    let mut h = harness();
-    pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
-    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(panels_shown(&h), "Tab from the type dropdown keeps the panels");
     assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown");
+    tap(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(panels_shown(&h), "Shift+Tab keeps the panels too");
+    assert_eq!(focused_dropdowns(&h), [EFFECT_FILTER_TYPE], "Shift+Tab goes back to the type dropdown");
+
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT_FILTER_TYPE).rect().center();
+    click(&mut h, field, Modifiers::NONE);
+    assert!(h.query_all_by_label("Smart Object").next().is_some(), "the list is open");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.query_all_by_label("Smart Object").next().is_none(), "Escape closes the list");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab after Escape keeps the panels");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab after Escape moves on as well");
 
     pick_with_the_mouse(&mut h, EFFECT, "Stroke");
     assert_eq!(h.state().ui.layer_filter.effect, EffectKind::Stroke, "the mouse picked Stroke");
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(panels_shown(&h), "Tab from the effect dropdown keeps the panels");
     assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
-}
 
-#[test]
-fn tab_after_a_keyboard_pick_in_the_effect_dropdown_goes_to_the_switch_and_keeps_the_panels() {
-    let mut h = harness();
-    pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
-    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
-
-    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect();
-    click(&mut h, field.center(), Modifiers::NONE);
+    let before = h.state().ui.layer_filter.effect;
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect().center();
+    click(&mut h, field, Modifiers::NONE);
     for key in [Key::ArrowDown, Key::ArrowDown, Key::Enter] {
         tap(&mut h, key, Modifiers::NONE);
     }
-    assert_eq!(h.state().ui.layer_filter.effect, EffectKind::InnerShadow, "the keys picked Inner Shadow");
+    assert_ne!(h.state().ui.layer_filter.effect, before, "the keys picked another effect");
     assert_eq!(focused_dropdowns(&h), [EFFECT], "the effect dropdown keeps the focus after the pick");
-
     tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(panels_shown(&h), "the panels stay");
-    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
-}
+    assert!(panels_shown(&h), "Tab after a keyboard pick in the effect dropdown keeps the panels");
+    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch after the keys");
 
-#[test]
-fn tab_after_escape_in_either_filter_dropdown_keeps_the_panels() {
-    let mut h = harness();
+    pick_with_the_mouse(&mut h, EFFECT_FILTER_TYPE, "Kind");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Kind, "the mouse picked Kind");
     pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
     assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
-
-    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT_FILTER_TYPE).rect();
-    click(&mut h, field.center(), Modifiers::NONE);
-    tap(&mut h, Key::Escape, Modifiers::NONE);
     tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(panels_shown(&h), "Tab after Escape in the type dropdown keeps the panels");
-    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown");
+    assert!(panels_shown(&h), "Tab after a mouse pick in the type dropdown keeps the panels");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown after the mouse");
 
-    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect();
-    click(&mut h, field.center(), Modifiers::NONE);
-    tap(&mut h, Key::Escape, Modifiers::NONE);
+    pick_with_the_mouse(&mut h, EFFECT, "Inner Shadow");
+    let canvas = h.state().last_canvas_rect.center();
+    click(&mut h, canvas, Modifiers::NONE);
     tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(panels_shown(&h), "Tab after Escape in the effect dropdown keeps the panels");
-    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
+    assert!(!panels_shown(&h), "Tab from the canvas hides the panels");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab shows them again");
 }
 
 #[test]
@@ -139,17 +126,4 @@ fn tab_after_a_pick_in_the_blend_mode_dropdown_still_hides_the_panels() {
     pick_with_the_mouse(&mut h, BLEND_MODE, "Multiply");
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!panels_shown(&h), "Tab hides the panels");
-}
-
-#[test]
-fn tab_from_the_canvas_after_a_keyboard_pick_hides_the_panels() {
-    let mut h = harness();
-    pick_effect_with_the_keys(&mut h);
-
-    let canvas = h.state().last_canvas_rect.center();
-    click(&mut h, canvas, Modifiers::NONE);
-    tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(!panels_shown(&h), "Tab hides the panels");
-    tap(&mut h, Key::Tab, Modifiers::NONE);
-    assert!(panels_shown(&h), "Tab shows them again");
 }

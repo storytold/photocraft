@@ -103,6 +103,28 @@ fn a_file_with_known_names_asks_and_each_answer_does_what_it_says() {
     }
 }
 
+/// The answer is about the styles the question counted: a file that changed since is asked about again.
+#[test]
+fn a_file_that_changed_while_the_question_was_open_is_asked_about_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, files, path) = app(temp.path());
+    pick_file(&mut app, &files, &path);
+    let first = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open");
+    let own = app.session.active().unwrap().doc.id;
+    document(&mut app, &[("Big", 30.0)]);
+    app.run("file.saveACopy", json!({"path": path})).unwrap();
+    let ctx = app.ctx().clone();
+    let big = |app: &PhotocraftApp| {
+        let doc = &app.session.documents().iter().find(|st| st.doc.id == own).unwrap().doc;
+        doc.text_styles.character.iter().map(|d| (d.name.clone(), d.attrs["size_pt"].as_f64().unwrap().round())).collect::<Vec<_>>()
+    };
+    crate::dialogs::confirm(&mut app, &ctx, first).unwrap();
+    assert_eq!(big(&app), list(&[("Big", 20.0)]), "the answer was about another file");
+    let second = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open again");
+    crate::dialogs::confirm(&mut app, &ctx, second).unwrap();
+    assert_eq!(big(&app), list(&[("Big", 30.0)]));
+}
+
 /// #31490: the Paragraph Styles menu's entry loads that kind, through the same question.
 #[test]
 fn the_paragraph_styles_entry_asks_and_replaces_paragraph_styles_only() {

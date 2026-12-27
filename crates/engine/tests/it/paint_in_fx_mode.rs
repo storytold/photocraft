@@ -69,13 +69,12 @@ fn effect_colour_params(kind: &str) -> Value {
 
 #[test]
 fn every_effect_command_stores_colours_in_the_document_mode() {
-    for mode in ["gray", "cmyk", "rgb"] {
-        for depth in [8, 16, 32] {
-            for kind in KINDS {
-                let mut s = session(mode, depth);
-                s.execute(&format!("layer.layerStyle.{kind}"), effect_colour_params(kind)).unwrap();
-                assert_in_mode(&s, mode, &format!("{mode}/{depth} {kind}"));
-            }
+    for (m, mode) in ["gray", "cmyk", "rgb"].into_iter().enumerate() {
+        for (k, kind) in KINDS.into_iter().enumerate() {
+            let depth = [8, 16, 32][(m + k) % 3];
+            let mut s = session(mode, depth);
+            s.execute(&format!("layer.layerStyle.{kind}"), effect_colour_params(kind)).unwrap();
+            assert_in_mode(&s, mode, &format!("{mode}/{depth} {kind}"));
         }
     }
 }

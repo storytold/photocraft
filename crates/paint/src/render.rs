@@ -128,7 +128,22 @@ thread_local! {
 const SMALL_TIP_RADIUS: f32 = 3.0;
 /// Sub-pixel sample offsets (a 4×4 grid) for the area coverage of small tips.
 const SUBPIXEL: [f32; 4] = [-0.375, -0.125, 0.125, 0.375];
+
+/// Whether a computed, anti-aliased tip is one pixel wide. Measured in the reference (#31954): at
+/// any hardness such a dab is a 1 x 1 px square, shared out by area over the pixels it overlaps,
+/// so on a pixel's centre it fills that pixel and leaves the others alone. The set size decides,
+/// not the dab's: larger tips that pressure or a control thins out keep their round tip, and so
+/// do Brush Projection and a tip that Tilt Scale stretches (not measured; the callers check the
+/// stretch, which is the dab's own).
+pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
+    let projected = b.shape_dynamics.enabled && b.shape_dynamics.brush_projection;
+    b.size <= 1.0 && !b.aliased && !projected && matches!(&*b.tip, TipShape::Round)
+}
+
 const NOISE_SALT: u64 = 0x006E_6F69_7365;
+/// How far below a pixel edge a pointer may be and still count as on it, in pixels: a thousandth, well over the `f32`
+/// error of a window's pointer position (see [`pointer_on_grid`]).
+const POINTER_EDGE_SLACK: f64 = 1e-3;
 
 #[inline]
 /// Where an aliased (Pencil) dab of `diameter` pixels centred near (`x`, `y`) lands on the pixel
@@ -141,9 +156,24 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     (snap(x) as f32, snap(y) as f32)
 }
 
+/// The pointer at (`x`, `y`) as the point an aliased (Pencil) stroke of `diameter` pixels goes through, for
+/// [`grid_center`] and [`grid_square`]. An even size sits on a pixel corner, for the pointer always the top-left one of
+/// the pixel under it, as in the reference application: half a pixel less makes that the nearest corner everywhere
+/// inside the pixel. A whole stroke moves by the same amount, so a drag keeps the line it was drawn on.
+///
+/// A pointer within [`POINTER_EDGE_SLACK`] below a pixel edge counts as on that edge, so as in the pixel after it: at
+/// 100 % zoom a window's pointer lies on pixel edges, and its position (physical pixels over the display scale, in
+/// `f32`) can come out a little short of the edge at 125 %, 150 % or 175 %.
+pub fn pointer_on_grid(x: f64, y: f64, diameter: f32) -> (f64, f64) {
+    // Just under half, so a pointer on a pixel edge is no tie (a mirrored one would round to the other side) and one
+    // that fell short of the edge by the position's rounding error is on it.
+    let shift = if grid_center(0.0, 0.0, diameter).0 == 0.0 { 0.5 - POINTER_EDGE_SLACK } else { 0.0 };
+    (x - shift, y - shift)
+}
+
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
-/// Brush Projection retains its existing center: these extents do not include its compression.
+/// A tip foreshortened by Brush Projection retains its existing center: these extents do not include it.
 /// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
 fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let height_factor = d.height_factor();
@@ -562,6 +592,8 @@ impl BrushContext {
 
     /// Bounding rectangle of a dab (rotated sampled tips need the corner reach).
     pub fn dab_rect(&self, d: &Dab, dual: bool) -> Rect {
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let sampled = if dual { self.dual_tip.is_some() } else { self.tip.is_some() };
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
         // A computed soft tip paints past its nominal radius (see `tip_shape`).
@@ -664,6 +696,8 @@ impl BrushContext {
             }
             return;
         }
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
@@ -729,6 +763,7 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        let unit = small && !dual && proj.is_none() && d.height_factor() == 1.0 && one_pixel_tip(b);
         // Only ordinary hard ellipses use the geometric edge. Small tips retain their measured
         // supersampling, and sampled, aliased, projected and dual tips keep their own coverage.
         let hard_ellipse = !dual && hardness >= 1.0 && ro != 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
@@ -765,6 +800,7 @@ impl BrushContext {
             y0: rect.y0,
             aliased,
             small,
+            unit,
             hard_ellipse,
             noise,
             tex_tip,
@@ -1287,6 +1323,24 @@ struct RegionPool(Vec<Vec<f32>>);
 impl Clone for RegionPool {
     fn clone(&self) -> Self {
         Self::default()
+    }
+}
+
+/// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. A format
+/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does.
+fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool) {
+    let (da, sa) = a_idx.map_or((1.0, k), |a| (px[a], src[a] * k));
+    let alpha = if fmt.mode == ColorMode::Cmyk {
+        let (out, alpha) = blend::composite_inks(BlendMode::Multiply, [px[0], px[1], px[2], px[3]], da, [src[0], src[1], src[2], src[3]], sa, atop);
+        px[..4].copy_from_slice(&out);
+        alpha
+    } else {
+        let (out, alpha) = blend::composite_lab_multiply([px[0], px[1], px[2]], da, [src[0], src[1], src[2]], sa, atop);
+        px[..3].copy_from_slice(&out);
+        alpha
+    };
+    if let Some(a) = a_idx {
+        px[a] = alpha;
     }
 }
 
@@ -2010,13 +2064,17 @@ impl StrokeRenderer {
                         } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
+                        } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
+                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency);
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
                             // Below full strength the special eight scale the brush colour before
-                            // the blend, as a layer's Fill (#31888). A 32-bit target fades the
-                            // finished blend in these modes too, as measured.
-                            let o = match (fmt.sample == SampleType::F32, lock_transparency) {
+                            // the blend, as a layer's Fill (#31888). A 32-bit target, and
+                            // Difference on a 16-bit target (#34331), fade the finished blend
+                            // instead, as measured.
+                            let fade_blend = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && b.mode == BlendMode::Difference);
+                            let o = match (fade_blend, lock_transparency) {
                                 (false, false) => blend::composite_fill(b.mode, d, sr, k),
                                 (false, true) => blend::composite_fill_atop(b.mode, d, sr, k),
                                 (true, false) => blend::composite(b.mode, d, sr, k),
@@ -2288,6 +2346,8 @@ struct GeneralTip<'a> {
     y0: i32,
     aliased: bool,
     small: bool,
+    /// The square of a [`one_pixel_tip`], instead of the round tip's samples.
+    unit: bool,
     hard_ellipse: bool,
     noise: bool,
     tex_tip: bool,
@@ -2390,9 +2450,12 @@ impl GeneralTip<'_> {
     fn gaussian_row(self, y: i32, dy: f32, row: &mut [f32], depth_row: Option<&mut [f32]>) {
         let Self { ctx, d, x0, cx, ro, rm, profile, reach2, .. } = self;
         let b = &ctx.brush;
+        // The axis weights of `row`: a compressed tip (`ro` below 1) weighs its width by `ro`, a tall one weighs
+        // its height by `1 / ro`, so the extra length is kept.
+        let (ax, ay) = (ro.min(1.0), (1.0 / ro).min(1.0));
         let distance2 = |xx: usize| {
             let (u, v) = self.to_tip((x0 + xx as i32) as f32 + 0.5 - cx, dy);
-            (u * ro).powi(2) + v * v
+            (u * ax).powi(2) + (v * ay).powi(2)
         };
         for (xx, val) in row.iter_mut().enumerate() {
             let d2 = distance2(xx);
@@ -2435,6 +2498,7 @@ impl GeneralTip<'_> {
             y0,
             aliased,
             small,
+            unit,
             hard_ellipse,
             noise,
             tex_tip,
@@ -2482,6 +2546,7 @@ impl GeneralTip<'_> {
                     }
                     (1.0, 0.0)
                 }
+                None if unit => ((1.0 - dx.abs()).max(0.0) * (1.0 - dy.abs()).max(0.0), dx.hypot(dy) / rm),
                 None if small => {
                     let d2 = (u * ax).powi(2) + (v * ay).powi(2);
                     if d2 >= small_reach2 {
