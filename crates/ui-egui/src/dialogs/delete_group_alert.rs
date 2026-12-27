@@ -52,6 +52,8 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if app.automation_input || app.programmatic_playback || command != COMMAND || params.get("groupOnly").is_some() {
         return None;
     }
+    // A delete that Lock All refuses asks nothing, so the engine reports it (#30489).
+    photocraft_engine::commands::delete_refusal(&app.session, params).ok()?;
     if params.get("deleteKey").and_then(Value::as_bool) == Some(true) {
         return None;
     }

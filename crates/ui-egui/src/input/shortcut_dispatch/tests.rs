@@ -1012,6 +1012,38 @@ fn delete_key_targets() {
     }
 }
 
+/// #30489: a layer with Lock All stays, without a history state or a message, also when it is one of several.
+#[test]
+fn delete_key_is_quiet_on_a_lock_all_layer() {
+    let mut h = harness();
+    put_focus(&mut h, Place::Canvas);
+    let s = &mut h.state_mut().session;
+    s.execute("select.deselect", json!({})).unwrap();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"locked": true})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
+    for several in [false, true] {
+        if several {
+            h.state_mut().session.execute("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        }
+        h.run_steps(2);
+        take_log(&h.ctx);
+        let state = |h: &Harness<'_, Box<PhotocraftApp>>| (names(h), h.state().session.active().unwrap().history.past_len(), h.state().ui.status.clone());
+        let before = state(&h);
+        for key in ["Delete", "Backspace"] {
+            press(&mut h, key);
+            assert_eq!(state(&h), before, "{key}, several {several}");
+            assert!(logged(&h).is_empty() && !h.state().ui.status_error, "{key}, several {several}");
+        }
+    }
+    let s = &mut h.state_mut().session;
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("layer.setProps", json!({"locked": false})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Delete");
+    assert!(h.state().session.active().unwrap().doc.layer(paint).is_none(), "unlocked, the key deletes it");
+}
+
 /// With a smart object's filter mask targeted, Delete fills it from a selection; with no selection the layer goes.
 #[test]
 fn delete_key_targets_a_smart_objects_filter_mask() {
