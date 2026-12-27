@@ -15,6 +15,7 @@
 //! Alt+right-click selects the topmost layer under the pointer at once (#8484).
 
 use craft::keymap::Mods;
+use craft::layers::ui::panel::Groups;
 use craft::ui::contract::Entry; // PLAN: assumed path of the framework `Entry`
 use serde_json::{Value, json};
 
@@ -155,12 +156,17 @@ pub fn entries(layers: &[(u64, String)], depth: &[u8], isolate: bool, active: Op
 /// point (x, y) without opening the menu. False when no layer has pixels there.
 pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
     let Some(&(layer, _)) = layers_at(app, x, y).first() else { return false };
-    choose(app, layer);
+    let groups = if app.ui.tool_options.move_expand_group_on_click { Groups::Open } else { Groups::Keep };
+    choose_with_groups(app, layer, groups);
     true
 }
 
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
+    choose_with_groups(app, layer, Groups::Open);
+}
+
+fn choose_with_groups(app: &mut PhotocraftApp, layer: u64, groups: Groups) {
     let id = photocraft_doc::LayerId(layer);
     app.ui.canvas_tool_menu = None;
     match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
@@ -169,7 +175,7 @@ pub fn choose(app: &mut PhotocraftApp, layer: u64) {
             // This picker runs the command directly, so it requests the reveal itself.
             // Repeated picks also bring a row back after the user scrolls away.
             if app.session.active().is_some_and(|st| st.active_layer == Some(id)) {
-                app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
+                app.pending_reveal = Some((id, groups));
             }
         }
         Err(e) => app.ui.status = e,
@@ -258,6 +264,18 @@ mod tests {
         choose(&mut a, red);
         assert_eq!(a.session.active().unwrap().active_layer.unwrap().0, red);
         assert!(a.ui.canvas_tool_menu.is_none());
+    }
+
+    #[test]
+    fn alt_right_click_reveal_respects_the_move_group_option() {
+        let (mut app, _, red, _) = app();
+        for (expand, expected) in [(false, Groups::Keep), (true, Groups::Open)] {
+            app.ui.tool_options.move_expand_group_on_click = expand;
+            assert!(select_topmost(&mut app, 100.0, 100.0));
+            let (layer, groups) = crate::layer_reveal::take(&mut app).unwrap();
+            assert_eq!(layer.0, red);
+            assert!(matches!((groups, expected), (Groups::Keep, Groups::Keep) | (Groups::Open, Groups::Open)));
+        }
     }
 
     #[test]

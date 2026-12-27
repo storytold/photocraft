@@ -324,8 +324,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     {
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
-    // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
-    if crate::rasterize_prompt::filter_needs(app, id).is_some() {
+    // Filters and the pin warp stay live on a type layer: choosing one asks to rasterize it (#4303, #29675).
+    if crate::rasterize_prompt::filter_needs(app, id).is_some() || crate::rasterize_prompt::pin_warp_needs(app, id).is_some() {
         return true;
     }
     // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.

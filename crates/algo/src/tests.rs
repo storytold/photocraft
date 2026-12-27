@@ -4,6 +4,7 @@ mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
+mod trace_contour_edge_sides;
 
 #[test]
 fn relight_admission_tracks_the_document_dependent_working_set() {

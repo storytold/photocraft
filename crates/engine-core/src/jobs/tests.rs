@@ -519,6 +519,96 @@ fn jobs_list_puts_running_jobs_before_ended_ones() {
     wait_event(&mut s, running);
 }
 
+/// Content Credentials (#27779) can name a document that isn't active: only a job on that document refuses the switch.
+#[test]
+fn content_credentials_wait_only_for_a_job_on_the_document_they_name() {
+    const CMD: &str = "file.setContentCredentials";
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_gate = Arc::clone(&gate);
+    let work = move |ctx: &JobCtx| {
+        while !worker_gate.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.check()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let id = job(s.start_job("filter.blur.gaussianBlur", json!({"radius": 2}), "Held Blur", true, work, |_, ()| Ok(json!({}))).unwrap());
+    let flags = |s: &Session| s.documents().iter().map(|st| st.doc.content_credentials).collect::<Vec<_>>();
+
+    s.execute(CMD, json!({"document": 0, "enabled": true})).unwrap();
+    assert_eq!(flags(&s), [true, false], "the idle document switches");
+    for params in [json!({"enabled": true}), json!({"document": 1, "enabled": true})] {
+        assert!(s.execute(CMD, params.clone()).is_err(), "{params}");
+    }
+    assert!(s.set_active(0));
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let floats = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let steps = s.active().unwrap().history.past_len();
+    // The job's document is now inactive; the others are wrong parameters.
+    for params in [json!({"document": 1, "enabled": true}), json!({"document": 9, "enabled": true}), json!({"enabled": 1}), json!({})] {
+        assert!(s.execute(CMD, params.clone()).is_err(), "{params}");
+        assert!(floats(&s) && s.active().unwrap().history.past_len() == steps, "a refused switch leaves the floating selection: {params}");
+    }
+    assert_eq!(flags(&s), [true, false]);
+
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_event(&mut s, id);
+    s.execute(CMD, json!({"document": 1, "enabled": true})).unwrap();
+    assert_eq!(flags(&s), [true, true]);
+}
+
+/// Switching Content Credentials leaves a selection floating on the active document, whichever document it names, and
+/// adds no history step (#27779).
+#[test]
+fn content_credentials_keep_a_selection_floating_on_the_active_document() {
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for document in [0, 1] {
+        s.execute("file.setContentCredentials", json!({"document": document, "enabled": true})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some() && st.history.past_len() == steps, "document {document}");
+    }
+    assert_eq!(s.execute("select.drop", json!({})).unwrap()["offset"], json!([1, 0]), "the pending move is kept");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.content_credentials);
+}
+
+/// A state with the other setting (Revert reloads what the file says) is switched too, so Undo can't bring it back.
+#[test]
+fn content_credentials_switch_a_state_that_differs_from_the_document() {
+    let mut s = session(8, 8);
+    s.execute("file.setContentCredentials", json!({"enabled": true})).unwrap();
+    s.edit("Revert", |doc, _| {
+        doc.content_credentials = false;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.content_credentials);
+}
+
+/// Switching Content Credentials on an inactive document leaves the selection floating there (#27779).
+#[test]
+fn content_credentials_keep_a_selection_floating_on_an_inactive_document() {
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    assert!(s.set_active(0));
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.set_active(1));
+    s.execute("file.setContentCredentials", json!({"document": 0, "enabled": true})).unwrap();
+    assert!(s.set_active(0));
+    assert_eq!(s.execute("select.drop", json!({})).unwrap()["offset"], json!([1, 0]), "the pending move is kept");
+    assert!(s.active().unwrap().doc.content_credentials);
+}
+
 #[test]
 fn a_job_applied_behind_the_active_document_does_not_count_as_use() {
     let mut s = session(64, 64);

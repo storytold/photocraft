@@ -274,6 +274,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_credentials_entry_tests;
+
+#[cfg(test)]
 mod document_tab_empty_bar_menu_tests;
 
 #[cfg(test)]
