@@ -286,6 +286,9 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
+    /// edits are one history step, named after the last of them (`filters::one_step`).
+    pub(crate) shared_step: Option<String>,
     /// Set by Paste Into and Paste Outside only around their `edit.paste`: it takes the pixels of a clip that
     /// holds one pixel layer whole, not the layer (#29629). A flag, not a change of [`Self::clipboard`], whose
     /// revision every mutable borrow moves and so marks the pixels as copied anew.
