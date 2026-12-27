@@ -75,6 +75,39 @@ pub(crate) fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::
     Some((open.id, cmd, params))
 }
 
+/// The open hosted parameter dialog while its preview shows: its dialog id and the command OK would run, with its
+/// parameters. `None` also when the command would refuse the dialog's values.
+fn hosted_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
+    let (id, key, dialog_fields, fields) = {
+        let d = app.framework.dialogs.get::<HostedParamDialog>()?;
+        if !d.is_previewing() {
+            return None;
+        }
+        let key = d.key()?.to_owned();
+        // The values OK runs: a document choice is its index, a colour its hex.
+        let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
+        (d.id(), key, d.fields().clone(), fields)
+    };
+    // Previews edit what the command will: a targeted layer mask included (#780).
+    let target = crate::dialogs::params::captured(app, &key);
+    crate::filter_dialog::validate_match_color_destination(app, &key, &target, &fields).ok()?;
+    crate::filter_dialog::validate_lens_blur_document(app, &key, &target, fields.get("depthMap").and_then(serde_json::Value::as_str)).ok()?;
+    let (cmd, params) = if crate::smart_filter_dialog::owns(&key) {
+        crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
+    } else if crate::smart_filter_dialog::is_target(&target) {
+        crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+    } else if crate::filter_layer_dialog::is_target(&target) {
+        crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
+    } else if key == crate::dialogs::calculations_ui::COMMAND {
+        // Calculations previews the result channel as a grey image over the whole canvas, not the
+        // (unchanged) post-OK document: the values run as their New Document result (#14530).
+        crate::dialogs::calculations_ui::preview_request(app, &fields)?
+    } else {
+        (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
+    };
+    Some((id, cmd, params))
+}
+
 /// An open preview dialog's request: the dialog, its command and its parameters.
 type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
 
@@ -109,37 +142,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         return None;
     }
     // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
-    let (id, cmd, params) = if let Some(request) = adjust_request(app) {
-        request
-    } else {
-        let (id, key, dialog_fields, fields) = {
-            let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            if !d.is_previewing() {
-                return None;
-            }
-            let key = d.key()?.to_owned();
-            // The values OK runs: a document choice is its index, a colour its hex.
-            let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
-            (d.id(), key, d.fields().clone(), fields)
-        };
-        // Previews edit what the command will: a targeted layer mask included (#780).
-        let target = crate::dialogs::params::captured(app, &key);
-        crate::filter_dialog::validate_match_color_destination(app, &key, &target, &fields).ok()?;
-        crate::filter_dialog::validate_lens_blur_document(app, &key, &target, fields.get("depthMap").and_then(serde_json::Value::as_str)).ok()?;
-        let (cmd, params) = if crate::smart_filter_dialog::owns(&key) {
-            crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
-        } else if crate::smart_filter_dialog::is_target(&target) {
-            crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
-        } else if crate::filter_layer_dialog::is_target(&target) {
-            crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
-        } else if key == crate::dialogs::calculations_ui::COMMAND {
-            // Calculations previews the result channel as a grey image over the whole canvas, not the
-            // (unchanged) post-OK document: the values run as their New Document result (#14530).
-            crate::dialogs::calculations_ui::preview_request(app, &fields)?
-        } else {
-            (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
-        };
-        (id, cmd, params)
+    let (id, cmd, params) = match adjust_request(app) {
+        Some(request) => request,
+        None => hosted_request(app)?,
     };
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
