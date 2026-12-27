@@ -3474,6 +3474,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "color_halftone_angle_range_tests.rs"]
 mod color_halftone_angle_range_tests;
 #[cfg(test)]
+#[path = "color_halftone_labels_tests.rs"]
+mod color_halftone_labels_tests;
+#[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]

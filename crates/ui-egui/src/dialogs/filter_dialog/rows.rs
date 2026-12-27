@@ -73,6 +73,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         "filter.stylize.tiles" => tiles(params),
+        super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -99,6 +100,24 @@ fn tiles(params: &mut [Param]) {
             "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
             _ => {}
         }
+    }
+}
+
+/// Color Halftone's texts as the reference shows them (#27321): "Max. Radius" in pixels, then a "Screen Angles (Degrees)"
+/// heading over "Channel 1" to "Channel 4". The parameter keys stay, so scripts, actions and remembered values read as before.
+fn color_halftone(params: &mut Vec<Param>) {
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "maxRadius" => tl!("Max. Radius"),
+            "channel1" => tl!("Channel 1"),
+            "channel2" => tl!("Channel 2"),
+            "channel3" => tl!("Channel 3"),
+            "channel4" => tl!("Channel 4"),
+            _ => continue,
+        });
+    }
+    if let Some(first) = params.iter().position(|p| p.key == "channel1") {
+        params.insert(first, Param::section(Label::from(tl!("Screen Angles (Degrees)"))));
     }
 }
 
