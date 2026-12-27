@@ -571,6 +571,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // guide drag later in the pass does.
     if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
         app.guide_dragging = true;
+        app.guide_drag_view = Some(host);
     }
     let snap = super::snap_ui::snap(app, idx);
     let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
@@ -662,11 +663,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
-        // The snap of the next pass reads it.
-        if app.session.active_index() == Some(idx) {
-            app.guide_dragging = ruler.is_some_and(|drag| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update))
-                || guides.as_ref().is_some_and(|g| g.edit.response.dragged());
-        }
+        // The snap of the next pass reads it. Another view of the active document (New Window for
+        // Document) draws in this same pass without a guide drag: only the view that reports the
+        // drag may clear it, or that other view would overwrite it (#34367).
+        record_guide_dragging(app, host, idx, ruler, guides.as_ref());
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
             // The ordinary Type selection stays visible over the tint. The glyphs are the shown
             // document's, so a type preview moves them before it is applied (#20797).
@@ -1248,6 +1248,25 @@ mod perspective_crop_tiled_panes_tests;
 /// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
 /// the reference application.
 const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
+
+/// Records whether the pass of canvas `host` (document `idx`) is dragging a guide for the next
+/// pass's snap. Only the canvas that reported the drag may clear it: another view of the active
+/// document (New Window for Document) draws in the same frame without a drag and must not
+/// overwrite the flag (#34367).
+fn record_guide_dragging(app: &mut PhotocraftApp, host: CanvasHost, idx: usize, ruler: Option<craft::ui::canvas::GuideDrag>, guides: Option<&GuidesOutput>) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    let dragging =
+        ruler.is_some_and(|drag| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update)) || guides.is_some_and(|g| g.edit.response.dragged());
+    if dragging {
+        app.guide_dragging = true;
+        app.guide_drag_view = Some(host);
+    } else if app.guide_drag_view == Some(host) {
+        app.guide_dragging = false;
+        app.guide_drag_view = None;
+    }
+}
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.

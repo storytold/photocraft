@@ -41,6 +41,8 @@ mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
+#[cfg(test)]
+mod guide_drag_second_view_tests;
 pub mod guide_select;
 #[cfg(test)]
 mod guide_snap_distance_tests;
