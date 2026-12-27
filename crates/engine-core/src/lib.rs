@@ -290,10 +290,6 @@ pub struct Session {
     /// The coalescing key of every command run while it is set, whatever key its params name: their
     /// edits are one history step, named after the last of them (`filters::one_step`).
     pub(crate) shared_step: Option<String>,
-    /// Set by Paste Into and Paste Outside only around their `edit.paste`: it takes the pixels of a clip that
-    /// holds one pixel layer whole, not the layer (#29629). A flag, not a change of [`Self::clipboard`], whose
-    /// revision every mutable borrow moves and so marks the pixels as copied anew.
-    pub(crate) paste_pixel_layer_as_pixels: bool,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
     /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
     /// the tools still edit and show their text on that working layer there, and their commit
@@ -562,6 +558,10 @@ mod vanishing_point_selection_tests;
 mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
+#[cfg(test)]
+mod hsb_hsl_target_tests;
+#[cfg(test)]
+mod ntsc_colors_channel_target_tests;
 #[cfg(test)]
 mod raw_develop_list_range_tests;
 #[cfg(test)]

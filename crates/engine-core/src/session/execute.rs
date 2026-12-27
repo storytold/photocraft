@@ -199,6 +199,10 @@ impl Session {
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
         }
+        // Clipping a filter layer likewise (#32524).
+        if id == "layer.setProps" && crate::float_cmds::drops_for(self, id) {
+            crate::cmd::table::model::layer_menu::clipping_refusal(self, &run_params)?;
+        }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
