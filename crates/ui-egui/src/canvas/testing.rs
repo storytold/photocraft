@@ -330,10 +330,11 @@ pub(crate) fn key(app: &mut PhotocraftApp, key: egui::Key, mods: Modifiers) {
     run_frame(app);
 }
 
-/// `count` presses of `key` in one frame, as they pile up during a slow one. Injected keys take a frame each.
-pub(crate) fn key_presses_in_one_frame(app: &mut PhotocraftApp, key: egui::Key, count: usize) {
-    let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    raw_frame(app, (0..count).flat_map(|_| [event(true), event(false)]).collect());
+/// A press and release of each of `keys`, all in one frame, as they pile up during a slow one. Injected keys take a frame
+/// each.
+pub(crate) fn keys_in_one_frame(app: &mut PhotocraftApp, keys: &[egui::Key]) {
+    let event = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    raw_frame(app, keys.iter().flat_map(|key| [event(*key, true), event(*key, false)]).collect());
     run_frame(app);
 }
 

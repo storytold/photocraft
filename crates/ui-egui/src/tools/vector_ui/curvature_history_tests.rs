@@ -188,7 +188,8 @@ fn backspace_on_every_anchor_leaves_no_anchor_in_the_document() {
         draw(&mut app, &ANCHORS[..2]);
         let removed = added(&mut app, |a| {
             if one_frame {
-                testing::key_presses_in_one_frame(a, Key::Backspace, 2);
+                // The canvas hands a tool each key once per frame, so the two delete keys take two anchors.
+                testing::keys_in_one_frame(a, &[Key::Delete, Key::Backspace]);
             } else {
                 (0..2).for_each(|_| testing::key(a, Key::Backspace, Modifiers::NONE));
             }
