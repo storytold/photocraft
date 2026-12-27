@@ -4,7 +4,7 @@
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{CharStyle, FontBaseline, LeadingReference, Orientation, ParagraphRun, ParagraphStyle, TextRun, TextShape};
 
-use crate::TextEngine;
+use crate::{TextEngine, TextLayout};
 
 use LeadingReference::{BottomToBottom as B, TopToTop as T};
 
@@ -32,11 +32,16 @@ fn layer(paragraphs: &[(f32, f32, LeadingReference)]) -> TextLayer {
     }
 }
 
+/// `layer` laid out with `face` as its font.
+fn laid(layer: &TextLayer, face: Vec<u8>) -> TextLayout {
+    let mut e = TextEngine::new();
+    e.register_font_data_as(face, "Cap");
+    e.layout(layer, 72.0)
+}
+
 /// The baselines of the lines (for vertical type, the columns' centres).
 fn baselines(layer: &TextLayer) -> Vec<f32> {
-    let mut e = TextEngine::new();
-    e.register_font_data_as(crate::first_baseline_tests::face_without_d(0.716), "Cap");
-    e.layout(layer, 72.0).lines.iter().map(|l| l.baseline).collect()
+    laid(layer, crate::first_baseline_tests::face_without_d(0.716)).lines.iter().map(|l| l.baseline).collect()
 }
 
 #[track_caller]
@@ -63,16 +68,16 @@ fn lines_stand_where_the_reference_puts_them() {
     let small = mixed.runs[1].style.clone();
     mixed.runs.push(TextRun { len: 1, style: small });
     measured(&mixed, &[55.25, 24.75]);
-    // A small line steps back up under a large one, but not above the box; the first line stays.
-    let tight = |choice| baselines(&layer(&[(100.0, 10.0, choice), (10.0, 10.0, choice), (10.0, 20.0, choice)]));
-    let (top, bottom) = (tight(T), tight(B));
+    // A small line steps back up under a large one, but not above the box; the first line stays. In
+    // a face with a 'd', whose height places the first line, as in the measured one.
+    let tight = |choice| laid(&layer(&[(100.0, 10.0, choice), (10.0, 10.0, choice), (10.0, 20.0, choice)]), crate::fonts::INTER_REGULAR.to_vec());
+    let lines = |l: &TextLayout| l.lines.iter().map(|l| l.baseline).collect::<Vec<_>>();
+    let small_up = tight(T);
+    let (top, bottom) = (lines(&small_up), lines(&tight(B)));
     assert_eq!(top[0], bottom[0]);
     assert!((top[1] - 8.5).abs() < 0.3 && (top[2] - 18.5).abs() < 0.3, "{top:?}, measured 8.5 and 18.5");
     // The caret goes to the small line that is clicked, not the large one around it.
-    let mut e = TextEngine::new();
-    e.register_font_data_as(crate::first_baseline_tests::face_without_d(0.716), "Cap");
-    let laid = e.layout(&layer(&[(100.0, 10.0, T), (10.0, 10.0, T), (10.0, 20.0, T)]), 72.0);
-    assert!((2..4).contains(&laid.hit_test_line(1.0, top[1] - 4.0)), "the second line");
+    assert!((2..4).contains(&small_up.hit_test_line(1.0, top[1] - 4.0)), "the second line");
     // Auto leading of a superscript line counts from its type size.
     let mut auto = layer(&[(50.0, 0.0, T), (50.0, 0.0, T)]);
     auto.runs.iter_mut().for_each(|r| r.style.leading_pt = None);
@@ -102,7 +107,7 @@ fn an_edited_choice_reaches_the_files_text_block() {
     use crate::engine_data::Value as E;
     let settings = "/0 << /0 << /0 () /5 << /0 2 /8 0 >> >> >>";
     let block = format!(
-        "/1 << /1 [ << /0 << /0 (H\\rH\\r) /5 << /0 [ << {settings} /1 4 >> ] >> /6 << /0 [ << /0 << >> /1 4 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>"
+        "/1 << /1 [ << /0 << /0 (H\rH\r) /5 << /0 [ << {settings} /1 4 >> ] >> /6 << /0 [ << /0 << >> /1 4 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>"
     );
     let choice = |second| layer(&[(18.0, 20.0, B), (18.0, 30.0, second)]);
     let written = |second: TextLayer| {

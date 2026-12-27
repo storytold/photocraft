@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
-use photocraft_doc::text::{CharStyle, Kerning, LeadingReference, TextAlign};
+use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::LineMetrics;
