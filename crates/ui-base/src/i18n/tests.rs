@@ -5,6 +5,22 @@ fn lang(code: &str) -> Lang {
     Lang::from_code(code).unwrap_or_else(|| panic!("{code} registered and embedded"))
 }
 
+/// #30093: each placeholder of the message is filled once, whatever the inserted text looks like.
+#[test]
+fn a_filled_in_value_is_not_searched_for_placeholders() {
+    for (template, args, want) in [
+        ("Couldn't place {name}: {error}", vec![("name", "{error}.png"), ("error", "no file")], "Couldn't place {error}.png: no file"),
+        ("{a} {b}", vec![("a", "{b}"), ("b", "x")], "{b} x"),
+        ("{b} {a} {b}", vec![("a", "{b}"), ("b", "{a}")], "{a} {b} {a}"),
+        // As before: names nobody filled in, a name that starts like another one, and a brace that belongs to no name.
+        ("{n} of {total}, {left}", vec![("n", "1"), ("total", "{n}")], "1 of {n}, {left}"),
+        ("{name2} {name}", vec![("name", "A"), ("name2", "B")], "B A"),
+        ("{ {{n}} {n", vec![("n", "5")], "{ {5} {n"),
+    ] {
+        assert_eq!(fmt(template, &args), want, "{template}");
+    }
+}
+
 #[test]
 fn hindi_tags_resolve() {
     if !needs_catalogs() {

@@ -66,3 +66,34 @@ fn a_press_while_healing_is_computed_waits_for_it_and_is_not_lost() {
         assert!(h.state().trail.is_none() && h.state().live_stroke.is_none(), "{tool:?}: nothing is left drawn over the result");
     }
 }
+
+/// #33993: the stroke lands in History only after its release, and an Undo of it still ends the ⇧-click line.
+#[test]
+fn undo_ends_the_healing_brushs_line() {
+    // Heals white over the black stripe at two places, then ⇧-clicks at a third: which of the first place, the second
+    // one, the middle between the last two and the third one are healed.
+    let healed = |undo: bool| {
+        let mut h = harness(Tool::Healing);
+        let click = |h: &mut Harness<'static, Box<PhotocraftApp>>, x: f64, modifiers: Modifiers| {
+            let pos = to_screen(h.state(), [x, 200.0]);
+            h.event_modifiers(Event::PointerMoved(pos), modifiers);
+            h.step();
+            for pressed in [true, false] {
+                h.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }, modifiers);
+                h.step();
+            }
+        };
+        click(&mut h, 150.0, Modifiers::NONE);
+        click(&mut h, 300.0, Modifiers::NONE);
+        if undo {
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
+        click(&mut h, 450.0, Modifiers::SHIFT);
+        crate::jobs_ui::settle_healing(h.state_mut());
+        let st = h.state().session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        [150, 300, 375, 450].map(|x| surface.rgba(x, 200)[0] > 0.5)
+    };
+    assert_eq!(healed(false), [true; 4], "without an Undo a line joins the last two clicks");
+    assert_eq!(healed(true), [true, false, false, true], "undone: a lone dab beside the first click");
+}

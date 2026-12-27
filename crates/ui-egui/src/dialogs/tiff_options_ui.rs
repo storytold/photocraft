@@ -156,7 +156,7 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let dialog =
         HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Tiff).initial(FormatOptions::Tiff(options)).tiff_document(layered, has_transparency, layer_note);
     let parked = Parked { layered, has_transparency, layer_note };
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Tiff(parked) }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Tiff(parked) }, dialog)
 }
 
 /// OK: writes the parked save with the dialog's answer, and journals it.
@@ -179,8 +179,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     }
     choice.record(&mut step);
     let settings = choice.apply(save.settings(app));
-    let ParkedSave { doc, path, copy, record, .. } = save;
-    app.write_answered_save(ctx, doc, path, &settings, copy || options.discard_layers, (record, step));
+    // Saving the layers away is a copy by choice; the rest is decided again now.
+    let copy = save.copy_now(app) || options.discard_layers;
+    let ParkedSave { doc, path, record, .. } = save;
+    app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 
 #[cfg(test)]

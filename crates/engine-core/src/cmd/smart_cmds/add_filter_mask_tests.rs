@@ -122,3 +122,36 @@ fn a_named_layer_gets_the_mask_instead_of_the_active_one() {
     s.execute("layer.select", json!({"layer": named.0})).unwrap();
     assert!(smart(&s).filter_mask.is_some());
 }
+
+/// Lock All keeps the smart object without a mask, as it keeps an existing one (#30610). Partial locks don't.
+#[test]
+fn lock_all_greys_it_and_partial_locks_do_not() {
+    let mut s = unmasked();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let lock = |s: &mut Session, all: bool| {
+        s.edit("Lock", |doc, _| {
+            let locks = &mut doc.layer_mut(id).unwrap().locks;
+            (locks.all, locks.pixels, locks.position, locks.transparency) = (all, !all, !all, !all);
+            Ok(())
+        })
+        .unwrap();
+    };
+    lock(&mut s, true);
+    assert!(!s.is_enabled(ADD));
+    let steps = s.active().unwrap().history.past_len();
+    for params in [json!({}), json!({"layer": id.0})] {
+        let error = s.execute(ADD, params).unwrap_err().to_string();
+        assert!(error.contains("Lock All"), "{error}");
+    }
+    // Only the named layer's lock counts, not the active layer's.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.disabled_reason_with(ADD, &json!({"layer": id.0})).is_some_and(|why| why.contains("Lock All")));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert!(smart(&s).filter_mask.is_none());
+
+    lock(&mut s, false);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.is_enabled_with(ADD, &json!({"layer": id.0})) && !s.is_enabled(ADD));
+    s.execute(ADD, json!({"layer": id.0})).unwrap();
+}

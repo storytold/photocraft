@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
-use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text_styles::{BASIC_PARAGRAPH, CharacterStyleDef, NO_CHARACTER_STYLE, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
 use photocraft_geom::Point;
@@ -22,8 +22,9 @@ use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
-    style_range, typed_name, with_text_targets,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
+use crate::type_restyle::{Refused, apply_styles_checked};
 use crate::{EngineError, Result, Session};
 
 /// One paragraph of Paste Lorem Ipsum filler.
@@ -178,13 +179,27 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
-/// while it is one of several selected ones (#27881).
+/// while it is one of several selected ones (#27881). Warp Text on the layers or the range a call names isn't greyed by
+/// a lock on another selected layer (#32433): the run checks the locks of the layers it changes.
 pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id == "type.warpText" {
+        let named = ["layer", "layers", "range"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+        return named.then(|| has_format_target(s));
+    }
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
         _ => convert_enabled(s, id, p),
     }
+}
+
+/// The precondition of Warp Text, which the menu reads: type layers are selected and none of them has Lock All of its own
+/// (#32433). A lock that comes from a group is left to the run, which refuses it.
+fn has_warp_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let locked = ids.into_iter().find(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+    locked.map_or(Ok(()), |id| check_text_unlocked(doc, id).map_err(|e| e.to_string()))
 }
 
 // ---------- helpers ----------
@@ -303,8 +318,8 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Crisp => "Anti Alias Crisp",
         AntiAlias::Strong => "Anti Alias Strong",
         AntiAlias::Smooth => "Anti Alias Smooth",
-        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
-        AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsLcd => "Anti Alias System",
+        AntiAlias::Windows => "Anti Alias System Gray",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
@@ -321,6 +336,37 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
         Ok(())
     })?;
     Ok(json!({"orientation": if o == Orientation::Vertical { "vertical" } else { "horizontal" }}))
+}
+
+/// The precondition of Type › Orientation: a selected type layer, which isn't a single one with Lock All of its own
+/// (#32350). A locked layer among several (a pixel layer selected with it counts), and a Lock All that comes from a
+/// group, stay enabled and are refused when the command is called ([`orientation_lock_refusal`] with a floating
+/// selection, else the run).
+fn has_orientation_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let st = s.active().ok_or("no document open")?;
+    let doc = &st.doc;
+    // The whole selection, not only its type layers: `format_targets` drops a pixel layer selected with them.
+    match (ids.as_slice(), st.selected_layers()) {
+        ([only], [selected]) if only == selected && doc.layer(*only).is_some_and(|l| l.locks.all) => check_text_unlocked(doc, *only).map_err(|e| e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// The lock refusal of a Type › Orientation run with `p`, for a check before a floating selection
+/// drops: a call naming its layers, a locked layer among several and a group's Lock All pass the
+/// precondition, so only the run would stop them. `Ok` for other commands.
+pub(crate) fn orientation_lock_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
+        return Ok(());
+    }
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // A layer the document doesn't have is reported with the layers it does have, as a run reports it (#5058).
+    let ids = format_targets(s, p).map_err(|e| match e {
+        EngineError::NoLayer(id) => EngineError::UnknownLayer { id, known: crate::commands::layer_listing(doc) },
+        e => e,
+    })?;
+    ids.iter().try_for_each(|layer| check_text_unlocked(doc, *layer))
 }
 
 // ---------- point ⇄ paragraph ----------
@@ -356,8 +402,106 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
         .fold(0.0, f32::max)
 }
 
+/// A style's horizontal scale; unset (negative or not finite) is 100 %.
+fn horizontal_scale_of(style: &photocraft_doc::text::CharStyle) -> f32 {
+    if style.horizontal_scale.is_finite() && style.horizontal_scale >= 0.0 { style.horizontal_scale } else { 1.0 }
+}
+
+/// The room the widest left-aligned list item of `t` needs to stay on its lines in a box, where its
+/// text starts further from its marker than in point text (#31460): measured in a box too wide to
+/// wrap it, with its text at the largest horizontal scale of its runs, which is the scale a box
+/// breaks lines at. Only items whose lines hang there count, as layout decides them. 0 without
+/// such an item.
+fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32 {
+    const UNBOUNDED_PX: f32 = 1.0e5;
+    let run_ends: Vec<usize> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            *end = end.saturating_add(run.len);
+            Some(*end)
+        })
+        .collect();
+    let Some(last_run) = paragraphs.len().checked_sub(1) else { return 0.0 };
+    let ranges = photocraft_text::layout::split_paragraphs(&t.text);
+    let styles: Vec<&ParagraphStyle> = ranges.iter().map(|r| &paragraphs[run_ends.partition_point(|&end| end <= r.start).min(last_run)].style).collect();
+    // The paragraphs of the layout, whose items number as they do there.
+    let numbers = photocraft_doc::text::list_numbers(&styles);
+    let hangs: Vec<bool> = ranges
+        .iter()
+        .zip(&styles)
+        .zip(&numbers)
+        .map(|((range, style), &number)| {
+            let text = t.text.get(range.clone()).unwrap_or("").trim_end_matches(['\r', '\n']);
+            style.list.as_ref().is_some_and(|list| photocraft_text::layout::list_item_hangs(style, &list.marker_text(number), text))
+        })
+        .collect();
+    if !hangs.contains(&true) {
+        return 0.0;
+    }
+    let mut wide = t.clone();
+    // A Block without its box is no Block yet: in this one it would scale up to fill it.
+    wide.dynamic = None;
+    wide.shape = TextShape::Box { x: 0.0, y: 0.0, width: UNBOUNDED_PX, height: UNBOUNDED_PX };
+    let l = layout_at(dpi, &wide);
+    // A run drawn at no width still takes its shaped width where the lines break: its text as shaped,
+    // from the same box with those runs at 100 %.
+    let mut shaped = wide.clone();
+    shaped.runs = shaped.char_runs();
+    let mut has_zero_scale = false;
+    for run in shaped.runs.iter_mut().filter(|run| horizontal_scale_of(&run.style) == 0.0) {
+        run.style.horizontal_scale = 1.0;
+        has_zero_scale = true;
+    }
+    let shaped = has_zero_scale.then(|| layout_at(dpi, &shaped));
+    // The clusters of each line, in one pass: not the marker's, which have no text.
+    fn by_line(layout: &photocraft_text::TextLayout) -> HashMap<usize, Vec<&photocraft_text::ClusterInfo>> {
+        let mut lines: HashMap<usize, Vec<&photocraft_text::ClusterInfo>> = HashMap::new();
+        for cluster in layout.clusters.iter().filter(|c| !c.range.is_empty()) {
+            lines.entry(cluster.line).or_default().push(cluster);
+        }
+        lines
+    }
+    let clusters = by_line(&l);
+    let shaped_clusters = shaped.as_ref().map(by_line);
+    let scale_of = |c: &photocraft_text::ClusterInfo| {
+        let run = l.run_starts.partition_point(|&start| start <= c.range.start).saturating_sub(1);
+        l.styles.get(run).map_or(1.0, horizontal_scale_of)
+    };
+    l.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if !hangs.get(line.paragraph).copied().unwrap_or(false) {
+                return None;
+            }
+            let style = styles.get(line.paragraph)?;
+            // The marker has no text of its own and keeps its width. The text is drawn at each run's
+            // scale but broken at the largest (100 % when none is above 0): measure it the way it breaks.
+            let text: &[&photocraft_text::ClusterInfo] = clusters.get(&index).map_or(&[], Vec::as_slice);
+            let scales: Vec<f32> = text.iter().map(|c| scale_of(c)).collect();
+            let widest = scales.iter().copied().fold(0.0, f32::max);
+            let broken_at = if widest > 0.0 { widest } else { 1.0 };
+            let shaped_line = shaped_clusters.as_ref().and_then(|lines| lines.get(&index));
+            let growth: f32 = text
+                .iter()
+                .zip(&scales)
+                .enumerate()
+                .map(|(i, (cluster, &scale))| {
+                    if scale > 0.0 {
+                        return cluster.advance * (broken_at / scale - 1.0);
+                    }
+                    // The same cluster as shaped, at the scale lines break at.
+                    shaped_line.and_then(|cs| cs.get(i)).filter(|c| c.range == cluster.range).map_or(0.0, |c| c.advance * broken_at)
+                })
+                .sum();
+            Some(line.x1 + growth + style.end_indent_pt * l.px_per_pt)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Turns point text into paragraph text in a box that holds it as it stands; returns the box in the text space it had.
-pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
+/// With `hang_lists`, the box has room for the text of list items, which a box sets further in.
+pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Value {
     let l = layout_at(dpi, t);
     let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
     let paragraphs = t.paragraph_runs();
@@ -388,7 +532,9 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
         0.0
     };
     // Keep the existing width floor and some slack for typing.
-    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let listed = if hang_lists { widest_list_line(t, &paragraphs, dpi) } else { 0.0 };
+    // A list item needs an em of room beside its marker to have its text there.
+    let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
     let x = match ps.align {
@@ -428,7 +574,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
 
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
-    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi)))?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi, true)))?;
     Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 
@@ -1113,11 +1259,12 @@ pub fn japanese_form_available(
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
 /// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
+/// The shaper applies `calt` without an entry and at any value but 0, so Contextual Alternates reads as on then (#32338).
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
+        _ => st.features.iter().find(|f| f.tag == tag).map_or(tag == "calt", |f| f.value == 1 || (tag == "calt" && f.value > 0)),
     }
 }
 
@@ -1164,8 +1311,9 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
                 return;
             }
             st.features.retain(|f| f.tag != tag);
-            if on {
-                st.features.push(FontFeature { tag: tag.into(), value: 1 });
+            // Contextual Alternates is on without an entry, so its "off" is stored.
+            if on || tag == "calt" {
+                st.features.push(FontFeature { tag: tag.into(), value: u16::from(on) });
             }
         }
     }
@@ -1253,10 +1401,18 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
 }
 
 fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
-    // The toggle direction follows the style where the edit starts.
-    let (t, start_char) = representative_start(s, p)?;
-    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    let on = if let Some(on) = p.get("on").and_then(Value::as_bool) {
+        on
+    } else if matches!(tag, "liga" | "calt" | "dlig" | "swsh" | "onum" | "salt" | "titl" | "ornm" | "ordn" | "frac")
+        && (p.get("range").is_none() || (p.get("layers").is_some() && p.get("layer").is_none()))
+    {
+        // A mixed layer selection turns on. Each whole layer votes with its first character.
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        format_targets(s, p)?.into_iter().any(|id| matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(t)) if !feature_on_at(t, 0, tag)))
+    } else {
+        let (t, start_char) = representative_start(s, p)?;
+        !t.is_some_and(|t| feature_on_at(t, start_char, tag))
+    };
     with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
@@ -1337,9 +1493,19 @@ fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(),
 
 /// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
 /// layers, which are the ones the command writes, not on the selection (#18312 review). A call
-/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
-/// other commands and calls.
+/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). An orientation
+/// call that names its layers is judged on the layers it names, not on the selection, and is not greyed by
+/// a lock (#32350): the run checks the locks of the layers it names, and `orientation_lock_refusal` checks them
+/// before a floating selection drops. A named layer the document doesn't have passes, so the run (or that check) reports
+/// it with the document's layers instead of a disabled command. `None` for other commands and calls.
 pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
+        let named = ["layer", "layers"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+        return named.then(|| match format_targets(s, p) {
+            Err(EngineError::NoLayer(_)) => Ok(()),
+            r => r.map(|_| ()).map_err(|e| e.to_string()),
+        });
+    }
     let tag = match id {
         "type.openType.kana" => KANA_FEATURE_TAG,
         "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
@@ -1817,56 +1983,307 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
     Ok(out)
 }
 
-/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. No layer
-/// changes and there is no history state. A style whose name the document already has stays as it is and is
-/// listed under `skipped`; when nothing is added, `reason` says why. The added styles also go into every stored
-/// state (history, an open text edit's steps, the boundary of a playing action), except into a state that has a
-/// style of that name: it keeps its own, which its text may use.
-fn load_defaults(s: &mut Session) -> Result<Value> {
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // The file as it is now, not as this session last saw it (#28284).
-    let saved = match (&s.default_type_styles, s.preset_store()) {
-        (Some(unwritten), _) => unwritten.clone(),
-        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}")))?,
-        (None, None) => TextStyles::default(),
-    };
-    let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
-        let mut out = json!({
-            "loaded": added != (0, 0),
-            "characterStyles": added.0,
-            "paragraphStyles": added.1,
-            "skipped": {"character": skipped.0, "paragraph": skipped.1},
-        });
-        if let Some(reason) = reason {
-            out["reason"] = json!(reason);
-        }
-        out
-    };
-    if saved.character.is_empty() && saved.paragraph.is_empty() {
-        return Ok(reply((0, 0), (&[], &[]), Some("noSavedStyles")));
+const LOAD_DEFAULTS: &str = "type.loadDefaultTypeStyles";
+
+/// What Load Default Type Styles does with a kind of style (character or paragraph) when the document has styles of
+/// the saved names (#28285).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clash {
+    /// The document's styles take the saved attributes; the new ones are added.
+    Replace,
+    /// The document's styles stay; the new ones are added.
+    Skip,
+    /// Nothing of the kind is loaded.
+    Cancel,
+}
+
+fn clash_choice(p: &Value, key: &str) -> Result<Option<Clash>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("replace") => Ok(Some(Clash::Replace)),
+            Some("skip") => Ok(Some(Clash::Skip)),
+            Some("cancel") => Ok(Some(Clash::Cancel)),
+            _ => Err(EngineError::BadParams { cmd: LOAD_DEFAULTS.into(), msg: format!("`{key}` is \"replace\", \"skip\" or \"cancel\"") }),
+        },
     }
-    // As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
-    // works on is no type layer of the document.
-    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer) {
-        return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
+}
+
+/// The saved default type styles: the file as it is now, not as this session last saw it (#28284).
+fn saved_default_styles(s: &Session) -> Result<TextStyles> {
+    match (&s.default_type_styles, s.preset_store()) {
+        (Some(unwritten), _) => Ok(unwritten.clone()),
+        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}"))),
+        (None, None) => Ok(TextStyles::default()),
+    }
+}
+
+/// How many saved styles of one kind the document lacks, and how many it has by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleCounts {
+    pub new: usize,
+    pub existing: usize,
+}
+
+impl StyleCounts {
+    /// `implicit` is the entry every list has (None, Basic Paragraph), also when the document does not store it: its
+    /// name never counts.
+    fn of<'a>(saved: impl Iterator<Item = &'a str>, has: impl Fn(&str) -> bool, implicit: &str) -> Self {
+        saved.filter(|name| *name != implicit).fold(Self::default(), |mut n, name| {
+            *(if has(name) { &mut n.existing } else { &mut n.new }) += 1;
+            n
+        })
+    }
+}
+
+/// What Load Default Type Styles finds in the active document: the counts per kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultStyleCounts {
+    pub paragraph: StyleCounts,
+    pub character: StyleCounts,
+}
+
+/// The counts Load Default Type Styles would ask about; all 0 when it would load nothing whatever the answer.
+pub fn default_style_counts(s: &Session) -> Result<DefaultStyleCounts> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !takes_styles(s, doc) {
+        return Ok(DefaultStyleCounts::default());
+    }
+    Ok(count_styles(&saved_default_styles(s)?, &doc.text_styles))
+}
+
+/// Whether Load Default Type Styles with the parameters `p` replaces styles of the active document, and so records
+/// history. A load that is refused (a missing answer, text it would make too large to draw, a type layer under Lock All
+/// that it would change, no free style id, a job
+/// running on the document), or whose Replace meets no existing name, does not.
+pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
+    // The load's own refusals (`plan_load`) and a job running on the document, which refuses it at admission.
+    s.job_conflict_reason(LOAD_DEFAULTS).is_none() && matches!(plan_load(s, p), Ok(Planned::Load(plan)) if plan.replace_paragraph || plan.replace_character)
+}
+
+/// Whether Load Default Type Styles with the parameters `p` adds or replaces any style; an error when it is refused.
+pub(crate) fn default_styles_load_changes(s: &Session, p: &Value) -> Result<bool> {
+    Ok(match plan_load(s, p)? {
+        Planned::Nothing(_) => false,
+        Planned::Load(plan) => plan.replace_paragraph || plan.replace_character || !plan.accepted.character.is_empty() || !plan.accepted.paragraph.is_empty(),
+    })
+}
+
+/// Why Load Default Type Styles with the parameters `p` is refused for what it would do to the active document: a
+/// missing answer, text the saved styles make too large to draw, a type layer under Lock All whose text a Replace would
+/// change, or no free style id. The session checks it before a
+/// floating selection drops, so a refused load leaves the piece floating.
+pub(crate) fn load_defaults_refusal(s: &Session, p: &Value) -> Result<()> {
+    plan_load(s, p).map(|_| ())
+}
+
+/// Replaces on a copy of `doc`: an error when text would get too large to draw or a locked layer would change.
+fn try_replace(doc: &Document, saved: &TextStyles, paragraph: bool, character: bool) -> Result<()> {
+    let mut tried = Document::clone(doc);
+    if paragraph {
+        replace_paragraph_styles(&mut tried, saved)?;
+    }
+    if character {
+        replace_character_styles(&mut tried, saved)?;
+    }
+    Ok(())
+}
+
+fn count_styles(saved: &TextStyles, own: &TextStyles) -> DefaultStyleCounts {
+    DefaultStyleCounts {
+        paragraph: StyleCounts::of(saved.paragraph.iter().map(|d| d.name.as_str()), |n| own.paragraph.iter().any(|o| o.name == n), BASIC_PARAGRAPH),
+        character: StyleCounts::of(saved.character.iter().map(|d| d.name.as_str()), |n| own.character.iter().any(|o| o.name == n), NO_CHARACTER_STYLE),
+    }
+}
+
+/// As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
+/// works on is no type layer of the document.
+fn takes_styles(s: &Session, doc: &Document) -> bool {
+    doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer)
+}
+
+/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. Adding changes
+/// no layer and is no history state. The added styles also go into every stored state (history, an open text edit's
+/// steps, the boundary of a playing action), except into a state that has a style of that name: it keeps its own,
+/// which its text may use.
+///
+/// For the names the document already has, `paragraph` and `character` say what happens ([`Clash`], #28285). Without
+/// the answer for a kind that needs one, the load is refused with the counts and changes nothing (a step of a playing
+/// action, recorded before the answers or where no name clashed, or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
+/// Replace makes too large to draw, for a type layer under Lock All (its own or a group's) whose text a Replace would
+/// change, and for a stored state with no free style id (`plan_load`, which the session also
+/// asks before a floating selection drops). Replace is one history state per kind; names left alone are listed under
+/// `skipped`. When nothing is loaded, `reason` says why.
+fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
+    let nothing = |reason: &str| {
+        let none = json!({"character": [], "paragraph": []});
+        json!({"loaded": false, "characterStyles": 0, "paragraphStyles": 0, "replaced": none, "skipped": none, "reason": reason})
+    };
+    let plan = match plan_load(s, p)? {
+        Planned::Nothing(reason) => return Ok(nothing(reason)),
+        Planned::Load(plan) => *plan,
+    };
+    let Plan { saved, paragraph, character, accepted, replace_paragraph, replace_character } = plan;
+    let own = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
+    // The implicit entries are never asked about, so the reply does not list them either.
+    let chars_had: Vec<&str> =
+        saved.character.iter().map(|d| d.name.as_str()).filter(|n| *n != NO_CHARACTER_STYLE && own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_had: Vec<&str> =
+        saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| *n != BASIC_PARAGRAPH && own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let (char_new, char_kept): (Vec<&str>, Vec<&str>) = chars_had.iter().partition(|_| character == Some(Clash::Replace));
+    let (para_new, para_kept): (Vec<&str>, Vec<&str>) = paras_had.iter().partition(|_| paragraph == Some(Clash::Replace));
+    let adds = !accepted.character.is_empty() || !accepted.paragraph.is_empty();
+    let loaded = adds || !char_new.is_empty() || !para_new.is_empty();
+    let mut out = json!({
+        "loaded": loaded,
+        "characterStyles": accepted.character.len(),
+        "paragraphStyles": accepted.paragraph.len(),
+        "replaced": {"character": char_new, "paragraph": para_new},
+        "skipped": {"character": char_kept, "paragraph": para_kept},
+    });
+    if !loaded {
+        let cancelled = [paragraph, character].contains(&Some(Clash::Cancel));
+        out["reason"] = json!(if cancelled { "cancelled" } else { "allNamesExist" });
+    }
+    if replace_paragraph || replace_character {
+        // Each kind is a history state of its own, whatever key the caller gave the command.
+        s.coalesce_request = None;
+    }
+    if adds {
+        add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    }
+    if replace_paragraph {
+        s.edit("Modify named Paragraph Style", |doc, _| replace_paragraph_styles(doc, &saved))?;
+    }
+    if replace_character {
+        s.edit("Modify named Character Style", |doc, _| replace_character_styles(doc, &saved))?;
+    }
+    Ok(out)
+}
+
+/// What a load does, worked out from the answers and the active document.
+struct Plan {
+    saved: TextStyles,
+    /// The answers, each only for a kind that has existing names.
+    paragraph: Option<Clash>,
+    character: Option<Clash>,
+    /// The saved styles the load adds: those whose names the document lacks.
+    accepted: TextStyles,
+    replace_paragraph: bool,
+    replace_character: bool,
+}
+
+enum Planned {
+    /// Nothing to load, and why (`reason`).
+    Nothing(&'static str),
+    Load(Box<Plan>),
+}
+
+/// Works out what Load Default Type Styles does with the parameters `p` and refuses what it cannot do, changing
+/// nothing: a wrong or missing answer (an action step without one skips), text the saved styles make too large to draw, a locked type layer
+/// a Replace would change, and no free style id for the
+/// styles to add (in the document or in a stored state). Every refusal of the load is here, so a caller that must know
+/// before the load runs (the session, before a floating selection drops; the editor, before an empty Type Mask ends)
+/// asks the same code.
+fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
+    // A step of a playing action with no answer was recorded before the answers existed or on a document where no name
+    // clashed, or was read from an ATN file: it keeps the document's styles and adds the new ones (Skip).
+    let unanswered = if s.recording.playing > 0 { Some(Clash::Skip) } else { None };
+    let paragraph = clash_choice(p, "paragraph")?.or(unanswered);
+    let character = clash_choice(p, "character")?.or(unanswered);
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let saved = saved_default_styles(s)?;
+    if saved.character.is_empty() && saved.paragraph.is_empty() {
+        return Ok(Planned::Nothing("noSavedStyles"));
+    }
+    if !takes_styles(s, doc) {
+        return Ok(Planned::Nothing("noTypeLayer"));
     }
     let own = &doc.text_styles;
-    let chars_kept: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
-    let paras_kept: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
-    let added = (saved.character.len() - chars_kept.len(), saved.paragraph.len() - paras_kept.len());
-    let out = reply(added, (&chars_kept, &paras_kept), (added == (0, 0)).then_some("allNamesExist"));
-    if added == (0, 0) {
-        return Ok(out);
+    let counts = count_styles(&saved, own);
+    let open: Vec<(&str, StyleCounts)> = [("paragraph", paragraph, counts.paragraph), ("character", character, counts.character)]
+        .into_iter()
+        .filter_map(|(kind, choice, n)| (n.existing > 0 && choice.is_none()).then_some((kind, n)))
+        .collect();
+    if !open.is_empty() {
+        let found: Vec<String> =
+            open.iter().map(|(kind, n)| format!("{kind} styles to load: {} whose names the document already has, {} new", n.existing, n.new)).collect();
+        let keys: Vec<String> = open.iter().map(|(kind, _)| format!("`{kind}`")).collect();
+        let msg = format!("{}; set {} to \"replace\", \"skip\" or \"cancel\"", found.join("; "), keys.join(" and "));
+        return Err(EngineError::BadParams { cmd: LOAD_DEFAULTS.into(), msg });
     }
+    // Replace and Skip answer the question about existing names, so they count only for a kind that has some. Cancel
+    // loads nothing of its kind, so it holds on any document, also where a recorded step meets no clash.
+    let choice = |choice: Option<Clash>, n: StyleCounts| choice.filter(|c| *c == Clash::Cancel || n.existing > 0);
+    let (paragraph, character) = (choice(paragraph, counts.paragraph), choice(character, counts.character));
+
     // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
     // the whole saved set: a style the load skipped must not turn up in a state that lacks it.
     let accepted = TextStyles {
-        character: saved.character.iter().filter(|d| own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
-        paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
+        character: saved.character.iter().filter(|d| character != Some(Clash::Cancel) && own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
+        paragraph: saved.paragraph.iter().filter(|d| paragraph != Some(Clash::Cancel) && own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
         ..Default::default()
     };
-    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
-    Ok(out)
+    let (replace_paragraph, replace_character) = (paragraph == Some(Clash::Replace), character == Some(Clash::Replace));
+    if replace_paragraph || replace_character {
+        // Tried first: text the saved styles make too large to draw, or a layer under Lock All they would change, refuses the
+        // load before anything changes.
+        try_replace(doc, &saved, replace_paragraph, replace_character)?;
+    }
+    if !accepted.character.is_empty() || !accepted.paragraph.is_empty() {
+        // Likewise a style id that is not free in some state the added styles go into.
+        check_ids_free(s, &accepted)?;
+    }
+    Ok(Planned::Load(Box::new(Plan { saved, paragraph, character, accepted, replace_paragraph, replace_character })))
+}
+
+/// Whether the styles of `accepted` can be added to the active document and to every stored state
+/// [`add_styles_outside_history`] changes: an error when one of them has no free style id.
+fn check_ids_free(s: &Session, accepted: &TextStyles) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let stored = st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, st.doc.id));
+    for styles in std::iter::once(&st.doc.text_styles).chain(stored.map(|doc| &doc.text_styles)) {
+        add_new_styles(&mut styles.clone(), accepted)?;
+    }
+    Ok(())
+}
+
+/// Gives the paragraph styles of `doc` the attributes `saved` has under their names, and the text that uses them.
+fn replace_paragraph_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.paragraph.iter_mut().filter(|d| d.name != BASIC_PARAGRAPH) {
+        if let Some(from) = saved.paragraph.iter().find(|d| d.name == def.name) {
+            def.para_attrs.clone_from(&from.para_attrs);
+            def.char_attrs.clone_from(&from.char_attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+/// [`replace_paragraph_styles`] for the character styles.
+fn replace_character_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.character.iter_mut().filter(|d| d.name != NO_CHARACTER_STYLE) {
+        if let Some(from) = saved.character.iter().find(|d| d.name == def.name) {
+            def.attrs.clone_from(&from.attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+fn apply_replaced(doc: &mut Document, new: &TextStyles) -> Result<()> {
+    apply_styles_checked(doc, new).map(|_| ()).map_err(|(id, why)| {
+        let name = doc.layer(id).map_or("", |l| l.name.as_str());
+        match why {
+            Refused::TooLarge(ink) => {
+                let (w, h) = (ink.width(), ink.height());
+                EngineError::Other(format!("the saved styles make the text of layer \"{name}\" too large to draw ({w} x {h} px); no type styles were loaded"))
+            }
+            Refused::Locked => {
+                EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked; no type styles were loaded"))
+            }
+        }
+    })
 }
 
 /// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
@@ -1965,6 +2382,29 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
 }
 
+// ---------- Reset Paragraph ----------
+
+/// Reset Paragraph (#31471): every paragraph setting of the targeted type layers back to its
+/// default, or of the paragraphs `range` touches. Character settings stay. The applied paragraph
+/// style and the auto leading percentage stay too: the reference application was not measured there.
+fn reset_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = with_text_targets(s, p, "Clear Paragraph Overrides", |t, (a, b)| {
+        style_paragraphs(t, a, b, &|st| {
+            *st = ParagraphStyle { auto_leading: st.auto_leading, style_sheet: st.style_sheet, ..Default::default() };
+        });
+        Ok(())
+    })?;
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// The precondition of Reset Paragraph for a call that lists its `"layers"`: judged on those layers, which are the
+/// ones the command writes, not on the selection. A call naming one `"layer"` is judged with that layer active
+/// (`explicit_layer_enabled`). `None` for other commands and calls.
+pub(crate) fn reset_paragraph_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "type.resetParagraph" && p.get("layers").is_some_and(|l| !l.is_null()) && p.get("layer").is_none())
+        .then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()))
+}
+
 // ---------- registry ----------
 
 /// Registers extra type commands including path attachment, detachment, rasterization, and path placement.
@@ -1996,12 +2436,16 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.antiAlias.smooth", "Smooth", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::Smooth)),
         spec!("type.antiAlias.windowsLcd", "Windows LCD", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::WindowsLcd)),
         spec!("type.antiAlias.windows", "Windows", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::Windows)),
-        spec!("type.orientation.horizontal", "Horizontal", &["Type", "Orientation"], FP, has_format_target, |s, p| set_orientation(
+        spec!("type.orientation.horizontal", "Horizontal", &["Type", "Orientation"], FP, has_orientation_target, |s, p| set_orientation(
             s,
             p,
             Orientation::Horizontal
         )),
-        spec!("type.orientation.vertical", "Vertical", &["Type", "Orientation"], FP, has_format_target, |s, p| set_orientation(s, p, Orientation::Vertical)),
+        spec!("type.orientation.vertical", "Vertical", &["Type", "Orientation"], FP, has_orientation_target, |s, p| set_orientation(
+            s,
+            p,
+            Orientation::Vertical
+        )),
         spec!("type.openType.standardLigatures", "Standard Ligatures", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "liga")),
         spec!("type.openType.contextualAlternates", "Contextual Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(
             s, p, "calt"
@@ -2106,7 +2550,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Warp Text…",
             &["Type"],
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
-            has_format_target,
+            has_warp_target,
             warp_text
         ),
         spec!(
@@ -2162,9 +2606,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            "{} (adds the saved styles to the document's style lists; no layer and no history state changes; styles whose name the document has are listed in `skipped`)",
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, or make text too large to draw, and a style to add that finds no free id, refuse the whole load"##,
             has_doc,
-            |s, _| load_defaults(s)
+            load_defaults
         ),
         spec!(
             "type.resetCharacter",
@@ -2173,6 +2617,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.01..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
+        ),
+        spec!(
+            "type.resetParagraph",
+            "Reset Paragraph",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; the paragraphs it touches, an empty range the caret's; default all)} (alignment, indents, spaces, direction, hyphenation and list back to their defaults; the paragraph style, the auto leading percentage and every character setting stay)"##,
+            has_format_target,
+            reset_paragraph
         ),
     ];
     all.extend(sets);
@@ -2204,6 +2656,10 @@ mod type_convert_point_wrap_tests;
 mod type_convert_point_overflow_tests;
 
 #[cfg(test)]
+#[path = "warp_text_locked_tests.rs"]
+mod warp_text_locked_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
@@ -2220,8 +2676,16 @@ mod type_convert_decoration_tests;
 mod type_reset_character_tests;
 
 #[cfg(test)]
+#[path = "type_reset_paragraph_tests.rs"]
+mod type_reset_paragraph_tests;
+
+#[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
 mod type_opentype_justification_alternates_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_contextual_tests.rs"]
+mod type_opentype_contextual_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
@@ -2256,6 +2720,10 @@ mod type_opentype_kana_italics_tests;
 mod type_opentype_japanese_forms_tests;
 
 #[cfg(test)]
+#[path = "type_default_styles_duplicates_tests.rs"]
+mod default_styles_duplicates_tests;
+
+#[cfg(test)]
 #[path = "type_default_styles_enabled_tests.rs"]
 mod default_styles_enabled_tests;
 
@@ -2277,3 +2745,11 @@ mod font_download;
 #[cfg(test)]
 #[path = "type_missing_fonts_download_tests.rs"]
 mod missing_fonts_download_tests;
+
+#[cfg(test)]
+#[path = "type_orientation_lock_tests.rs"]
+mod type_orientation_lock_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_mixed_toggle_tests.rs"]
+mod type_opentype_mixed_toggle_tests;

@@ -22,7 +22,7 @@ pub(super) fn smart_mut(doc: &mut Document, id: LayerId) -> Result<&mut SmartObj
 /// Whether `l`'s filter mask can be painted (`"target":"filterMask"`): a smart object with smart
 /// filters. Its filter mask need not exist yet: painting starts it white (Reveal All), the mask
 /// Photoshop adds with the first smart filter.
-pub(crate) fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
+pub fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
     match &l.content {
         LayerContent::Smart(sm) if !sm.smart_filters.is_empty() => Ok(()),
         LayerContent::Smart(_) => Err(format!("smart object \"{}\" has no smart filters, so no filter mask", l.name)),
@@ -84,6 +84,7 @@ pub(crate) fn add_smart_filter_in(
 ) -> Result<()> {
     ctx.check()?;
     let canvas = doc.bounds();
+    let icc = crate::adjust_cmds::tone_profile(doc).cloned();
     let doc_mode = doc.mode;
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
@@ -106,15 +107,18 @@ pub(crate) fn add_smart_filter_in(
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
     // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
-    // Offset and the filters that size their pattern by the canvas do so on a pixel layer as well.
+    // Offset, the filters that size their pattern by the canvas and Trace Contour use the canvas on a pixel layer as well.
     let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
-    // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
-    let out = photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
-        crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)
-    })?
-    .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
+    let out = super::rendering::adjusted(&sf, &sf.params, cache, icc.as_ref())
+        .unwrap_or_else(|| {
+            // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
+            photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
+                crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)
+            })
+        })?
+        .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
     refresh_mockup_consumers(doc, id, ctx)
@@ -189,12 +193,7 @@ fn edit_filters_excluding_then(
 pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    filter_mask_paintable(doc.layer(id).ok_or(EngineError::NoLayer(id))?).map_err(EngineError::Other)?;
-    let smart_object = smart(doc, id)?;
-    if smart_object.filter_mask.is_some() {
-        return Err(other("the smart object already has a filter mask"));
-    }
-    refuse_kept_filter(smart_object, None)?;
+    super::filter_mask_addable(s, id, smart(doc, id)?).map_err(EngineError::Other)?;
     let mask = doc.selection.as_ref().map_or_else(LayerMask::reveal_all, mask_from_selection);
     crate::jobs::edit_job(
         s,
@@ -315,7 +314,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     let new_path = crate::filters_ext::map_path(&new).is_some();
     let (displace, edited_params, color_balance_choice, label) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let sm = smart(doc, layer_param(s, p)?)?;
+        let id = layer_param(s, p)?;
+        super::lock_all(s, &[id])?;
+        let sm = smart(doc, id)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;
@@ -396,6 +397,8 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             crate::filters::floor_new_maximum_radius(&f.command, &mut f.params, Some(&old));
+            // As applying it does, the stored radius is the one the filter runs with (#30894).
+            crate::filters::store_run_radius(&f.command, &mut f.params);
             // As applying it does: the re-render can't read the document's alpha channels.
             if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
                 return Err(EngineError::Other(crate::filters::LENS_BLUR_CHANNEL_ON_SMART.into()));
