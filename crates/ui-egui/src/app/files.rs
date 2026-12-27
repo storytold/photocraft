@@ -364,9 +364,7 @@ impl PhotocraftApp {
                 }
                 let from = app.session.journal.len();
                 let r = app.save_picked(path.clone(), choices)?;
-                // A copy over the own file stays a Save As: a replayed Save refuses it (`replay_save_file`).
-                let copied = app.session.active().is_some_and(|st| loses_content_credentials(&st.doc, &path));
-                if plain_save && own.as_deref() == Some(path.as_str()) && !copied {
+                if plain_save && own.as_deref() == Some(path.as_str()) {
                     app.journal_as_plain_save(&path, from);
                 }
                 Ok(r)

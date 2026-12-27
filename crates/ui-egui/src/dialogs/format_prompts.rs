@@ -58,7 +58,7 @@ impl ParkedSave {
     /// Whether the answered save is a copy, decided again now: a save that was a copy only because its
     /// file couldn't hold the document adopts the file once that has changed meanwhile, however
     /// the change was made (a script step, an action, the control channel). Only Save a Copy is a copy by choice, which
-    /// stays; a save parked as not a copy stays not a copy here (`write_document` adds what the setting makes of it).
+    /// stays; a save parked as not a copy stays not a copy here (`write_document` adds what the Content Credentials setting makes of it).
     /// A document closed meanwhile keeps the parked answer: the write reports it.
     pub fn copy_now(&self, app: &mut PhotocraftApp) -> bool {
         if !self.copy || self.record == "file.saveACopy" {

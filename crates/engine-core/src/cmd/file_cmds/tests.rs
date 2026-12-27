@@ -325,6 +325,25 @@ fn batch_save_and_close_keeps_tiff_layers() {
     assert_eq!(result["files"], json!([flat]));
 }
 
+/// #27779: Save and Close is a document save, so it says when a file could not keep Content Credentials, whether Batch
+/// writes the open result or the action saved and closed it. A Folder output is an export and says nothing.
+#[test]
+fn batch_save_and_close_says_when_content_credentials_were_left_out() {
+    let dir = tmp("batch-save-close-credentials");
+    let input = png(&dir, "a.png", 3, 2, "#ff0000");
+    let on = json!(["file.setContentCredentials", {"enabled": true}]);
+    let says = |params: Value| {
+        let result = crate::session().execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        result.to_string().contains(photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+    };
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": [on]})), "Batch writes the open result");
+    let closed = json!([on, ["file.saveAs", {}], ["file.close", {}]]);
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": closed})), "the action saved and closed it");
+    assert!(!says(json!({"input": [input], "destination": "saveAndClose", "steps": []})), "nothing was left out");
+    assert!(!says(json!({"input": [input], "output": join(&dir, "copies"), "steps": [on]})), "a Folder output is an export");
+}
+
 /// Read a small saved Batch result with the same import/compositor oracle as the existing fixtures.
 fn batch_open_pixel(path: &str) -> [f32; 4] {
     let loaded = photocraft_io::import("result.png", &std::fs::read(path).unwrap()).unwrap().document;
