@@ -1252,6 +1252,10 @@ pub struct Document {
     /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
     /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
+    /// Layer › Layer Style › Hide All Effects ran last (Show All Effects clears it), so the menu entry reads
+    /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
+    /// file's entry reads Hide All Effects.
+    pub effects_hidden: bool,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
 }
@@ -1345,6 +1349,7 @@ impl Document {
             file_encoding: FileEncoding::default(),
             content_credentials: false,
             from_artboard: Vec::new(),
+            effects_hidden: false,
             canvas_state: CanvasState::default(),
         }
     }

@@ -645,6 +645,18 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // Layer › Layer Style › Hide All Effects reads Show All Effects, and runs it, after it ran (#30523): the
+    // document says so, so undo, redo and another document each have their own. After Edit › Menus: a hidden
+    // Hide All Effects stays hidden.
+    if app.session.active().is_some_and(|st| st.doc.effects_hidden)
+        && let Some(item) = find(&mut rows, "layer.layerStyle.hideAllEffects")
+    {
+        item.command = CommandRef::new("layer.layerStyle.showAllEffects");
+        item.label = "Show All Effects".into();
+        item.enabled = is_enabled(app, "layer.layerStyle.showAllEffects");
+        // Hide All Effects' key still runs Hide All Effects, so the row shows Show All Effects' own key, if any.
+        item.shortcut = shortcut_of(app, "layer.layerStyle.showAllEffects", None);
+    }
     // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path
     // selected both name the path (#29673).
@@ -889,6 +901,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Layer › Layer Style › Hide / Show All Effects.
+    app.session.active().is_some_and(|st| st.doc.effects_hidden).hash(&mut hasher);
     // Layer › Smart Filter's filter mask entry.
     adds_filter_mask(app).hash(&mut hasher);
     // Window › Agent.
