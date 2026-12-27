@@ -171,6 +171,7 @@ pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
+pub use cmd::type_restyle;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -498,6 +499,8 @@ mod embed_all_linked_tests;
 mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
+#[cfg(test)]
+mod filter_document_modes_tests;
 #[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]

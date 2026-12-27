@@ -1744,6 +1744,9 @@ fn apply_tiled_with_impl(
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);
             } else {
+                if matches!(params, FilterParams::ReduceNoise { .. }) {
+                    denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
+                }
                 mix_selection(&mut data, *t, sel, src, fmt.alpha);
             }
         }
@@ -2118,8 +2121,12 @@ mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
 #[cfg(test)]
+mod reduce_noise_feather_tests;
+#[cfg(test)]
 mod reduce_noise_jpeg_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
+#[cfg(test)]
+mod spherize_edge_tests;

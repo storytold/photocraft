@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
+const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
@@ -65,6 +66,7 @@ const LUT_PICKED: &str = "lutPicked";
 /// Builds the rows `command`'s dialog shows from the rows `params` the spec parser made.
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
+        POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
@@ -75,6 +77,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         "filter.stylize.tiles" => tiles(params),
+        super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -102,6 +105,24 @@ fn tiles(params: &mut [Param]) {
             "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
             _ => {}
         }
+    }
+}
+
+/// Color Halftone's texts as the reference shows them (#27321): "Max. Radius" in pixels, then a "Screen Angles (Degrees)"
+/// heading over "Channel 1" to "Channel 4". The parameter keys stay, so scripts, actions and remembered values read as before.
+fn color_halftone(params: &mut Vec<Param>) {
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "maxRadius" => tl!("Max. Radius"),
+            "channel1" => tl!("Channel 1"),
+            "channel2" => tl!("Channel 2"),
+            "channel3" => tl!("Channel 3"),
+            "channel4" => tl!("Channel 4"),
+            _ => continue,
+        });
+    }
+    if let Some(first) = params.iter().position(|p| p.key == "channel1") {
+        params.insert(first, Param::section(Label::from(tl!("Screen Angles (Degrees)"))));
     }
 }
 
@@ -600,6 +621,16 @@ fn de_interlace(params: &mut [Param]) {
     if let Some(p) = row(params, "createBy") {
         let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
         *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
+    }
+}
+
+/// Polar Coordinates' two conversions as stacked radio buttons with no caption, as the reference shows them (#31640).
+/// The `mode` values stay, so actions, smart filters and `ui.dialog.set` read as before.
+fn polar_coordinates(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "mode") {
+        let options = vec![option("rectangularToPolar", tl!("Rectangular to Polar")), option("polarToRectangular", tl!("Polar to Rectangular"))];
+        *p = Param::new("mode", Label::from(tl!("Mode")), ParamKind::radio(options, Some("rectangularToPolar".to_owned()))).stacked_options();
     }
 }
 

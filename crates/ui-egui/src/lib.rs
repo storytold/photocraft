@@ -1984,7 +1984,16 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod polar_coordinates_radio_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;
 
 #[cfg(test)]
+mod view_pixel_aspect_check_tests;
+
+#[cfg(test)]
 mod guide_layout_preset_memory_tests;
+
+#[cfg(test)]
+mod warp_session_undo_tests;

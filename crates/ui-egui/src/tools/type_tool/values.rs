@@ -19,7 +19,9 @@ use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 use photocraft_engine::type_extra_cmds::feature_on;
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
-use super::defaults::{apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{
+    apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, style_for_family, target, target_doc, target_text,
+};
 use super::editing::name_edit_history;
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
@@ -776,6 +778,11 @@ fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
+        // A family set without a style (a name typed into the Character panel's font field) keeps
+        // the tool's style only where the family has it.
+        if props.get("fontStyle").is_none() {
+            o.type_style = style_for_family(v, &o.type_style);
+        }
         o.type_font = v.into();
     }
     if let Some(v) = props.get("fontStyle").and_then(serde_json::Value::as_str) {
