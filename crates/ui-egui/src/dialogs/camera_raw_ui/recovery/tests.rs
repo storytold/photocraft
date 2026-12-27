@@ -1092,6 +1092,37 @@ fn developed_elsewhere(shoot: &Shoot) -> String {
     side
 }
 
+/// Stars and a reject are one value where two interrupted reviews of a photo are put together: the later one's, or the
+/// first one's where the later has neither. After Reopen, what takes its place or takes it back counts.
+#[test]
+fn the_later_of_stars_and_a_reject_is_the_one_two_records_leave() {
+    let cases = [
+        (json!({"rating": 2}), json!({"rejected": true}), -1),
+        (json!({"rejected": true}), json!({"rating": 4}), 4),
+        (json!({"rejected": true}), json!({"exposure": 1.5}), -1),
+    ];
+    for (at, (first, second, rating)) in cases.into_iter().enumerate() {
+        for reopen in [false, true] {
+            let case = format!("{first}, then {second}, reopened between: {reopen}");
+            let shoot = interrupted(&format!("one-value-{at}-{reopen}"), first.clone());
+            drop(interrupted_again(&shoot, reopen, second.clone()));
+            let (mut app, ctx) = shoot.start();
+            super::offer(&mut app);
+            assert_eq!(app.raw_recovery.offered.iter().map(|photo| photo.rating).collect::<Vec<_>>(), [rating], "{case}");
+            assert_eq!(kept_files(&shoot), [OFFERED], "{case}: nothing had to be set aside");
+            super::reopen(&mut app);
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+            let tile = super::super::describe(&app)["photos"][0].clone();
+            assert_eq!((&tile["rejected"], &tile["rating"]), (&json!(rating < 0), &json!(rating.max(0))), "{case}: {tile}");
+        }
+    }
+    let shoot = interrupted("reject-taken-back", json!({"rejected": true, "exposure": 0.75}));
+    drop(interrupted_again(&shoot, true, json!({"rejected": false})));
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(app.raw_recovery.offered.iter().map(|photo| photo.rating).collect::<Vec<_>>(), [0], "a reject taken back does not return");
+}
+
 /// Two interrupted reviews of one photo, the first not answered: each value the second one changed is its own, and every
 /// other change of the first is still there, a slider, a band, a rating, a label or a delete mark.
 #[test]
@@ -1344,6 +1375,7 @@ fn a_change_cleared_after_reopen_does_not_return_while_the_offered_record_is_stu
     let cases = [
         (json!({"markedForDeletion": true}), json!({"markedForDeletion": false})),
         (json!({"rating": 4}), json!({"rating": 0})),
+        (json!({"rejected": true}), json!({"rejected": false})),
         (json!({"exposure": 0.75}), json!({"exposure": 0.0})),
     ];
     for (at, (change, clear)) in cases.into_iter().enumerate() {
