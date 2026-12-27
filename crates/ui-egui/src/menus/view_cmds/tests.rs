@@ -640,6 +640,32 @@ fn the_rows_do_not_wait_for_a_busy_font_engine() {
     assert!(crate::menus::is_enabled(&app, japanese), "left to the engine while the font engine is busy");
 }
 
+/// The Japanese 78 row reads the type layer selected first, not the active one (#32342). A busy font engine tells the
+/// layers apart without a font that has the form: a Japanese run is left to the engine, a Latin one is greyed at once.
+#[test]
+fn the_japanese_form_rows_follow_the_type_layer_selected_first() {
+    const FAMILY: &str = "OpenType Japanese First Mono";
+    let (mut app, _ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let make = |app: &mut PhotocraftApp, y: u32, language: &str| {
+        let layer = app.run("type.create", json!({"x": 10, "y": y, "text": "abc", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.setStyle", json!({"layer": layer, "language": language})).unwrap();
+        layer
+    };
+    let japanese = make(&mut app, 50, "ja");
+    let latin = make(&mut app, 150, "en");
+    let row = "type.openType.japanese78";
+    for (first, second, offered) in [(japanese, latin, true), (latin, japanese, false)] {
+        app.run("layer.select", json!({"layer": first})).unwrap();
+        app.run("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(second)), "the layer selected last is the active one");
+        // The same thread holds the engine: a blocking lock would never return here.
+        let busy = photocraft_text::shared().lock().unwrap();
+        assert_eq!(crate::menus::is_enabled(&app, row), offered, "the row reads the layer selected first (Japanese first: {offered})");
+        drop(busy);
+    }
+}
+
 /// Whether the Type › OpenType submenu itself is enabled in the bar both menu renderers lay out.
 fn opentype_submenu_enabled(app: &PhotocraftApp) -> Option<bool> {
     settled(|| submenu_enabled_in(&crate::menus::fresh_bar(app)))
