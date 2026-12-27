@@ -955,7 +955,7 @@ pub(crate) const NTSC_COLORS: &str = "filter.video.ntscColors";
 /// Filter > Other > HSB/HSL's id.
 pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
 
-/// The target rules of the filters that need all three colour channels (#30256, #30244). Both are refused on a single
+/// The target rules of the filters that need every colour channel (#30256, #30244). Both are refused on a single
 /// targeted colour channel; NTSC Colors also on a targeted alpha channel, HSB/HSL also on a targeted layer mask. Every
 /// other target (two colour channels, the Quick Mask, a smart filter's mask, and the channel or mask each filter
 /// doesn't refuse) keeps today's behaviour. Last Filter is judged as the filter it repeats, on the target that filter
@@ -972,7 +972,8 @@ pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<
     if !matches!(filter.as_str(), NTSC_COLORS | HSB_HSL) {
         return None;
     }
-    let refuse = || Some(Err("needs all three colour channels".to_string()));
+    let needs = if filter == HSB_HSL { "needs all three colour channels" } else { "needs every colour channel" };
+    let refuse = || Some(Err(needs.to_string()));
     match crate::channel_cmds::target_of(&p) {
         Target::Alpha(_) if filter == NTSC_COLORS => refuse(),
         Target::Mask if filter == HSB_HSL => refuse(),
