@@ -184,8 +184,8 @@ fn layer_rows_run_the_menu_bar_command() {
 #[test]
 fn pixels_mode_and_path_mode_on_a_shape_layer_open_no_menu() {
     // One app at a time: an array of built apps keeps them all on the test thread's stack.
-    let cases: [(VectorMode, fn() -> Box<PhotocraftApp>); 3] =
-        [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, ellipse_layer), (VectorMode::Path, ellipse_layer)];
+    type Make = fn() -> Box<PhotocraftApp>;
+    let cases: [(VectorMode, Make); 3] = [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, ellipse_layer), (VectorMode::Path, ellipse_layer)];
     for (mode, make) in cases {
         let mut h = harness(ellipse_tool(make(), mode));
         assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "{mode:?} mode");

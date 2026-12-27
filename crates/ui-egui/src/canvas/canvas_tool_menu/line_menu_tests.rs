@@ -120,8 +120,8 @@ fn over_a_line_shape_layer_the_menu_lists_the_reference_rows() {
 #[test]
 fn pixels_mode_and_path_mode_on_a_shape_layer_open_no_menu() {
     // One app at a time: an array of built apps keeps them all on the test thread's stack.
-    let cases: [(VectorMode, fn() -> Box<PhotocraftApp>); 3] =
-        [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, line_layer), (VectorMode::Path, line_layer)];
+    type Make = fn() -> Box<PhotocraftApp>;
+    let cases: [(VectorMode, Make); 3] = [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, line_layer), (VectorMode::Path, line_layer)];
     for (mode, make) in cases {
         let mut app = make();
         app.ui.tool_options.shape_mode = mode;
