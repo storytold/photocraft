@@ -103,6 +103,16 @@ fn drawing_steps_undo_and_redo_anchor_by_anchor() {
 }
 
 #[test]
+fn a_click_on_a_draft_anchor_after_a_command_drag_is_not_a_handle_drag() {
+    let mut app = app(craft::draw::ui::VectorMode::Path);
+    draw(&mut app, &ANCHORS[..4]);
+    // The Ctrl/Cmd-drag leaves the draft unsolved; the next press on an anchor solves it again, so its handles change.
+    assert_eq!(added(&mut app, |a| drag(a, ANCHORS[1], [250.0, 200.0], Modifiers::COMMAND)), ["Drag Anchor Point"]);
+    pause(&mut app);
+    assert_eq!(added(&mut app, |a| click(a, ANCHORS[2])), ["Drag Anchor Point"]);
+}
+
+#[test]
 fn edits_of_a_finished_path_have_the_measured_names() {
     let mut app = app(craft::draw::ui::VectorMode::Path);
     draw(&mut app, &ANCHORS[..3]);
@@ -159,6 +169,31 @@ fn a_path_carried_on_from_its_first_anchor_steps_anchor_by_anchor() {
     assert_eq!(anchors(&app, 0), [ANCHORS[3], ANCHORS[2], ANCHORS[1], last]);
 }
 
+/// Backspace takes the first anchor out of the document as it does the others, and one Undo brings it back.
+#[test]
+fn backspace_on_every_anchor_leaves_no_anchor_in_the_document() {
+    let left = |app: &PhotocraftApp, mode| {
+        let st = app.session.active().unwrap();
+        let path = if mode == craft::draw::ui::VectorMode::Path {
+            st.doc.work_path.clone().unwrap_or_default()
+        } else {
+            let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
+            shape.path.clone()
+        };
+        path.subpaths.iter().map(|s| s.knots.len()).sum::<usize>()
+    };
+    for mode in [craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape] {
+        let mut app = app(mode);
+        draw(&mut app, &ANCHORS[..2]);
+        let removed = added(&mut app, |a| (0..2).for_each(|_| testing::key(a, Key::Backspace, Modifiers::NONE)));
+        assert_eq!(removed, ["Delete Anchor Point"; 2], "{mode:?}");
+        assert!(app.ui.pen.is_none());
+        assert_eq!(left(&app, mode), 0, "{mode:?}");
+        menu(&mut app, "edit.undo");
+        assert_eq!(left(&app, mode), 1, "{mode:?}");
+    }
+}
+
 /// #33420: the arrow keys move the anchor pressed last with its handles and nothing else, in a path being drawn and in a
 /// finished one, and a run of presses is one step that one Undo takes back.
 #[test]
@@ -208,5 +243,71 @@ fn arrow_keys_nudge_only_the_pressed_anchor_in_one_step() {
             assert_eq!(added(&mut app, |a| testing::key(a, Key::Escape, Modifiers::NONE)), [""; 0], "{what}: the finish adds none");
             assert_eq!(path(&app), twice, "{what}: and solves nothing");
         }
+    }
+}
+
+/// A press on an end point that only picks the path up writes no step, so Undo ends the drawing and leaves History alone.
+#[test]
+fn undo_of_a_pick_up_with_no_new_anchor_leaves_the_document_alone() {
+    let mut app = app(craft::draw::ui::VectorMode::Path);
+    draw(&mut app, &ANCHORS[..3]);
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    // With the layer's path in front of the Work Path, the press on the end reaches the pen and not the overlay.
+    app.session.execute("shape.create", json!({"kind": "rect", "rect": [600.0, 450.0, 50.0, 50.0]})).unwrap();
+    app.sync_views();
+    app.ui.selected_path = None;
+    testing::frame(&mut app);
+    click(&mut app, ANCHORS[2]);
+    assert_eq!(app.ui.pen.as_ref().map(|p| (p.kept, p.draft.knots.len())), Some((3, 3)), "picked up, nothing added");
+    let before = app.session.active().unwrap().history.entries();
+    menu(&mut app, "edit.undo");
+    assert_eq!(app.session.active().unwrap().history.entries(), before);
+    assert!(app.ui.pen.is_none(), "the drawing ends");
+}
+
+#[test]
+fn a_live_shape_takes_align_edges_as_set_and_as_changed_while_drawing() {
+    let flag = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
+        shape.use_aligned_rendering
+    };
+    for on in [true, false] {
+        let mut app = app(craft::draw::ui::VectorMode::Shape);
+        app.ui.tool_options.align_edges = on;
+        draw(&mut app, &ANCHORS[..3]);
+        assert_eq!(flag(&app), on);
+        crate::vector_ui::alignment::set_draft_align_edges(&mut app, !on);
+        testing::frame(&mut app);
+        assert_eq!(flag(&app), !on, "the layer being drawn follows the checkbox");
+        menu(&mut app, "edit.undo");
+        let checkbox = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).map(|o| o.options.align_edges);
+        assert_eq!((flag(&app), checkbox), (on, Some(on)), "Undo takes the change back");
+        menu(&mut app, "edit.redo");
+        assert_eq!(added(&mut app, |a| testing::key(a, Key::Enter, Modifiers::NONE)), [""; 0]);
+        assert_eq!(flag(&app), !on);
+    }
+}
+
+/// A tiled pane drawn before the one that was clicked sees the release too: the click is still the clicked pane's.
+#[test]
+fn a_click_on_a_saved_path_is_a_step_in_either_tiled_pane() {
+    for active in [0, 1] {
+        let mut app = app(craft::draw::ui::VectorMode::Path);
+        draw(&mut app, &ANCHORS[..3]);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.sync_views();
+        draw(&mut app, &ANCHORS[..3]);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
+        app.session.set_active(active);
+        app.sync_views();
+        app.run("path.set", json!({"name": "Kept", "saved": true, "path": photocraft_engine::vector_cmds::path_json(&work(&app))})).unwrap();
+        app.ui.selected_path = Some("Kept".into());
+        testing::frame(&mut app);
+        testing::frame(&mut app);
+        assert_eq!(added(&mut app, |a| click(a, ANCHORS[1])), ["Drag Anchor Point"], "document {active}");
     }
 }

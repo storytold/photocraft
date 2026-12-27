@@ -470,7 +470,8 @@ fn run_live_step(app: &mut PhotocraftApp, id: &str, params: Value, label: Option
 /// is made when the path is finished.
 pub(super) fn start_live_shape(app: &mut PhotocraftApp) {
     let Some(pen) = app.ui.pen.as_ref().filter(|p| starts_live_shape(app, p)) else { return };
-    let params = json!({"kind": "path", "path": path_json(&pen_path(pen)), "fill": fill_param(app), "stroke": super::shapes::open_pen_stroke_param(app)});
+    let params = json!({"kind": "path", "path": path_json(&pen_path(pen)), "fill": fill_param(app), "stroke": super::shapes::open_pen_stroke_param(app),
+        "useAlignedRendering": app.ui.tool_options.align_edges});
     let made = match run_beside_draft(app, "shape.create", params) {
         Ok(made) => made,
         Err(e) => {
@@ -498,6 +499,23 @@ pub(super) fn start_live_shape(app: &mut PhotocraftApp) {
     app.ui.pen = Some(pen);
 }
 
+/// Align Edges changed while a path is drawn: a live draft's layer takes it at once, as finishing the path open writes
+/// nothing more. `false` when the document refused it, with the reason in the status bar.
+pub(super) fn set_live_align_edges(app: &mut PhotocraftApp, value: bool) -> bool {
+    let Some(id) = app.ui.pen.as_ref().filter(|p| p.live_layer).and_then(|p| p.resumes.as_ref()?.layer) else { return true };
+    match run_beside_draft(app, "shape.edit", json!({"layer": id, "useAlignedRendering": value})) {
+        Ok(_) => {
+            follow_live_layer(app);
+            true
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            false
+        }
+    }
+}
+
 /// Do two subpaths have the same anchors and closing?
 fn same_subpath(a: &photocraft_doc::vector::Subpath, b: &photocraft_doc::vector::Subpath) -> bool {
     a.closed == b.closed && a.knots == b.knots
@@ -513,6 +531,19 @@ fn live_subpath<'a>(doc: &'a Document, pen: &PenPath) -> Option<&'a photocraft_d
 pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
     let sub = app.session.active().and_then(|st| live_subpath(&st.doc, pen));
     sub.zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b))
+}
+
+/// Backspace or Delete took the only anchor left of a live Curvature Pen draft: it leaves the document too, as one more
+/// "Delete Anchor Point" step, or the path would keep an anchor nobody sees being drawn (#12752).
+pub(super) fn remove_only_live_anchor(app: &mut PhotocraftApp) {
+    let live = |p: &&PenPath| p.curvature && (p.live_path || p.live_layer) && !p.saved && p.draft.knots.len() == 1;
+    let Some(pen) = app.ui.pen.as_ref().filter(live).filter(|p| in_document(app, p)) else { return };
+    let Some(r) = pen.resumes.as_ref() else { return };
+    let params = json!({"name": r.path.clone(), "layer": r.layer, "subpath": r.index, "knot": 0});
+    if let Err(e) = run_beside_draft(app, "path.deleteAnchor", params) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
 }
 
 /// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
@@ -598,6 +629,14 @@ fn follow_live_layer(app: &mut PhotocraftApp) {
         r.was = was;
     }
     super::pen_resume::rebind_owner(app, &mut pen);
+    // The checkbox and a closing write take Align Edges from the draft: keep what Undo, Redo or Properties left on the layer.
+    let layer = pen.resumes.as_ref().filter(|_| pen.live_layer).and_then(|r| r.layer);
+    if let Some(layer) = layer.and_then(|id| app.session.active()?.doc.layer(photocraft_doc::LayerId(id)))
+        && let LayerContent::Shape(sh) = &layer.content
+        && let Some(owner) = pen.owner.as_mut()
+    {
+        owner.options.align_edges = sh.use_aligned_rendering;
+    }
     app.ui.pen = Some(pen);
 }
 
@@ -726,7 +765,7 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
 
 /// Is the document back before the first step of a path the Curvature Pen carried on? Unlike the Pen, whose press on
 /// the endpoint is the step "Pick-up Path", its first step is the first new anchor, so nothing is being drawn there.
-fn before_the_carry_on(app: &PhotocraftApp) -> bool {
+pub(super) fn before_the_carry_on(app: &PhotocraftApp) -> bool {
     let (Some(pen), Some(st)) = (app.ui.pen.as_ref(), app.session.active()) else { return false };
     let h = &st.history;
     pen.carried.is_some() && !(0..=h.past_len()).any(|row| h.row_id(row).is_some_and(|id| pen.live_steps.contains(&id)))

@@ -57,8 +57,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
         // The Curvature overlay takes a press only on an anchor, which it selects, or on a segment.
-        app.ui.direct_selection.pressed_anchor =
-            tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+        let on_anchor = tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+        app.ui.direct_selection.pressed_anchor = on_anchor.then_some(output.edit.response.id);
         // The press selects what it lands on, unless that is selected already: then the part under it names the path.
         let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
         app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
@@ -73,7 +73,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
-                app.ui.direct_selection.pressed_anchor = false;
+                app.ui.direct_selection.pressed_anchor = None;
             }
             // A gesture runs only on the document, revision and target it began on, with the modifiers it began with.
             EditEvent::Commit { .. } => {
@@ -84,7 +84,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
             }
             EditEvent::Cancel { .. } => {
                 app.ui.direct_selection.editing = None;
-                app.ui.direct_selection.pressed_anchor = false;
+                app.ui.direct_selection.pressed_anchor = None;
             }
             EditEvent::Set { .. } => {
                 commit = true;
@@ -98,7 +98,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         let pointer_move = app.ui.direct_selection.press_at.zip(pointer.release).map(|(press, release)| release - press);
         change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move });
     }
-    if pointer.released && std::mem::take(&mut app.ui.direct_selection.pressed_anchor) && output.change.is_none() {
+    if pointer.released && app.ui.direct_selection.pressed_anchor.take_if(|overlay| *overlay == output.edit.response.id).is_some() && output.change.is_none() {
         curvature_click(app, refs);
     }
     if let Some(delete) = &output.delete
@@ -201,6 +201,10 @@ fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
 pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
         app.ui.direct_selection.editing = None;
+    }
+    // Nor does a press on an anchor get its release once the active document shows no overlay.
+    if app.session.active().is_some_and(|st| st.doc.id == doc) {
+        app.ui.direct_selection.pressed_anchor = None;
     }
 }
 
