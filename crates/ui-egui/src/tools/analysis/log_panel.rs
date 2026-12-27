@@ -105,7 +105,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
-                    if text == CHECK_MARK {
+                    // By column too: another cell can read the same, e.g. a document named "✓".
+                    if *column == ColumnKey::new(HISTOGRAM) && text == CHECK_MARK {
                         row = row.cell_tip(column.clone(), tl!("Has a histogram"));
                     }
                 }

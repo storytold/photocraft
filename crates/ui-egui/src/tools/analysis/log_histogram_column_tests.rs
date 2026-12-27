@@ -2,7 +2,7 @@
 //! histogram has a check mark in it with an accessible text; ruler and count rows have an empty cell.
 
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -70,8 +70,20 @@ fn headers(h: &H) -> Vec<String> {
     found.into_iter().map(|(_, label)| label).collect()
 }
 
-fn check_marks(h: &H) -> Vec<Option<String>> {
-    h.query_all_by_role(Role::Cell).filter(|n| n.accesskit_node().label().as_deref() == Some("\u{2713}")).map(|n| n.accesskit_node().description()).collect()
+/// Every cell that reads as a check mark: where it is and its accessible description.
+fn check_marks(h: &H) -> Vec<(Rect, Option<String>)> {
+    h.query_all_by_role(Role::Cell)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("\u{2713}"))
+        .map(|n| (n.rect(), n.accesskit_node().description()))
+        .collect()
+}
+
+/// Asserts that `mark` is in the Histogram column, on the selection's row (the one whose Source reads "Selection").
+fn assert_on_the_selection_rows_histogram(h: &H, mark: Rect) {
+    let column = h.query_all_by_role(Role::ColumnHeader).find(|n| n.accesskit_node().label().as_deref() == Some("Histogram")).unwrap().rect();
+    let row = h.query_all_by_role(Role::Cell).find(|n| n.accesskit_node().label().as_deref() == Some("Selection")).unwrap().rect();
+    assert!(column.x_range().contains(mark.center().x), "mark {mark:?} outside the Histogram column {column:?}");
+    assert!(row.y_range().contains(mark.center().y), "mark {mark:?} off the selection row {row:?}");
 }
 
 #[test]
@@ -93,7 +105,26 @@ fn only_the_selection_row_has_a_check_mark_with_an_accessible_text() {
     record(&mut app, "ruler");
     record(&mut app, "count");
     let h = panel(app);
-    assert_eq!(check_marks(&h), vec![Some("Has a histogram".to_owned())], "one check mark, for the selection row");
+    let marks = check_marks(&h);
+    let [(mark, description)] = marks.as_slice() else { panic!("one check mark, for the selection row: {marks:?}") };
+    assert_eq!(description.as_deref(), Some("Has a histogram"));
+    assert_on_the_selection_rows_histogram(&h, *mark);
+}
+
+/// A document named "✓" puts the same text in the Document cells, which say nothing about a histogram.
+#[test]
+fn a_document_named_like_the_check_mark_has_no_histogram_description() {
+    let mut app = app(true);
+    app.run("file.new", json!({"name": "\u{2713}", "width": 160, "height": 120})).unwrap();
+    app.run("image.analysis.selectDataPoints", json!({"selection": ["document", "source", "histogram"], "ruler": ["document", "source", "length"]})).unwrap();
+    record(&mut app, "selection");
+    record(&mut app, "ruler");
+    let h = panel(app);
+    let marks = check_marks(&h);
+    assert_eq!(marks.len(), 3, "two Document cells and one Histogram cell: {marks:?}");
+    let described: Vec<_> = marks.iter().filter(|(_, description)| description.is_some()).collect();
+    let [(mark, _)] = described.as_slice() else { panic!("one described check mark: {marks:?}") };
+    assert_on_the_selection_rows_histogram(&h, *mark);
 }
 
 /// Not measured: today's behaviour. With the Histogram data point off no row recorded one, so the log has no column.
