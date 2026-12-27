@@ -96,6 +96,9 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Toggle::Replace { lock, .. }) => ["transparency", "pixels", "position", "artboard", "all"].map(|key| (key, lock && key == "all")).to_vec(),
             None => given.clone(),
         };
+        // The Background is known by its Transparency and Position locks: Ctrl+/ switches only its
+        // All lock, so its other locks are put back after the loop.
+        let background = toggle.and(crate::background_cmds::background_id(doc)).and_then(|id| Some((id, doc.layer(id)?.locks)));
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         for id in &sel {
@@ -103,6 +106,11 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             for (k, v) in &given {
                 l.locks.set(k, *v);
             }
+        }
+        if let Some((id, before)) = background
+            && let Some(l) = doc.layer_mut(id)
+        {
+            l.locks = Locks { all: l.locks.all, ..before };
         }
         Ok(())
     })?;

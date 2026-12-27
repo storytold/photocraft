@@ -159,3 +159,31 @@ fn a_group_and_a_layer_keep_the_all_only_toggle() {
     assert_eq!(locks(&s, upper), Locks::default());
     assert_eq!(last_step(&s), "Lock Layers");
 }
+
+fn background(s: &Session) -> Option<LayerId> {
+    s.active().unwrap().doc.background().map(|l| l.id)
+}
+
+/// The Background is known by its Transparency and Position locks: the shortcut switches only its
+/// All lock, so it stays the Background over two presses, alone and with a pixel layer.
+#[test]
+fn the_background_stays_the_background() {
+    for with_layer in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+        let bg = background(&s).unwrap();
+        let base = locks(&s, bg);
+        let mut sel = vec![bg];
+        if with_layer {
+            let (layer, _) = two_layers(&mut s);
+            sel.push(layer);
+        }
+        select(&mut s, &sel);
+        press(&mut s);
+        assert_eq!(background(&s), Some(bg), "with a layer: {with_layer}");
+        assert_eq!(locks(&s, bg), Locks { all: true, ..base }, "with a layer: {with_layer}");
+        press(&mut s);
+        assert_eq!(background(&s), Some(bg), "with a layer: {with_layer}");
+        assert_eq!(locks(&s, bg), base, "with a layer: {with_layer}");
+    }
+}
