@@ -731,6 +731,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
     let colors = crate::color_channels::target(s, p)?;
+    let one_channel = colors.is_some_and(|c| c.len() == 1);
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
@@ -911,7 +912,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         filter(&stored, &fp, area, frame, within, extent)?
                     };
                 } else {
-                    *surf = filter(surf, &fp, area, frame, within, extent)?;
+                    let run = || filter(surf, &fp, area, frame, within, extent);
+                    // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
+                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
                 }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 if apart.is_some() {
