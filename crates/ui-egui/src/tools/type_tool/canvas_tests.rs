@@ -431,7 +431,7 @@ mod panel_defaults {
 
     #[test]
     fn opentype_numerals_menu_replaces_the_default_figure_style() {
-        use photocraft_engine::type_extra_cmds::{NumeralsStyle, numerals_style_of};
+        use photocraft_engine::type_extra_cmds::{NumeralsStyle, feature_on, numerals_style_of};
         let mut app = new_app();
         app.run("type.create", json!({"text": "Type", "size": 24})).unwrap();
         let ctx = app.ctx().clone();
@@ -442,6 +442,17 @@ mod panel_defaults {
         cancel_edit(&mut app);
         crate::menus::invoke(&mut app, &ctx, "type.openType.numerals.default", json!({})).unwrap();
         assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::Default));
+        // #32339: the Oldstyle row gives new type the figures it gave the layer.
+        crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::ProportionalOldstyle));
+        crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
+        assert_eq!(numerals_style_of(&next_style(&app)), Some(NumeralsStyle::Default));
+        // `app.run` leaves the tool's figures at the normal ones, so the tabular lining ones can only come from the
+        // layer. With Oldstyle they are a mix without a Numerals entry.
+        app.run("type.openType.numerals.tabularLining", json!({})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "type.openType.oldstyle", json!({})).unwrap();
+        let next = next_style(&app);
+        assert_eq!(["lnum", "onum", "pnum", "tnum"].map(|tag| feature_on(&next, tag)), [true, true, false, true]);
     }
 
     /// #12463, #10942: what the Character panel gives a selected type layer, the kerning too, is new
