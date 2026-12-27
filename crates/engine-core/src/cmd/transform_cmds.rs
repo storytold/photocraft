@@ -19,7 +19,8 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`).
+/// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`), and of a
+/// drag of a live line's end (`shape.edit` `stepName`).
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 
@@ -325,9 +326,7 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     }
     let content = match &layer.content {
         LayerContent::Group(g) => g.children.iter().map(|c| whole_layer_bounds(doc, c)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        // A soft shape (Density below 100 % or a Feather) renders past its path, over the whole
-        // canvas below 100 %: its frame follows the path and stroke, as in Photoshop (#5846).
-        LayerContent::Shape(sh) if sh.has_soft_mask() => photocraft_compose::soft_shape_frame(sh, doc.pixel_format(), doc.bounds()).unwrap_or(Rect::EMPTY),
+        LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc),
         // The pixels it shows: the Eraser leaves its colour in pixels at alpha 0 (#15494).
         LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),

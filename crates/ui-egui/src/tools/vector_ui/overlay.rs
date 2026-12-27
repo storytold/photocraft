@@ -1,4 +1,5 @@
 use craft::behavior::{Buttons, CanvasView, PointerButton};
+use craft::draw::ui::EditSubpath;
 use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
@@ -66,7 +67,7 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods, lent: bool) -> Option<BezierToo
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document. `anchors`: the tool draws the paths' anchor squares. The Path Selection `lent`
 /// by another tool can move the Work Path, so it shows then too (#25464).
-fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -> Vec<(PathRef, EditPath)> {
+pub(super) fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     let mut out: Vec<(PathRef, EditPath)> = Vec::new();
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
@@ -116,6 +117,19 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -
     }
     // The Pen path in progress, only on the document it is drawn on: a view of another document never shows it (#5373).
     if let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()).filter(|_| app.ui.pen_doc.is_none_or(|d| d == doc.id)) {
+        // The draft stands for the subpath it carries on, as in `direct_select::edit_paths`: a Curvature Pen's next anchor
+        // bends the curve again, and the subpath's old outline would show beside it (#33131).
+        if let Some((target, index)) = crate::direct_select::drafted_subpath(app)
+            && let Some((_, path)) = {
+                // A shape layer's own path and its targeted mask have the same ref, the mask last.
+                let mut same = out.iter_mut().filter(|(r, _)| *r == target);
+                let mask = pen.owner.as_ref().is_some_and(|o| matches!(o.target, super::PenTarget::VectorMask(_)));
+                if mask { same.next_back() } else { same.next() }
+            }
+            && let Some(sub) = path.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         out.push((PathRef::Pen, EditPath::new(PathRef::Pen.key(), vec![pen.draft.clone()]).copies(false)));
     }
     out
