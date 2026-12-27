@@ -464,7 +464,7 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
 }
 
 /// The key of the Lock Layers dialog (#28590). While type is edited the text editor has it, as Strikethrough.
-const LOCK_LAYERS_DIALOG_KEY: &str = "Cmd+Shift+/";
+const LOCK_LAYERS_DIALOG_KEY: &str = photocraft_engine::keymap_defs::LOCK_LAYERS_DIALOG.1;
 
 /// Whether `command` is the Layers panel menu's Lock Layers…, which opens the dialog.
 fn is_lock_layers_dialog(command: &CommandRef) -> bool {

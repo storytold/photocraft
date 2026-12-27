@@ -175,10 +175,10 @@ fn sepia(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Sepia", Vec::new())).unwrap();
 }
 
-/// The Lock Layers dialog's key is a default of the app's catalog row, which the engine knows nothing of: removing it
-/// in the dialog and pressing OK is saved, the key opens nothing, and the reopened list shows no key.
+/// The Lock Layers dialog's key is a default of the app's own catalog row: removing it in Keyboard Shortcuts and
+/// pressing OK is saved, the key opens nothing, and the reopened list shows no key.
 #[test]
-fn a_key_removed_from_a_command_the_engine_has_no_default_for_stays_removed() {
+fn a_key_removed_from_the_lock_layers_dialog_stays_removed() {
     let mut h = harness();
     let ctx = h.ctx.clone();
     h.state_mut().run("file.new", json!({"width": 20, "height": 10})).unwrap();

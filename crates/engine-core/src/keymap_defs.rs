@@ -33,12 +33,17 @@ impl Defaults {
     }
 }
 
-/// The default keys of every bindable id.
+/// The Layers panel menu's Lock Layers…, which opens the dialog, and its default key (#28590). The app builds the
+/// command, so it has no row in [`command_defs`]; its default is known here so that a removed key is saved.
+pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lockLayersDialog", "Cmd+Shift+/");
+
+/// The default keys of every bindable id, and of the app's own [`LOCK_LAYERS_DIALOG`].
 fn defaults() -> HashMap<&'static str, Defaults> {
     let workspaces = TASKSPACE_KEYS.iter().map(|k| (k.id, k.defaults.first().copied()));
     bindable_items()
         .map(|(id, _, _, default, _)| (id, default))
         .chain(workspaces)
+        .chain(std::iter::once((LOCK_LAYERS_DIALOG.0, Some(LOCK_LAYERS_DIALOG.1))))
         .map(|(id, default)| {
             let main = default.and_then(normalize_shortcut);
             let alternates = alternates_without(&main, default_alternates(id).filter_map(normalize_shortcut));
@@ -133,7 +138,7 @@ pub fn keymap(prefs: &Preferences, platform: Platform) -> Keymap {
 }
 
 /// The preferences' bindings as keymap overrides: per command the main key and the further keys in
-/// effect. Entries for ids outside the catalog (an action's function key) are kept as they are, an empty one too.
+/// effect. Entries for ids outside the catalog (an action's function key) are kept as they are.
 pub fn prefs_overrides(prefs: &Preferences) -> Overrides {
     overrides_of(&prefs.shortcuts, &prefs.alternate_shortcuts)
 }
@@ -158,10 +163,7 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
             None => alternates_without(&main, default.alternates.iter().cloned()),
         };
         let keys: Vec<String> = main.into_iter().chain(further).collect();
-        // A command without engine defaults (a UI-only default key) keeps its main key's entry even when that is empty.
-        // Without one, cleared further keys say nothing about the main key.
-        let removed = shortcuts.contains_key(id) && !defaults.contains_key(id.as_str());
-        if keys != default.keys() || removed {
+        if keys != default.keys() {
             out.insert(id.clone(), keys);
         }
     }
@@ -171,8 +173,7 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
 /// Keymap overrides as the preferences keep them: (`shortcuts`, `alternateShortcuts`). A command
 /// whose main key is its default has no `shortcuts` entry, and one whose further keys are the
 /// defaults has no `alternateShortcuts` entry. A key text the preferences cannot spell (a double
-/// press, a scoped binding) is left out. A command the engine has no defaults for always gets its `shortcuts` entry,
-/// an empty text when it holds no key, so a key the app gives it by default can be removed.
+/// press, a scoped binding) is left out.
 pub fn overrides_to_prefs(overrides: &Overrides) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
     let defaults = defaults();
     let (mut set, mut alternates) = (BTreeMap::new(), BTreeMap::new());
@@ -180,7 +181,7 @@ pub fn overrides_to_prefs(overrides: &Overrides) -> (BTreeMap<String, String>, B
         let default = defaults.get(id).cloned().unwrap_or_default();
         let keys: Vec<String> = texts.iter().filter_map(|t| normalize_shortcut(t)).collect();
         let main = keys.first().cloned();
-        if main != default.main || !defaults.contains_key(id) {
+        if main != default.main {
             set.insert(id.to_owned(), main.clone().unwrap_or_default());
         }
         let further = alternates_without(&main, keys.iter().skip(1).cloned());
@@ -218,20 +219,21 @@ mod tests {
     }
 
     #[test]
-    fn a_key_removed_from_a_command_without_engine_defaults_is_kept() {
+    fn a_key_removed_from_the_lock_layers_dialog_is_kept() {
         crate::install().unwrap();
         let mut prefs = Preferences::default();
-        prefs.shortcuts.insert("layers.lockLayersDialog".into(), String::new());
+        let id = LOCK_LAYERS_DIALOG.0;
+        prefs.shortcuts.insert(id.into(), String::new());
         let overrides = prefs_overrides(&prefs);
-        assert_eq!(overrides.get("layers.lockLayersDialog"), Some(&[][..]));
+        assert_eq!(overrides.get(id), Some(&[][..]));
         let (set, alternates) = overrides_to_prefs(&overrides);
-        assert_eq!(set.get("layers.lockLayersDialog").map(String::as_str), Some(""));
+        assert_eq!(set.get(id).map(String::as_str), Some(""));
         assert!(alternates.is_empty());
 
-        // Only the further keys are cleared: the main key the app gives the command stays.
+        // Only the further keys are cleared: the main key stays.
         prefs.shortcuts.clear();
-        prefs.alternate_shortcuts.insert("layers.lockLayersDialog".into(), Vec::new());
-        assert_eq!(prefs_overrides(&prefs).get("layers.lockLayersDialog"), None);
+        prefs.alternate_shortcuts.insert(id.into(), Vec::new());
+        assert_eq!(prefs_overrides(&prefs).get(id), None);
     }
 
     #[test]
