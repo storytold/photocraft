@@ -54,6 +54,13 @@ pub(crate) fn show_titled(app: &mut PhotocraftApp, alert: Alert<'static>, title:
     id
 }
 
+/// [`show_titled`] unless an alert is already up.
+pub(crate) fn show_unless_open(app: &mut PhotocraftApp, alert: Alert<'static>, title: &str) {
+    if app.framework.dialogs.get::<HostedAlert>().is_none() {
+        show_titled(app, alert, Some(title), None);
+    }
+}
+
 /// An alert titled "PhotoCraft" with `message` and OK; see [`show`] for the one-per-message rule.
 pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
     show_titled(app, Alert::new(TITLE, message.into()), Some(TITLE), None)

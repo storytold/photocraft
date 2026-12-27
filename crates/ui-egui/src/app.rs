@@ -361,6 +361,7 @@ impl eframe::App for PhotocraftApp {
         if let Err(error) = reset {
             log::warn!("Preferences: could not reset on quit: {error}");
         }
+        self.session.development.end();
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }

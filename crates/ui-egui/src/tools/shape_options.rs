@@ -7,7 +7,7 @@ use craft::draw::ui::RADIUS_RANGE;
 use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords, StrokeCells};
 use craft::draw::ui::shape_drag::ShapeKind;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_tracked};
-use craft::ui::dialog::{Alert, HostedAlert};
+use craft::ui::dialog::Alert;
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label, LengthUnits, UnitKind};
@@ -638,8 +638,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
     if let Some(alert) = alert {
-        // An `Err` is the alert that was not opened because one is already up.
-        let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+        crate::dialogs::alerts::show_unless_open(app, alert, &range_title(kind));
     }
     if tool == Tool::CustomShape {
         crate::preset_panels::shape_picker(app, ui);

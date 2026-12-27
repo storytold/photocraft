@@ -126,6 +126,11 @@ impl DevelopmentRecorder {
         self.failure.take()
     }
 
+    /// Ends the running recording: the app quits, on macOS without dropping the session.
+    pub fn end(&mut self) {
+        self.recording = None;
+    }
+
     /// The number of the running recording, which tells it from an earlier one.
     pub fn serial(&self) -> Option<u64> {
         self.recording.as_ref().map(|recording| recording.serial)

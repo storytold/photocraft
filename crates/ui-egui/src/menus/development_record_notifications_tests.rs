@@ -76,7 +76,8 @@ fn a_recording_of_the_events_has_commands_history_and_alerts_in_order() {
     assert_eq!(undone["index"].as_u64().unwrap() + 1, copied["index"].as_u64().unwrap());
     assert_ne!(undone["id"], copied["id"]);
     assert_eq!(events[6]["message"], photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA);
-    assert_eq!(events[7]["message"], events[6]["message"]);
+    assert!(events[6]["title"].is_string());
+    assert_eq!((&events[7]["message"], &events[7]["title"]), (&events[6]["message"], &events[6]["title"]));
 }
 
 /// Without a document: the running recording's entry stops it, the other one is greyed, and a cancelled dialog starts none.

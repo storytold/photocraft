@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::development_record_cmds::{RECORD_COMMANDS, STOP};
+use crate::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, STOP};
 
 fn commands(text: &str) -> Vec<String> {
     let lines: Vec<Value> = serde_json::from_str(text).unwrap();
@@ -34,6 +34,7 @@ fn records_a_persons_commands_across_documents_as_a_json_array() {
     assert_eq!(commands(&text), ["file.new", "image.adjustments.invert", "layer.new.layerViaCopy", "image.adjustments.levels", "file.close"]);
     let lines: Vec<Value> = serde_json::from_str(&text).unwrap();
     assert_eq!(lines[3]["params"]["gamma"], 1.5);
+    assert_eq!(text.lines().count(), lines.len() + 2, "one object per line between the brackets");
 }
 
 #[test]
@@ -69,6 +70,30 @@ fn a_taken_back_step_and_an_earlier_recordings_job_are_left_out() {
     s.end_recorded_command("job");
     s.execute(STOP, json!({})).unwrap();
     assert_eq!(commands(&std::fs::read_to_string(&path).unwrap()), Vec::<String>::new());
+}
+
+/// A filter that ends in the background, with another document in front by then, is written with its own document's state.
+#[test]
+fn a_background_filter_is_recorded_with_its_own_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let document = s.active().unwrap().doc.id.0;
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    assert!(s.set_active(0));
+    s.execute(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+    let blur = "filter.blur.gaussianBlur";
+    let crate::jobs::Started::Job(id) = s.start(blur, json!({"radius": 2})).unwrap() else { panic!("{blur} ran inline") };
+    assert!(s.set_active(1));
+    s.wait_job(id).unwrap();
+    s.execute(STOP, json!({})).unwrap();
+
+    let lines: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!((&lines[0]["event"], &lines[0]["command"]), (&json!("command"), &json!(blur)));
+    assert_eq!((&lines[1]["event"], &lines[1]["document"]), (&json!("history"), &json!(document)));
+    assert_eq!((&lines[2]["command"], &lines[2]["params"]["radius"]), (&json!(blur), &json!(2)));
 }
 
 /// A filter that runs on every ink of a Multichannel document is the one step it is in an action (#27246).

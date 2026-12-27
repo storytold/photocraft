@@ -107,9 +107,9 @@ pub(super) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
-/// The menu's rows in this state: none without developer mode, and the running recording's entry stops it.
+/// The menu's rows in this state: none without developer mode unless a recording runs, whose entry stops it.
 pub(super) fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
-    if !developer_mode(app) {
+    if !developer_mode(app) && running(app).is_none() {
         rows.retain(|row| row.path != [MENU, "Development"]);
     }
     if let Some(id) = running(app)
