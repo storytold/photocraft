@@ -102,6 +102,13 @@ fn active_video(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+fn replace_footage_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|st| st.selected_layers().len() > 1) {
+        return Err("select only one video layer".into());
+    }
+    active_video(s)
+}
+
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
@@ -560,12 +567,20 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
             *surf = first.clone();
         }
         l.video = Some(v);
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
+        let place = place_beside(doc, *active);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         *active = Some(id);
         sync(doc);
         Ok(id)
     })?;
     Ok(json!({"layer": id.0, "frames": n, "warnings": warnings}))
+}
+
+/// Beside an active group the new layer goes above it, not inside it (#31253). An active artboard
+/// or any other layer keeps the place of a layer that is edited right away.
+fn place_beside(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crate::layer_place::Place {
+    let on_group = active.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.children().is_some() && layer.artboard().is_none());
+    if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
 }
 
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
@@ -975,7 +990,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,
-            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p))
+            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, replace_footage_enabled, |s, p| replace_footage(s, p))
         },
         CommandSpec {
             params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
@@ -1001,12 +1016,18 @@ mod render_video_range_tests;
 mod tests;
 
 #[cfg(test)]
+mod new_from_file_group_tests;
+
+#[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+mod replace_footage_enabled_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
