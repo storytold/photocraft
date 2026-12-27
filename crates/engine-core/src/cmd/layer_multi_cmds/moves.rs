@@ -797,7 +797,8 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             }
             g.children.iter_mut().for_each(|c| shift_shown(doc, c, dx, dy, wrap));
         }
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
+        LayerContent::Fill(_) => crate::commands::ops::move_fill_cache(doc, l, dx, dy, mask_wrap),
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => {}
     }
 }
 

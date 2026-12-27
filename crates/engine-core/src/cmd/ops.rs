@@ -350,6 +350,30 @@ fn needs_fill_pixels(doc: &Document, fill: &photocraft_doc::Fill, blocks: &[([u8
     }
 }
 
+/// Both drag and commit redraw beyond the old import bounds (#34353), unless the cache is
+/// the only rendering we have. Only a layer-relative fill follows the linked mask.
+pub(super) fn move_fill_cache(doc: &Document, layer: &mut Layer, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    use photocraft_doc::Fill;
+
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let LayerContent::Fill(fill) = &layer.content else { return };
+    let Some(cache) = &mut layer.fill_cache else { return };
+    if cache.fill != *fill || !needs_fill_pixels(doc, fill, &layer.psd_blocks) {
+        layer.fill_cache = None;
+        return;
+    }
+    // An unlinked pattern or an unaligned gradient is anchored to the canvas.
+    // Its mask can still move independently over the original samples.
+    if matches!(fill, Fill::Pattern { link: true, .. } | Fill::Gradient { align: true, .. }) {
+        cache.surface = match wrap {
+            Some(tile) => crate::layer_multi_cmds::wrap_surface(&cache.surface, dx, dy, tile),
+            None => crate::layer_multi_cmds::shift_surface(&cache.surface, dx, dy),
+        };
+    }
+}
+
 /// Move a layer's pixels, linked mask and type by whole pixels (vectors move via
 /// `vector_cmds::translate_vectors`).
 pub fn translate_layer(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
@@ -391,16 +415,7 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
-        // Redraw beyond the old import bounds (#34353), unless the cache is the only
-        // rendering we have. In that case move its pixels just like the linked mask.
-        LayerContent::Fill(fill) if dx != 0 || dy != 0 => {
-            let Some(cache) = &mut l.fill_cache else { return };
-            if cache.fill == *fill && needs_fill_pixels(doc, fill, &l.psd_blocks) {
-                cache.surface = move_px(&cache.surface, mask_wrap);
-            } else {
-                l.fill_cache = None;
-            }
-        }
+        LayerContent::Fill(_) => move_fill_cache(doc, l, dx, dy, mask_wrap),
         LayerContent::Text(t) => {
             t.transform = photocraft_geom::Affine::translate(dx as f64, dy as f64).mul(&t.transform);
             // A whole-pixel move shifts the rendered text and its PSD position as they are.
@@ -561,6 +576,13 @@ mod tests {
     use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerId, StrokeFx, StrokePosition};
     use photocraft_geom::Rect;
 
+    fn preview_and_commit(doc: &photocraft_doc::Document, dx: i32, wrap: Option<Rect>) -> [photocraft_doc::Document; 2] {
+        let preview = crate::layer_multi_cmds::moved_wrapping(doc, &[doc.layers[0].id], dx, 0, false, wrap).unwrap();
+        let mut committed = doc.clone();
+        super::translate_layer_wrapped(doc, &mut committed.layers[0], dx, 0, wrap);
+        [preview, committed]
+    }
+
     #[test]
     fn a_moved_mask_reveals_the_fill_outside_its_imported_pixels() {
         use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, SampleType, Size};
@@ -580,15 +602,15 @@ mod tests {
         let alpha = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 3, 1, 1)).px[0][3];
         let visible = alpha(&doc, 13);
         assert!(visible > 0.0);
-        let mut stationary = doc.clone();
-        super::translate_layer(&doc, &mut stationary.layers[0], 0, 0);
-        assert_eq!(stationary.layer(id).unwrap().fill_cache, doc.layer(id).unwrap().fill_cache, "a zero move keeps the imported pixels");
+        for stationary in preview_and_commit(&doc, 0, None) {
+            assert_eq!(stationary.layer(id).unwrap().fill_cache, doc.layer(id).unwrap().fill_cache, "a zero move keeps the imported pixels");
+        }
 
         for (dx, wrap, destination) in [(-8, None, 5), (6, Some(doc.bounds()), 3)] {
-            let mut moved = doc.clone();
-            super::translate_layer_wrapped(&doc, &mut moved.layers[0], dx, 0, wrap);
-            assert_eq!(alpha(&moved, 13), 0.0, "the linked mask left the old position");
-            assert_eq!(alpha(&moved, destination), visible, "the fill shows through the moved mask");
+            for moved in preview_and_commit(&doc, dx, wrap) {
+                assert_eq!(alpha(&moved, 13), 0.0, "the linked mask left the old position");
+                assert_eq!(alpha(&moved, destination), visible, "the fill shows through the moved mask");
+            }
         }
 
         let mut unlinked = doc.clone();
@@ -624,13 +646,30 @@ mod tests {
         let pixel = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 3, 1, 1)).px[0];
 
         for (dx, wrap, destination) in [(-8, None, 5), (6, Some(doc.bounds()), 3)] {
-            let mut moved = doc.clone();
-            let mut target = if wrap.is_some() { Layer::group("Group", vec![layer.clone()]) } else { layer.clone() };
-            super::translate_layer_wrapped(&doc, &mut target, dx, 0, wrap);
-            moved.layers.push(target);
-            assert_eq!(pixel(&moved, 13), [0.0; 4]);
-            assert_eq!(pixel(&moved, destination), [1.0, 0.0, 0.0, 1.0], "the imported red pixel, not a sample of the placeholder ramp");
-            assert_eq!(moved.layer(id).unwrap().psd_blocks, layer.psd_blocks);
+            let mut source = doc.clone();
+            source.layers.push(if wrap.is_some() { Layer::group("Group", vec![layer.clone()]) } else { layer.clone() });
+            for moved in preview_and_commit(&source, dx, wrap) {
+                assert_eq!(pixel(&moved, 13), [0.0; 4]);
+                assert_eq!(pixel(&moved, destination), [1.0, 0.0, 0.0, 1.0], "the imported red pixel, not a sample of the placeholder ramp");
+                assert_eq!(moved.layer(id).unwrap().psd_blocks, layer.psd_blocks);
+            }
+        }
+
+        // The same noise descriptor with Align with Layer turned off stays on the canvas.
+        let mut fixed = layer.clone();
+        let (block, _) = VersionedDescriptor::parse_prefix(&fixed.psd_blocks[0].1).unwrap();
+        let raw = VersionedDescriptor::new(block.descriptor.with("Algn", Value::Boolean(false))).to_bytes();
+        let fixed_fill = photocraft_io::blocks::parse_fill(b"GdFl", &raw).unwrap();
+        fixed.psd_blocks[0].1 = raw.into();
+        fixed.content = LayerContent::Fill(fixed_fill.clone());
+        fixed.fill_cache.as_mut().unwrap().fill = fixed_fill;
+        let mut source = doc.clone();
+        source.layers.push(fixed);
+        for moved in preview_and_commit(&source, 6, Some(doc.bounds())) {
+            let after = moved.layer(id).unwrap();
+            assert_eq!(after.fill_cache, source.layer(id).unwrap().fill_cache);
+            assert_eq!(after.mask.as_ref().unwrap().value(3, 3), 1.0, "only the linked mask wrapped");
+            assert_eq!(pixel(&moved, 3), [0.0; 4]);
         }
 
         // A real ramp can have exactly the same stops. It should redraw beyond its old bounds.
@@ -653,9 +692,26 @@ mod tests {
         let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
         surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
         let tile = Pattern::new("Tile", surface.clone(), 1, 1);
-        let fill = Fill::Pattern { name: tile.name.clone(), id: tile.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
-        let mut layer = Layer::new("Pattern", LayerContent::Fill(fill.clone()));
-        layer.fill_cache = Some(FillCache { fill, surface });
+        let pattern = |link| {
+            let fill = Fill::Pattern { name: tile.name.clone(), id: tile.id.clone(), scale: 1.0, angle: 0.0, link, phase: (0.0, 0.0) };
+            let mut layer = Layer::new("Pattern", LayerContent::Fill(fill.clone()));
+            layer.fill_cache = Some(FillCache { fill, surface: surface.clone() });
+            layer
+        };
+        let mut layer = pattern(true);
+        let mut fixed = pattern(false);
+        fixed.fill_cache.as_mut().unwrap().surface.fill_rect(Rect::new(2, 0, 3, 1), &[0.0, 1.0, 0.0, 1.0]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+        fixed.mask = Some(mask);
+        doc.layers.push(fixed);
+        let pixel = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 0, 1, 1)).px[0];
+        assert_eq!(pixel(&doc, 0), [1.0, 0.0, 0.0, 1.0]);
+        for moved in preview_and_commit(&doc, 2, None) {
+            assert_eq!(moved.layers[0].fill_cache, doc.layers[0].fill_cache, "an unlinked missing tile stays on the canvas");
+            assert_eq!(pixel(&moved, 0), [0.0; 4]);
+            assert_eq!(pixel(&moved, 2), [0.0, 1.0, 0.0, 1.0], "the moved mask shows the green pixel already there");
+        }
         super::translate_layer(&doc, &mut layer, 2, 3);
         assert_eq!(layer.fill_cache.as_ref().unwrap().surface.rgba(2, 3), [1.0, 0.0, 0.0, 1.0]);
         doc.patterns.push(tile);
