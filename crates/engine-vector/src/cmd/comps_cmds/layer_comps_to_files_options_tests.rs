@@ -7,10 +7,10 @@ use super::*;
 use photocraft_doc::Layer;
 use photocraft_geom::Rect;
 
-/// A transparent document with a red square layer and one comp that shows it.
+/// A transparent, untagged document with a red square layer and one comp that shows it.
 fn session() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 32, "height": 24, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 32, "height": 24, "background": "transparent", "profile": "none"})).unwrap();
     s.edit("setup", |doc, _| {
         let fmt = doc.pixel_format();
         let mut a = Layer::raster("Red", fmt);
