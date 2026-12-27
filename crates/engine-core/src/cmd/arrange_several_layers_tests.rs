@@ -475,6 +475,10 @@ fn a_filter_layer_passes_a_clip_group_in_its_own_list() {
         ("A B C* F", &["F"][..], "C* B F A Background"),
         // Leading a block that is already together.
         ("A B C* F Z", &["F", "Z"][..], "C* B Z F A Background"),
+        // A block that is already together and holds the filter layer above its leading layer.
+        ("A B C* Z F", &["Z", "F"][..], "C* B F Z A Background"),
+        // The same with layers still to gather: they come to the leading layer below the clip group.
+        ("A B C* Z X F", &["Z", "F"][..], "X C* B F Z A Background"),
     ] {
         let mut s = flat_stack(layers);
         choose(&mut s, select);

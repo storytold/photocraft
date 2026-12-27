@@ -63,8 +63,9 @@ fn lead(block: &[LayerId], dir: i32) -> Option<LayerId> {
 /// in that clip group, and [`crate::clip_group::settle`] would lift it above the group again (#11408). It lands below
 /// the clip group's base instead, so it passes the whole clip group as Bring Forward does, and is [`OneRow::Refused`]
 /// when that base is the Background. This is so on leaving a clipped group with a filter layer in the block, and on
-/// passing a clipped layer with a filter layer leading a block that is already together (with layers still to gather,
-/// the others come to it where it is).
+/// passing a clipped layer with a filter layer in the block: one that leads it when the block is already together
+/// (with layers still to gather, the others come to it where it is), or one above the leading layer, which the
+/// block's gathering puts above it.
 fn one_row_slot(doc: &Document, block: &[LayerId], dir: i32) -> OneRow {
     lead(block, dir).and_then(|id| lead_slot(doc, block, id, dir > 0)).unwrap_or(OneRow::AtEnd)
 }
@@ -104,7 +105,9 @@ fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option
             beside.push(if up { idx } else { next });
             OneRow::To(beside, if up { 0 } else { g.children.len() })
         }
-        _ => (!up && is_filter(&id) && is_together(doc, block))
+        // The filter layers of the block come above its leading layer, so one that doesn't lead passes the clip group
+        // whether or not the block is together; one that leads does only when it is, or it stays above it as before.
+        _ => (!up && block.iter().any(is_filter) && (!is_filter(&id) || is_together(doc, block)))
             .then(|| below_clip_group(doc, parent, next))
             .flatten()
             .unwrap_or_else(|| OneRow::To(parent.to_vec(), next)),
