@@ -1,6 +1,7 @@
 //! #25432: a soft round tip switches between the small-tip crosshair and its ring at the reference application's sizes:
 //! Normal Brush Tip decides by the nominal diameter, Full Size Brush Tip by the drawn ring, both in points on screen.
-//! Hard tips at the limit were not measured and keep their ring. Driven through real egui input on the real canvas.
+//! A hard tip at the limit of Full Size Brush Tip was not measured and keeps its ring; under Normal Brush Tip it switches
+//! where a soft one does (#28576, `brush_cursor_hard_small_tip_tests`). Driven through real egui input on the real canvas.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use egui::Modifiers;
@@ -12,7 +13,7 @@ use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
 /// Whether a round tip shows as the small-tip crosshair (`true`) or as its ring (`false`) over the canvas.
-fn is_small(h: &mut Harness<'static, Box<PhotocraftApp>>, painting: &str, size: f32, hardness: f32, zoom: f32) -> bool {
+pub(super) fn is_small(h: &mut Harness<'static, Box<PhotocraftApp>>, painting: &str, size: f32, hardness: f32, zoom: f32) -> bool {
     h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": painting})).unwrap();
     h.state_mut().ui.views[0].zoom = zoom;
     let brush = &mut h.state_mut().session.tools.brush;
@@ -31,11 +32,10 @@ fn is_small(h: &mut Harness<'static, Box<PhotocraftApp>>, painting: &str, size: 
 #[test]
 fn a_soft_normal_tip_switches_by_its_nominal_diameter() {
     let mut h = harness(Tool::Brush);
-    assert!(is_small(&mut h, "normalTip", 3.0, 0.0, 1.0), "3 px: the small-tip crosshair");
-    // 4 px was not measured and keeps its ring.
-    for size in [4.0, 5.0] {
-        assert!(!is_small(&mut h, "normalTip", size, 0.0, 1.0), "{size} px: the ring");
+    for size in [3.0, 4.0] {
+        assert!(is_small(&mut h, "normalTip", size, 0.0, 1.0), "{size} px: the small-tip crosshair");
     }
+    assert!(!is_small(&mut h, "normalTip", 5.0, 0.0, 1.0), "5 px: the ring");
 }
 
 #[test]
@@ -55,9 +55,7 @@ fn the_limit_follows_the_zoom() {
 }
 
 #[test]
-fn a_hard_tip_at_the_limit_keeps_its_ring() {
+fn a_hard_full_size_tip_at_the_limit_keeps_its_ring() {
     let mut h = harness(Tool::Brush);
-    for painting in ["normalTip", "fullSizeTip"] {
-        assert!(!is_small(&mut h, painting, 3.0, 1.0, 1.0), "{painting}");
-    }
+    assert!(!is_small(&mut h, "fullSizeTip", 3.0, 1.0, 1.0));
 }

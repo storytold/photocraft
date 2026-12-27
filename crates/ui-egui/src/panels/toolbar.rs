@@ -1,17 +1,17 @@
 use super::{PhotocraftApp, Tool, json};
 use craft::behavior::overlay::{Align, Side};
-use craft::behavior::{IconId, Proposal};
+use craft::behavior::{ColumnWidth, IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
-use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout::{GridFit, RowAlign, empty_cell};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
+use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailDensity, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::request_first_in;
@@ -318,6 +318,13 @@ fn corner_marks(on_hover: bool) -> FlyoutMarks {
     if on_hover { FlyoutMarks::None } else { FlyoutMarks::Every }
 }
 
+/// The footer's Screen Mode button, whose press may open the full screen notice.
+fn screen_mode_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let on_hover = opens_on_hover(app);
+    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(on_hover).marks(corner_marks(on_hover)).show(ui);
+    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
+}
+
 /// The flyout of the "Add or generate images" button between passes.
 #[derive(Clone, Copy, Default)]
 struct AddImageFlyout {
@@ -474,26 +481,30 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     if show_colors {
         color_chips(app, ui, columns);
     }
-    let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        if show_quick_mask {
-            quick_mask_button(app, ui);
-        }
-        if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-        }
-    };
-    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
-    // so the mode buttons take one row and Add or generate images the next: all three in one row would hang past the
-    // panel's right edge (#16880).
     let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
     if columns > 1 {
-        if show_quick_mask || show_screen_mode {
-            row().show(ui, |ui, _| modes(ui, app));
+        if !(show_quick_mask || show_screen_mode || show_add_images) {
+            return;
         }
-        if show_add_images {
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
-        }
+        // As in the reference application (#32153), Quick Mask has a row of its own, at its start, and Screen Mode and
+        // Add or generate images share the next. The cells are the tool grid's, centred in the rail as it is, so the
+        // buttons line up with the tool columns; each button sits in the middle of its cell.
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let cell = ColumnWidth::Fixed(env.get::<RailDensity>().button(&env.tokens));
+        row().show(ui, |ui, _| {
+            Grid::of_columns(vec![cell; columns]).fit(GridFit::Fixed).gap(Gap::Tight).show(ui, |ui, _| {
+                if show_quick_mask {
+                    row().show(ui, |ui, _| quick_mask_button(app, ui));
+                    (1..columns).for_each(|_| empty_cell(ui));
+                }
+                if show_screen_mode {
+                    row().show(ui, |ui, _| screen_mode_button(app, ui));
+                }
+                if show_add_images {
+                    row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+                }
+            });
+        });
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
@@ -501,11 +512,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                 row().show(ui, |ui, _| quick_mask_button(app, ui));
             }
             if show_screen_mode {
-                row().show(ui, |ui, _| {
-                    let button =
-                        ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-                });
+                row().show(ui, |ui, _| screen_mode_button(app, ui));
             }
             if show_add_images {
                 row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
@@ -718,17 +725,25 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// values. In a Duotone document each is drawn as its grey prints in the document's inks (#28507). Other modes, and
 /// Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
-/// With one colour channel of an RGB document targeted they are greys too (#17567).
+/// A smart filter mask draws as a layer mask does (#28513).
+/// With one colour channel of an RGB document targeted they are greys too (#17567). An 8-bit Lab document draws the
+/// Bitmap greys with one channel, a layer mask or an alpha channel targeted (#28562).
 /// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
 /// a component above 1.0 keeps its stored value.
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
+    let lab8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Lab && st.doc.depth == SampleType::U8);
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    let mask = tools.quick_mask_on || app.layer_mask_targeted() || app.filter_mask_targeted();
     if mask || crate::panels::color::alpha_target(app) {
+        // Lab was measured with a layer mask and an alpha channel, not in Quick Mask, which keeps the plain level (#28562).
+        if lab8 && !tools.quick_mask_on {
+            return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
+        }
         // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
-        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        // (#27758); a filter mask follows the layer mask (#28513), its own grey was not measured. An alpha channel
+        // and other documents were not measured and keep the plain level.
         let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
         if mask && rgb8 && !crate::panels::color::alpha_target(app) {
             return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
@@ -743,13 +758,14 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
         return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
     }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
-    // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
-    // keep the stored colours.
-    let one_channel = app
-        .session
-        .active()
-        .is_some_and(|st| st.doc.mode == ColorMode::Rgb && photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1));
-    if one_channel {
+    // there writes, as the Gray working space shows it (#17567). An 8-bit Lab document draws the colour's own grey in
+    // that space instead, not the level painting writes (#28562). Two channels keep the stored colours, and so do the
+    // other modes and Lab at 16 bit, which were not measured.
+    let one_channel = photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1);
+    if one_channel && lab8 {
+        return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
+    }
+    if one_channel && app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb) {
         return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
     }
     // Two targeted channels keep the stored colours.
@@ -888,6 +904,10 @@ mod toolbar_bitmap_swatch_tests;
 mod toolbar_duotone_swatch_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_swatch_lab_channel_tests.rs"]
+mod toolbar_swatch_lab_channel_tests;
+
+#[cfg(test)]
 #[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
 mod toolbar_mask_swatch_grey_level_tests;
 
@@ -923,6 +943,10 @@ fn chip_action(app: &mut PhotocraftApp, chip: &str) {
         chip_command(app, "tools.swapColors");
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_swatches_filter_mask_tests.rs"]
+mod toolbar_swatches_filter_mask_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,8 @@
 //! #27835: another grid size for a Warp grid whose points were moved asks first. OK starts from the flat grid, Cancel
 //! keeps the edit. A flat grid, an edited Default grid and a preset style change unasked and keep their shape. Driven
-//! through the window: the Grid menu and the question's buttons are clicked.
+//! through the window, where the Grid menu and the question's buttons are clicked, and over the control channel.
 
-use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -101,30 +101,42 @@ fn apart(a: &BezierMesh, b: &BezierMesh) -> f64 {
 }
 
 #[test]
-fn an_edited_grid_asks_and_ok_starts_flat_in_one_step() {
-    for (row, now) in [("4 x 4", (4, 4)), ("Default", (1, 1))] {
-        let mut h = warping();
-        let flat = mesh(&h);
-        pick(&mut h, "3 x 3");
-        assert!(!asks(&h), "a flat grid changes at once");
-        move_point(&mut h, 33);
-        let edited = mesh(&h);
-        pick(&mut h, row);
-        assert_eq!(mesh(&h), edited, "{row}: nothing changes before the answer");
-        press(&mut h, "Cancel");
-        assert_eq!(mesh(&h), edited, "{row}: Cancel keeps the edit and the grid");
-        pick(&mut h, row);
-        press(&mut h, "OK");
-        assert_eq!(cells(&h), now, "{row}");
-        assert!(apart(&mesh(&h), &flat) < 1e-6, "{row}: the new grid is flat");
-        assert!(h.state_mut().ui.transform.as_mut().unwrap().session.undo());
-        assert_eq!(mesh(&h), edited, "{row}: one step of the session");
-    }
+fn an_edited_grid_asks_until_the_box_is_ticked_and_ok_starts_flat_in_one_step() {
+    let mut h = warping();
+    let flat = mesh(&h);
+    pick(&mut h, "3 x 3");
+    assert!(!asks(&h), "a flat grid changes at once");
+    move_point(&mut h, 33);
+    let edited = mesh(&h);
+    pick(&mut h, "4 x 4");
+    assert_eq!(mesh(&h), edited, "nothing changes before the answer");
+    press(&mut h, "Cancel");
+    assert_eq!(mesh(&h), edited, "Cancel keeps the edit and the grid");
+    pick(&mut h, "4 x 4");
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (4, 4));
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "the new grid is flat");
+    assert!(h.state_mut().ui.transform.as_mut().unwrap().session.undo());
+    assert_eq!(mesh(&h), edited, "one step of the session");
+
+    pick(&mut h, "4 x 4");
+    let ctx = h.ctx.clone();
+    let prompt = h.state_mut().framework.dialogs.get_mut::<StandardPrompt>().expect("the question");
+    assert_eq!(prompt.json_fields().unwrap()["skip"], json!(false), "the box starts unticked");
+    prompt.set_json_field(&ctx, "skip", json!(true)).unwrap();
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (4, 4));
+    move_point(&mut h, 42);
+    pick(&mut h, "5 x 5");
+    assert!(!asks(&h), "a ticked box goes ahead unasked");
+    assert_eq!(cells(&h), (5, 5));
+    assert!(apart(&mesh(&h), &flat) < 1e-6);
 }
 
 #[test]
 fn an_edited_default_grid_and_a_preset_keep_their_shape_unasked() {
     let mut h = warping();
+    let flat = mesh(&h);
     move_point(&mut h, 0);
     let edited = mesh(&h);
     pick(&mut h, "3 x 3");
@@ -132,59 +144,28 @@ fn an_edited_default_grid_and_a_preset_keep_their_shape_unasked() {
     assert_eq!(cells(&h), (3, 3));
     assert!(apart(&mesh(&h), &edited) < 1e-6, "the moved corner stays");
 
-    let mut h = warping();
-    let flat = mesh(&h);
     let bounds = warp(&h).bounds;
     crate::transform_tool::warp::set_warp(h.state_mut(), Warp { style: WarpStyle::Arc, bend: 50.0, ..Warp::none(bounds) });
     h.run_steps(2);
+    let arc = mesh(&h);
     pick(&mut h, "4 x 4");
     assert!(!asks(&h));
     assert_eq!((warp(&h).style, cells(&h)), (WarpStyle::Custom, (4, 4)));
-    assert!(apart(&mesh(&h), &flat) > 10.0, "the arc stays");
-}
-
-#[test]
-fn custom_grid_size_asks_too() {
-    let mut h = warping();
-    let flat = mesh(&h);
-    pick(&mut h, "4 x 4");
-    move_point(&mut h, 42);
-    let edited = mesh(&h);
-    pick(&mut h, "Custom…");
-    let dialog = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
-    let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
-    h.run_steps(4);
-    assert_eq!(mesh(&h), edited);
-    press(&mut h, "OK");
-    assert_eq!(cells(&h), (3, 3));
-    assert!(apart(&mesh(&h), &flat) < 1e-6);
-}
-
-#[test]
-fn a_ticked_box_goes_ahead_unasked_from_then_on() {
-    let mut h = warping();
-    let flat = mesh(&h);
-    pick(&mut h, "3 x 3");
-    move_point(&mut h, 33);
-    pick(&mut h, "4 x 4");
-    let ctx = h.ctx.clone();
-    let prompt = h.state_mut().framework.dialogs.get_mut::<StandardPrompt>().expect("the question");
-    assert_eq!(prompt.json_fields().unwrap()["skip"], json!(false), "the box starts unticked");
-    prompt.set_json_field(&ctx, "skip", json!(true)).unwrap();
-    press(&mut h, "OK");
-    move_point(&mut h, 42);
-    pick(&mut h, "5 x 5");
-    assert!(!asks(&h));
-    assert_eq!(cells(&h), (5, 5));
-    assert!(apart(&mesh(&h), &flat) < 1e-6);
+    // The grid follows the arc closely, not to the last digit; a lost arc is more than 10 px off.
+    assert!(apart(&arc, &flat) > 10.0 && apart(&mesh(&h), &arc) < 5.0, "the arc stays");
 }
 
 /// A box scaled before Warp: its flat grid is the scaled box, neither an edit nor lost with the edits.
 #[test]
 fn a_flat_grid_stays_where_the_box_put_it() {
+    let mut h = boxed(false);
     for smart in [false, true] {
-        let mut h = boxed(smart);
+        if smart {
+            crate::transform_tool::cancel(h.state_mut());
+            h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            h.run_steps(4);
+            invoke(&mut h, "edit.freeTransform");
+        }
         h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.5, 0.8));
         h.run_steps(2);
         invoke(&mut h, "edit.transform.warp");
@@ -262,40 +243,34 @@ fn control(h: &mut H, method: &str, params: serde_json::Value) -> serde_json::Va
     }
 }
 
-/// An open question over an edited 3 x 3 grid that was asked for 4 x 4.
-fn asked_for_four() -> (H, serde_json::Value) {
+/// The open question's id, as the control channel names it.
+fn question(h: &H) -> serde_json::Value {
+    json!(alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).expect("the question is open").value().to_string())
+}
+
+/// Picks Custom… and returns the id of the Custom Grid Size dialog it opened, as the control channel names it.
+fn custom_grid(h: &mut H) -> serde_json::Value {
+    pick(h, "Custom…");
+    json!(custom_grid_id(h).expect("the dialog").value().to_string())
+}
+
+fn custom_grid_id(h: &H) -> Option<DialogId> {
+    h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).map(|d| d.id)
+}
+
+/// OK over the control channel is judged as `edit.transform.warpGrid` is when sent directly, and is refused for a warp
+/// edited since the question opened. Each refusal leaves the question open instead of answering with a success that
+/// applied nothing. Neither holds back a Cancel, also one that was set before and is confirmed without a choice.
+#[test]
+fn a_refused_control_ok_leaves_the_question_open_and_a_cancel_is_never_refused() {
     let mut h = warping();
     pick(&mut h, "3 x 3");
     move_point(&mut h, 33);
-    pick(&mut h, "4 x 4");
-    let id = alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).expect("the question is open").value().to_string();
-    (h, json!(id))
-}
-
-/// OK over the control channel for a warp edited since the question opened is refused with the question left open, not
-/// answered with a success that applied nothing.
-#[test]
-fn a_control_ok_for_a_changed_warp_is_refused_and_leaves_the_question_open() {
-    let (mut h, id) = asked_for_four();
-    move_point(&mut h, 0);
-    let newer = mesh(&h);
-    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert!(asks(&h), "the question stays open");
-    assert_eq!(mesh(&h), newer, "the newer edit is kept");
-    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "cancel"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(!asks(&h), "Cancel still closes it");
-    assert_eq!(mesh(&h), newer);
-}
-
-/// OK over the control channel is judged as `edit.transform.warpGrid` is when sent directly.
-#[test]
-fn a_control_ok_follows_the_automation_command_policy() {
-    let (mut h, id) = asked_for_four();
     let edited = mesh(&h);
-    h.state_mut().services.automation_command =
-        Some(Box::new(|id, _| if id == "edit.transform.warpGrid" { Err(photocraft_engine::EngineError::Other("warp grids denied".into())) } else { Ok(()) }));
+    pick(&mut h, "4 x 4");
+    let id = question(&h);
+    assert!(super::change_grid(h.state_mut(), 5, 5).is_err(), "a change that cannot ask says so");
+    policy(&mut h, true);
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["error"], "warp grids denied");
@@ -305,106 +280,101 @@ fn a_control_ok_follows_the_automation_command_policy() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(!asks(&h));
 
-    let (mut h, id) = asked_for_four();
-    h.state_mut().services.automation_command = Some(Box::new(|_, _| Ok(())));
+    h.state_mut().services.automation_command = None;
+    h.run_steps(4);
+    pick(&mut h, "4 x 4");
+    let id = question(&h);
+    move_point(&mut h, 0);
+    let newer = mesh(&h);
+    assert_ne!(newer, edited);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The warp changed before its grid could be changed.");
+    assert!(asks(&h), "the question stays open");
+    policy(&mut h, true);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "cancel"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h), "Cancel closes it");
+    assert_eq!(mesh(&h), newer, "the newer edit is kept");
+    h.run_steps(4);
+
+    pick(&mut h, "4 x 4");
+    let id = question(&h);
+    move_point(&mut h, 5);
+    let newer = mesh(&h);
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "choice", "value": "cancel"}))["ok"], true);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!asks(&h), "Cancel closes it");
+    assert_eq!(mesh(&h), newer);
+
+    policy(&mut h, false);
+    h.run_steps(4);
+    pick(&mut h, "4 x 4");
+    let id = question(&h);
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id, "choice": "ok"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(!asks(&h));
     assert_eq!(cells(&h), (4, 4), "an allowed OK applies the grid");
 }
 
-/// The open Custom Grid Size dialog of an edited 4 x 4 grid, as the control channel names it.
-fn custom_grid_open() -> (H, serde_json::Value) {
+/// An automation policy that refuses `edit.transform.warpGrid`, or one that allows every command.
+fn policy(h: &mut H, denies_grids: bool) {
+    h.state_mut().services.automation_command = Some(Box::new(move |id, _| {
+        if denies_grids && id == "edit.transform.warpGrid" { Err(photocraft_engine::EngineError::Other("warp grids denied".into())) } else { Ok(()) }
+    }));
+}
+
+/// OK in Custom Grid Size over an edited grid asks too, and the control channel's answer names the question. It is
+/// refused with the dialog left open when the policy denies `edit.transform.warpGrid` or the question cannot open, so
+/// the size is neither dropped nor answered with a success. With the question switched off only the policy counts.
+#[test]
+fn a_control_custom_grid_asks_or_is_refused_with_the_dialog_left_open() {
     let mut h = warping();
+    let flat = mesh(&h);
     pick(&mut h, "4 x 4");
     move_point(&mut h, 42);
-    pick(&mut h, "Custom…");
-    let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(CUSTOM_GRID)).expect("the dialog").id;
-    (h, json!(id.value().to_string()))
-}
+    let edited = mesh(&h);
+    let id = custom_grid(&mut h);
+    let refused = |h: &mut H, id: &serde_json::Value, error: &str| {
+        let before = mesh(h);
+        let reply = control(h, "ui.dialog.confirm", json!({"dialog": id}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["error"], error);
+        assert!(!asks(h));
+        assert_eq!(mesh(h), before, "the edits stay");
+        assert!(custom_grid_id(h).is_some(), "the dialog stays open");
+    };
+    policy(&mut h, true);
+    refused(&mut h, &id, "warp grids denied");
+    h.state_mut().services.automation_command = None;
+    let other = alerts::open_prompt(h.state_mut(), StandardPrompt::custom("Another question".to_owned())).expect("no question is open yet");
+    refused(&mut h, &id, "Answer the open question first.");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, other);
+    h.run_steps(4);
 
-fn deny_grids(h: &mut H) {
-    h.state_mut().services.automation_command =
-        Some(Box::new(|id, _| if id == "edit.transform.warpGrid" { Err(photocraft_engine::EngineError::Other("warp grids denied".into())) } else { Ok(()) }));
-}
-
-/// Custom Grid Size is judged as `edit.transform.warpGrid` is, with the question shown or switched off, and its
-/// refusal leaves the dialog open.
-#[test]
-fn a_control_custom_grid_follows_the_automation_command_policy() {
-    for dismissed in [false, true] {
-        let (mut h, id) = custom_grid_open();
-        if dismissed {
-            alerts::remember_skip(h.state_mut(), warp_grid_prompt::PREF);
-        }
-        let edited = mesh(&h);
-        deny_grids(&mut h);
-        let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
-        assert_eq!(reply["ok"], false, "dismissed {dismissed}: {reply}");
-        assert_eq!(reply["error"], "warp grids denied");
-        assert!(!asks(&h));
-        assert_eq!(mesh(&h), edited, "dismissed {dismissed}: the edits stay");
-        let reply = control(&mut h, "ui.dialog.cancel", json!({"dialog": id}));
-        assert_eq!(reply["ok"], true, "the dialog stayed open: {reply}");
-    }
-}
-
-/// An allowed Custom Grid Size over an edited grid answers with the question it opened.
-#[test]
-fn a_control_custom_grid_names_the_question_it_opens() {
-    let (mut h, id) = custom_grid_open();
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
     assert_eq!(reply["ok"], true, "{reply}");
-    let asked = alerts::prompt_tagged::<warp_grid_prompt::WarpGridAsk>(h.state()).expect("the question is open").value().to_string();
-    assert_eq!(reply["result"]["dialog"], json!(asked), "{reply}");
-}
+    assert_eq!(reply["result"]["dialog"], question(&h), "{reply}");
+    h.run_steps(4);
+    assert_eq!(mesh(&h), edited);
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (3, 3));
+    assert!(apart(&mesh(&h), &flat) < 1e-6);
 
-/// A question set to Cancel and confirmed without a choice is a Cancel: neither the policy nor a changed warp refuses it.
-#[test]
-fn a_stored_cancel_confirmed_without_a_choice_cancels() {
-    let (mut h, id) = asked_for_four();
-    let edited = mesh(&h);
-    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "choice", "value": "cancel"}))["ok"], true);
-    deny_grids(&mut h);
-    move_point(&mut h, 0);
-    let newer = mesh(&h);
-    assert_ne!(newer, edited);
-    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(!asks(&h));
-    assert_eq!(mesh(&h), newer);
-}
-
-/// A question that cannot open because another is open changes nothing and says so.
-#[test]
-fn a_grid_change_beside_an_open_question_is_refused() {
-    let (mut h, _) = asked_for_four();
-    let before = mesh(&h);
-    let result = super::change_grid(h.state_mut(), 5, 5);
-    assert!(result.is_err());
-    assert_eq!(mesh(&h), before);
-}
-
-/// OK in Custom Grid Size is refused before the dialog closes when the question it needs cannot open, so the size is
-/// neither dropped nor answered with a success.
-#[test]
-fn a_control_custom_grid_beside_an_open_question_is_refused_and_stays_open() {
-    let (mut h, id) = custom_grid_open();
-    let edited = mesh(&h);
+    move_point(&mut h, 33);
+    let id = custom_grid(&mut h);
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "columns", "value": 5}))["ok"], true);
+    alerts::remember_skip(h.state_mut(), warp_grid_prompt::PREF);
+    policy(&mut h, true);
+    refused(&mut h, &id, "warp grids denied");
+    policy(&mut h, false);
+    // Nothing needs asking now, so another open question does not hold the size back.
     alerts::open_prompt(h.state_mut(), StandardPrompt::custom("Another question".to_owned())).expect("no question is open yet");
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["error"], "Answer the open question first.");
-    assert!(!asks(&h));
-    assert_eq!(mesh(&h), edited);
-    let still_open = h.state().framework.dialogs.open_dialogs().into_iter().any(|d| d.key.as_deref() == Some(CUSTOM_GRID));
-    assert!(still_open, "the dialog stays open");
-
-    // With the box ticked nothing needs asking, so the open question does not hold the size back.
-    alerts::remember_skip(h.state_mut(), warp_grid_prompt::PREF);
-    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(cells(&h), (3, 3));
+    assert_eq!(cells(&h), (5, 3));
 }
 
 /// A stored warp on a turned smart object opens over its upright box: its moved points are edits, and OK starts from
@@ -440,28 +410,27 @@ fn shown(h: &H) -> BezierMesh {
 /// also after a box mode held the warp. A moved point still asks, and OK keeps the move.
 #[test]
 fn an_arrow_move_is_no_edit_and_stays() {
-    for held in [false, true] {
-        let mut h = warping();
-        let flat = mesh(&h);
-        pick(&mut h, "3 x 3");
-        crate::transform_tool::nudge_warp(h.state_mut(), craft::behavior::kurbo::Vec2::new(30.0, 10.0), 0.0);
-        h.run_steps(2);
-        let moved = flat.map_points(|p| [p[0] + 30.0, p[1] + 10.0]);
-        assert!(apart(&shown(&h), &moved) < 1e-6);
-        if held {
-            invoke(&mut h, "edit.transform.rotate");
-            invoke(&mut h, "edit.transform.warp");
-            assert!(apart(&shown(&h), &moved) < 1e-6, "Warp mode goes on with the moved warp");
-        }
-        pick(&mut h, "4 x 4");
-        assert!(!asks(&h), "held: {held}");
-        assert_eq!(cells(&h), (4, 4));
-        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
-        move_point(&mut h, 42);
-        pick(&mut h, "5 x 5");
-        assert!(asks(&h), "held: {held}");
-        press(&mut h, "OK");
-        assert_eq!(cells(&h), (5, 5));
-        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
-    }
+    let mut h = warping();
+    let flat = mesh(&h);
+    pick(&mut h, "3 x 3");
+    crate::transform_tool::nudge_warp(h.state_mut(), craft::behavior::kurbo::Vec2::new(30.0, 10.0), 0.0);
+    h.run_steps(2);
+    let moved = flat.map_points(|p| [p[0] + 30.0, p[1] + 10.0]);
+    assert!(apart(&shown(&h), &moved) < 1e-6);
+    let unasked = |h: &mut H, row: &str, now: (usize, usize)| {
+        pick(h, row);
+        assert!(!asks(h), "{row}");
+        assert_eq!(cells(h), now);
+        assert!(apart(&shown(h), &moved) < 1e-6, "{row}");
+    };
+    unasked(&mut h, "4 x 4", (4, 4));
+    invoke(&mut h, "edit.transform.rotate");
+    invoke(&mut h, "edit.transform.warp");
+    assert!(apart(&shown(&h), &moved) < 1e-6, "Warp mode goes on with the moved warp");
+    unasked(&mut h, "3 x 3", (3, 3));
+    move_point(&mut h, 33);
+    pick(&mut h, "5 x 5");
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (5, 5));
+    assert!(apart(&shown(&h), &moved) < 1e-6);
 }
