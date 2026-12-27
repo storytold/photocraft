@@ -41,7 +41,7 @@ fn document(linked: [usize; 2]) -> (Session, [LayerId; 4]) {
 #[test]
 fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     // Two selected layers and a linked third one: B goes halfway between A and C.
-    let (mut s, ids @ [a, b, _, d]) = document([0, 2]);
+    let (mut s, ids @ [a, b, c, d]) = document([0, 2]);
     select(&mut s, &[a, b]);
     assert!(s.is_enabled("layer.distribute.leftEdges"));
     assert_eq!(left_edges(&mut s, ids), [20, 135, 250, 330]);
@@ -49,17 +49,21 @@ fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds().y0, 95);
     select(&mut s, &[b, d]);
     assert!(!s.is_enabled("layer.distribute.leftEdges"), "neither has a linked layer");
-    // C, linked to A, is locked. It is the fixed end, so only the check before the moves refuses it.
-    select(&mut s, &[a, b]);
+    // C, linked to A, is locked. It is the fixed end, so only the check before the moves refuses it, whether C is
+    // selected as well or not. Lock All leaves the menu enabled.
     for lock_all in [true, false] {
         s.edit("Lock", |doc, _| {
-            let locks = &mut doc.layer_mut(ids[2]).unwrap().locks;
+            let locks = &mut doc.layer_mut(c).unwrap().locks;
             (locks.all, locks.position) = (lock_all, !lock_all);
             Ok(())
         })
         .unwrap();
-        let refusal = s.execute("layer.distribute.leftEdges", json!({})).unwrap_err().to_string();
-        assert!(refusal.contains("position-locked"), "{refusal}");
+        for selected in [&[a, b][..], &[a, b, c]] {
+            select(&mut s, selected);
+            assert_eq!(s.is_enabled("layer.distribute.leftEdges"), lock_all, "{selected:?}");
+            let refusal = s.execute("layer.distribute.leftEdges", json!({})).unwrap_err().to_string();
+            assert!(refusal.contains("position-locked"), "{refusal}");
+        }
     }
     assert!(!s.is_enabled("layer.distribute.leftEdges"));
 

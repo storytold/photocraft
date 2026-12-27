@@ -91,6 +91,16 @@ pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Option<Vec
     (links_join(doc, sel) && !sel.iter().any(in_linked_group)).then(|| joining_partners(doc, sel))
 }
 
+/// The layers whose position lock refuses a distribution because of a link: where links join (`partners` is `Some`, from
+/// [`distribute_partners`]), every layer taking part that is linked to another one, selected or not, so that selecting a
+/// partner as well changes nothing (#30479).
+pub(super) fn linked_taking_part(doc: &Document, sel: &[LayerId], partners: Option<&[LayerId]>) -> Vec<LayerId> {
+    let Some(partners) = partners else { return Vec::new() };
+    let all: Vec<LayerId> = sel.iter().chain(partners).copied().collect();
+    let group = |id: &LayerId| doc.layer(*id).and_then(|l| l.link_group);
+    all.iter().copied().filter(|id| group(id).is_some_and(|g| all.iter().filter(|other| group(other) == Some(g)).nth(1).is_some())).collect()
+}
+
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let cmd = format!("layer.align.{kind}");
     let edge = Edge::parse(kind).ok_or_else(|| bad(&cmd, "unknown edge"))?;
@@ -230,14 +240,13 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     // Where links join (see `distribute_partners`), linked layers are distributed as if they were selected, each by its own
-    // move, and a position-locked one is refused before anything moves (#30479).
+    // move, and a position-locked one, selected or not, is refused before anything moves (#30479).
     let partners = distribute_partners(&before, &sel);
     let linked_join = partners.is_some();
-    let partners = partners.unwrap_or_default();
-    if let Some(refusal) = position_locked(&before, &partners, true) {
+    if let Some(refusal) = position_locked(&before, &linked_taking_part(&before, &sel, partners.as_deref()), true) {
         return Err(EngineError::Other(refusal));
     }
-    sel.extend(partners);
+    sel.extend(partners.unwrap_or_default());
     let name = match kind.as_str() {
         "topEdges" => "Distribute Top Edges",
         "verticalCenters" => "Distribute Vertical Centers",
