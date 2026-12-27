@@ -23,8 +23,14 @@ mod type_load_default_styles_tests;
 #[path = "type_menu_editing_greyed_tests.rs"]
 mod type_menu_editing_greyed_tests;
 #[cfg(test)]
+#[path = "type_opentype_pixel_selection_tests.rs"]
+mod type_opentype_pixel_selection_tests;
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
+#[cfg(test)]
+#[path = "view_fit_enabled_tests.rs"]
+mod view_fit_enabled_tests;
 
 /// What the host's clipboard probes said, and for which state of the app's own clipboard.
 #[derive(Clone, Copy)]
@@ -121,6 +127,11 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     // The lowest ladder stop stays available. Compare other minima in the view's precision:
     // 20% stored in the view is slightly above 20% stored in the scheme.
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
+}
+
+/// Whether View › Zoom In has stopped at the greatest zoom, the same for every document (#32393).
+pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
 }
 
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
@@ -223,9 +234,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::tool_shortcuts::tool(id).is_some() {
         return Some(true);
     }
-    // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
+    // Fit Artboard on Screen needs a selected board or a selected layer inside one, and Fit Layer(s) on Screen any
+    // selected layer (#32389; the bridged view commands carry no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
+        return Some(app.session.active().is_some_and(|d| d.selected_layers().iter().any(|l| d.doc.artboard_of(*l).is_some())));
+    }
+    if id == "view.fitLayersOnScreen" && app.session.active().is_some_and(|d| d.selected_layers().is_empty()) {
+        return Some(false);
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::can_transform(app));
@@ -238,13 +253,15 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !crate::enable_rules::layer_mask_menu_blocks(app, id)
 }
 
 /// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
-/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926). The Layers panel's row
+/// menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole does not hold them
+/// (#30512).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
-    !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
+    !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
 }
 
 /// Split and anchor commands edit the open channel mesh. Without the mesh the engine's
@@ -266,7 +283,8 @@ fn isolated_warp_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
-/// panel row, #4821), so the box does not hold it.
+/// panel row, #4821), so the box does not hold it; and for the Character panel's OpenType buttons, which format the
+/// selected type layers also while a pixel layer selected beside them greys the menu's rows (#32344).
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
@@ -301,12 +319,18 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     }
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
-    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask)
+        && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id) || id == "type.resetParagraph")
+    {
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
+    }
+    // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
+    if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+        return false;
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
     if crate::view_cmds::needs_document(id) {
@@ -341,14 +365,10 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::plugin_ui::is_enabled(app, id) {
         return e;
     }
-    if let Some(e) = crate::transform_tool::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::crop_ui::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
-        return e;
+    if let Some(enabled) =
+        crate::transform_tool::is_enabled(app, id).or_else(|| crate::crop_ui::is_enabled(app, id)).or_else(|| crate::type_tool::edit_steps::is_enabled(app, id))
+    {
+        return enabled;
     }
     match id {
         "window.panel.activate" | "window.panel.layout" | "ui.dock" => true,
@@ -398,8 +418,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // it, and the session's copy is stale.
         "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
-        // Path components selected or copied last (#7321): Copy and Paste act on them.
-        "edit.copy" if crate::path_components::copies(app) => true,
+        // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
+        "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
@@ -417,6 +437,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // and of the Selection Brush's own tip (#20341).
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
+        "view.zoomIn" => app.session.active().is_some() && !zoom_in_at_maximum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
@@ -775,6 +796,10 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
 #[cfg(test)]
 #[path = "transform_mode_check_tests.rs"]
 mod transform_mode_check_tests;
+
+#[cfg(test)]
+#[path = "view_pattern_preview_artboards_tests.rs"]
+mod view_pattern_preview_artboards_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_transform_greying_tests.rs"]

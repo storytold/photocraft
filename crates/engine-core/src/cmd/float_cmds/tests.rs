@@ -65,6 +65,21 @@ fn any_other_command_drops_it_and_undo_puts_it_back() {
     assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 35, 20) == 1.0);
 }
 
+/// Migrate Presets without a file is refused (the automation rule lets it through for the menu item's message box,
+/// #30854), and the refusal leaves a floating piece where it is: no drop, no History step.
+#[test]
+fn migrate_presets_without_a_file_keeps_a_floating_piece() {
+    let (mut s, id) = session();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for params in [json!({}), json!(null), json!({"path": 7})] {
+        assert!(s.execute("edit.presets.migratePresets", params.clone()).is_err(), "{params}");
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((Some(id), (15, 0))), "{params}: the piece floats on");
+        assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{params}: drops nothing");
+    }
+}
+
 /// Copy Fill and Paste Fill act on a shape layer's fill. Refused (on the pixel layer, as from the
 /// shape tools' canvas menu, #13705), they leave a floating piece where it is. Paste Fill on a
 /// shape layer it names goes through: the piece drops first, as before any other command, so the

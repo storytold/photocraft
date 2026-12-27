@@ -114,15 +114,41 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
-/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box.
-fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
-    match p.get("autoLeading").filter(|v| !v.is_null()) {
-        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => Err("autoLeading must be between 0 and 500 %".into()),
-        _ => Ok(()),
-    }
+/// The hyphenation limits of a paragraph that are whole numbers (#29151), each with its smallest and largest value.
+/// `hyphenateWordSize` is the stored word length, one more than the reference shows (2 to 25).
+const HYPHENATION_COUNTS: [(&str, u32, u32); 4] =
+    [("hyphenateWordSize", 3, 26), ("hyphenateAfterFirst", 1, 15), ("hyphenateBeforeLast", 1, 15), ("hyphenateLimit", 0, 25)];
+
+/// The widest hyphenation zone (720 pica).
+const HYPHENATION_ZONE_MAX: f64 = 8640.0;
+
+/// `v` as a whole number from `min` to `max`.
+fn count_in(v: &Value, min: u32, max: u32) -> Option<u32> {
+    v.as_f64().filter(|n| n.fract() == 0.0 && (f64::from(min)..=f64::from(max)).contains(n)).map(|n| n as u32)
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// Refuses an `autoLeading` below 0 % or above 500 % (negative values run lines upwards, huge ones push them out of the
+/// box) and hyphenation limits outside their ranges.
+fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
+    match p.get("autoLeading").filter(|v| !v.is_null()) {
+        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => return Err("autoLeading must be between 0 and 500 %".into()),
+        _ => {}
+    }
+    for (key, min, max) in HYPHENATION_COUNTS {
+        if p.get(key).is_some_and(|v| count_in(v, min, max).is_none()) {
+            return Err(format!("{key} must be a whole number between {min} and {max}"));
+        }
+    }
+    if p.get("hyphenationZone").is_some_and(|v| !v.as_f64().is_some_and(|z| (0.0..=HYPHENATION_ZONE_MAX).contains(&z))) {
+        return Err(format!("hyphenationZone must be between 0 and {HYPHENATION_ZONE_MAX}"));
+    }
+    if p.get("hyphenateCapitalized").is_some_and(|v| !v.is_boolean()) {
+        return Err("hyphenateCapitalized must be true or false".into());
+    }
+    Ok(())
+}
+
+/// The `check_params` hook: an `autoLeading` or a hyphenation limit outside its range is refused before a floating selection drops, so a
 /// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
@@ -131,11 +157,11 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_paragraph_ranges(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_paragraph_ranges(p).map_err(|m| bad(id, m))
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
@@ -145,7 +171,7 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
 /// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
-    check_auto_leading(p)?;
+    check_paragraph_ranges(p)?;
     check_char_metrics(p)
 }
 
@@ -730,6 +756,21 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    let counts = [&mut s.hyphenate_word_size, &mut s.hyphenate_after_first, &mut s.hyphenate_before_last, &mut s.hyphenate_limit];
+    for ((key, min, max), field) in HYPHENATION_COUNTS.into_iter().zip(counts) {
+        if let Some(n) = p.get(key).and_then(|v| count_in(v, min, max)) {
+            *field = n;
+            any = true;
+        }
+    }
+    if let Some(zone) = p.get("hyphenationZone").and_then(Value::as_f64).filter(|z| (0.0..=HYPHENATION_ZONE_MAX).contains(z)) {
+        s.hyphenation_zone = zone as f32;
+        any = true;
+    }
+    if let Some(v) = p.get("hyphenateCapitalized").and_then(Value::as_bool) {
+        s.hyphenate_capitalized = v;
         any = true;
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
@@ -1560,6 +1601,19 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
+/// The method an `antialias` parameter names; an unknown name is Smooth.
+fn antialias_named(name: &str) -> AntiAlias {
+    match name {
+        "none" => AntiAlias::None,
+        "sharp" => AntiAlias::Sharp,
+        "crisp" => AntiAlias::Crisp,
+        "strong" => AntiAlias::Strong,
+        "windows" => AntiAlias::Windows,
+        "windowsLcd" => AntiAlias::WindowsLcd,
+        _ => AntiAlias::Smooth,
+    }
+}
+
 const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
@@ -1570,11 +1624,14 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
+                if let Some(a) = p.get("antialias").and_then(Value::as_str) {
+                    t.antialias = antialias_named(a);
+                }
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
@@ -1688,7 +1745,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
-                    check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_paragraph_ranges(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1821,15 +1878,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     }
                     if let Some(a) = p.get("antialias").and_then(Value::as_str) {
-                        t.antialias = match a {
-                            "none" => AntiAlias::None,
-                            "sharp" => AntiAlias::Sharp,
-                            "crisp" => AntiAlias::Crisp,
-                            "strong" => AntiAlias::Strong,
-                            "windows" => AntiAlias::Windows,
-                            "windowsLcd" => AntiAlias::WindowsLcd,
-                            _ => AntiAlias::Smooth,
-                        };
+                        t.antialias = antialias_named(a);
                     }
                     // The rename lands in the same undo step as the edit (#497).
                     *rename = name.clone();
@@ -1844,7 +1893,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2176,6 +2225,9 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[cfg(test)]
+#[path = "type_hyphenation_limits_tests.rs"]
+mod hyphenation_limits_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;

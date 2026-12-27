@@ -44,6 +44,9 @@ mod halftone_tests;
 #[cfg(test)]
 #[path = "smart_map/negative_seed_tests.rs"]
 mod negative_seed_tests;
+#[cfg(test)]
+#[path = "smart_map/ntsc_colors_tests.rs"]
+mod ntsc_colors_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;
@@ -384,5 +387,7 @@ pub fn uuid_from(seed: &[u8]) -> String {
 
 #[cfg(test)]
 mod levels_auto_flag_tests;
+#[cfg(test)]
+mod radial_blur_centre_tests;
 #[cfg(test)]
 mod tests;

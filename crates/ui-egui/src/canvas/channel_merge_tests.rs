@@ -47,11 +47,22 @@ fn pattern_preview_keeps_its_copies_during_a_channel_transform() {
     crate::transform_tool::cancel(&mut app);
 }
 
+fn refresh_patch(source: &impl RasterSource, damage: PixelRect, cached: &mut egui::ColorImage) {
+    let mut image = egui::ColorImage::filled([damage.width() as usize, damage.height() as usize], Color32::TRANSPARENT);
+    source.read(damage, 1, &mut image);
+    for row in 0..image.size[1] {
+        let dst = (damage.y0 as usize + row) * cached.size[0] + damage.x0 as usize;
+        cached.pixels[dst..dst + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
+    }
+}
+
 #[test]
 fn colour_channel_strokes_stay_coloured_in_live_and_committed_canvas_caches() {
     for depth in [8, 16, 32] {
         for (channel, component) in [("red", 0), ("green", 1), ("blue", 2)] {
-            for tool in [Tool::Brush, Tool::Pencil] {
+            // Even Pencil tips shift the pointer before snapping the release (#33053). A
+            // pixel-centred odd tip also covers a release with no additional sample.
+            for (tool, size, centre) in [(Tool::Brush, 12, 0.0), (Tool::Pencil, 13, 0.5), (Tool::Pencil, 12, 0.0)] {
                 let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
                 app.run("file.new", json!({"width":160,"height":80,"depth":depth})).unwrap();
                 app.run("edit.fill", json!({"color":"#000000"})).unwrap();
@@ -61,8 +72,7 @@ fn colour_channel_strokes_stay_coloured_in_live_and_committed_canvas_caches() {
                 app.ui.tool = tool;
                 // A first Pencil activation now installs its own tip and smoothing defaults.
                 super::super::paint_mouse::sync_tool_brush(&mut app);
-                app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
-                let centre = 0.0;
+                app.run("tools.setBrush", json!({"brush":{"size":size,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
                 let ctx = egui::Context::default();
                 let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
                 let source = prep.source(&app);
@@ -88,12 +98,7 @@ fn colour_channel_strokes_stay_coloured_in_live_and_committed_canvas_caches() {
                     let source = prep.source(&app);
                     let damage = source.damage(revision).expect("live stroke gives bounded damage");
                     assert!(!damage.is_empty());
-                    let mut image = egui::ColorImage::filled([damage.width() as usize, damage.height() as usize], Color32::TRANSPARENT);
-                    source.read(damage, 1, &mut image);
-                    for row in 0..image.size[1] {
-                        let dst = (damage.y0 as usize + row) * cached.size[0] + damage.x0 as usize;
-                        cached.pixels[dst..dst + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
-                    }
+                    refresh_patch(&source, damage, &mut cached);
                     revision = source.revision();
                     let (display, _) = canvas_display(&app, &shown, None);
                     assert_eq!(
@@ -108,11 +113,34 @@ fn colour_channel_strokes_stay_coloured_in_live_and_committed_canvas_caches() {
                 let committed = app.session.active().unwrap().doc.clone();
                 let live = shown.layer(layer).unwrap().surface().unwrap().try_to_interleaved(shown.bounds()).unwrap();
                 let landed = committed.layer(layer).unwrap().surface().unwrap().try_to_interleaved(committed.bounds()).unwrap();
-                let differences: Vec<_> = live.iter().zip(&landed).enumerate().filter(|(_, (a, b))| a != b).take(12).collect();
-                assert!(differences.is_empty(), "{depth} {channel} {tool:?}: preview/commit first sample differences: {differences:?}");
                 let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
                 let source = prep.source(&app);
-                assert!(source.damage(revision).is_some_and(|damage| damage.is_empty()), "matching commit needs no corrective upload");
+                let damage = source.damage(revision).expect("commit gives bounded damage");
+                if tool == Tool::Pencil && size == 12 {
+                    // The final snapped point can finish the last segment. Refresh just
+                    // the reported damage and compare every pixel with a full composite.
+                    assert_eq!(live.len(), landed.len());
+                    let sample_bytes = depth / 8;
+                    for (i, (a, b)) in live.chunks_exact(sample_bytes).zip(landed.chunks_exact(sample_bytes)).enumerate() {
+                        if a != b {
+                            let (x, y) = ((i / 4 % 160) as i32, (i / 4 / 160) as i32);
+                            assert_eq!(i % 4, component, "release changed a different channel");
+                            assert!((damage.x0..damage.x1).contains(&x) && (damage.y0..damage.y1).contains(&y), "missing damage at {x},{y}");
+                        }
+                    }
+                    if !damage.is_empty() {
+                        refresh_patch(&source, damage, &mut cached);
+                    }
+                } else {
+                    assert!(live == landed, "{depth} {channel} {tool:?}: preview and commit differ");
+                    assert!(damage.is_empty(), "matching commit needs no corrective upload");
+                }
+                let (display, _) = canvas_display(&app, &committed, None);
+                assert_eq!(
+                    cached,
+                    display_image(display.as_deref(), &photocraft_compose::flatten(&committed)),
+                    "{depth} {channel} {tool:?} {size}: committed cache"
+                );
                 assert_eq!(committed.layer(layer).unwrap().surface().unwrap().rgba(20, 40), expected);
                 app.session.undo();
                 assert_eq!(app.session.active().unwrap().doc.layers, original.layers);

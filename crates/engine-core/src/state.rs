@@ -54,10 +54,18 @@ pub struct Clip {
     /// from one: Paste into another board of the same document keeps their place on the board
     /// ([`board_shift`](crate::edit_cmds::board_shift), #8788). None outside boards, across several, or for a copied board.
     pub board: Option<(LayerId, Rect)>,
+    /// The canvas the pixels were copied from: Paste in Place into a canvas of another size keeps
+    /// their relative position (#29679). None from another app, a mask, a channel or a document
+    /// with artboards.
+    pub canvas: Option<Rect>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Smart objects (`smart_cmds`)
+
+/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
+/// for.
+pub type SmartOrigin = (DocId, SmartContentsId, String, std::sync::Weak<Vec<u8>>);
 
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +189,7 @@ pub struct EditState {
     pub color_balance_preserve_luminosity: Option<bool>,
     /// The matrices `edit.transform` scales given in percent resolved to, for Transform Again
     /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
-    /// many `edit.transform` entries the journal held before its own.
+    /// many transforms the journal held before its own.
     pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
 }
 

@@ -110,6 +110,17 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
+/// The enabled check of `file.placeEmbedded` and `file.placeLinked`: an open document that is not in
+/// Bitmap or Indexed Color mode (#30968), and a native filesystem. The mode is named first, as it is
+/// what greys Place Embedded on the web too.
+fn can_place(s: &Session) -> std::result::Result<(), String> {
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => native_doc(s),
+    }
+}
+
 /// Asks the document only, never the disk: menus call this while they draw, and a file on a network share that is
 /// off would hold the window for many seconds. [`revert_refusal`] checks the file when Revert is chosen.
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
@@ -169,7 +180,23 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.before.saved = self.doc.canvas_state;
         renamed
+    }
+
+    /// Completes a copy of the document in canvas state `written`, written to `path`. One over the document's own file
+    /// changes the canvas Revert goes back to, and nothing else: the document stays as unsaved as it was. The state is
+    /// the one of the document that was written, which an edit since may have left.
+    pub fn copied_to(&mut self, path: &str, written: photocraft_doc::CanvasState) {
+        if self.path.as_deref().is_some_and(|own| same_file(path, own)) {
+            self.own_file_rewritten(written);
+        }
+    }
+
+    /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
+    /// are not the file system's.
+    pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.before.saved = written;
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
@@ -391,8 +418,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
-            native_doc,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            can_place,
             |s, p| place(s, p, false)
         ),
         spec!(
@@ -400,8 +427,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
-            native_doc,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            can_place,
             |s, p| place(s, p, true)
         ),
         spec!(
@@ -519,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new_guide_layout
         ),
         spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
-        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", has_doc, |s, _| clear_canvas_guides(s)),
+        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
 

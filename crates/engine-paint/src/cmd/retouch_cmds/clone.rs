@@ -37,7 +37,9 @@ pub(super) fn clone_sample(
         let src = rect.translate(off.0, off.1);
         // `translate` saturates at the i32 edges, so a far source (issue #1111) yields a window
         // smaller than `rect`; relabelling that as `rect` would index past the sampled pixels.
-        if src.width() != rect.width() || src.height() != rect.height() {
+        // The offset itself saturates there too, and then says nothing about the real source.
+        let saturated = [off.0, off.1].iter().any(|v| matches!(*v, i32::MIN | i32::MAX));
+        if saturated || src.width() != rect.width() || src.height() != rect.height() {
             return Err(bad(cmd, format!("source offset [{}, {}] is too far: the sample window leaves the coordinate range", off.0, off.1)));
         }
         let mut r = read(src)?;
@@ -726,7 +728,7 @@ impl LiveRetouch {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
-            // scattered whole in Dissolve mode for Indexed Color and Bitmap documents.
+            // scattered whole where `history_brush_scatters` says so.
             if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
                 let mix =
                     photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };

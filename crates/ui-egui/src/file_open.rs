@@ -11,6 +11,7 @@ use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert,
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
+use photocraft_engine::EngineError;
 use photocraft_engine::file_cmds::{is_template, untitled_name};
 
 /// A request from the operating system, delivered by the platform shell through
@@ -29,8 +30,7 @@ pub enum OsEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DropTo {
     /// The active document's canvas: placed as layers (Place Embedded), each in Free Transform.
-    /// `at` is the document point under the drop, which picks a Frame layer to fill; `None` when
-    /// it is not known.
+    /// `at` is the document point under the drop, which picks a frame to fill.
     Canvas {
         /// The document point under the drop.
         at: Option<[f64; 2]>,
@@ -101,12 +101,34 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
     }
 }
 
+/// Where a queued canvas drop goes in its document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CanvasDropTarget {
+    /// Use ordinary canvas placement without filling the selected frame.
+    Canvas,
+    /// Fill the frame under the pointer.
+    Frame(photocraft_doc::LayerId),
+    /// Place on this artboard, the active one when the files were dropped, centred on it. As in the
+    /// reference application, the board under the pointer and the drop point don't matter (#22469).
+    Artboard(photocraft_doc::LayerId),
+}
+
+impl CanvasDropTarget {
+    fn place_params(self) -> serde_json::Value {
+        match self {
+            Self::Canvas => serde_json::json!({"frame": false}),
+            Self::Frame(id) => serde_json::json!({"frame": id.0}),
+            Self::Artboard(id) => serde_json::json!({"frame": false, "artboard": id.0}),
+        }
+    }
+}
+
 /// A file dropped on the canvas, waiting its turn to be placed in the document it was dropped on
 /// (queued with its [`DocId`] in `drop_places`), or one of several files chosen at once in File ›
 /// Place Embedded's dialog, waiting its turn in the document the command was given in.
 pub(crate) enum DropPlace {
     /// Destination captured when the file is dropped, before a later pointer move.
-    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId> },
+    At { source: Box<DropPlace>, target: CanvasDropTarget },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
@@ -231,6 +253,30 @@ pub fn path_text(path: &std::path::Path, saving: bool) -> Result<String, String>
 /// The file name of `path` (the document's display name), or `path` itself when it has none.
 pub fn display_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| path.to_string())
+}
+
+/// Whether the footage's type is unknown. A file named `.gif` goes to the GIF reader for its name
+/// alone, which then says that the header is missing.
+fn unrecognized_footage_reason(reason: &str) -> bool {
+    unrecognized_open_reason(reason) || reason.ends_with("malformed GIF header")
+}
+
+/// Why the footage at `path` could not be read, without the path. `None` when the command failed
+/// for another reason, such as a document that takes no video layer.
+fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
+    if let EngineError::BadParams { msg, .. } = error {
+        return Some(msg.clone());
+    }
+    let text = error.to_string();
+    if !text.contains(path) {
+        return None;
+    }
+    let quoted = format!("`{path}`");
+    let reason = text.strip_prefix("read ").unwrap_or(&text);
+    let reason = reason.strip_prefix(&quoted).or_else(|| reason.strip_prefix(path)).unwrap_or(reason);
+    let reason = reason.trim_start_matches([':', ' ']);
+    // A memory refusal names the file inside its sentence.
+    Some(reason.replace(&format!("“{path}”"), "the file"))
 }
 
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
@@ -527,6 +573,21 @@ impl PhotocraftApp {
         }
     }
 
+    /// Show a file that Layer ▸ Video Layers ▸ New Video Layer from File… could not read in an OK
+    /// alert, and return the alert's text. An error that is not about the file is returned unchanged.
+    pub(crate) fn footage_read_failed(&mut self, path: &str, error: &EngineError) -> String {
+        let Some(reason) = footage_read_reason(path, error) else { return error.to_string() };
+        let name = display_name(path);
+        let message = if unrecognized_footage_reason(&reason) {
+            crate::i18n::fmt(tl!("PhotoCraft cannot read \"{name}\" as footage."), &[("name", &name)])
+        } else {
+            let template = "PhotoCraft cannot read \"{name}\" as footage: {error}";
+            crate::i18n::fmt(tl!(template), &[("name", &name), ("error", &reason)])
+        };
+        self.show_open_failure_alerts(vec![message.clone()]);
+        message
+    }
+
     /// Show failed opens in one OK alert, one line per file (#23908).
     pub(crate) fn show_open_failure_alerts(&mut self, failures: Vec<String>) {
         if failures.is_empty() {
@@ -594,14 +655,8 @@ impl PhotocraftApp {
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
-        // Capture the destination before a preceding placement can change the active document.
-        let destination = self.session.active().filter(|_| matches!(to, DropTo::Canvas { .. })).map(|st| {
-            let frame = match to {
-                DropTo::Canvas { at } => at.and_then(|p| crate::frame_tool::frame_at(self, p)),
-                DropTo::Slot(_) | DropTo::Window => None,
-            };
-            (st.doc.id, frame)
-        });
+        let target = self.canvas_drop_target(to);
+        let destination = self.session.active().map(|st| st.doc.id);
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
@@ -636,8 +691,8 @@ impl PhotocraftApp {
                 if self.refuse_place().is_some() {
                     continue;
                 }
-                if let Some((doc, frame)) = destination {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
+                if let Some(doc) = destination {
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), target });
                 }
                 continue;
             }
@@ -669,7 +724,7 @@ impl PhotocraftApp {
     /// Transform still open is applied first (#4833), except an isolated channel transform,
     /// whose placement queue waits for an explicit commit or cancel.
     /// The drop activates the document shown by that canvas before placing into it.
-    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
+    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
@@ -677,24 +732,34 @@ impl PhotocraftApp {
         // canvas while the active document floats, the docked document it shows (#24251).
         if matches!(to, DropTo::Canvas { .. })
             && let Some(p) = at
-            && let Some(shown) = match crate::canvas::arranged_cells(self, self.last_canvas_rect) {
-                Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
-                None => crate::canvas::tabs::main_canvas_document(self),
-            }
-            && self.session.active_index() != Some(shown)
+            && crate::canvas::window_drop::activate_shown(self, p)
         {
-            self.session.set_active(shown);
             // A Free Transform open in the document just left is applied there, with a file placed in it; `commit`
             // below would take it for another document's box and cancel it, taking the placed layer back.
             crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
+        let target = self.canvas_drop_target(to);
+        // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
+        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !photocraft_engine::channel_transform::locked(&self.session) && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
-        places
+        (places, destination)
+    }
+
+    fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {
+        let DropTo::Canvas { at } = to else { return CanvasDropTarget::Canvas };
+        if let Some(id) = at.and_then(|p| crate::frame_tool::frame_at(self, p)) {
+            return CanvasDropTarget::Frame(id);
+        }
+        let board = self.session.active().and_then(|st| {
+            let id = st.doc.artboard_of(st.active_layer?)?;
+            st.doc.layer(id).filter(|board| board.visible).map(|_| id)
+        });
+        board.map_or(CanvasDropTarget::Canvas, CanvasDropTarget::Artboard)
     }
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
@@ -710,11 +775,15 @@ impl PhotocraftApp {
         self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
     }
 
-    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// When the active document takes no placed files (#19764, #30967), says why in an OK alert and
     /// returns that message.
     pub(crate) fn refuse_place(&mut self) -> Option<String> {
-        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
-        let why = tl!("Placing is not available for Indexed Color documents.");
+        let (mode, reason) = self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).map(|r| (st.doc.mode, r)))?;
+        let why = match mode {
+            photocraft_color::ColorMode::Indexed => tl!("Placing is not available for Indexed Color documents."),
+            photocraft_color::ColorMode::Bitmap => tl!("Placing is not available for Bitmap documents."),
+            _ => crate::i18n::t(reason),
+        };
         crate::dialogs::alerts::alert(self, why);
         Some(why.to_owned())
     }
@@ -804,23 +873,16 @@ impl PhotocraftApp {
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
-            let (next, frame) = match next {
-                DropPlace::At { source, frame } => (*source, Some(frame)),
+            let (next, target) = match next {
+                DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
             };
-            let params = frame.map_or_else(
-                || serde_json::json!({}),
-                |frame| serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))}),
-            );
-            // A PDF of several pages dropped on the canvas (not on a frame, which takes one image)
-            // is placed page by page, a layer each, instead of as one layer holding every page
-            // side by side (#13136). Only a drop: a desktop drop is a `File` (with the frame under
-            // the pointer, if any), a web drop a bare `Bytes`. Files chosen in File › Place
-            // Embedded's dialog (a `Path`, or `Bytes` with `frame: Some(None)`) are placed as that
-            // dialog places a single file.
+            let params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
+            // Split PDF drops into pages, keeping every page on the same artboard.
+            // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
-                DropPlace::File(_) => matches!(frame, None | Some(None)),
-                DropPlace::Bytes(..) => frame.is_none(),
+                DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
+                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
                 _ => false,
             };
             let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
@@ -871,7 +933,11 @@ impl PhotocraftApp {
                     // dropped later. A page that fails is reported and the next one placed, as a
                     // page that fails in a background job is.
                     if !pages.is_empty() {
-                        self.drop_places.push_front((active, DropPlace::Pages { source, pages }));
+                        let mut rest = DropPlace::Pages { source, pages };
+                        if let Some(target) = target {
+                            rest = DropPlace::At { source: Box::new(rest), target };
+                        }
+                        self.drop_places.push_front((active, rest));
                     }
                     (name, placed)
                 }
@@ -991,7 +1057,7 @@ impl PhotocraftApp {
                 crate::file_dialog::PickedFile::Path(path) => DropPlace::Path(path),
                 crate::file_dialog::PickedFile::Contents(name, bytes) => DropPlace::Bytes(name, bytes),
             };
-            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None }));
+            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), target: CanvasDropTarget::Canvas }));
         }
         self.place_next_dropped(ctx);
     }
@@ -1000,10 +1066,13 @@ impl PhotocraftApp {
     /// ([`Services::place_inbox`](crate::Services::place_inbox)), for the document they were
     /// dropped on.
     pub(crate) fn queue_web_places(&mut self) {
-        let arrived: Vec<(DocId, String, Vec<u8>)> =
-            self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (doc, name, bytes) in arrived {
-            self.queue_drop(doc, DropPlace::Bytes(name, bytes));
+        let arrived = self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (doc, name, bytes, target) in arrived {
+            let mut place = DropPlace::Bytes(name, bytes);
+            if let Some(target) = target {
+                place = DropPlace::At { source: Box::new(place), target };
+            }
+            self.queue_drop(doc, place);
         }
     }
 

@@ -414,7 +414,7 @@ fn texture_geometry(app: &mut PhotocraftApp, idx: usize) -> Option<Geometry> {
             revision: st.revision,
             interpolation: app.session.prefs().general.image_interpolation,
             reduced,
-            path: st.path.clone(),
+            path: st.link_path().map(str::to_owned),
             authorize: crate::transform_tool::source_authorization(app),
         };
         let background = app.session.tools.background;
@@ -1647,12 +1647,30 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn linked_mask_overlay_respects_the_document_path_and_file_gate() {
+        check_linked_overlay(false);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn linked_mask_overlay_resolves_relative_sources_from_an_unsaved_documents_link_base() {
+        check_linked_overlay(true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_linked_overlay(unsaved: bool) {
         let dir = tempfile::tempdir().unwrap();
         let black = Document::with_background("source", Size::new(32, 24), ColorMode::Rgb, SampleType::F32, Color::BLACK);
         std::fs::write(dir.path().join("source.pcraft"), photocraft_engine::smart_cmds::encode_source(&black).unwrap()).unwrap();
         let mut a = app();
         a.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        a.session.active_mut().unwrap().path = Some(dir.path().join("doc.pcraft").to_string_lossy().into_owned());
+        let st = a.session.active_mut().unwrap();
+        let base = Some(dir.path().join("doc.pcraft").to_string_lossy().into_owned());
+        if unsaved {
+            st.path = None;
+            st.link_base = base;
+        } else {
+            st.path = base;
+        }
         a.session
             .edit("Link", |d, id| {
                 let photocraft_doc::LayerContent::Smart(sm) = &mut d.layer_mut(id.unwrap()).unwrap().content else { panic!() };

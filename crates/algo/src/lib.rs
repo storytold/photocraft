@@ -29,6 +29,8 @@ mod blur2;
 pub mod camera_raw;
 pub mod channel_noise;
 #[cfg(test)]
+mod clouds_tiling_tests;
+#[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
@@ -50,6 +52,8 @@ pub mod faces;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -65,6 +69,8 @@ pub mod magnetic;
 pub mod matting;
 mod noise;
 pub mod nonlocal;
+#[cfg(test)]
+mod ntsc_colors_result_tests;
 mod oil;
 mod other;
 mod other2;
@@ -856,7 +862,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
         FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
-        FilterParams::OilPaint { stylization, scale, .. } => r(oil::reach(*stylization, *scale)),
+        FilterParams::OilPaint { stylization, cleanliness, scale, .. } => r(oil::reach(*stylization, *cleanliness, *scale)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
@@ -1108,19 +1114,49 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
 }
 
 /// Minimum / Maximum in the document's polarity. CMYK samples are ink, so there Maximum spreads
-/// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted,
-/// alpha keeps its usual polarity.
+/// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted.
+///
+/// On a layer with transparency only the pixels that are not fully transparent count for the
+/// colour, and the opacity goes the other way: Minimum grows the opaque area and Maximum shrinks
+/// it (#30886, #30771).
 fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
-    if !fxutil::subtractive(ctx) {
-        return other::min_max_preserve(src, out, radius, max, preserve);
-    }
     let n = src.ch.max(1);
     let cc = if ctx.alpha { n - 1 } else { n };
-    let flip = |data: &mut [f32]| data.chunks_exact_mut(n).for_each(|px| px.iter_mut().take(cc).for_each(|v| *v = 1.0 - *v));
-    let mut inv = src.clone();
-    flip(&mut inv.data);
-    let mut res = other::min_max_preserve(&inv, out, radius, max, preserve);
-    flip(&mut res);
+    let ink = fxutil::subtractive(ctx);
+    let transparent = ctx.alpha && src.data.chunks_exact(n).any(|px| px[cc] < 1.0);
+    if !ink && !transparent {
+        return other::min_max_preserve(src, out, radius, max, preserve);
+    }
+    let flip = |colour: &mut [f32]| colour.iter_mut().for_each(|v| *v = 1.0 - *v);
+    // A value that no pixel in reach can lose to.
+    let never = if max { f32::MIN } else { f32::MAX };
+    let mut turned = src.clone();
+    for px in turned.data.chunks_exact_mut(n) {
+        if ink {
+            flip(&mut px[..cc]);
+        }
+        if transparent {
+            if px[cc] <= 0.0 {
+                px[..cc].fill(never);
+            }
+            px[cc] = -px[cc];
+        }
+    }
+    let mut res = other::min_max_preserve(&turned, out, radius, max, preserve);
+    let width = out.width().max(1) as usize;
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        if ink {
+            flip(&mut px[..cc]);
+        }
+        if transparent {
+            px[cc] = -px[cc];
+            let (x, y) = (out.x0 + (i % width) as i32, out.y0 + (i / width) as i32);
+            // A pixel that was transparent and still is keeps its own colour: maybe none counted.
+            if px[cc] <= 0.0 && src.get(x, y, cc) <= 0.0 {
+                px.iter_mut().enumerate().for_each(|(c, v)| *v = src.get(x, y, c));
+            }
+        }
+    }
     res
 }
 
@@ -1340,8 +1376,10 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 base.saturating_add(bands.bytes)
             } else {
                 let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                // Minimum and Maximum change a copy of the window (`min_max_ink`).
+                let windows = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
-                base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+                base.saturating_add(side.saturating_mul(side).saturating_mul(windows).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
             }
         }
     };
@@ -1921,6 +1959,13 @@ const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wave_wrap_seam_tests;
+
+#[cfg(test)]
+mod wave_triangle_square_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -1995,11 +2040,17 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod artistic_film_grain_tests;
+#[cfg(test)]
+mod artistic_highlights_tests;
+#[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
+#[cfg(test)]
+mod deinterlace_interpolation_tests;
 #[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
@@ -2008,6 +2059,10 @@ mod dust_and_scratches_threshold_tests;
 mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
+#[cfg(test)]
+mod extrude_level_height_tests;
+#[cfg(test)]
+mod extrude_side_shade_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
@@ -2019,11 +2074,22 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_photocopy_tests;
+#[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod minimum_maximum_transparency_tests;
+#[cfg(test)]
+mod oil_edges_tests;
+#[cfg(test)]
+mod oil_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
-
 #[cfg(test)]
-mod deinterlace_interpolation_tests;
+mod pinch_profile_tests;
+#[cfg(test)]
+mod reduce_noise_sharpen_tests;
