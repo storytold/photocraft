@@ -919,7 +919,8 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
-        let over_extras = on && !self.ui.view.extras;
+        // A grid left out of Extras (#31969) shows without the override, which would outlive that choice.
+        let over_extras = on && !self.ui.view.extras && self.ui.view.grid_in_extras;
         self.ui.document_show.grid_over_extras = over_extras;
         self.ui.document_show.defaults.grid_over_extras = over_extras;
     }

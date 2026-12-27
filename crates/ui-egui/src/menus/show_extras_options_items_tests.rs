@@ -81,8 +81,16 @@ fn a_grid_left_out_can_be_snapped_to_with_extras_off() {
     app.sync_views();
     menu(&mut app, "view.show.grid");
     menu(&mut app, "view.extras");
-    let snap = |app: &PhotocraftApp| crate::view_cmds::is_enabled(app, "view.snapTo.grid");
-    assert_eq!(snap(&app), Some(false));
+    let doc = app.session.active().map(|st| st.doc.id);
+    let snap = |app: &PhotocraftApp| (crate::view_cmds::is_enabled(app, "view.snapTo.grid"), crate::canvas::snap_ui::options(app, doc).grid);
+    assert_eq!(snap(&app), (Some(false), false));
     set_boxes(&mut app, false);
-    assert_eq!(snap(&app), Some(true));
+    assert_eq!(snap(&app), (Some(true), true));
+
+    // Turned on again while left out, the grid still follows Extras once its box is checked.
+    menu(&mut app, "view.show.grid");
+    menu(&mut app, "view.show.grid");
+    assert!(app.grid_visible(doc));
+    set_boxes(&mut app, true);
+    assert!(!app.grid_visible(doc));
 }

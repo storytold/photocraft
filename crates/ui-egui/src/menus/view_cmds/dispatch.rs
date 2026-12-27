@@ -239,7 +239,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         let snap = &view.snap_to;
         return Some(match target {
             "guides" => view.extras || GuideKinds::shown(app, Some(active.doc.id)).any(),
-            "grid" => view.shows_grid(app.ui.extras.grid),
+            "grid" => app.grid_visible(Some(active.doc.id)),
             "slices" => view.shows_item(view.show.slices, |s| s.slices),
             "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
             _ => true,

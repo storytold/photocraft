@@ -1524,6 +1524,7 @@ mod tests {
             assert_eq!((&before[k], &after[k]), (&json!(true), &json!(false)), "{k}");
         }
         err(&mut app, EXTRAS_OPTIONS, json!({"bogus": true}));
+        err(&mut app, EXTRAS_OPTIONS, json!({"pixel_grid": false}));
     }
 
     #[test]

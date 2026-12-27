@@ -197,7 +197,7 @@ const SHOW_KEYS: [&str; 12] =
 /// Where Show Extras Options' choices are saved, by [`IN_EXTRAS_KEYS`].
 const IN_EXTRAS: &str = "inExtras";
 
-/// The keys of the items Show Extras Options lists (#31969).
+/// The keys of the items Show Extras Options lists (#31969). Any other key is not restored: the dialog could not undo it.
 const IN_EXTRAS_KEYS: [&str; 13] = [
     "selectionEdges",
     "targetPath",
