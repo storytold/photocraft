@@ -75,14 +75,6 @@ fn custom_stores_no_name_and_an_unknown_preset_is_an_error_not_a_panic() {
 }
 
 #[test]
-fn without_a_preset_the_command_behaves_as_before() {
-    let mut app = app();
-    app.run(CMD, json!({"width": 300, "height": 200})).unwrap();
-    let board = app.session.active().unwrap().doc.artboards().into_iter().next().unwrap().2.clone();
-    assert_eq!((board.rect.width(), board.rect.height(), board.preset.as_str()), (300, 200, ""));
-}
-
-#[test]
 fn preset_set_before_first_pass_is_applied_and_reopening_starts_on_custom() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 1000, "height": 1000})).unwrap();

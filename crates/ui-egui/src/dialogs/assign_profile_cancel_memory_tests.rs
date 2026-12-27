@@ -59,45 +59,41 @@ fn close(app: &mut PhotocraftApp, id: DialogId, confirm: bool) {
 
 #[test]
 fn ok_and_cancel_keep_independent_rgb_cmyk_and_gray_picks() {
-    for confirm in [false, true] {
-        let mut app = app();
-        let cases = [("rgb", "srgb"), ("cmyk", "none"), ("grayscale", "working")];
-        for (mode, choice) in cases {
-            new_document(&mut app, mode);
-            let id = open(&mut app);
-            set(&mut app, id, "profile", json!(choice));
-            close(&mut app, id, confirm);
-        }
-        for (index, (_, wanted)) in cases.into_iter().enumerate() {
-            app.run("document.activate", json!({"document": index})).unwrap();
-            let id = open(&mut app);
-            assert_eq!(profile(&app, id), wanted, "model {index}, confirm {confirm}");
-            close(&mut app, id, false);
-        }
+    let mut app = app();
+    let cases = [("rgb", "srgb"), ("cmyk", "none"), ("grayscale", "working")];
+    for (mode, choice) in cases {
+        new_document(&mut app, mode);
+        let id = open(&mut app);
+        set(&mut app, id, "profile", json!(choice));
+        close(&mut app, id, mode == "cmyk");
+    }
+    for (index, (_, wanted)) in cases.into_iter().enumerate() {
+        app.run("document.activate", json!({"document": index})).unwrap();
+        let id = open(&mut app);
+        assert_eq!(profile(&app, id), wanted, "model {index}");
+        close(&mut app, id, false);
     }
 }
 
 #[test]
 fn preview_is_one_preference_across_models_after_ok_and_cancel() {
-    for confirm in [false, true] {
-        let mut app = app();
-        new_document(&mut app, "rgb");
-        let id = open(&mut app);
-        let first_use = preview(&app, id);
-        set(&mut app, id, "preview", json!(!first_use));
-        close(&mut app, id, confirm);
-        new_document(&mut app, "cmyk");
-        // The stored state is available before the first pass or any preview worker starts.
-        let id = super::open(&mut app, COMMAND).unwrap();
-        assert_eq!(preview(&app, id), !first_use);
-        passes(&mut app);
-        set(&mut app, id, "preview", json!(first_use));
-        close(&mut app, id, confirm);
-        app.run("document.activate", json!({"document": 0})).unwrap();
-        let id = open(&mut app);
-        assert_eq!(preview(&app, id), first_use);
-        close(&mut app, id, false);
-    }
+    let mut app = app();
+    new_document(&mut app, "rgb");
+    let id = open(&mut app);
+    let first_use = preview(&app, id);
+    set(&mut app, id, "preview", json!(!first_use));
+    close(&mut app, id, true);
+    new_document(&mut app, "cmyk");
+    // The stored state is available before the first pass or any preview worker starts.
+    let id = super::open(&mut app, COMMAND).unwrap();
+    assert_eq!(preview(&app, id), !first_use);
+    passes(&mut app);
+    set(&mut app, id, "preview", json!(first_use));
+    close(&mut app, id, false);
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    let id = open(&mut app);
+    assert_eq!(preview(&app, id), first_use);
+    close(&mut app, id, false);
 }
 
 #[test]

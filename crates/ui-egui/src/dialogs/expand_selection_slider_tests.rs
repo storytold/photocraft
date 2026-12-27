@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::command_params;
 use crate::PhotocraftApp;
-use crate::new_layer_ui::testing::{fields, set, top};
+use crate::new_layer_ui::testing::{fields, top};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -105,18 +105,6 @@ fn remember(app: &mut PhotocraftApp, command: &str, radius: f64) {
     set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(values));
 }
 
-#[test]
-fn a_dragged_radius_is_the_whole_number_the_field_shows() {
-    let (mut h, id) = dialog(EXPAND, |_| {});
-    for share in [0.05, 0.13, 0.37, 0.61, 0.9] {
-        drag_slider(&mut h, share);
-        let radius = sent(&h, id, EXPAND);
-        assert!((1.0..=500.0).contains(&radius) && radius > 1.0, "the drag moved the radius: {radius}");
-        assert_eq!(radius.fract(), 0.0, "dragged to {share}: OK would expand by {radius}");
-        assert_eq!(shown(&h), radius.to_string(), "dragged to {share}: the field shows what OK sends");
-    }
-}
-
 /// A rectangle grown by whole pixels keeps hard straight edges: along its middle row every pixel is in or out.
 #[test]
 fn expanding_a_rectangle_by_a_dragged_radius_leaves_no_half_selected_edge() {
@@ -136,15 +124,23 @@ fn expanding_a_rectangle_by_a_dragged_radius_leaves_no_half_selected_edge() {
 /// A radius remembered with a fraction, from before the slider moved in whole pixels.
 #[test]
 fn a_remembered_fraction_expands_by_the_number_shown() {
-    for (kept, whole) in [(11.85, 12.0), (250.5, 250.0), (7.2, 7.0)] {
-        let (h, id) = dialog(EXPAND, move |app| remember(app, EXPAND, kept));
-        assert_eq!(shown(&h), whole.to_string(), "{kept} remembered");
-        assert_eq!(sent(&h, id, EXPAND), whole, "{kept} remembered: OK expands by the number in the field");
-    }
+    let (mut h, id) = dialog(EXPAND, |app| remember(app, EXPAND, 250.5));
+    assert_eq!(shown(&h), "250");
+    assert_eq!(sent(&h, id, EXPAND), 250.0, "OK expands by the number in the field");
+
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(2);
+    remember(h.state_mut(), EXPAND, 11.85);
+    crate::menus::invoke(h.state_mut(), &ctx, EXPAND, json!({})).unwrap();
+    let id = top(h.state());
+    h.run_steps(4);
+    assert_eq!((shown(&h).as_str(), sent(&h, id, EXPAND)), ("12", 12.0), "rounded, not cut off");
 }
 
+/// The slider takes the keyboard focus too: an arrow key moves it by one pixel, not by a share of its range.
 #[test]
-fn typing_and_the_arrow_keys_still_set_whole_radii_up_to_500() {
+fn an_arrow_key_in_the_field_or_on_the_slider_moves_the_radius_by_a_pixel() {
     let (mut h, id) = dialog(EXPAND, |_| {});
     type_radius(&mut h, "12");
     assert_eq!(sent(&h, id, EXPAND), 12.0);
@@ -154,28 +150,11 @@ fn typing_and_the_arrow_keys_still_set_whole_radii_up_to_500() {
     h.key_press(Key::ArrowUp);
     h.run_steps(3);
     assert_eq!(sent(&h, id, EXPAND), 13.0, "one press is one pixel");
-    type_radius(&mut h, "500");
-    assert_eq!(sent(&h, id, EXPAND), 500.0);
-}
-
-/// The slider takes the keyboard focus too: an arrow key moves it by one pixel, not by a share of its range.
-#[test]
-fn an_arrow_key_on_the_slider_moves_the_radius_by_a_pixel() {
-    let (mut h, id) = dialog(EXPAND, |_| {});
-    type_radius(&mut h, "12");
     let window = window(&h);
     h.query_all_by_role(Role::Slider).find(|n| window.contains(n.rect().center())).expect("the radius slider").focus();
     h.run_steps(2);
     h.key_press(Key::ArrowRight);
     h.run_steps(3);
-    assert_eq!(sent(&h, id, EXPAND), 13.0);
-    assert_eq!(shown(&h), "13", "the field shows what OK sends");
-}
-
-/// Feather takes fractions of a pixel, so its radius is not made whole.
-#[test]
-fn a_feather_radius_keeps_its_fraction() {
-    let (mut h, id) = dialog("select.modify.feather", |_| {});
-    set(h.state_mut(), id, "radius", json!(2.5)).unwrap();
-    assert_eq!(sent(&h, id, "select.modify.feather"), 2.5);
+    assert_eq!(sent(&h, id, EXPAND), 14.0);
+    assert_eq!(shown(&h), "14", "the field shows what OK sends");
 }

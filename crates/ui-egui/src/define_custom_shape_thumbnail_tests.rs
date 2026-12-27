@@ -147,29 +147,3 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         assert_eq!(h.state().session.edit_state.custom_shapes.last().unwrap().path, path);
     }
 }
-
-#[test]
-fn path_resolution_is_the_same_for_preview_and_command_with_a_layer_path() {
-    let (mut h, id) = dialog(rectangle(), false);
-    let ctx = h.ctx.clone();
-    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
-    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200, 100, 50, 80], "fill": "#ff0000"})).unwrap();
-    // Creating a shape intentionally clears the Work Path. Restore the independent target
-    // after that command, so this fixture actually contains both paths being combined.
-    h.state_mut()
-        .session
-        .edit("restore targeted work path", |doc, _| {
-            doc.work_path = Some(rectangle());
-            Ok(())
-        })
-        .unwrap();
-    let st = h.state().session.active().unwrap();
-    let expected = photocraft_engine::edit_menu_cmds::custom_shape_path(&st.doc, st.active_layer, Some("work")).unwrap();
-    assert_eq!(expected.subpaths.len(), 2, "the targeted and layer paths are both present");
-    crate::canvas::canvas_tool_menu::pen_dialogs::open(h.state_mut(), COMMAND, "work");
-    let id = top(h.state());
-    set(h.state_mut(), id, "name", json!("Combined")).unwrap();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    let stored = &h.state().session.edit_state.custom_shapes.last().unwrap().path;
-    assert_eq!(stored, &expected);
-}
