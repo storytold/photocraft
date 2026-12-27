@@ -13,7 +13,7 @@ use craft::ui::dialog::{ButtonPlace, DialogId};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::blend_keys::BlendKeyEntry;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult, set_param_field};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -142,10 +142,12 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
-    open_form_values(app, id, fields, fixed, !lens_batch, move |fields: &mut DialogFields| {
+    // Data Sets can return an OK command result while the export is still waiting for a missing-image answer.
+    // Its own completion path remembers the values, including the folder and free text.
+    open_form_values(app, id, fields, fixed, !lens_batch && id != DATA_SETS, move |fields: &mut DialogFields| {
         derive(&key, fields);
         let rows = rows_for_fields(&key, &params, fields);
-        // Data Sets export starts without a destination, so Enter must not write into the working directory.
+        // Data Sets export needs a chosen or remembered destination.
         // Lens Correction greys OK while it has nothing to correct (#13986).
         let ready = (key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty()))
             && (key != crate::dialogs::lens_batch_ui::COMMAND || crate::dialogs::lens_batch_ui::missing(fields).is_none());
@@ -184,7 +186,7 @@ fn open_form_values(
     if remember {
         crate::dialogs::params::open_param(app, id, fields, fixed, build)
     } else {
-        // The ordinary form memory is persisted; Lens Correction only keeps this run's last OK.
+        // The ordinary form memory is persisted; Lens Correction only keeps this run's last OK, and Data Sets as Files remembers its own completed export.
         crate::dialogs::params::open_param_unsaved(app, id, fields, fixed, build)
     }
 }
@@ -661,7 +663,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 shown.response
             })
             .opens_with("");
-            plain(vec![
+            let (rows, _) = plain(vec![
                 destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
                 choice("extension", tl!("File Extension"), opts(&[(".psd", ".psd"), (".PSD", ".PSD")]), ".psd"),
@@ -671,7 +673,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 compatibility_box(DATA_SETS_WINDOWS, tl!("Windows"), cfg!(windows)),
                 compatibility_box(DATA_SETS_MACINTOSH, tl!("Mac OS"), false),
                 compatibility_box(DATA_SETS_UNIX, tl!("Unix"), false),
-            ])
+            ])?;
+            let fields = remembered_data_sets_fields(app, &rows);
+            Some((rows, fields))
         }
         "layer.new.artboard" => {
             doc?;
@@ -2487,6 +2491,35 @@ pub(crate) const DATA_SETS_WINDOWS: &str = "compatibilityWindows";
 pub(crate) const DATA_SETS_MACINTOSH: &str = "compatibilityMacintosh";
 pub(crate) const DATA_SETS_UNIX: &str = "compatibilityUnix";
 
+/// Recalls the last completed export, accepting only fields the current form still offers.
+fn remembered_data_sets_fields(app: &PhotocraftApp, rows: &[Param]) -> DialogFields {
+    let remembered = app.session.prefs().dialogs.get(DATA_SETS).cloned().or_else(|| {
+        // Older versions remembered only the extension and compatibility flags in the framework.
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(DATA_SETS));
+        serde_json::to_value(saved_value::<Option<DialogFields>>(app.ctx(), &key)?).ok()
+    });
+    let mut fields = DialogFields::new();
+    let Some(map) = remembered.as_ref().and_then(Value::as_object) else { return fields };
+    for (key, value) in map {
+        if key == "dir" && !value.as_str().is_some_and(|dir| !dir.trim().is_empty() && std::path::Path::new(dir).is_dir()) {
+            continue;
+        }
+        // The single-set selector stores the name as a one-element array. A different document may no longer have it.
+        if key == "dataSets"
+            && !value.as_array().is_some_and(|names| {
+                names.len() == 1
+                    && names[0]
+                        .as_str()
+                        .is_some_and(|name| app.session.active().is_some_and(|st| st.doc.variables.data_sets.iter().any(|set| set.name == name)))
+            })
+        {
+            continue;
+        }
+        let _ = set_param_field(rows, &mut fields, key, value.clone());
+    }
+    fields
+}
+
 /// One Compatibility checkbox; `fixed` is ticked and greyed (Windows' box on Windows).
 fn compatibility_box(key: &str, label: &'static str, fixed: bool) -> Param {
     let param = Param::new(key, label, ParamKind::bool(fixed));
@@ -2509,19 +2542,24 @@ pub(crate) fn nest_data_sets_compatibility(map: &mut serde_json::Map<String, Val
 /// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
 /// whose replacement image is missing asks whether to export the remaining sets.
 pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
+    // A Record Again editor answers its recorded step instead of exporting, so its values are not an export's.
+    // `confirm` takes the held editor state, so this is asked before `run_command`.
+    let record_again = crate::actions::record_again::owns_dialog(app, result.id);
+    let remembered = if record_again { Value::Null } else { serde_json::to_value(&result.fields).unwrap_or_default() };
     result.fields.set("missingImage", FieldValue::Text("stop".into()));
     let doc = app.session.active().map(|st| st.doc.id);
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
     let journal = app.session.journal.len();
     let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
-    data_sets_ran(app, outcome, DataSetsRun { doc, params, skipped: Vec::new(), journal, resumed: None });
+    data_sets_ran(app, outcome, DataSetsRun { doc, params, remembered, skipped: Vec::new(), journal, resumed: None });
 }
 
 /// One run of the export, from the form or from Yes: what its end needs to go on. The document it ran on, its
-/// parameters, the sets skipped so far, where the journal stood when it started, and whether it resumed an export.
+/// parameters, the form's values to remember once it finishes, the sets skipped so far, where the journal stood when it started, and whether it resumed an export.
 pub(crate) struct DataSetsRun {
     doc: Option<photocraft_doc::DocId>,
     params: Value,
+    remembered: Value,
     skipped: Vec<String>,
     journal: usize,
     /// The set a run after Yes resumed at; `None` for the form's run.
@@ -2539,7 +2577,7 @@ fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: D
     }
     keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
     match outcome {
-        Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.skipped, &reply),
+        Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.remembered, run.skipped, &reply),
         Err(error) => crate::notices::error(app, error),
     }
 }
@@ -2556,7 +2594,7 @@ pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine
     app.sync_views();
     app.ui.status.clone_from(&e.label);
     app.ui.status_error = false;
-    data_sets_went_on(app, run.doc, run.params, run.skipped, reply);
+    data_sets_went_on(app, run.doc, run.params, run.remembered, run.skipped, reply);
     true
 }
 
@@ -2598,6 +2636,7 @@ pub(crate) struct DataSetsMissingImage {
     pub(crate) defs: Vec<photocraft_doc::VariableDef>,
     pub(crate) sets: Vec<photocraft_doc::DataSet>,
     pub(crate) params: Value,
+    remembered: Value,
     pub(crate) name: String,
     pub(crate) resume: usize,
     pub(crate) skipped: Vec<String>,
@@ -2605,8 +2644,13 @@ pub(crate) struct DataSetsMissingImage {
 
 /// After one run of the export: a set it stopped at asks Yes / No, unless it was the last set
 /// (not measured: today's error stands). A finished export lists the sets skipped in the status bar.
-fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>, params: Value, skipped: Vec<String>, reply: &Value) {
+fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>, params: Value, remembered: Value, skipped: Vec<String>, reply: &Value) {
     let Some(stopped) = reply.get("stopped").filter(|s| s.is_object()) else {
+        if remembered.is_object() {
+            app.session.edit_prefs(|prefs| {
+                prefs.dialogs.insert(DATA_SETS.to_owned(), crate::dialogs::without_nulls(remembered));
+            });
+        }
         if !skipped.is_empty() {
             app.ui.status = crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]);
             app.ui.status_error = false;
@@ -2636,7 +2680,7 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
         .find(|st| Some(st.doc.id) == doc)
         .map(|st| (edit_revision(st), st.doc.variables.defs.clone(), st.doc.variables.data_sets.clone()))
         .unwrap_or_default();
-    let tag = DataSetsMissingImage { doc, revision, defs, sets, params, name, resume: index.saturating_add(1), skipped };
+    let tag = DataSetsMissingImage { doc, revision, defs, sets, params, remembered, name, resume: index.saturating_add(1), skipped };
     let prompt = craft::ui::dialog::StandardPrompt::custom(message)
         .title(tl!("Data Sets as Files"))
         .icon(craft::behavior::IconId::new("info"))
@@ -2697,7 +2741,18 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         Some(doc) => app.with_document(doc, run),
         None => run(app),
     };
-    data_sets_ran(app, outcome, DataSetsRun { doc: pending.doc, params: pending.params, skipped: pending.skipped, journal, resumed: Some(pending.resume) });
+    data_sets_ran(
+        app,
+        outcome,
+        DataSetsRun {
+            doc: pending.doc,
+            params: pending.params,
+            remembered: pending.remembered,
+            skipped: pending.skipped,
+            journal,
+            resumed: Some(pending.resume),
+        },
+    );
     true
 }
 
@@ -2711,6 +2766,10 @@ mod batch_ok_validation_tests;
 #[cfg(test)]
 #[path = "layers_to_files_tests.rs"]
 mod layers_to_files_tests;
+
+#[cfg(test)]
+#[path = "../../export_data_sets_remember_tests.rs"]
+mod export_data_sets_remember_tests;
 
 /// Handle menu commands that need a shell action or a parameter dialog before execution.
 pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
